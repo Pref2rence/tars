@@ -119,6 +119,7 @@ async fn spawn_anthropic_wire_server()
                     sse.len()
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
             });
         }
     });
@@ -302,7 +303,10 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
 
     // Finish turn 1.
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
+    until(&mut app, |a| {
+        a.entries[a.selected].execution == "Completed" && !a.entries[a.selected].is_turn_running()
+    })
+    .await;
 
     // 4. `/skill:triage fix flaky test` submits structured load_skill prompt;
     // `/skill:missing` shows notice without submitting.
@@ -329,7 +333,10 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
         assert!(last.contains("fix flaky test"), "{last}");
     }
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
+    until(&mut app, |a| {
+        a.entries[a.selected].execution == "Completed" && !a.entries[a.selected].is_turn_running()
+    })
+    .await;
 
     app.quitting = true;
     until(&mut app, |a| a.done).await;
@@ -378,9 +385,21 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     app.event(key(KeyCode::Esc));
 
     // Submit turn -> Anthropic wire JSON has thinking: {"type": "adaptive"} and effort "high".
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
     app.event(Event::Paste("hello".into()));
     app.event(key(KeyCode::Enter));
-    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    until(&mut app, |a| {
+        requests.lock().unwrap().len() == 1
+            && a.entries[0].execution == "Completed"
+            && !a.entries[0].is_turn_running()
+    })
+    .await;
     {
         let reqs = requests.lock().unwrap();
         assert_eq!(reqs[0]["thinking"], json!({"type": "adaptive"}));
@@ -391,10 +410,21 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     app.event(Event::Paste("/effort off".into()));
     app.event(key(KeyCode::Enter));
     assert!(screen(&app).contains("effort:off"), "{}", screen(&app));
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
     app.event(Event::Paste("hello 2".into()));
     app.event(key(KeyCode::Enter));
-    until(&mut app, |_a| requests.lock().unwrap().len() == 2).await;
-    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    until(&mut app, |a| {
+        requests.lock().unwrap().len() == 2
+            && a.entries[0].execution == "Completed"
+            && !a.entries[0].is_turn_running()
+    })
+    .await;
     {
         let reqs = requests.lock().unwrap();
         assert_eq!(reqs[1]["thinking"], json!({"type": "disabled"}));
@@ -851,7 +881,10 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
     until(&mut app, |_| server.requests.lock().unwrap().len() == 1).await;
     app.advance_clock(std::time::Duration::from_secs(4));
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    until(&mut app, |a| {
+        a.entries[0].execution == "Completed" && !a.entries[0].is_turn_running()
+    })
+    .await;
     assert!(captured.lock().unwrap().is_empty());
 
     // 4. Turn >= 5s emits "Turn completed".
@@ -860,7 +893,10 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
     until(&mut app, |_| server.requests.lock().unwrap().len() == 2).await;
     app.advance_clock(crate::app::state::NOTIFY_MIN_TURN_DURATION);
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    until(&mut app, |a| {
+        a.entries[0].execution == "Completed" && !a.entries[0].is_turn_running()
+    })
+    .await;
     {
         let log = captured.lock().unwrap();
         assert_eq!(log.len(), 1);
@@ -882,7 +918,10 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
     app.advance_clock(std::time::Duration::from_secs(10));
     app.event(key(KeyCode::Esc));
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[0].execution == "Cancelled").await;
+    until(&mut app, |a| {
+        a.entries[0].execution == "Cancelled" && !a.entries[0].is_turn_running()
+    })
+    .await;
     assert!(captured.lock().unwrap().is_empty());
 
     // 6. Failed turn >= 5s emits "Turn failed", and timed out turn >= 5s emits "Turn timed out".
