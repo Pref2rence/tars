@@ -60,7 +60,8 @@ fn grapheme_wrapping_never_splits_combining_marks_or_zwj_sequences() {
 #[test]
 fn paste_controls_keep_actions_explicit() {
     let mut editor = input::editor();
-    input::paste(&mut editor, "a\x1b[31m\x13b\t\nc", true);
+    let mut paste_store = input::PasteStore::default();
+    paste_store.paste(&mut editor, "a\x1b[31m\x13b\t\nc", true);
     assert_eq!(editor.lines().join("\n"), "a[31mb\t\nc");
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());

@@ -182,7 +182,8 @@ impl App {
             if self.entries.get(self.selected).is_some() {
                 self.paste_into_composer(text);
             } else {
-                input::paste(&mut self.scratch_editor, text, true);
+                self.scratch_paste_store
+                    .paste(&mut self.scratch_editor, text, true);
             }
             self.sync_at_popup();
             return;
@@ -568,6 +569,19 @@ impl App {
             self.sync_at_popup();
             return;
         }
+        let is_ctrl_v = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('v' | 'V'));
+        let is_alt_v = key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('v' | 'V'));
+        if is_ctrl_v || is_alt_v {
+            if key.kind == KeyEventKind::Press {
+                self.at_popup = None;
+                self.paste_clipboard_image();
+            }
+            return;
+        }
         if input::control(key, 's') {
             self.submit();
         } else if input::control(key, 'c') {
@@ -672,26 +686,26 @@ impl App {
                 KeyCode::Home if key.modifiers.is_empty() => {
                     if let Some(entry) = self.entries.get_mut(self.selected) {
                         if entry.has_text_draft() {
-                            input::edit(&mut entry.editor, key);
+                            entry.paste_store.edit(&mut entry.editor, key);
                             self.sync_at_popup();
                         } else {
                             scroll_to_top(entry);
                         }
                     } else if self.scratch_has_text_draft() {
-                        input::edit(&mut self.scratch_editor, key);
+                        self.scratch_paste_store.edit(&mut self.scratch_editor, key);
                         self.sync_at_popup();
                     }
                 }
                 KeyCode::End if key.modifiers.is_empty() => {
                     if let Some(entry) = self.entries.get_mut(self.selected) {
                         if entry.has_text_draft() {
-                            input::edit(&mut entry.editor, key);
+                            entry.paste_store.edit(&mut entry.editor, key);
                             self.sync_at_popup();
                         } else {
                             scroll_to_bottom(entry);
                         }
                     } else if self.scratch_has_text_draft() {
-                        input::edit(&mut self.scratch_editor, key);
+                        self.scratch_paste_store.edit(&mut self.scratch_editor, key);
                         self.sync_at_popup();
                     }
                 }
@@ -704,10 +718,10 @@ impl App {
                     }
                     if let Some(entry) = self.entries.get_mut(self.selected) {
                         if !entry.step_history_up() {
-                            input::edit(&mut entry.editor, key);
+                            entry.paste_store.edit(&mut entry.editor, key);
                         }
                     } else {
-                        input::edit(&mut self.scratch_editor, key);
+                        self.scratch_paste_store.edit(&mut self.scratch_editor, key);
                     }
                     self.sync_at_popup();
                 }
@@ -720,16 +734,16 @@ impl App {
                     }
                     if let Some(entry) = self.entries.get_mut(self.selected) {
                         if !entry.step_history_down() {
-                            input::edit(&mut entry.editor, key);
+                            entry.paste_store.edit(&mut entry.editor, key);
                         }
                     } else {
-                        input::edit(&mut self.scratch_editor, key);
+                        self.scratch_paste_store.edit(&mut self.scratch_editor, key);
                     }
                     self.sync_at_popup();
                 }
                 _ => {
                     if let Some(entry) = self.entries.get_mut(self.selected) {
-                        input::edit(&mut entry.editor, key);
+                        entry.paste_store.edit(&mut entry.editor, key);
                         if !matches!(
                             key.code,
                             KeyCode::Left
@@ -742,7 +756,7 @@ impl App {
                             entry.reset_history_cursor();
                         }
                     } else {
-                        input::edit(&mut self.scratch_editor, key);
+                        self.scratch_paste_store.edit(&mut self.scratch_editor, key);
                     }
                     self.sync_at_popup();
                 }
@@ -1027,7 +1041,7 @@ impl App {
                 return;
             }
         }
-        input::paste(&mut entry.editor, text, true);
+        entry.paste_store.paste(&mut entry.editor, text, true);
         entry.reset_history_cursor();
     }
 }

@@ -196,6 +196,192 @@ pub(crate) fn write_osc52_clipboard(bytes: &[u8]) -> io::Result<()> {
     write_osc52_clipboard_with_tmux(&mut stdout, bytes, in_tmux)
 }
 
+/// User-configurable terminal desktop notification mode (`/notify`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NotificationMode {
+    #[default]
+    Auto,
+    Osc9,
+    Osc777,
+    Bel,
+    Off,
+}
+
+impl NotificationMode {
+    /// Initialize from `TARS_NOTIFY` environment variable value (`Some("0")` -> `Off`).
+    pub(crate) fn from_env_value(val: Option<&str>) -> Self {
+        if val.is_some_and(|v| v.trim() == "0") {
+            Self::Off
+        } else {
+            Self::Auto
+        }
+    }
+
+    /// Initialize from the process `TARS_NOTIFY` environment variable.
+    pub(crate) fn from_env() -> Self {
+        Self::from_env_value(std::env::var("TARS_NOTIFY").ok().as_deref())
+    }
+
+    /// Parse a `/notify` argument (`auto`, `osc9`, `osc777`, `bel`, `off`).
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "osc9" => Some(Self::Osc9),
+            "osc777" => Some(Self::Osc777),
+            "bel" => Some(Self::Bel),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Osc9 => "osc9",
+            Self::Osc777 => "osc777",
+            Self::Bel => "bel",
+            Self::Off => "off",
+        }
+    }
+
+    /// Resolve to a concrete terminal protocol, or `None` when disabled.
+    pub(crate) fn resolve(self) -> Option<NotificationProtocol> {
+        match self {
+            Self::Auto => Some(NotificationProtocol::detect()),
+            Self::Osc9 => Some(NotificationProtocol::Osc9),
+            Self::Osc777 => Some(NotificationProtocol::Osc777),
+            Self::Bel => Some(NotificationProtocol::Bel),
+            Self::Off => None,
+        }
+    }
+}
+
+/// Concrete terminal escape protocol used for desktop notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotificationProtocol {
+    Osc9,
+    Osc777,
+    Bel,
+}
+
+impl NotificationProtocol {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Osc9 => "osc9",
+            Self::Osc777 => "osc777",
+            Self::Bel => "bel",
+        }
+    }
+
+    /// Detect the best terminal notification protocol from terminal environment variables.
+    pub(crate) fn detect_from_env(
+        term_program: Option<&str>,
+        kitty_window_id: Option<&str>,
+        vte_version: Option<&str>,
+    ) -> Self {
+        if let Some(tp) = term_program.map(str::trim)
+            && (tp.eq_ignore_ascii_case("iTerm.app")
+                || tp.eq_ignore_ascii_case("WezTerm")
+                || tp.eq_ignore_ascii_case("ghostty"))
+        {
+            return Self::Osc9;
+        }
+        if kitty_window_id.is_some_and(|v| !v.trim().is_empty())
+            || vte_version.is_some_and(|v| !v.trim().is_empty())
+        {
+            return Self::Osc777;
+        }
+        Self::Bel
+    }
+
+    /// Detect the notification protocol from the current process environment.
+    pub(crate) fn detect() -> Self {
+        let term_program = std::env::var("TERM_PROGRAM").ok();
+        let kitty_window_id = std::env::var("KITTY_WINDOW_ID").ok();
+        let vte_version = std::env::var("VTE_VERSION").ok();
+        Self::detect_from_env(
+            term_program.as_deref(),
+            kitty_window_id.as_deref(),
+            vte_version.as_deref(),
+        )
+    }
+}
+
+/// Strip all control characters (`\x1b`, `\x07`, `\r`, `\n`, C0/C1) and clamp to `max_chars`.
+pub(crate) fn sanitize_notification_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect()
+}
+
+/// Write a terminal desktop notification sequence to `writer`, wrapping OSC payloads
+/// in a `$TMUX` DCS passthrough envelope when `in_tmux` is true.
+pub(crate) fn write_terminal_notification_with_tmux(
+    writer: &mut impl io::Write,
+    protocol: NotificationProtocol,
+    title: &str,
+    body: &str,
+    in_tmux: bool,
+) -> io::Result<()> {
+    const MAX_TITLE_CHARS: usize = 64;
+    const MAX_BODY_CHARS: usize = 200;
+
+    match protocol {
+        NotificationProtocol::Osc9 => {
+            let clean_title = sanitize_notification_text(title, MAX_TITLE_CHARS);
+            let clean_body = sanitize_notification_text(body, MAX_BODY_CHARS);
+            if in_tmux {
+                write!(
+                    writer,
+                    "\x1bPtmux;\x1b\x1b]9;{clean_title}: {clean_body}\x07\x1b\\"
+                )?;
+            } else {
+                write!(writer, "\x1b]9;{clean_title}: {clean_body}\x07")?;
+            }
+        }
+        NotificationProtocol::Osc777 => {
+            let clean_title = sanitize_notification_text(title, MAX_TITLE_CHARS).replace(';', ":");
+            let clean_body = sanitize_notification_text(body, MAX_BODY_CHARS);
+            if in_tmux {
+                write!(
+                    writer,
+                    "\x1bPtmux;\x1b\x1b]777;notify;{clean_title};{clean_body}\x07\x1b\\"
+                )?;
+            } else {
+                write!(writer, "\x1b]777;notify;{clean_title};{clean_body}\x07")?;
+            }
+        }
+        NotificationProtocol::Bel => {
+            writer.write_all(b"\x07")?;
+        }
+    }
+    writer.flush()
+}
+
+/// Emit a terminal desktop notification to `stdout` when running in a non-test TTY.
+#[cfg_attr(test, allow(dead_code, unused_variables))]
+pub(crate) fn write_terminal_notification(
+    protocol: NotificationProtocol,
+    title: &str,
+    body: &str,
+) -> io::Result<()> {
+    #[cfg(not(test))]
+    {
+        use std::io::IsTerminal;
+        if !io::stdout().is_terminal() {
+            return Ok(());
+        }
+        let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
+        let mut stdout = io::stdout().lock();
+        write_terminal_notification_with_tmux(&mut stdout, protocol, title, body, in_tmux)
+    }
+    #[cfg(test)]
+    {
+        Ok(())
+    }
+}
+
 struct RawModeGuard {
     restore: bool,
 }
@@ -482,5 +668,123 @@ mod tests {
             let err = super::read_secret_from_tty("Key: ").unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::Unsupported);
         }
+    }
+
+    #[test]
+    fn notification_protocol_detection_matches_supported_terminals() {
+        use super::{NotificationMode, NotificationProtocol};
+
+        assert_eq!(
+            NotificationProtocol::detect_from_env(Some("iTerm.app"), None, None),
+            NotificationProtocol::Osc9
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(Some("wezterm"), Some("1"), None),
+            NotificationProtocol::Osc9
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(Some("Ghostty"), None, Some("7000")),
+            NotificationProtocol::Osc9
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(None, Some("42"), None),
+            NotificationProtocol::Osc777
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(Some("Apple_Terminal"), None, Some("6800")),
+            NotificationProtocol::Osc777
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(Some("Apple_Terminal"), Some(""), Some(" ")),
+            NotificationProtocol::Bel
+        );
+        assert_eq!(
+            NotificationProtocol::detect_from_env(None, None, None),
+            NotificationProtocol::Bel
+        );
+
+        assert_eq!(
+            NotificationMode::from_env_value(Some("0")),
+            NotificationMode::Off
+        );
+        assert_eq!(
+            NotificationMode::from_env_value(Some("1")),
+            NotificationMode::Auto
+        );
+        assert_eq!(
+            NotificationMode::from_env_value(None),
+            NotificationMode::Auto
+        );
+    }
+
+    #[test]
+    fn terminal_notification_sanitizes_controls_and_wraps_tmux_dcs() {
+        use super::{
+            NotificationProtocol, sanitize_notification_text, write_terminal_notification_with_tmux,
+        };
+
+        assert_eq!(
+            sanitize_notification_text("hi\x1b]9;pwn\x07\r\nthere", 50),
+            "hi]9;pwnthere"
+        );
+        assert_eq!(sanitize_notification_text("abcdef", 3), "abc");
+
+        let mut buf = Vec::new();
+        write_terminal_notification_with_tmux(
+            &mut buf,
+            NotificationProtocol::Osc9,
+            "TA\x1bRS",
+            "Done\x07\nnow",
+            false,
+        )
+        .unwrap();
+        assert_eq!(buf, b"\x1b]9;TARS: Donenow\x07");
+
+        buf.clear();
+        write_terminal_notification_with_tmux(
+            &mut buf,
+            NotificationProtocol::Osc9,
+            "TARS",
+            "Approval needed",
+            true,
+        )
+        .unwrap();
+        assert_eq!(buf, b"\x1bPtmux;\x1b\x1b]9;TARS: Approval needed\x07\x1b\\");
+
+        buf.clear();
+        write_terminal_notification_with_tmux(
+            &mut buf,
+            NotificationProtocol::Osc777,
+            "TARS;x",
+            "Turn\x1b[31m completed\x07",
+            false,
+        )
+        .unwrap();
+        assert_eq!(buf, b"\x1b]777;notify;TARS:x;Turn[31m completed\x07");
+
+        buf.clear();
+        write_terminal_notification_with_tmux(
+            &mut buf,
+            NotificationProtocol::Osc777,
+            "TARS",
+            "Turn completed",
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            buf,
+            b"\x1bPtmux;\x1b\x1b]777;notify;TARS;Turn completed\x07\x1b\\"
+        );
+
+        buf.clear();
+        write_terminal_notification_with_tmux(
+            &mut buf,
+            NotificationProtocol::Bel,
+            "TARS",
+            "Turn completed",
+            true,
+        )
+        .unwrap();
+        assert_eq!(buf, b"\x07");
     }
 }

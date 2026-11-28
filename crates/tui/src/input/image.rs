@@ -1,5 +1,389 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
 use tars_core::permission::escape_untrusted_text;
+
+const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_CLIPBOARD_STDERR_BYTES: usize = 4096;
+
+/// Injectable reader seam returning `Ok(Some(bytes))`, `Ok(None)` (empty clipboard),
+/// or `Err(message)` without requiring a real desktop clipboard in tests.
+pub(crate) type ClipboardImageReader =
+    Arc<dyn Fn() -> Result<Option<Vec<u8>>, String> + Send + Sync>;
+
+/// Structured error returned by system clipboard image reading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClipboardImageError {
+    Unsupported(String),
+    Timeout,
+    TooLarge,
+    Failed(String),
+}
+
+impl std::fmt::Display for ClipboardImageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(msg) | Self::Failed(msg) => f.write_str(msg),
+            Self::Timeout => f.write_str("Clipboard image read timed out after 3s"),
+            Self::TooLarge => f.write_str("Clipboard image exceeds 5 MiB limit"),
+        }
+    }
+}
+
+/// Structured outcome of reading a raster image from the system clipboard.
+#[allow(dead_code)]
+pub(crate) type ClipboardImageResult = Result<Option<Vec<u8>>, ClipboardImageError>;
+
+/// Build the default platform system clipboard image reader.
+pub(crate) fn default_clipboard_image_reader() -> ClipboardImageReader {
+    Arc::new(|| read_system_clipboard_image().map_err(|err| err.to_string()))
+}
+
+/// Read raw image bytes from the host clipboard with a 3-second timeout and 5 MiB cap.
+pub(crate) fn read_system_clipboard_image() -> ClipboardImageResult {
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_clipboard_image()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_clipboard_image()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err(ClipboardImageError::Unsupported(
+            "Clipboard image paste is not supported on this platform".into(),
+        ))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_clipboard_image() -> ClipboardImageResult {
+    const JXA_SCRIPT: &str = r#"
+ObjC.import("AppKit");
+const pb = $.NSPasteboard.generalPasteboard;
+let data = pb.dataForType($("public.png"));
+if (!data || data.isNil()) {
+    data = pb.dataForType($("public.jpeg"));
+}
+if (!data || data.isNil()) {
+    const tiff = pb.dataForType($("public.tiff"));
+    if (tiff && !tiff.isNil()) {
+        const rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+        if (rep && !rep.isNil()) {
+            data = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $.NSDictionary.dictionary);
+        }
+    }
+}
+if (data && !data.isNil()) {
+    const b64 = data.base64EncodedStringWithOptions(0);
+    if (b64 && !b64.isNil()) {
+        ObjC.unwrap(b64);
+    } else {
+        "";
+    }
+} else {
+    "";
+}
+"#;
+    let max_b64_bytes = (tars_core::media::MAX_IMAGE_BYTES + 1).div_ceil(3) * 4 + 64;
+    let stdout = run_clipboard_command_with_timeout(
+        "osascript",
+        &["-l", "JavaScript", "-e", JXA_SCRIPT],
+        max_b64_bytes,
+        CLIPBOARD_READ_TIMEOUT,
+    )?;
+    let encoded = std::str::from_utf8(&stdout)
+        .map_err(|_| ClipboardImageError::Failed("Clipboard returned non-UTF-8 output".into()))?;
+    let trimmed = encoded.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let decoded = decode_base64(trimmed, tars_core::media::MAX_IMAGE_BYTES)?;
+    if decoded.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(decoded))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_clipboard_image() -> ClipboardImageResult {
+    let max_bytes = tars_core::media::MAX_IMAGE_BYTES + 1;
+    let wl_res = run_clipboard_command_with_timeout(
+        "wl-paste",
+        &["--no-newline", "--type", "image/png"],
+        max_bytes,
+        CLIPBOARD_READ_TIMEOUT,
+    );
+    match wl_res {
+        Ok(bytes) => {
+            return Ok((!bytes.is_empty()).then_some(bytes));
+        }
+        Err(err @ (ClipboardImageError::Timeout | ClipboardImageError::TooLarge)) => {
+            return Err(err);
+        }
+        Err(wl_err) => {
+            let xclip_res = run_clipboard_command_with_timeout(
+                "xclip",
+                &["-selection", "clipboard", "-t", "image/png", "-o"],
+                max_bytes,
+                CLIPBOARD_READ_TIMEOUT,
+            );
+            match xclip_res {
+                Ok(bytes) => Ok((!bytes.is_empty()).then_some(bytes)),
+                Err(err @ (ClipboardImageError::Timeout | ClipboardImageError::TooLarge)) => {
+                    Err(err)
+                }
+                Err(xclip_err) => {
+                    if is_linux_empty_clipboard_error(&wl_err)
+                        || is_linux_empty_clipboard_error(&xclip_err)
+                    {
+                        return Ok(None);
+                    }
+                    match (&wl_err, &xclip_err) {
+                        (
+                            ClipboardImageError::Unsupported(_),
+                            ClipboardImageError::Unsupported(_),
+                        ) => Err(ClipboardImageError::Unsupported(
+                            "Clipboard image paste requires wl-paste or xclip on Linux".into(),
+                        )),
+                        (ClipboardImageError::Unsupported(_), err)
+                        | (err, ClipboardImageError::Unsupported(_)) => Err(err.clone()),
+                        (_, err) => Err(err.clone()),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_empty_clipboard_error(err: &ClipboardImageError) -> bool {
+    let ClipboardImageError::Failed(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("no suitable type")
+        || lower.contains("nothing is copied")
+        || lower.contains("not available")
+        || lower.contains("clipboard is empty")
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+fn run_clipboard_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    max_stdout_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, ClipboardImageError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ClipboardImageError::Unsupported(format!(
+                    "Clipboard tool '{program}' is not available"
+                ))
+            } else {
+                ClipboardImageError::Failed(format!("Failed to start {program}: {err}"))
+            }
+        })?;
+
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| ClipboardImageError::Failed("Failed to capture clipboard stdout".into()))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| ClipboardImageError::Failed("Failed to capture clipboard stderr".into()))?;
+
+    let too_large = Arc::new(AtomicBool::new(false));
+    let too_large_flag = too_large.clone();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let remaining = max_stdout_bytes.saturating_sub(buf.len());
+                    let take = n.min(remaining);
+                    buf.extend_from_slice(&chunk[..take]);
+                    if buf.len() >= max_stdout_bytes {
+                        too_large_flag.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stderr_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let remaining = MAX_CLIPBOARD_STDERR_BYTES.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    if buf.len() >= MAX_CLIPBOARD_STDERR_BYTES {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if too_large.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(ClipboardImageError::TooLarge);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(ClipboardImageError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(ClipboardImageError::Failed(format!(
+                    "Failed waiting for {program}: {err}"
+                )));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    if too_large.load(Ordering::Relaxed) || stdout_bytes.len() >= max_stdout_bytes {
+        return Err(ClipboardImageError::TooLarge);
+    }
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr_bytes);
+        let single = crate::transcript::display_single_line(detail.trim());
+        let msg = if single.is_empty() {
+            format!("{program} exited with status {status}")
+        } else {
+            single
+        };
+        return Err(ClipboardImageError::Failed(msg));
+    }
+    Ok(stdout_bytes)
+}
+
+/// Pure-Rust RFC 4648 standard Base64 decoder enforcing `max_decoded_bytes`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn decode_base64(
+    input: &str,
+    max_decoded_bytes: usize,
+) -> Result<Vec<u8>, ClipboardImageError> {
+    fn val(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        .collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !clean.len().is_multiple_of(4) {
+        return Err(ClipboardImageError::Failed(
+            "Clipboard returned invalid base64 length".into(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    let total_groups = clean.len() / 4;
+    for (group_idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = group_idx + 1 == total_groups;
+        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        let va = val(a).ok_or_else(|| {
+            ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
+        })?;
+        let vb = val(b).ok_or_else(|| {
+            ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
+        })?;
+
+        if c == b'=' {
+            if !is_last || d != b'=' {
+                return Err(ClipboardImageError::Failed(
+                    "Clipboard returned malformed base64 padding".into(),
+                ));
+            }
+            if out.len() + 1 > max_decoded_bytes {
+                return Err(ClipboardImageError::TooLarge);
+            }
+            out.push((va << 2) | (vb >> 4));
+        } else if d == b'=' {
+            if !is_last {
+                return Err(ClipboardImageError::Failed(
+                    "Clipboard returned malformed base64 padding".into(),
+                ));
+            }
+            let vc = val(c).ok_or_else(|| {
+                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
+            })?;
+            if out.len() + 2 > max_decoded_bytes {
+                return Err(ClipboardImageError::TooLarge);
+            }
+            out.push((va << 2) | (vb >> 4));
+            out.push((vb << 4) | (vc >> 2));
+        } else {
+            let vc = val(c).ok_or_else(|| {
+                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
+            })?;
+            let vd = val(d).ok_or_else(|| {
+                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
+            })?;
+            if out.len() + 3 > max_decoded_bytes {
+                return Err(ClipboardImageError::TooLarge);
+            }
+            out.push((va << 2) | (vb >> 4));
+            out.push((vb << 4) | (vc >> 2));
+            out.push((vc << 6) | vd);
+        }
+    }
+    Ok(out)
+}
 
 const MAX_DIR_SCAN_ENTRIES: usize = 1024;
 const MAX_PATH_CANDIDATES: usize = 64;
@@ -622,5 +1006,77 @@ mod tests {
         assert_eq!(format_human_size(42 * 1024), "42 KiB");
         assert_eq!(format_human_size(1536), "1.5 KiB");
         assert_eq!(format_human_size(5 * 1024 * 1024), "5 MiB");
+    }
+
+    #[test]
+    fn decode_base64_round_trips_and_enforces_limits() {
+        for payload in [
+            b"".as_slice(),
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+            "你好png".as_bytes(),
+        ] {
+            let encoded = crate::terminal::encode_base64(payload);
+            let with_ws = format!("  {encoded}\n");
+            let decoded = decode_base64(&with_ws, 64).unwrap();
+            assert_eq!(decoded, payload);
+        }
+
+        let big = crate::terminal::encode_base64(&[1u8, 2, 3, 4, 5]);
+        assert_eq!(decode_base64(&big, 4), Err(ClipboardImageError::TooLarge));
+        assert!(matches!(
+            decode_base64("abc", 64),
+            Err(ClipboardImageError::Failed(_))
+        ));
+        assert!(matches!(
+            decode_base64("ab=d", 64),
+            Err(ClipboardImageError::Failed(_))
+        ));
+        assert!(matches!(
+            decode_base64("ab$d", 64),
+            Err(ClipboardImageError::Failed(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_subprocess_enforces_timeout_size_cap_and_missing_binary() {
+        let missing = run_clipboard_command_with_timeout(
+            "tars-nonexistent-clipboard-tool-xyz",
+            &[],
+            1024,
+            Duration::from_millis(200),
+        );
+        assert!(matches!(missing, Err(ClipboardImageError::Unsupported(_))));
+
+        let timed_out = run_clipboard_command_with_timeout(
+            "sh",
+            &["-c", "sleep 2"],
+            1024,
+            Duration::from_millis(80),
+        );
+        assert_eq!(timed_out, Err(ClipboardImageError::Timeout));
+
+        let oversized = run_clipboard_command_with_timeout(
+            "sh",
+            &["-c", "head -c 64 /dev/zero"],
+            32,
+            Duration::from_secs(2),
+        );
+        assert_eq!(oversized, Err(ClipboardImageError::TooLarge));
+
+        let ok = run_clipboard_command_with_timeout(
+            "sh",
+            &["-c", "printf 'abc'"],
+            32,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(ok, b"abc");
     }
 }

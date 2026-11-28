@@ -2381,9 +2381,8 @@ async fn slash_popup_keeps_input_box_fixed_shows_cursor_and_handles_backspace_an
 
     // 7. Pressing F1 while a multiline draft exists renders cleanly at 80x24 and 30x12
     //    and Esc restores the multiline draft intact.
-    app.event(Event::Paste(
-        "line1\nline2\nline3\nline4\nline5\nline6".into(),
-    ));
+    app.scratch_editor
+        .insert_str("line1\nline2\nline3\nline4\nline5\nline6");
     assert_eq!(app.scratch_editor.lines().len(), 6);
     app.event(key(KeyCode::F(1)));
     assert!(matches!(app.panel, Some(Panel::Commands { .. })));

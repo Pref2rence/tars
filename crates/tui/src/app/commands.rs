@@ -98,6 +98,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Toggle expanded streaming reasoning preview: on | off",
     ),
     (
+        "notify",
+        "Configure terminal notifications: auto | osc9 | osc777 | bel | off",
+    ),
+    (
         "rules",
         "Show active command rules or manage in-memory session rules",
     ),
@@ -558,6 +562,11 @@ impl App {
                 let arg = clean.strip_prefix("thinking").unwrap_or("").trim();
                 self.thinking_command(arg);
             }
+            "notify" => {
+                let clean = query.trim_start_matches('/').trim();
+                let arg = clean.strip_prefix("notify").unwrap_or("").trim();
+                self.notify_command(arg);
+            }
             "rules" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("rules").unwrap_or("").trim();
@@ -892,6 +901,7 @@ impl App {
                 }
                 let restored_images = next.images.len();
                 input::set_editor_text(&mut entry.editor, &next.text, false);
+                entry.paste_store.clear();
                 entry.pending_images.extend(next.images);
                 entry.reset_history_cursor();
                 if entry.queued_prompts.is_empty() {
@@ -1310,6 +1320,43 @@ impl App {
         self.dirty = true;
     }
 
+    fn notify_command(&mut self, arg: &str) {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            let status = match self.notification_mode.resolve() {
+                Some(protocol) => format!(
+                    "{} ({})",
+                    self.notification_mode.as_str(),
+                    protocol.as_str()
+                ),
+                None => "off".to_owned(),
+            };
+            self.set_active_notice(format!(
+                "Notifications: {status} · /notify auto | osc9 | osc777 | bel | off"
+            ));
+            self.dirty = true;
+            return;
+        }
+        let Some(mode) = crate::terminal::NotificationMode::parse(trimmed) else {
+            self.set_active_notice("Usage: /notify [auto | osc9 | osc777 | bel | off]");
+            self.dirty = true;
+            return;
+        };
+        self.notification_mode = mode;
+        let msg = match mode.resolve() {
+            Some(protocol) => {
+                format!(
+                    "Notifications set to {} ({})",
+                    mode.as_str(),
+                    protocol.as_str()
+                )
+            }
+            None => "Notifications set to off".to_owned(),
+        };
+        self.set_active_notice(msg);
+        self.dirty = true;
+    }
+
     pub(super) fn execute_slash_command_item(
         &mut self,
         item: &SlashCommandItem,
@@ -1330,6 +1377,7 @@ impl App {
                 if expanded.trim().is_empty() {
                     if clear_editor_on_submit {
                         *self.active_editor_mut() = input::editor();
+                        self.clear_active_paste_store();
                         if let Some(entry) = self.entries.get_mut(self.selected) {
                             entry.reset_history_cursor();
                         }
@@ -1999,6 +2047,16 @@ impl App {
                     let result = input::complete_thinking_arg(arg_prefix);
                     apply_panel_subcommand_completion(
                         "thinking",
+                        result,
+                        query,
+                        selected,
+                        self.entries.get_mut(self.selected),
+                        &mut self.notice,
+                    );
+                } else if let Some(arg_prefix) = input::strip_notify_command_prefix(clean) {
+                    let result = input::complete_notify_arg(arg_prefix);
+                    apply_panel_subcommand_completion(
+                        "notify",
                         result,
                         query,
                         selected,

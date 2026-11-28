@@ -55,7 +55,7 @@ pub(crate) struct StoreMetrics {
 /// Persistent SQLite v3 store rooted at `<store_root>`.
 ///
 /// Layout:
-/// - `<store_root>/tars.db` (WAL database with 8-table schema v2)
+/// - `<store_root>/tars.db` (WAL database with 8-table schema v3)
 /// - `<store_root>/locks/<session_id>.lock` (OS advisory write lock per session)
 #[derive(Clone)]
 pub(crate) struct SessionStore {

@@ -97,6 +97,13 @@ pub(crate) fn complete_editor(
         return complete_thinking_in_editor(editor, &line, cursor_byte, arg_prefix);
     }
 
+    if line_count == 1
+        && before_cursor.starts_with('/')
+        && let Some(arg_prefix) = strip_notify_command_prefix(before_cursor)
+    {
+        return complete_notify_in_editor(editor, &line, cursor_byte, arg_prefix);
+    }
+
     let token_start = before_cursor
         .char_indices()
         .rev()
@@ -127,6 +134,7 @@ pub(crate) fn slash_command_takes_args(cmd: &str) -> bool {
             | "copy"
             | "effort"
             | "thinking"
+            | "notify"
             | "find"
             | "auto_compact"
             | "agents"
@@ -349,6 +357,35 @@ fn complete_thinking_in_editor(
     arg_prefix: &str,
 ) -> CompleteResult {
     match complete_thinking_arg(arg_prefix) {
+        ModelArgCompletion::None => CompleteResult::None,
+        ModelArgCompletion::Modified {
+            replacement,
+            notice,
+        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
+        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
+    }
+}
+
+pub(crate) fn strip_notify_command_prefix(input: &str) -> Option<&str> {
+    let rest = input
+        .strip_prefix("/notify")
+        .or_else(|| input.strip_prefix("notify"))?;
+    let first = rest.chars().next()?;
+    first.is_whitespace().then(|| rest.trim_start())
+}
+
+pub(crate) fn complete_notify_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const NOTIFY_CHOICES: [&str; 5] = ["auto", "osc9", "osc777", "bel", "off"];
+    complete_fixed_subcommand("Notify", "notify", &NOTIFY_CHOICES, arg_prefix)
+}
+
+fn complete_notify_in_editor(
+    editor: &mut TextArea<'static>,
+    line: &str,
+    cursor_byte: usize,
+    arg_prefix: &str,
+) -> CompleteResult {
+    match complete_notify_arg(arg_prefix) {
         ModelArgCompletion::None => CompleteResult::None,
         ModelArgCompletion::Modified {
             replacement,

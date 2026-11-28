@@ -31,6 +31,9 @@ pub(crate) const CONFIRM_GUARD_WINDOW: Duration = Duration::from_millis(500);
 /// arms exit confirmation instead of quitting immediately.
 pub(crate) const CTRL_C_EXIT_GRACE_WINDOW: Duration = Duration::from_millis(1500);
 
+/// Minimum active turn duration before emitting a terminal desktop notification.
+pub(crate) const NOTIFY_MIN_TURN_DURATION: Duration = Duration::from_secs(5);
+
 /// Armable window that ignores keys until it expires.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuardWindow {
@@ -91,6 +94,7 @@ pub(crate) struct PendingApproval {
     pub(crate) mode: PermissionMode,
     pub(crate) subject: ApprovalSubject,
     reply: Box<dyn FnOnce(ApprovalDecision) + Send>,
+    pub(super) notified: bool,
 }
 
 impl PendingApproval {
@@ -108,6 +112,7 @@ impl PendingApproval {
             reply: Box::new(move |decision| {
                 let _ = request.reply.send(decision);
             }),
+            notified: false,
         }
     }
 
@@ -148,6 +153,7 @@ impl PendingApproval {
             mode,
             subject,
             reply: Box::new(on_reply),
+            notified: false,
         }
     }
 
@@ -297,7 +303,7 @@ impl WorkspaceAgentsTrustPrompt {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum VisibleWorkspaceTrustKind {
     Rules,
     Agents,
@@ -373,13 +379,16 @@ pub(crate) struct Entry {
     pub(crate) queued_prompts: VecDeque<QueuedPrompt>,
     pub(crate) queue_paused: bool,
     pub(crate) pending_images: Vec<tars_core::media::PreparedImage>,
+    pub(crate) next_clipboard_image_seq: usize,
     pub execution: String,
     pub status: String,
     pub notice: String,
     pub editor: TextArea<'static>,
+    pub(crate) paste_store: input::PasteStore,
     pub(crate) input_history: Vec<String>,
     pub(crate) history_cursor: Option<usize>,
     pub(crate) history_saved_draft: String,
+    pub(crate) history_saved_paste_store: input::PasteStore,
     pub transcript: Arc<Transcript>,
     pub preview: crate::preview::Preview,
     pub(crate) tools: super::tool_progress::ToolView,
@@ -441,13 +450,16 @@ impl Entry {
             queued_prompts: VecDeque::new(),
             queue_paused: false,
             pending_images: Vec::new(),
+            next_clipboard_image_seq: 1,
             execution: "No work in this instance".into(),
             status: "Stored; F3 to open".into(),
             notice: String::new(),
             editor: input::editor(),
+            paste_store: input::PasteStore::default(),
             input_history: Vec::new(),
             history_cursor: None,
             history_saved_draft: String::new(),
+            history_saved_paste_store: input::PasteStore::default(),
             transcript: Arc::new(Transcript::default()),
             preview: crate::preview::Preview::default(),
             tools: super::tool_progress::ToolView::default(),
@@ -522,7 +534,7 @@ impl Entry {
             .or_else(|| self.workspace_root.clone())
     }
     pub(crate) fn has_text_draft(&self) -> bool {
-        self.editor.lines().iter().any(|line| !line.is_empty())
+        self.editor.lines().iter().any(|line| !line.is_empty()) || !self.paste_store.is_empty()
     }
     pub fn has_draft(&self) -> bool {
         self.has_text_draft() || !self.pending_images.is_empty()
@@ -569,6 +581,7 @@ impl Entry {
     pub(crate) fn reset_history_cursor(&mut self) {
         self.history_cursor = None;
         self.history_saved_draft.clear();
+        self.history_saved_paste_store.clear();
     }
 
     pub(crate) fn push_input_history(&mut self, text: &str) {
@@ -592,9 +605,13 @@ impl Entry {
         let next = match self.history_cursor {
             None => {
                 self.history_saved_draft = self.editor.lines().join("\n");
+                self.history_saved_paste_store = std::mem::take(&mut self.paste_store);
                 self.input_history.len() - 1
             }
-            Some(idx) => idx.saturating_sub(1),
+            Some(idx) => {
+                self.paste_store.clear();
+                idx.saturating_sub(1)
+            }
         };
         self.history_cursor = Some(next);
         input::set_editor_text(&mut self.editor, &self.input_history[next], true);
@@ -612,10 +629,12 @@ impl Entry {
         if idx + 1 < self.input_history.len() {
             let next = idx + 1;
             self.history_cursor = Some(next);
+            self.paste_store.clear();
             input::set_editor_text(&mut self.editor, &self.input_history[next], false);
         } else {
             self.history_cursor = None;
             let draft = std::mem::take(&mut self.history_saved_draft);
+            self.paste_store = std::mem::take(&mut self.history_saved_paste_store);
             input::set_editor_text(&mut self.editor, &draft, false);
         }
         true
@@ -654,6 +673,9 @@ pub(super) struct PendingExternalEdit {
 }
 /// Injectable clipboard writer callback for capturing OSC 52 payloads in tests.
 pub(crate) type ClipboardSink = Box<dyn FnMut(&[u8]) -> std::io::Result<()> + Send>;
+/// Injectable terminal notification sink used by tests to capture notifications without a TTY.
+pub(crate) type NotificationSink =
+    Box<dyn FnMut(crate::terminal::NotificationProtocol, &str, &str) -> std::io::Result<()> + Send>;
 
 pub(crate) struct App {
     pub host: SessionHost,
@@ -722,8 +744,12 @@ pub(crate) struct App {
     pub(crate) recently_deleted: HashSet<String>,
     /// Optional injectable clipboard sink used by tests to capture OSC 52 writes without a TTY.
     pub(crate) clipboard_sink: Option<ClipboardSink>,
+    /// Injectable system clipboard binary image reader (default spawns platform tool).
+    pub(crate) clipboard_image_reader: input::image::ClipboardImageReader,
     /// Scratch composer used when no session entry exists yet.
     pub(crate) scratch_editor: TextArea<'static>,
+    /// Collapsed large-paste chips for [`App::scratch_editor`].
+    pub(crate) scratch_paste_store: input::PasteStore,
     /// Timestamp when `Ctrl+C` last cancelled active work or cleared pending approvals.
     pub(crate) last_ctrl_c_cancel_at: Option<Instant>,
     /// Whether an idle `Ctrl+C` inside the post-cancel grace window has armed exit.
@@ -734,6 +760,12 @@ pub(crate) struct App {
     pub(crate) find: Option<FindState>,
     /// Whether streaming reasoning preview stays expanded during body text and >6 rows.
     pub(crate) show_thinking: bool,
+    /// Terminal desktop notification mode (`/notify`).
+    pub(crate) notification_mode: crate::terminal::NotificationMode,
+    /// Optional injectable notification sink used by tests.
+    pub(crate) notification_sink: Option<NotificationSink>,
+    /// Tracks trust cards that already emitted an activation notification.
+    pub(super) notified_workspace_trust: HashSet<(String, u64, VisibleWorkspaceTrustKind)>,
     /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
     pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
 }
@@ -811,12 +843,17 @@ impl App {
             list_generation: 0,
             recently_deleted: HashSet::new(),
             clipboard_sink: None,
+            clipboard_image_reader: input::image::default_clipboard_image_reader(),
             scratch_editor: input::editor(),
+            scratch_paste_store: input::PasteStore::default(),
             last_ctrl_c_cancel_at: None,
             ctrl_c_exit_armed: false,
             at_popup: None,
             find: None,
             show_thinking: false,
+            notification_mode: crate::terminal::NotificationMode::from_env(),
+            notification_sink: None,
+            notified_workspace_trust: HashSet::new(),
             custom_commands: tars_core::commands::CommandDiscovery::default(),
         };
         app.refresh_custom_commands();
@@ -851,12 +888,40 @@ impl App {
             .lines()
             .iter()
             .any(|line| !line.is_empty())
+            || !self.scratch_paste_store.is_empty()
     }
 
     pub(crate) fn has_active_text_draft(&self) -> bool {
         self.entries
             .get(self.selected)
             .map_or_else(|| self.scratch_has_text_draft(), Entry::has_text_draft)
+    }
+
+    pub(crate) fn expand_active_draft(&self, text: &str) -> String {
+        if let Some(entry) = self.entries.get(self.selected) {
+            entry.paste_store.expand(text)
+        } else {
+            self.scratch_paste_store.expand(text)
+        }
+    }
+
+    pub(crate) fn clear_active_paste_store(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.paste_store.clear();
+        } else {
+            self.scratch_paste_store.clear();
+        }
+    }
+
+    pub(crate) fn emit_notification(&mut self, title: &str, body: &str) {
+        let Some(protocol) = self.notification_mode.resolve() else {
+            return;
+        };
+        if let Some(sink) = self.notification_sink.as_mut() {
+            let _ = sink(protocol, title, body);
+        } else {
+            let _ = crate::terminal::write_terminal_notification(protocol, title, body);
+        }
     }
 
     pub(crate) fn write_clipboard(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -940,6 +1005,14 @@ impl App {
                 self.approval_guard
                     .arm(self.clock.now(), CONFIRM_GUARD_WINDOW);
                 self.dirty = true;
+                let should_notify = self
+                    .entries
+                    .get_mut(self.selected)
+                    .and_then(|entry| entry.approval_queue.front_mut())
+                    .is_some_and(|front| !std::mem::replace(&mut front.notified, true));
+                if should_notify {
+                    self.emit_notification("TARS", "Approval needed");
+                }
             } else {
                 self.approval_guard.disarm();
             }
@@ -989,10 +1062,17 @@ impl App {
         let current = self.current_visible_workspace_trust();
         if current != self.last_visible_workspace_trust {
             self.last_visible_workspace_trust = current;
-            if self.last_visible_workspace_trust.is_some() {
+            if let Some(visible) = self.last_visible_workspace_trust.clone() {
                 self.workspace_trust_guard
                     .arm(self.clock.now(), CONFIRM_GUARD_WINDOW);
                 self.dirty = true;
+                if self.notified_workspace_trust.insert((
+                    visible.key.id,
+                    visible.key.generation,
+                    visible.kind,
+                )) {
+                    self.emit_notification("TARS", "Approval needed");
+                }
             } else {
                 self.workspace_trust_guard.disarm();
             }

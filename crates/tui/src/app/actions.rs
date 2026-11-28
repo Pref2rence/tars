@@ -68,6 +68,7 @@ impl App {
         entry.prepared = Some(prepared);
         self.entries.push(entry);
         self.scratch_editor = input::editor();
+        self.scratch_paste_store.clear();
         self.selected = self.entries.len() - 1;
         self.clear_session_overlays();
         self.refresh_size_flags();
@@ -430,7 +431,8 @@ impl App {
         if !self.capacity() {
             return;
         }
-        let text = self.active_editor().lines().join("\n");
+        let raw_text = self.active_editor().lines().join("\n");
+        let text = self.expand_active_draft(&raw_text);
         if !text.contains('\n') {
             let trimmed = text.trim();
             if self.entries.get(self.selected).is_some()
@@ -453,6 +455,7 @@ impl App {
                     && let Some(entry) = self.entries.get_mut(self.selected)
                 {
                     entry.editor = input::editor();
+                    entry.paste_store.clear();
                     entry.reset_history_cursor();
                 }
                 return;
@@ -461,6 +464,7 @@ impl App {
                 let clean = rest.trim();
                 if let Some(cmd_idx) = Self::exact_command_index(clean) {
                     *self.active_editor_mut() = input::editor();
+                    self.clear_active_paste_store();
                     if let Some(entry) = self.entries.get_mut(self.selected) {
                         entry.reset_history_cursor();
                     }
@@ -476,6 +480,7 @@ impl App {
                         tars_core::commands::expand_command_template(&custom_cmd.body, raw_args);
                     if expanded.trim().is_empty() {
                         *self.active_editor_mut() = input::editor();
+                        self.clear_active_paste_store();
                         if let Some(entry) = self.entries.get_mut(self.selected) {
                             entry.reset_history_cursor();
                         }
@@ -543,6 +548,7 @@ impl App {
                 .push_back(super::state::QueuedPrompt::new(text.clone(), images));
             if clear_editor_on_submit {
                 entry.editor = input::editor();
+                entry.paste_store.clear();
             }
             if has_text {
                 entry.push_input_history(&text);
@@ -664,6 +670,7 @@ impl App {
             Ok(receipt) => {
                 if push_history {
                     entry.editor = input::editor();
+                    entry.paste_store.clear();
                     entry.pending_images.clear();
                     if has_text {
                         entry.push_input_history(&history_entry);
@@ -2554,10 +2561,54 @@ impl App {
             entry.notice = "Wait for the current session operation before editing".into();
             return;
         }
+        let raw = entry.editor.lines().join("\n");
+        let initial = entry.paste_store.expand(&raw);
         self.pending_external_edit = Some(super::state::PendingExternalEdit {
             key: entry.key.clone(),
-            initial: entry.editor.lines().join("\n"),
+            initial,
         });
+    }
+
+    pub(super) fn paste_clipboard_image(&mut self) {
+        if !self.capacity() {
+            return;
+        }
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            self.notice = "Open a session first to attach clipboard images".into();
+            return;
+        };
+        if entry.session.is_none() {
+            entry.notice = "Open a session first to attach clipboard images".into();
+            return;
+        }
+        if entry.viewed_agent_id.is_some() {
+            entry.notice =
+                "Viewing child agent (read-only); run /agents main to attach images".into();
+            return;
+        }
+        if entry.busy.is_some() {
+            entry.notice = "Wait for the current session operation before attaching images".into();
+            return;
+        }
+        if entry.pending_images.len() >= tars_core::media::MAX_IMAGES_PER_MESSAGE {
+            entry.notice = format!(
+                "Cannot attach image: max {} images per message",
+                tars_core::media::MAX_IMAGES_PER_MESSAGE
+            );
+            return;
+        }
+        let key = entry.key.clone();
+        let reader = self.clipboard_image_reader.clone();
+        self.spawn_job(
+            Some(key.clone()),
+            super::jobs::JobKind::ReadClipboardImage,
+            async move {
+                let result = super::jobs::blocking(move || reader())
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Clipboard read task failed: {e}")));
+                Message::ClipboardImageReady { key, result }
+            },
+        );
     }
 
     pub(super) fn apply_external_edit_result(
@@ -2572,6 +2623,7 @@ impl App {
         match result {
             Ok(new_text) => {
                 input::set_editor_text(&mut entry.editor, &new_text, false);
+                entry.paste_store.clear();
                 entry.reset_history_cursor();
                 entry.notice = if new_text.trim().is_empty() {
                     "External edit cleared draft".into()
@@ -2925,6 +2977,9 @@ fn is_completion_notice(notice: &str) -> bool {
         || notice.starts_with("Models: ")
         || notice.starts_with("Image: ")
         || notice.starts_with("Copy: ")
+        || notice.starts_with("Effort: ")
+        || notice.starts_with("Thinking: ")
+        || notice.starts_with("Notify: ")
         || notice.starts_with("Subcommands: ")
         || notice.starts_with("No matching ")
         || notice.starts_with("No workspace ")

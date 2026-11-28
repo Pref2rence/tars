@@ -149,6 +149,11 @@ pub(super) enum Message {
     },
     /// Persisting provider preset & API key from `/provider` finished.
     ProviderSaved(Result<super::provider::ProviderSavedState, String>),
+    /// Reading a raster image from the system clipboard finished.
+    ClipboardImageReady {
+        key: Key,
+        result: Result<Option<Vec<u8>>, String>,
+    },
     JobPanicked(Option<Key>, JobKind, String),
 }
 
@@ -193,6 +198,8 @@ pub(super) enum JobKind {
     FetchProviderModels,
     /// Writing `credentials.toml` and `config.toml` from `/provider`.
     SaveProvider,
+    /// Reading a binary image from the system clipboard.
+    ReadClipboardImage,
 }
 
 pub(super) fn save_label(save: &SaveStatus) -> String {
@@ -597,12 +604,16 @@ impl App {
             }
             Message::Finished(key, work, result) => {
                 let mut should_try_dequeue = false;
+                let mut notify_body: Option<&'static str> = None;
                 let now = self.clock.now();
                 if let Some(entry) = self.entry_mut(&key)
                     && entry.work.as_ref() == Some(&work)
                 {
+                    let turn_elapsed = entry
+                        .turn_started_at
+                        .take()
+                        .map(|started| now.saturating_duration_since(started));
                     entry.turn_in_flight = false;
-                    entry.turn_started_at = None;
                     if let Ok((_, tools)) = &result {
                         entry.tools.reconcile(tools, now);
                     }
@@ -616,6 +627,16 @@ impl App {
                     let outcome = result.as_ref().map(|(result, _)| WorkOutcome::of(result));
                     let completed = matches!(&outcome, Ok(o) if o.kind == "completed");
                     let outcome_kind = outcome.as_ref().ok().map(|o| o.kind);
+                    if turn_elapsed
+                        .is_some_and(|elapsed| elapsed >= super::state::NOTIFY_MIN_TURN_DURATION)
+                    {
+                        notify_body = match outcome_kind {
+                            Some("completed") => Some("Turn completed"),
+                            Some("cancelled") => None,
+                            Some("timed_out") => Some("Turn timed out"),
+                            _ => Some("Turn failed"),
+                        };
+                    }
                     entry.execution = outcome
                         .as_ref()
                         .map(|outcome| outcome.summary.clone())
@@ -660,6 +681,9 @@ impl App {
                             should_try_dequeue = true;
                         }
                     }
+                }
+                if let Some(body) = notify_body {
+                    self.emit_notification("TARS", body);
                 }
                 if should_try_dequeue {
                     self.try_dequeue_ready();
@@ -1057,6 +1081,62 @@ impl App {
             Message::ProviderSaved(result) => {
                 self.provider_saved(result);
             }
+            Message::ClipboardImageReady { key, result } => {
+                let mut attached = false;
+                if let Some(entry) = self.entry_mut(&key) {
+                    if entry.session.is_none() || entry.viewed_agent_id.is_some() {
+                        return;
+                    }
+                    if entry.busy.is_some() {
+                        entry.notice =
+                            "Wait for the current session operation before attaching images".into();
+                        return;
+                    }
+                    match result {
+                        Ok(None) => {
+                            entry.notice = "Clipboard does not contain an image.".into();
+                        }
+                        Ok(Some(bytes)) => {
+                            let max = tars_core::media::MAX_IMAGES_PER_MESSAGE;
+                            if entry.pending_images.len() >= max {
+                                entry.notice = format!(
+                                    "Cannot attach image: max {max} images per message ({} pending)",
+                                    entry.pending_images.len()
+                                );
+                                return;
+                            }
+                            let seq = entry.next_clipboard_image_seq;
+                            let name = format!("clipboard-{seq}.png");
+                            match tars_core::media::prepare_image_from_bytes(bytes, Some(&name)) {
+                                Ok(prepared) => {
+                                    entry.next_clipboard_image_seq = seq.saturating_add(1);
+                                    let size =
+                                        crate::input::image::format_human_size(prepared.size_bytes);
+                                    let media_type = prepared.media_type;
+                                    entry.pending_images.push(prepared);
+                                    entry.notice = format!(
+                                        "Attached {name} ({media_type}, {size}) — {} pending",
+                                        entry.pending_images.len()
+                                    );
+                                    attached = true;
+                                }
+                                Err(err) => {
+                                    let sanitized =
+                                        crate::transcript::display_single_line(&err.to_string());
+                                    entry.notice = format!("Clipboard image rejected: {sanitized}");
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            let sanitized = crate::transcript::display_single_line(&err);
+                            entry.notice = format!("Clipboard image failed: {sanitized}");
+                        }
+                    }
+                }
+                if attached {
+                    self.refresh_viewport_height();
+                }
+            }
             Message::AgentOperationCancelled(key, agent_name, result) => {
                 if let Some(entry) = self.entry_mut(&key) {
                     let escaped = tars_core::permission::escape_untrusted_text(&agent_name);
@@ -1223,11 +1303,13 @@ impl App {
                             entry.queued_prompts.clear();
                             entry.queue_paused = false;
                             entry.pending_images.clear();
+                            entry.next_clipboard_image_seq = 1;
                             entry.execution = "No work in this instance".into();
                             entry.clear_progress();
                             entry.clear_history();
                             entry.tools = super::tool_progress::ToolView::default();
                             entry.editor = crate::input::editor();
+                            entry.paste_store.clear();
                             entry.reset_history_cursor();
                             entry.status = "Closed; F3 to reopen".into();
                             entry.notice = close_label(outcome);
@@ -1379,7 +1461,9 @@ impl App {
                             entry.history.cancel_read();
                             entry.notice = message.clone();
                         }
-                        JobKind::ToolArtifacts | JobKind::CancelAgentOperation => {
+                        JobKind::ToolArtifacts
+                        | JobKind::CancelAgentOperation
+                        | JobKind::ReadClipboardImage => {
                             entry.notice = message.clone();
                         }
                         JobKind::Compact => {
@@ -1485,6 +1569,7 @@ impl App {
         self.update_approval_guard();
         self.update_workspace_trust_guard();
         if already_open {
+            self.refresh_custom_commands();
             self.notice = format!("Switched to session {short}");
         } else if !busy {
             self.open();

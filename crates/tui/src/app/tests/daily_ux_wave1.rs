@@ -472,3 +472,539 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     until(&mut app, |a| a.done).await;
     server_task.abort();
 }
+
+fn minimal_png() -> Vec<u8> {
+    let mut bytes = Vec::from(*b"\x89PNG\r\n\x1a\n");
+    bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R']);
+    bytes.extend_from_slice(&[0x00; 17]);
+    bytes
+}
+
+fn alt(letter: char) -> Event {
+    Event::Key(crossterm::event::KeyEvent::new(
+        KeyCode::Char(letter),
+        crossterm::event::KeyModifiers::ALT,
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn du09_tui_large_paste_chips_atomic_edit_scratch_history_editor_queue_and_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+
+    // 1. Scratch editor: 6-line paste creates chip, triggers draft guard, and Backspace removes atomically.
+    let six_lines = "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta";
+    app.event(Event::Paste(six_lines.into()));
+    assert_eq!(app.scratch_editor.lines(), &["[Pasted text #1 +6 lines]"]);
+    assert!(!app.scratch_paste_store.is_empty());
+    assert!(app.scratch_has_text_draft());
+    app.event(ctrl('q'));
+    assert!(app.confirmation.is_some());
+    app.event(key(KeyCode::Char('n')));
+    assert!(!app.quitting);
+    app.event(key(KeyCode::Backspace));
+    assert_eq!(app.scratch_editor.lines(), &[""]);
+    assert!(app.scratch_paste_store.is_empty());
+    assert!(!app.scratch_has_text_draft());
+
+    // Open session with a local image file to verify image path paste still wins over text chips.
+    let img_path = dir.path().join("shot.png");
+    std::fs::write(&img_path, minimal_png()).unwrap();
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+
+    // 2. Pasting a local image path attaches image rather than creating a chip.
+    app.event(Event::Paste(img_path.display().to_string()));
+    assert_eq!(app.entries[0].pending_images.len(), 1);
+    assert!(app.entries[0].paste_store.is_empty());
+    app.entries[0].pending_images.clear();
+
+    // 3. Small paste (< 6 lines and < 400 chars) inserts inline without chip.
+    app.event(Event::Paste("line1\nline2\nline3\nline4\nline5".into()));
+    assert_eq!(app.entries[0].editor.lines().len(), 5);
+    assert!(app.entries[0].paste_store.is_empty());
+    app.entries[0].editor = crate::input::editor();
+
+    // 4. UTF-8 prefix + single-line >= 400 chars chip -> atomic Delete from before chip.
+    let long_single = "x".repeat(400);
+    app.event(Event::Paste("中文🚀 ".into()));
+    app.event(Event::Paste(long_single.clone()));
+    assert_eq!(
+        app.entries[0].editor.lines(),
+        &["中文🚀 [Pasted text #1 (400 chars)]"]
+    );
+    app.event(key(KeyCode::Home));
+    for _ in 0.."中文🚀 ".chars().count() {
+        app.event(key(KeyCode::Right));
+    }
+    app.event(key(KeyCode::Delete));
+    assert_eq!(app.entries[0].editor.lines(), &["中文🚀 "]);
+    assert!(app.entries[0].paste_store.is_empty());
+    app.entries[0].editor = crate::input::editor();
+
+    // 5. External $EDITOR receives single-pass expanded text, and returning edited text clears chips.
+    let self_ref_body = format!(
+        "head\n[Pasted text #3 +6 lines]\n3\n4\n5\n{}",
+        "q".repeat(10)
+    );
+    app.event(Event::Paste("prefix ".into()));
+    app.event(Event::Paste(self_ref_body.clone()));
+    app.event(ctrl('g'));
+    assert!(app.run_pending_external_edit_with(|initial| {
+        assert_eq!(initial, format!("prefix {self_ref_body}"));
+        Ok("edited external draft".to_owned())
+    }));
+    assert_eq!(app.entries[0].editor.lines(), &["edited external draft"]);
+    assert!(app.entries[0].paste_store.is_empty());
+    app.entries[0].editor = crate::input::editor();
+
+    // 6. Submit expands chip losslessly in single pass (never double-expanding literal chip text).
+    let chunk1_body = "first\n[Pasted text #4 +6 lines]\n3\n4\n5\n6";
+    let chunk2_body = "second\n2\n3\n4\n5\n6";
+    app.event(Event::Paste(chunk1_body.into()));
+    app.event(Event::Paste(" + ".into()));
+    app.event(Event::Paste(chunk2_body.into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |_| server.requests.lock().unwrap().len() == 1).await;
+    {
+        let reqs = server.requests.lock().unwrap();
+        let content = reqs[0]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(content, format!("{chunk1_body} + {chunk2_body}"));
+    }
+    assert!(app.entries[0].paste_store.is_empty());
+
+    // 7. While turn 1 is running, /queue enqueue expands chip into QueuedPrompt.text and clears store.
+    let queued_body = "queued1\n2\n3\n4\n5\n6";
+    app.event(Event::Paste(queued_body.into()));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.entries[0].queued_prompts.len(), 1);
+    assert_eq!(app.entries[0].queued_prompts[0].text, queued_body);
+    assert!(app.entries[0].paste_store.is_empty());
+    app.entries[0].queued_prompts.clear();
+
+    server.release.add_permits(1);
+    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+
+    // 8. History navigation saves/clears/restores paste_store without leaking stale chunks.
+    let draft_body = "draft1\n2\n3\n4\n5\n6";
+    app.event(Event::Paste(draft_body.into()));
+    assert!(!app.entries[0].paste_store.is_empty());
+    app.event(key(KeyCode::Up));
+    assert!(app.entries[0].paste_store.is_empty());
+    assert_eq!(app.entries[0].editor.lines().join("\n"), queued_body);
+    app.event(key(KeyCode::Up));
+    assert!(app.entries[0].paste_store.is_empty());
+    assert_eq!(
+        app.entries[0].editor.lines().join("\n"),
+        format!("{chunk1_body} + {chunk2_body}")
+    );
+    // Navigate to bottom line of the multiline history entry, then step down through queued_body back to draft.
+    while app.entries[0].editor.cursor().0 + 1 < app.entries[0].editor.lines().len() {
+        app.event(key(KeyCode::Down));
+    }
+    app.event(key(KeyCode::Down));
+    assert_eq!(app.entries[0].editor.lines().join("\n"), queued_body);
+    while app.entries[0].editor.cursor().0 + 1 < app.entries[0].editor.lines().len() {
+        app.event(key(KeyCode::Down));
+    }
+    app.event(key(KeyCode::Down));
+    assert!(!app.entries[0].paste_store.is_empty());
+    assert_eq!(
+        app.entries[0]
+            .paste_store
+            .expand(&app.entries[0].editor.lines().join("\n")),
+        draft_body
+    );
+
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn du10_tui_clipboard_image_paste_ctrl_v_alt_v_validation_and_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+
+    // 1. Empty clipboard sets friendly notice and keeps draft clean.
+    app.clipboard_image_reader = Arc::new(|| Ok(None));
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert!(app.entries[0].pending_images.is_empty());
+    assert_eq!(
+        app.entries[0].notice,
+        "Clipboard does not contain an image."
+    );
+
+    // 2. Ctrl+V attaches valid PNG as clipboard-1.png.
+    app.clipboard_image_reader = Arc::new(|| Ok(Some(minimal_png())));
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.entries[0].pending_images.len(), 1);
+    assert_eq!(
+        app.entries[0].pending_images[0].name.as_deref(),
+        Some("clipboard-1.png")
+    );
+    assert!(
+        app.entries[0].notice.contains("Attached clipboard-1.png"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    // 3. Alt+V attaches second valid PNG as clipboard-2.png.
+    app.event(alt('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.entries[0].pending_images.len(), 2);
+    assert_eq!(
+        app.entries[0].pending_images[1].name.as_deref(),
+        Some("clipboard-2.png")
+    );
+
+    // 4. Non-image bytes, oversize bytes, and reader errors reject cleanly without corrupting draft/images.
+    app.event(Event::Paste("keep my draft".into()));
+    app.clipboard_image_reader = Arc::new(|| Ok(Some(b"not an image".to_vec())));
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.entries[0].pending_images.len(), 2);
+    assert_eq!(app.entries[0].editor.lines(), &["keep my draft"]);
+    assert!(
+        app.entries[0].notice.contains("Clipboard image rejected:"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    app.clipboard_image_reader =
+        Arc::new(|| Ok(Some(vec![0x89; tars_core::media::MAX_IMAGE_BYTES + 1])));
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.entries[0].pending_images.len(), 2);
+    assert!(
+        app.entries[0].notice.contains("Clipboard image rejected:"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    app.clipboard_image_reader = Arc::new(|| Err("Clipboard image read timed out after 3s".into()));
+    app.event(alt('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.entries[0].pending_images.len(), 2);
+    assert!(
+        app.entries[0]
+            .notice
+            .contains("Clipboard image failed: Clipboard image read timed out after 3s"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    // 5. Reach MAX_IMAGES_PER_MESSAGE (8) and verify 9th is rejected.
+    app.clipboard_image_reader = Arc::new(|| Ok(Some(minimal_png())));
+    while app.entries[0].pending_images.len() < tars_core::media::MAX_IMAGES_PER_MESSAGE {
+        app.event(ctrl('v'));
+        until(&mut app, |a| a.jobs.is_empty()).await;
+    }
+    assert_eq!(
+        app.entries[0].pending_images.len(),
+        tars_core::media::MAX_IMAGES_PER_MESSAGE
+    );
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(
+        app.entries[0].pending_images.len(),
+        tars_core::media::MAX_IMAGES_PER_MESSAGE
+    );
+    assert!(
+        app.entries[0].notice.contains("max 8 images per message"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_notify() {
+    use crate::terminal::{NotificationMode, NotificationProtocol};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+
+    let captured: Arc<Mutex<Vec<(NotificationProtocol, String, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let sink_log = captured.clone();
+    app.notification_sink = Some(Box::new(move |proto, title, body| {
+        sink_log
+            .lock()
+            .unwrap()
+            .push((proto, title.to_owned(), body.to_owned()));
+        Ok(())
+    }));
+
+    // Force deterministic protocol for sink assertions regardless of outer env vars.
+    app.event(Event::Paste("/notify osc9".into()));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.notification_mode, NotificationMode::Osc9);
+
+    // Tab completion on `/notify ` + Phase 2 polish notice clearing (`Effort:`, `Thinking:`, `Notify:`).
+    app.event(Event::Paste("/notify o".into()));
+    app.event(key(KeyCode::Tab));
+    assert!(
+        app.entries[0].notice.contains("Notify: osc9, osc777, off"),
+        "{}",
+        app.entries[0].notice
+    );
+    app.entries[0].editor = crate::input::editor();
+    app.event(Event::Paste("/notify a".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/notify auto"]);
+    assert!(
+        app.entries[0].notice.is_empty(),
+        "stale Notify: notice must clear on unambiguous Tab: {}",
+        app.entries[0].notice
+    );
+    app.entries[0].editor = crate::input::editor();
+
+    // Check Effort: and Thinking: notices clear on unambiguous Tab too!
+    app.entries[0].notice = "Effort: off, low".into();
+    app.event(Event::Paste("/effort h".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/effort high"]);
+    assert!(app.entries[0].notice.is_empty());
+    app.entries[0].editor = crate::input::editor();
+    app.entries[0].notice = "Thinking: on, off".into();
+    app.event(Event::Paste("/thinking of".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/thinking off"]);
+    assert!(app.entries[0].notice.is_empty());
+    app.entries[0].editor = crate::input::editor();
+
+    app.event(Event::Paste("/notify osc777".into()));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.notification_mode, NotificationMode::Osc777);
+
+    // 1. Approval card activation fires once; repeated poll() does not duplicate.
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.entries[0]
+        .approval_queue
+        .push_back(crate::app::state::PendingApproval::mock(
+            "bash".into(),
+            tars_core::permission::PermissionMode::Ask,
+            tars_core::permission::ApprovalSubject::Command {
+                command: "echo hi".into(),
+                workdir: ".".into(),
+                timeout_secs: 30,
+                target: tars_core::permission::CommandTarget::Sandboxed {
+                    network: tars_core::definition::CommandNetwork::None,
+                },
+                suggested_prefixes: vec![],
+                can_save_workspace_rule: false,
+            },
+            move |d| {
+                let _ = tx.send(d);
+            },
+        ));
+    app.poll();
+    app.poll();
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0],
+            (
+                NotificationProtocol::Osc777,
+                "TARS".to_owned(),
+                "Approval needed".to_owned()
+            )
+        );
+    }
+    captured.lock().unwrap().clear();
+    app.entries[0].approval_queue.clear();
+    app.update_approval_guard();
+
+    // 2. Trust card activation fires once; repeated update does not duplicate.
+    app.entries[0].workspace_rules_trust = Some(crate::app::state::WorkspaceRulesTrustPrompt {
+        file_path: dir.path().join(".tars/permissions.toml"),
+        has_outside_sandbox: false,
+        body_lines: vec![],
+        scroll: 0,
+    });
+    app.update_workspace_trust_guard();
+    app.update_workspace_trust_guard();
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].2, "Approval needed");
+    }
+    captured.lock().unwrap().clear();
+    app.entries[0].workspace_rules_trust = None;
+    app.update_workspace_trust_guard();
+
+    // 3. Turn < 5s suppresses notification.
+    app.event(Event::Paste("quick turn".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |_| server.requests.lock().unwrap().len() == 1).await;
+    app.advance_clock(std::time::Duration::from_secs(4));
+    server.release.add_permits(1);
+    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    assert!(captured.lock().unwrap().is_empty());
+
+    // 4. Turn >= 5s emits "Turn completed".
+    app.event(Event::Paste("long turn".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |_| server.requests.lock().unwrap().len() == 2).await;
+    app.advance_clock(crate::app::state::NOTIFY_MIN_TURN_DURATION);
+    server.release.add_permits(1);
+    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            log[0],
+            (
+                NotificationProtocol::Osc777,
+                "TARS".to_owned(),
+                "Turn completed".to_owned()
+            )
+        );
+    }
+    captured.lock().unwrap().clear();
+
+    // 5. User-cancelled turn >= 5s does NOT emit notification.
+    app.event(Event::Paste("cancelled turn".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |_| server.requests.lock().unwrap().len() == 3).await;
+    app.advance_clock(std::time::Duration::from_secs(10));
+    app.event(key(KeyCode::Esc));
+    server.release.add_permits(1);
+    until(&mut app, |a| a.entries[0].execution == "Cancelled").await;
+    assert!(captured.lock().unwrap().is_empty());
+
+    // 6. Failed turn >= 5s emits "Turn failed", and timed out turn >= 5s emits "Turn timed out".
+    let entry_key = app.entries[0].key.clone();
+    let work = app.entries[0].work.clone().unwrap();
+    app.entries[0].turn_in_flight = true;
+    app.entries[0].turn_started_at = Some(app.clock.now());
+    app.advance_clock(std::time::Duration::from_secs(6));
+    app.complete(crate::app::jobs::Message::Finished(
+        entry_key.clone(),
+        work.clone(),
+        Err("model error".into()),
+    ));
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].2, "Turn failed");
+    }
+    captured.lock().unwrap().clear();
+
+    app.entries[0].turn_in_flight = true;
+    app.entries[0].turn_started_at = Some(app.clock.now());
+    app.advance_clock(std::time::Duration::from_secs(6));
+    app.complete(crate::app::jobs::Message::Finished(
+        entry_key,
+        work,
+        Ok((
+            Arc::new(tars_core::session::WorkResult::StoppedBeforeRun(
+                causa::kernel::ControlError::TimedOut,
+            )),
+            Arc::new(tars_core::session::ToolProgressSnapshot::default()),
+        )),
+    ));
+    {
+        let log = captured.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].2, "Turn timed out");
+    }
+    captured.lock().unwrap().clear();
+
+    // 7. `/notify off` suppresses all notifications.
+    app.event(Event::Paste("/notify off".into()));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.notification_mode, NotificationMode::Off);
+    let entry_key = app.entries[0].key.clone();
+    let work = app.entries[0].work.clone().unwrap();
+    app.entries[0].turn_in_flight = true;
+    app.entries[0].turn_started_at = Some(app.clock.now());
+    app.advance_clock(std::time::Duration::from_secs(6));
+    app.complete(crate::app::jobs::Message::Finished(
+        entry_key,
+        work,
+        Err("ignored".into()),
+    ));
+    assert!(captured.lock().unwrap().is_empty());
+
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase2_polish_switch_or_open_entry_refreshes_custom_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_dir = dir.path().join("cfg");
+    let ws1 = dir.path().join("ws1");
+    let ws2 = dir.path().join("ws2");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(ws1.join(".tars/commands")).unwrap();
+    std::fs::create_dir_all(ws2.join(".tars/commands")).unwrap();
+    std::fs::write(ws1.join(".tars/commands/one.md"), "From ws1").unwrap();
+    std::fs::write(ws2.join(".tars/commands/two.md"), "From ws2").unwrap();
+
+    let server = Server::new().await;
+    let cfg_file = cfg_dir.join("config.toml");
+    std::fs::write(
+        &cfg_file,
+        format!(
+            "version = 1\ndefault_profile = 'local'\n[profiles.local]\nprovider = 'openai-chat'\nmodel = 'fixture-model'\nendpoint = '{}'\napi_key_env = 'PATH'\n",
+            server.endpoint
+        ),
+    )
+    .unwrap();
+    let loaded_config = Arc::new(
+        tars_core::config::Config::load(tars_core::config::ConfigSource::File(cfg_file)).unwrap(),
+    );
+    let mut app = crate::app::App::new(crate::options::Options {
+        store: dir.path().join("store"),
+        recovery_dir: dir.path().to_path_buf(),
+        config: loaded_config,
+        profile: None,
+        preset: None,
+        config_path: None,
+        credentials_path: None,
+        workspace: Some(ws1.clone()),
+        code_execution_enabled: None,
+        no_config: false,
+        check_folder_trust: false,
+        startup_action: crate::options::StartupAction::Default,
+    });
+
+    let mut def1 = fixture_definition("openai-chat", &server.endpoint);
+    def1.workspace_root = Some(ws1.clone());
+    create_with_definition(&mut app, def1).await;
+
+    let mut def2 = fixture_definition("openai-chat", &server.endpoint);
+    def2.workspace_root = Some(ws2.clone());
+    create_with_definition(&mut app, def2).await;
+
+    // Trust ws1, select ws2 (selected=1), then `/resume <ws1_id>` switches to already-open entry 0
+    // and refreshes custom_commands to ws1's commands!
+    let canon_ws1 = std::fs::canonicalize(&ws1).unwrap();
+    app.trusted_workspace = Some(canon_ws1);
+    app.trusted_workspace_raw = Some(ws1.clone());
+    app.refresh_custom_commands();
+    assert!(!app.custom_commands.commands.contains_key("one"));
+
+    let ws1_id = app.entries[0].id().to_owned();
+    app.event(Event::Paste(format!("/resume {ws1_id}")));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| a.selected == 0).await;
+    assert!(app.custom_commands.commands.contains_key("one"));
+
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+}
