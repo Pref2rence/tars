@@ -49,6 +49,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use artifacts::HistoryArtifacts;
 pub(crate) use block_text::block_to_text;
+pub use estimate::{ContextBreakdown, estimate_context_breakdown};
 pub(crate) use expansion::expand_conversation;
 pub use expansion::{
     BlockStatus, ExpandedBlock, ExpandedConversation, ExpansionCursor, ExpansionStep, RewriteMark,

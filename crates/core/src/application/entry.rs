@@ -5,7 +5,7 @@ use crate::definition::SessionDefinition;
 use crate::events::ConsumedInboxEvents;
 use crate::session::{Session, SessionHandle, WorkRef};
 use crate::store::{PreparedCommit, SessionStore, Writer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use tokio::sync::{Notify, Semaphore};
@@ -29,6 +29,7 @@ pub(crate) struct Entry {
     pub agent_registry: Arc<RwLock<AgentRegistry>>,
     pub model_profiles: Arc<BTreeMap<String, ModelProfile>>,
     pub media_vault: Arc<crate::media::MediaVault>,
+    pub discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
     #[cfg(test)]
     pub panic_owner: Notify,
     #[cfg(test)]
@@ -110,6 +111,7 @@ impl Entry {
             agent_registry: Arc::new(RwLock::new(AgentRegistry::new())),
             model_profiles: Arc::new(model_profiles),
             media_vault: Arc::new(crate::media::MediaVault::new()),
+            discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
             snapshot_clones,
             state: Mutex::new(State {
                 definition: prepared.as_ref().map(|p| p.definition.clone()),

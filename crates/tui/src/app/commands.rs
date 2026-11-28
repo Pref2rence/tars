@@ -100,6 +100,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ),
     ("summary", "Show the current context summary in full"),
     (
+        "context",
+        "Show token breakdown across prelude, tools, media and conversation",
+    ),
+    (
         "doctor",
         "Check configuration, credentials, storage, sandbox and tools",
     ),
@@ -420,6 +424,7 @@ impl App {
             }
             "compact" => self.compact(),
             "summary" => self.show_summary(),
+            "context" => self.show_context_breakdown(),
             "doctor" => self.run_doctor(),
             "trust" => self.show_trust_status(),
             "init" => self.run_init(),
@@ -452,7 +457,7 @@ impl App {
                     "- `/mode [name]` · `Shift-Tab` · `/rules [list | remove <N> | clear]` — inspect or change permission mode and command rules",
                     "- Ctrl-O / F6 / /tools — expand recorded tool calls and complete results",
                     "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
-                    "- `/compact` · `/auto_compact [on|off|PERCENT]` · `/summary` — summarize and manage context compaction",
+                    "- `/compact` · `/auto_compact [on|off|PERCENT]` · `/summary` · `/context` — manage compaction and inspect token breakdown",
                     "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, and material repair",
                     "",
                     "## Exit & Recovery",
@@ -1157,6 +1162,35 @@ impl App {
         });
     }
 
+    fn show_context_breakdown(&mut self) {
+        let Some(session) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.clone())
+        else {
+            self.notice = "Open a session first to inspect context breakdown".into();
+            return;
+        };
+        match session.context_breakdown() {
+            Ok(breakdown) => {
+                self.panel = Some(Panel::Info {
+                    title: "Context breakdown".into(),
+                    kind: InfoKind::Plain,
+                    lines: context_breakdown_lines(&breakdown),
+                    scroll: 0,
+                });
+            }
+            Err(tars_core::application::ApplicationError::Session(
+                tars_core::session::SessionError::Busy { .. },
+            )) => {
+                self.notice = "Context breakdown is unavailable while a turn is running.".into();
+            }
+            Err(error) => {
+                self.notice = format!("Failed to inspect context breakdown: {error}");
+            }
+        }
+    }
+
     pub(super) fn show_tools(&mut self) {
         const TOOLS_PANEL_TITLE: &str = "Recorded tool materials · viewing never executes";
         let Some(entry) = self.entries.get(self.selected) else {
@@ -1773,6 +1807,76 @@ fn format_rule_entry(rule: &tars_core::permission::CommandRule) -> String {
 /// Lines for the `/auto_compact` report: running switch, threshold, frozen
 /// window and the current estimate, plus how to make automatic compaction
 /// possible when the session has no window.
+fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> Vec<String> {
+    const BAR_WIDTH: u64 = 24;
+    let total = breakdown.total_estimated_tokens;
+    let mut lines = Vec::new();
+    match breakdown.context_window.filter(|&w| w > 0) {
+        Some(window) => {
+            let clamped = total.min(window);
+            let filled = usize::try_from(
+                (u128::from(clamped) * u128::from(BAR_WIDTH) + u128::from(window) / 2)
+                    / u128::from(window),
+            )
+            .unwrap_or(BAR_WIDTH as usize)
+            .min(BAR_WIDTH as usize);
+            let bar = format!(
+                "{}{}",
+                "█".repeat(filled),
+                "░".repeat((BAR_WIDTH as usize) - filled)
+            );
+            let percent = (u128::from(total) * 100 + u128::from(window) / 2) / u128::from(window);
+            let remaining = window.saturating_sub(total);
+            lines.push(format!(
+                "Window: [{bar}] {percent}% ({total} / {window} tokens, {remaining} remaining)"
+            ));
+        }
+        None => {
+            lines.push("context_window: unknown (auto-compaction inactive)".to_owned());
+            lines.push(format!("Total estimated: {total} tokens"));
+        }
+    }
+    let upstream = breakdown
+        .upstream_prompt_tokens
+        .map_or_else(|| "unknown".to_owned(), |tokens| format!("{tokens} tokens"));
+    lines.push(format!(
+        "Auto-compact: {} · threshold {}% · upstream prompt: {upstream}",
+        if breakdown.auto_compact { "on" } else { "off" },
+        breakdown.compact_threshold
+    ));
+    lines.push(String::new());
+    lines.push(format!(
+        "{:<18} {:>10} {:>7}",
+        "Category", "Tokens", "Share"
+    ));
+    lines.push(format!("{:-<18} {:-<10} {:-<7}", "", "", ""));
+    let rows = [
+        ("system_prelude", breakdown.system_prelude_tokens),
+        ("instructions", breakdown.instructions_tokens),
+        ("skills_agents", breakdown.skills_agents_tokens),
+        ("env", breakdown.env_tokens),
+        ("briefs", breakdown.briefs_tokens),
+        ("conversation", breakdown.conversation_tokens),
+        ("tools", breakdown.tool_tokens),
+        ("media", breakdown.media_tokens),
+    ];
+    for (name, tokens) in rows {
+        let share = if total > 0 {
+            (u128::from(tokens) * 100 + u128::from(total) / 2) / u128::from(total)
+        } else {
+            0
+        };
+        lines.push(format!("{name:<18} {tokens:>10} {share:>6}%"));
+    }
+    lines.push(format!("{:-<18} {:-<10} {:-<7}", "", "", ""));
+    lines.push(format!(
+        "{:<18} {total:>10} {:>6}%",
+        "total_estimated",
+        if total > 0 { 100 } else { 0 }
+    ));
+    lines
+}
+
 fn auto_compact_lines(
     settings: &tars_core::application::CompactionSettings,
     usage: Option<tars_core::application::ContextUsage>,

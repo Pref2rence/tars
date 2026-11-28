@@ -149,6 +149,9 @@ pub(crate) struct SessionResources {
     pub(crate) extra_tools: Vec<Arc<dyn causa::kernel::Tool>>,
     /// Session-scoped media vault injected into the main conversation gateway.
     pub(crate) media_vault: Option<Arc<crate::media::MediaVault>>,
+    /// Shared per-session set of discovered subdirectory instruction paths.
+    pub(crate) discovered_instruction_dirs:
+        Option<Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>>,
     /// Test-only command sandbox probe result injected into the real assembly
     /// path. Mirrors `CommandRuntime::bind_with_sandbox`: no production code
     /// can choose a backend or a probe result.
@@ -182,6 +185,7 @@ impl SessionResources {
             shared_approvals: None,
             extra_tools: Vec::new(),
             media_vault: None,
+            discovered_instruction_dirs: None,
             #[cfg(test)]
             gateway_override: None,
             #[cfg(test)]
@@ -270,6 +274,15 @@ impl SessionResources {
     /// Attach the session's [`crate::media::MediaVault`] for the main conversation gateway.
     pub(crate) fn with_media_vault(mut self, media_vault: Arc<crate::media::MediaVault>) -> Self {
         self.media_vault = Some(media_vault);
+        self
+    }
+
+    /// Attach the shared discovered subdirectory instructions set for `SubdirInstructionsProcessor`.
+    pub(crate) fn with_discovered_instruction_dirs(
+        mut self,
+        dirs: Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>,
+    ) -> Self {
+        self.discovered_instruction_dirs = Some(dirs);
         self
     }
 
@@ -371,6 +384,7 @@ pub(crate) fn assemble(
         shared_approvals,
         extra_tools,
         media_vault,
+        discovered_instruction_dirs,
         #[cfg(test)]
         gateway_override,
         #[cfg(test)]
@@ -669,6 +683,15 @@ pub(crate) fn assemble(
     let approval_origin_slot = Arc::new(std::sync::Mutex::new(approval_origin));
     let approval_origin_for_work = approval_origin_slot.clone();
     let extra_tools_for_work = extra_tools;
+    let subdir_instructions_processor = discovered_instruction_dirs
+        .as_ref()
+        .zip(definition.workspace_root.as_deref())
+        .and_then(|(dirs, root)| {
+            crate::prelude::SubdirInstructionsProcessor::new(root, dirs.clone())
+        })
+        .map(Arc::new);
+    let discovered_instruction_dirs = discovered_instruction_dirs
+        .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())));
     let session = Session::new_with_tools(
         conversation_id,
         context,
@@ -683,6 +706,7 @@ pub(crate) fn assemble(
             let inbox_for_work = inbox_for_work.clone();
             let approval_origin_for_work = approval_origin_for_work.clone();
             let extra_tools_for_work = extra_tools_for_work.clone();
+            let subdir_instructions_for_work = subdir_instructions_processor.clone();
             let options = options
                 .clone()
                 .with_processor_data(causa::kernel::ProcessorData::new(view.clone()));
@@ -779,6 +803,9 @@ pub(crate) fn assemble(
                     loaded_skills_for_work.clone(),
                 )));
             }
+            if let Some(processor) = subdir_instructions_for_work {
+                after.push(processor);
+            }
             async move {
                 let executor = ToolExecutor::new(tools, {
                     let mut options = ToolExecutorOptions::default();
@@ -833,7 +860,8 @@ pub(crate) fn assemble(
     .allow_builtin_repair()
     .with_approval_origin_slot(approval_origin_slot)
     .with_preview_reset_slot(preview_reset_slot)
-    .with_skills(skill_registry, loaded_skills);
+    .with_skills(skill_registry, loaded_skills)
+    .with_discovered_instruction_dirs(discovered_instruction_dirs);
     let session = match mcp {
         Some(mcp) => session.with_mcp(mcp),
         None => session,

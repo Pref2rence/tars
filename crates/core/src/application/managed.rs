@@ -654,17 +654,22 @@ impl ManagedSession {
         let owner = state.owner.as_mut().expect("published owner");
         let skill_registry = owner.skill_registry();
         let loaded_skills = owner.loaded_skills();
+        let discovered_instruction_dirs = owner.discovered_instruction_dirs();
         let prelude_evaluation = owner.with_context(|context| {
             let blocks = context.blocks();
             loaded_skills.sync_from_context(blocks);
             if !crate::prelude::has_prelude(blocks) {
                 return None;
             }
-            let runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
+            let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
                 &definition,
                 current_mode,
                 persistent,
             );
+            runtime_state.discovered_instruction_dirs = discovered_instruction_dirs
+                .lock()
+                .expect("discovered instruction dirs lock")
+                .clone();
             let (discovered_registry, mut diagnostics) =
                 crate::prelude::discover_skills_for_prelude(&definition.prelude, &runtime_state);
             let agent_registry = if definition.prelude.agents_enabled {
@@ -1247,6 +1252,69 @@ impl ManagedSession {
             auto_compact,
             compact_threshold,
         })
+    }
+
+    /// Detailed category-by-category token breakdown for `/context`.
+    ///
+    /// Returns [`ApplicationError::Closed`] after close, [`ApplicationError::Closing`]
+    /// while closing, [`ApplicationError::InstanceGone`] if the owner is absent, and
+    /// `ApplicationError::Session(SessionError::Busy { .. })` while a turn is active.
+    pub fn context_breakdown(&self) -> Result<crate::compact::ContextBreakdown, ApplicationError> {
+        let mut state = self.entry.lock();
+        match state.lifecycle {
+            Lifecycle::Closed => return Err(ApplicationError::Closed),
+            Lifecycle::Closing => return Err(ApplicationError::Closing),
+            Lifecycle::Faulted => {
+                return Err(state
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| ApplicationError::Faulted("worker lost materials".into())));
+            }
+            Lifecycle::Failed => {
+                return Err(state
+                    .error
+                    .clone()
+                    .unwrap_or(ApplicationError::InstanceGone));
+            }
+            Lifecycle::Opening | Lifecycle::InitializationBlocked => {
+                return Err(ApplicationError::Saving);
+            }
+            Lifecycle::Open => {}
+        }
+        let definition = state
+            .definition
+            .clone()
+            .ok_or(ApplicationError::InstanceGone)?;
+        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
+        let runtime = owner.compaction();
+        let (upstream_prompt_tokens, context_window, auto_compact, compact_threshold) =
+            if let Some(runtime) = &runtime {
+                let (auto_compact, compact_threshold) = runtime.settings();
+                (
+                    runtime.usage().last_prompt_tokens(),
+                    runtime.window(),
+                    auto_compact,
+                    compact_threshold,
+                )
+            } else {
+                (
+                    None,
+                    definition.context_window,
+                    definition.auto_compact,
+                    definition.compact_threshold,
+                )
+            };
+        let breakdown = owner.with_context(|context| {
+            self.entry.cloned_snapshot();
+            crate::compact::estimate_context_breakdown(
+                context,
+                upstream_prompt_tokens,
+                context_window,
+                auto_compact,
+                compact_threshold,
+            )
+        })?;
+        Ok(breakdown)
     }
 
     /// Cumulative model usage across this open session instance.

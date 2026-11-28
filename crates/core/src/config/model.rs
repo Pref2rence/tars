@@ -439,6 +439,10 @@ pub(super) fn resolve(
         .map(Temperature::new)
         .transpose()
         .map_err(ConfigError::Definition)?;
+    let context_window = options
+        .context_window
+        .or(profile.and_then(|p| p.context_window))
+        .or_else(|| super::model_discovery::infer_known_context_window(provider, &model));
     let definition = SessionDefinition {
         provider,
         model,
@@ -474,10 +478,9 @@ pub(super) fn resolve(
         // No default: an unset limit stays unset, and the Anthropic protocol
         // then rejects the request before it is sent.
         max_tokens: options.max_tokens.or(profile.and_then(|p| p.max_tokens)),
-        // An unset window stays unknown, which disables automatic compaction.
-        context_window: options
-            .context_window
-            .or(profile.and_then(|p| p.context_window)),
+        // Explicit override or profile config wins; otherwise infer known model families.
+        // Unknown/custom models remain None, leaving automatic compaction inactive.
+        context_window,
         auto_compact: options
             .auto_compact
             .or(profile.and_then(|p| p.auto_compact))

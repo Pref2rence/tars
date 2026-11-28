@@ -3,9 +3,10 @@ use super::state::{Shared, State};
 use super::types::*;
 use causa::kernel::{CallControl, Context, ToolBatch, TurnId};
 use causa::runtime::{TurnRunOptions, TurnRunner};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub struct Session {
     command_status: Option<crate::sandbox::SandboxStatus>,
     skill_registry: Arc<RwLock<crate::skills::SkillRegistry>>,
     loaded_skills: Arc<crate::skills::LoadedSkillsState>,
+    discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
     approval_origin_slot: Option<Arc<Mutex<Option<crate::permission::ApprovalOrigin>>>>,
     #[cfg(test)]
     pub(crate) workspace_tools: Option<Arc<crate::tools::WorkspaceTools>>,
@@ -56,6 +58,18 @@ impl Session {
 
     pub(crate) fn loaded_skills(&self) -> Arc<crate::skills::LoadedSkillsState> {
         self.loaded_skills.clone()
+    }
+
+    pub(crate) fn with_discovered_instruction_dirs(
+        mut self,
+        dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+    ) -> Self {
+        self.discovered_instruction_dirs = dirs;
+        self
+    }
+
+    pub(crate) fn discovered_instruction_dirs(&self) -> Arc<Mutex<BTreeSet<PathBuf>>> {
+        self.discovered_instruction_dirs.clone()
     }
 
     /// The probed command sandbox captured when this instance was assembled.
@@ -154,6 +168,7 @@ impl Session {
             command_status: None,
             skill_registry: Arc::new(RwLock::new(crate::skills::SkillRegistry::new())),
             loaded_skills: Arc::new(crate::skills::LoadedSkillsState::new()),
+            discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
             approval_origin_slot: None,
             #[cfg(test)]
             workspace_tools: None,

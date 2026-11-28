@@ -1470,3 +1470,138 @@ async fn test_mc07_tui_micro_compact_zero_reads_on_open_tools_on_demand_and_scro
     app2.event(ctrl('q'));
     until(&mut app2, |a| a.done).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_notice() {
+    assert!(
+        crate::app::COMMANDS
+            .iter()
+            .any(|(name, _)| *name == "context")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+
+    // 1. Unknown context_window -> /context reports unknown window & inactive auto-compaction
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+    command(&mut app, "context");
+    let unknown_joined = info_lines(&app).join("\n");
+    assert!(
+        unknown_joined.contains("context_window: unknown (auto-compaction inactive)"),
+        "{unknown_joined}"
+    );
+    assert!(
+        unknown_joined.contains("system_prelude"),
+        "{unknown_joined}"
+    );
+    assert!(unknown_joined.contains("conversation"), "{unknown_joined}");
+    app.event(key(KeyCode::Esc));
+
+    // 2. While a turn is running -> /context sets friendly non-error notice without panic
+    app.event(Event::Paste("hold turn".into()));
+    app.event(ctrl('s'));
+    until(&mut app, |_| !server.requests.lock().unwrap().is_empty()).await;
+    command(&mut app, "context");
+    assert!(app.panel.is_none());
+    assert_eq!(
+        app.notice,
+        "Context breakdown is unavailable while a turn is running."
+    );
+    server.release.add_permits(1);
+    until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
+
+    // 3. Known window -> /context renders bar chart (█/░) and category breakdown,
+    //    and footer uses WARN/ERR thresholds cleanly.
+    let dir_known = tempfile::tempdir().unwrap();
+    let mut app_known = super::support::app(dir_known.path());
+    let mut def = history_definition(Some(100_000));
+    def.endpoint = Some(server.endpoint.clone());
+    create_in_view(
+        &mut app_known,
+        def,
+        text_context(&"context breakdown payload ".repeat(10)),
+    )
+    .await;
+    command(&mut app_known, "context");
+    let known_joined = info_lines(&app_known).join("\n");
+    assert!(known_joined.contains("Window: ["), "{known_joined}");
+    assert!(
+        known_joined.contains('█') || known_joined.contains('░'),
+        "{known_joined}"
+    );
+    for cat in [
+        "system_prelude",
+        "instructions",
+        "skills_agents",
+        "env",
+        "briefs",
+        "conversation",
+        "tools",
+        "media",
+    ] {
+        assert!(known_joined.contains(cat), "missing {cat}: {known_joined}");
+    }
+    app_known.event(key(KeyCode::Esc));
+
+    // Verify rendered footer cell color for >= 80% (WARN) and >= 95% (ERR)
+    let dir_warn = tempfile::tempdir().unwrap();
+    let mut app_warn = super::support::app(dir_warn.path());
+    let mut warn_def = history_definition(Some(1_000));
+    warn_def.endpoint = Some(server.endpoint.clone());
+    create_in_view(
+        &mut app_warn,
+        warn_def,
+        text_context(&"x".repeat(2_400)), // ~800+ tokens on 1_000 window -> >= 80%
+    )
+    .await;
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    terminal
+        .draw(|frame| render::draw(frame, &app_warn))
+        .unwrap();
+    let warn_cells: Vec<_> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|c| c.fg == crate::render::theme::WARN)
+        .collect();
+    assert!(
+        !warn_cells.is_empty(),
+        "expected WARN-colored ctx cells in footer"
+    );
+
+    let dir_err = tempfile::tempdir().unwrap();
+    let mut app_err = super::support::app(dir_err.path());
+    let mut err_def = history_definition(Some(1_000));
+    err_def.endpoint = Some(server.endpoint.clone());
+    create_in_view(
+        &mut app_err,
+        err_def,
+        text_context(&"x".repeat(3_000)), // ~1000+ tokens on 1_000 window -> >= 95%
+    )
+    .await;
+    terminal
+        .draw(|frame| render::draw(frame, &app_err))
+        .unwrap();
+    let err_cells: Vec<_> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .filter(|c| c.fg == crate::render::theme::ERR)
+        .collect();
+    assert!(
+        !err_cells.is_empty(),
+        "expected ERR-colored ctx cells in footer"
+    );
+
+    app.event(ctrl('q'));
+    until(&mut app, |a| a.done).await;
+    app_known.event(ctrl('q'));
+    until(&mut app_known, |a| a.done).await;
+    app_warn.event(ctrl('q'));
+    until(&mut app_warn, |a| a.done).await;
+    app_err.event(ctrl('q'));
+    until(&mut app_err, |a| a.done).await;
+}

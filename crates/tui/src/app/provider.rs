@@ -1078,6 +1078,29 @@ impl App {
         wizard.error.clear();
 
         let primary_model = normalized_models[0].clone();
+        let preserve_existing_window = self
+            .options
+            .config
+            .model_profiles()
+            .get(&validated.profile_name)
+            .is_some_and(|existing| {
+                existing.context_window.is_some() && existing.model == primary_model
+            });
+        let context_window = if preserve_existing_window {
+            None
+        } else {
+            wizard
+                .fetched_models
+                .iter()
+                .find(|model| model.id == primary_model)
+                .and_then(|model| model.context_window)
+                .or_else(|| {
+                    tars_core::config::infer_known_context_window(
+                        validated.provider,
+                        &primary_model,
+                    )
+                })
+        };
         let input = ProfileUpsertInput {
             profile_name: validated.profile_name.clone(),
             provider: validated.provider,
@@ -1086,6 +1109,7 @@ impl App {
             credential: credential_name,
             endpoint: validated.endpoint,
             max_tokens: validated.max_tokens,
+            context_window,
         };
         let config_path = validated.config_path;
         let credentials_path = validated.credentials_path;

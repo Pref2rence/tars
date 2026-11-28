@@ -904,3 +904,160 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
         Some("sk-shared-cred-999")
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_wizard_persists_discovered_or_inferred_context_window_and_preserves_manual_on_none()
+ {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let Ok(n) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let body = r#"{"data":[{"id":"custom-discovered-256k","context_length":262144},{"id":"custom-no-window"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let mut app = app_with_config(dir.path(), None);
+
+    // 1. Step 3 confirm saves `context_length` discovered from `/models`.
+    run_command(&mut app, "provider");
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom (index 7)
+    }
+    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(Event::Paste(endpoint.clone()));
+    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
+    app.event(Event::Paste("-gw".into()));
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-custom-gw".into()));
+    app.event(key(KeyCode::Enter));
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
+    )
+    .await;
+    app.event(key(KeyCode::Enter)); // Confirm primary model `custom-discovered-256k`
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+    assert_eq!(
+        app.options.config.model_profiles()["custom-gw"].context_window,
+        Some(262_144)
+    );
+
+    // 2. Step 2 Ctrl+S quick-save infers known model context_window (`gpt-5.4` -> 400_000).
+    run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // OpenAI preset (suggested_model = gpt-5.4)
+    app.event(Event::Paste("sk-openai-quick".into()));
+    app.event(ctrl('s'));
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+    assert_eq!(
+        app.options.config.model_profiles()["openai"].context_window,
+        Some(400_000)
+    );
+
+    // 3. Reconfiguring a custom model that has a manual `context_window = 99999`
+    //    and no `/models` metadata preserves the manual `context_window`.
+    let manual_cfg = format!(
+        "version = 1\ndefault_profile = \"custom-manual\"\n[profiles.custom-manual]\nprovider = \"openai-chat\"\nmodel = \"custom-no-window\"\nendpoint = \"{endpoint}\"\ncredential = \"custom-gw\"\ncontext_window = 99999\n",
+    );
+    std::fs::write(&cfg_path, manual_cfg).unwrap();
+    app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
+
+    run_command(&mut app, "provider");
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom
+    }
+    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(Event::Paste(endpoint.clone()));
+    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
+    app.event(Event::Paste("-manual".into()));
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-new-manual".into()));
+    app.event(key(KeyCode::Enter)); // Step 3
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
+    )
+    .await;
+    app.event(key(KeyCode::Down)); // Select `custom-no-window`
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+    assert_eq!(
+        app.options.config.model_profiles()["custom-manual"].context_window,
+        Some(99_999)
+    );
+    let saved_text = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(
+        saved_text.contains("context_window = 99999"),
+        "{saved_text}"
+    );
+
+    // 4. Reconfiguring an existing profile whose primary model IS in `/models` with a
+    //    discovered `context_length` (262144) still preserves manual `context_window = 99999`
+    //    when the primary model is unchanged.
+    let manual_discovered_cfg = format!(
+        "version = 1\ndefault_profile = \"custom-manual\"\n[profiles.custom-manual]\nprovider = \"openai-chat\"\nmodel = \"custom-discovered-256k\"\nendpoint = \"{endpoint}\"\ncredential = \"custom-gw\"\ncontext_window = 99999\n",
+    );
+    std::fs::write(&cfg_path, manual_discovered_cfg).unwrap();
+    app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
+
+    run_command(&mut app, "provider");
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom
+    }
+    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(Event::Paste(endpoint));
+    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
+    app.event(Event::Paste("-manual".into()));
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-new-manual".into()));
+    app.event(key(KeyCode::Enter)); // Step 3
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
+    )
+    .await;
+    app.event(key(KeyCode::Enter)); // Keep `custom-discovered-256k` unchanged
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+    assert_eq!(
+        app.options.config.model_profiles()["custom-manual"].context_window,
+        Some(99_999)
+    );
+    let preserved_text = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(
+        preserved_text.contains("context_window = 99999"),
+        "{preserved_text}"
+    );
+
+    server_task.abort();
+}

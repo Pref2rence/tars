@@ -9,9 +9,16 @@
 //! round's usage would remove the wrapper, but the compaction policy remains
 //! TARS's.
 
+use super::SUMMARY_SOURCE;
+use crate::prelude::{
+    PRELUDE_AGENTS_SOURCE, PRELUDE_BASE_SOURCE, PRELUDE_DYNAMIC_CUSTOM_SOURCE, PRELUDE_ENV_SOURCE,
+    PRELUDE_SKILLS_SOURCE, PRELUDE_STATIC_CUSTOM_SOURCE, PRELUDE_USER_INSTRUCTIONS_SOURCE,
+    PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
+};
+use crate::skills::SKILL_SOURCE;
 use causa::kernel::{
-    CallControl, Context, ModelGateway, ModelInvokeError, ModelOutput, ModelRequest, ModelStream,
-    StreamDelta,
+    BlockContent, CallControl, ContentPart, Context, ContextBlock, ModelGateway, ModelInvokeError,
+    ModelOutput, ModelRequest, ModelStream, StreamDelta,
 };
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -110,6 +117,169 @@ impl UsageTracker {
             .lock()
             .expect("usage tracker has no callbacks")
             .pending_prepare_bytes = None;
+    }
+
+    /// Most recent upstream-reported prompt size in tokens, if recorded.
+    pub(crate) fn last_prompt_tokens(&self) -> Option<u64> {
+        self.state
+            .lock()
+            .expect("usage tracker has no callbacks")
+            .last_prompt_tokens
+    }
+}
+
+/// Token estimate breakdown across prelude, instructions, tools, media, and conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextBreakdown {
+    /// Tokens from static system prelude and dynamic custom context blocks.
+    pub system_prelude_tokens: u64,
+    /// Tokens from user and workspace instruction blocks (`AGENTS.md` / `CLAUDE.md`).
+    pub instructions_tokens: u64,
+    /// Tokens from skill/agent catalogs and standalone promoted skills.
+    pub skills_agents_tokens: u64,
+    /// Tokens from dynamic environment (`<env>`) prelude blocks.
+    pub env_tokens: u64,
+    /// Tokens from compaction summary briefs.
+    pub briefs_tokens: u64,
+    /// Tokens from conversation messages (text and sealed provider reasoning items).
+    pub conversation_tokens: u64,
+    /// Tokens from tool calls, tool results (excluding media payloads), and tool change declarations.
+    pub tool_tokens: u64,
+    /// Tokens from media attachments (`ContentPart::Media` and `ToolResult.media`).
+    pub media_tokens: u64,
+    /// Sum of estimated tokens across all eight categories.
+    pub total_estimated_tokens: u64,
+    /// Most recent upstream-reported prompt tokens for the active session, if any.
+    pub upstream_prompt_tokens: Option<u64>,
+    /// Configured model context window in tokens, or `None` when unknown.
+    pub context_window: Option<u64>,
+    /// Whether automatic compaction is enabled.
+    pub auto_compact: bool,
+    /// Configured automatic compaction trigger percentage (`10..=95`).
+    pub compact_threshold: u8,
+}
+
+fn serialized_bytes<T: serde::Serialize>(value: &T) -> u64 {
+    serde_json::to_vec(value)
+        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
+    // Category indices:
+    // 0: system_prelude, 1: instructions, 2: skills_agents, 3: env,
+    // 4: briefs, 5: conversation, 6: tool, 7: media
+    let block_bytes = serialized_bytes(block);
+    match block.content() {
+        BlockContent::ToolCall(_) | BlockContent::ToolChange(_) => {
+            bytes[6] = bytes[6].saturating_add(block_bytes);
+        }
+        BlockContent::ToolResult(result) => {
+            if result.media.is_empty() {
+                bytes[6] = bytes[6].saturating_add(block_bytes);
+            } else {
+                let media_bytes = result
+                    .media
+                    .iter()
+                    .map(serialized_bytes)
+                    .fold(0u64, u64::saturating_add)
+                    .min(block_bytes);
+                bytes[7] = bytes[7].saturating_add(media_bytes);
+                bytes[6] = bytes[6].saturating_add(block_bytes - media_bytes);
+            }
+        }
+        BlockContent::Message { parts, .. } => match block.meta().source.as_deref() {
+            Some(
+                PRELUDE_BASE_SOURCE
+                | PRELUDE_STATIC_CUSTOM_SOURCE
+                | PRELUDE_DYNAMIC_CUSTOM_SOURCE
+                | "tars:prelude:update:dynamic-custom",
+            ) => {
+                bytes[0] = bytes[0].saturating_add(block_bytes);
+            }
+            Some(
+                PRELUDE_USER_INSTRUCTIONS_SOURCE
+                | PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE
+                | "tars:prelude:update:user-instructions"
+                | "tars:prelude:update:workspace-instructions",
+            ) => {
+                bytes[1] = bytes[1].saturating_add(block_bytes);
+            }
+            Some(
+                PRELUDE_SKILLS_SOURCE
+                | PRELUDE_AGENTS_SOURCE
+                | "tars:prelude:update:skills"
+                | "tars:prelude:update:agents"
+                | SKILL_SOURCE,
+            ) => {
+                bytes[2] = bytes[2].saturating_add(block_bytes);
+            }
+            Some(PRELUDE_ENV_SOURCE | "tars:prelude:update:env") => {
+                bytes[3] = bytes[3].saturating_add(block_bytes);
+            }
+            Some(source) if source == SUMMARY_SOURCE => {
+                bytes[4] = bytes[4].saturating_add(block_bytes);
+            }
+            _ => {
+                if !parts.is_empty() && parts.iter().all(|p| matches!(p, ContentPart::Media(_))) {
+                    bytes[7] = bytes[7].saturating_add(block_bytes);
+                } else {
+                    let media_bytes = parts
+                        .iter()
+                        .filter(|p| matches!(p, ContentPart::Media(_)))
+                        .map(serialized_bytes)
+                        .fold(0u64, u64::saturating_add)
+                        .min(block_bytes);
+                    bytes[7] = bytes[7].saturating_add(media_bytes);
+                    bytes[5] = bytes[5].saturating_add(block_bytes - media_bytes);
+                }
+            }
+        },
+    }
+}
+
+/// Estimate a category-by-category token breakdown for `context`.
+pub fn estimate_context_breakdown(
+    context: &Context,
+    upstream_prompt_tokens: Option<u64>,
+    context_window: Option<u64>,
+    auto_compact: bool,
+    compact_threshold: u8,
+) -> ContextBreakdown {
+    let mut category_bytes = [0u64; 8];
+    for block in context.blocks() {
+        classify_block(block, &mut category_bytes);
+    }
+    let system_prelude_tokens = estimate_bytes(category_bytes[0]);
+    let instructions_tokens = estimate_bytes(category_bytes[1]);
+    let skills_agents_tokens = estimate_bytes(category_bytes[2]);
+    let env_tokens = estimate_bytes(category_bytes[3]);
+    let briefs_tokens = estimate_bytes(category_bytes[4]);
+    let conversation_tokens = estimate_bytes(category_bytes[5]);
+    let tool_tokens = estimate_bytes(category_bytes[6]);
+    let media_tokens = estimate_bytes(category_bytes[7]);
+    let total_estimated_tokens = system_prelude_tokens
+        .saturating_add(instructions_tokens)
+        .saturating_add(skills_agents_tokens)
+        .saturating_add(env_tokens)
+        .saturating_add(briefs_tokens)
+        .saturating_add(conversation_tokens)
+        .saturating_add(tool_tokens)
+        .saturating_add(media_tokens);
+    ContextBreakdown {
+        system_prelude_tokens,
+        instructions_tokens,
+        skills_agents_tokens,
+        env_tokens,
+        briefs_tokens,
+        conversation_tokens,
+        tool_tokens,
+        media_tokens,
+        total_estimated_tokens,
+        upstream_prompt_tokens,
+        context_window,
+        auto_compact,
+        compact_threshold,
     }
 }
 

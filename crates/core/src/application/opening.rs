@@ -213,6 +213,14 @@ pub(super) async fn initialize(
         }
     };
     definition.validate()?;
+    *entry
+        .discovered_instruction_dirs
+        .lock()
+        .expect("discovered instruction dirs lock") =
+        crate::prelude::extract_discovered_instruction_dirs_from_context(
+            context.blocks(),
+            definition.workspace_root.as_deref(),
+        );
     let loaded_rules = load_command_rules(host, &definition).await?;
     open_report.workspace_rules = loaded_rules.report;
     let workspace_rules_snapshot = loaded_rules.snapshot;
@@ -325,6 +333,7 @@ pub(super) async fn initialize(
             Some(shared_approvals.clone()),
             extra_tools.clone(),
             Some(entry.media_vault.clone()),
+            Some(entry.discovered_instruction_dirs.clone()),
         )
         .await?;
         (
@@ -354,6 +363,7 @@ pub(super) async fn initialize(
             Some(shared_approvals.clone()),
             extra_tools,
             Some(entry.media_vault.clone()),
+            Some(entry.discovered_instruction_dirs.clone()),
         )
         .await?;
         (
@@ -785,6 +795,9 @@ async fn assembled(
     shared_approvals: Option<Arc<ApprovalsHub>>,
     extra_tools: Vec<Arc<dyn causa::kernel::Tool>>,
     media_vault: Option<Arc<crate::media::MediaVault>>,
+    discovered_instruction_dirs: Option<
+        Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>,
+    >,
 ) -> Result<crate::assembly::AssembledSession, ApplicationError> {
     let registry = match initial_skills {
         Some(registry) => registry,
@@ -818,6 +831,9 @@ async fn assembled(
     }
     if let Some(media_vault) = media_vault {
         base = base.with_media_vault(media_vault);
+    }
+    if let Some(dirs) = discovered_instruction_dirs {
+        base = base.with_discovered_instruction_dirs(dirs);
     }
     let base = match host.external_tools.clone() {
         Some(tools) => base.with_external_tools(tools),

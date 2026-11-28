@@ -10,6 +10,11 @@ const MAX_DISCOVERY_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const MAX_ERROR_MESSAGE_CHARS: usize = 200;
 
+/// Minimum accepted context window extracted from `/models` metadata.
+const MIN_DISCOVERED_CONTEXT_WINDOW: u64 = 1_024;
+/// Maximum accepted context window extracted from `/models` metadata.
+const MAX_DISCOVERED_CONTEXT_WINDOW: u64 = 100_000_000;
+
 /// A model entry discovered from a provider `/models` endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveredModel {
@@ -19,6 +24,74 @@ pub struct DiscoveredModel {
     pub display_name: Option<String>,
     /// Optional owner or organization label reported by the endpoint.
     pub owned_by: Option<String>,
+    /// Optional context window in tokens reported by the endpoint (`1_024..=100_000_000`).
+    pub context_window: Option<u64>,
+}
+
+/// Infer the known context window in tokens for well-known model families.
+///
+/// Normalizes `model` with ASCII lowercasing and trims surrounding whitespace,
+/// strips a single leading OpenRouter-style `vendor/` prefix if present, and
+/// returns `None` for unknown, custom, or synthetic test model names so
+/// automatic compaction never activates unexpectedly.
+pub fn infer_known_context_window(provider: Provider, model: &str) -> Option<u64> {
+    let _ = provider;
+    let lowered = model.trim().to_ascii_lowercase();
+    if lowered.is_empty() {
+        return None;
+    }
+    let normalized = match lowered.split_once('/') {
+        Some((vendor, rest)) if !vendor.is_empty() && !rest.is_empty() => rest,
+        _ => lowered.as_str(),
+    };
+    if normalized.starts_with("gpt-5") {
+        Some(400_000)
+    } else if normalized.starts_with("gpt-4.1") {
+        Some(1_047_576)
+    } else if normalized.starts_with("gpt-4o") {
+        Some(128_000)
+    } else if normalized.starts_with("o1")
+        || normalized.starts_with("o3")
+        || normalized.starts_with("o4")
+        || normalized.starts_with("claude-opus-4")
+        || normalized.starts_with("claude-sonnet-4")
+        || normalized.starts_with("claude-haiku-4")
+        || normalized.starts_with("claude-3-7")
+        || normalized.starts_with("claude-3-5")
+        || normalized.starts_with("claude-3-")
+    {
+        Some(200_000)
+    } else if normalized.starts_with("gemini-2.5")
+        || normalized.starts_with("gemini-2.0")
+        || normalized.starts_with("gemini-3")
+    {
+        Some(1_048_576)
+    } else if matches!(normalized, "deepseek-chat" | "deepseek-reasoner") {
+        Some(128_000)
+    } else if normalized.starts_with("grok-3") {
+        Some(131_072)
+    } else if normalized.starts_with("grok-4") {
+        Some(256_000)
+    } else {
+        None
+    }
+}
+
+fn extract_context_window(obj: &serde_json::Map<String, Value>) -> Option<u64> {
+    let valid_u64 = |val: &Value| {
+        val.as_u64()
+            .filter(|n| (MIN_DISCOVERED_CONTEXT_WINDOW..=MAX_DISCOVERED_CONTEXT_WINDOW).contains(n))
+    };
+    obj.get("context_length")
+        .and_then(valid_u64)
+        .or_else(|| obj.get("max_context_tokens").and_then(valid_u64))
+        .or_else(|| obj.get("input_token_limit").and_then(valid_u64))
+        .or_else(|| {
+            obj.get("top_provider")
+                .and_then(Value::as_object)
+                .and_then(|tp| tp.get("context_length"))
+                .and_then(valid_u64)
+        })
 }
 
 /// Errors returned while deriving a `/models` URL or querying an endpoint.
@@ -268,10 +341,12 @@ fn parse_models_response(bytes: &[u8]) -> Result<Vec<DiscoveredModel>, ModelDisc
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
             .map(str::to_owned);
+        let context_window = extract_context_window(obj);
         out.push(DiscoveredModel {
             id: id.to_owned(),
             display_name,
             owned_by,
+            context_window,
         });
     }
     Ok(out)
@@ -527,11 +602,13 @@ mod tests {
                     id: "gpt-5.4".into(),
                     display_name: None,
                     owned_by: Some("openai".into()),
+                    context_window: None,
                 },
                 DiscoveredModel {
                     id: "anthropic/claude-sonnet-4".into(),
                     display_name: Some("Anthropic: Claude Sonnet 4".into()),
                     owned_by: Some("openrouter".into()),
+                    context_window: None,
                 },
             ]
         );
@@ -568,6 +645,7 @@ mod tests {
                 id: "claude-sonnet-4-6".into(),
                 display_name: Some("Claude Sonnet 4.6".into()),
                 owned_by: None,
+                context_window: None,
             }]
         );
     }
@@ -599,11 +677,13 @@ mod tests {
                     id: "qwen3:8b".into(),
                     display_name: None,
                     owned_by: None,
+                    context_window: None,
                 },
                 DiscoveredModel {
                     id: "llama3.3:70b".into(),
                     display_name: None,
                     owned_by: None,
+                    context_window: None,
                 },
             ]
         );
@@ -633,11 +713,13 @@ mod tests {
                     id: "custom-a".into(),
                     display_name: None,
                     owned_by: None,
+                    context_window: None,
                 },
                 DiscoveredModel {
                     id: "custom-b".into(),
                     display_name: Some("Custom B".into()),
                     owned_by: None,
+                    context_window: None,
                 },
             ]
         );
@@ -767,5 +849,122 @@ mod tests {
             malformed_err,
             ModelDiscoveryError::InvalidResponse(_)
         ));
+    }
+
+    #[test]
+    fn extracts_context_window_across_known_fields_and_ignores_invalid_values() {
+        let body = br#"{
+          "data": [
+            {"id": "m-ctx-len", "context_length": 200000},
+            {"id": "m-max-ctx", "max_context_tokens": 131072},
+            {"id": "m-input-limit", "input_token_limit": 1048576},
+            {"id": "m-top-provider", "top_provider": {"context_length": 400000}},
+            {"id": "m-min-bound", "context_length": 1024},
+            {"id": "m-max-bound", "context_length": 100000000},
+            {"id": "m-too-small", "context_length": 1023},
+            {"id": "m-zero", "context_length": 0},
+            {"id": "m-too-large", "context_length": 100000001},
+            {"id": "m-negative", "context_length": -4096},
+            {"id": "m-float", "context_length": 8192.5},
+            {"id": "m-string", "context_length": "128000"}
+          ]
+        }"#;
+        let parsed = parse_models_response(body).unwrap();
+        let by_id: std::collections::HashMap<&str, Option<u64>> = parsed
+            .iter()
+            .map(|m| (m.id.as_str(), m.context_window))
+            .collect();
+        assert_eq!(by_id["m-ctx-len"], Some(200_000));
+        assert_eq!(by_id["m-max-ctx"], Some(131_072));
+        assert_eq!(by_id["m-input-limit"], Some(1_048_576));
+        assert_eq!(by_id["m-top-provider"], Some(400_000));
+        assert_eq!(by_id["m-min-bound"], Some(1_024));
+        assert_eq!(by_id["m-max-bound"], Some(100_000_000));
+        assert_eq!(by_id["m-too-small"], None);
+        assert_eq!(by_id["m-zero"], None);
+        assert_eq!(by_id["m-too-large"], None);
+        assert_eq!(by_id["m-negative"], None);
+        assert_eq!(by_id["m-float"], None);
+        assert_eq!(by_id["m-string"], None);
+    }
+
+    #[test]
+    fn infer_known_context_window_covers_known_families_and_keeps_unknown_none() {
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiResponses, "gpt-5.4"),
+            Some(400_000)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "  openai/GPT-5-mini "),
+            Some(400_000)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "gpt-4.1-mini"),
+            Some(1_047_576)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "gpt-4o-mini"),
+            Some(128_000)
+        );
+        for reasoning in ["o1", "o1-mini", "o3", "o3-mini", "o4-mini"] {
+            assert_eq!(
+                infer_known_context_window(Provider::OpenAiResponses, reasoning),
+                Some(200_000),
+                "{reasoning}"
+            );
+        }
+        for claude in [
+            "claude-opus-4-1",
+            "claude-sonnet-4-6",
+            "anthropic/claude-sonnet-4.6",
+            "claude-haiku-4-5",
+            "claude-3-7-sonnet-20250219",
+            "claude-3-5-sonnet-20241022",
+            "claude-3-opus-20240229",
+        ] {
+            assert_eq!(
+                infer_known_context_window(Provider::Anthropic, claude),
+                Some(200_000),
+                "{claude}"
+            );
+        }
+        for gemini in ["gemini-2.5-pro", "gemini-2.0-flash", "google/gemini-3-pro"] {
+            assert_eq!(
+                infer_known_context_window(Provider::OpenAiChat, gemini),
+                Some(1_048_576),
+                "{gemini}"
+            );
+        }
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "deepseek-chat"),
+            Some(128_000)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "deepseek/deepseek-reasoner"),
+            Some(128_000)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "grok-3"),
+            Some(131_072)
+        );
+        assert_eq!(
+            infer_known_context_window(Provider::OpenAiChat, "grok-4"),
+            Some(256_000)
+        );
+        for unknown in [
+            "local-model",
+            "test-model",
+            "qwen3:8b",
+            "llama3.3:70b",
+            "m",
+            "",
+            "   ",
+        ] {
+            assert_eq!(
+                infer_known_context_window(Provider::OpenAiChat, unknown),
+                None,
+                "unknown/synthetic model {unknown:?} must stay None"
+            );
+        }
     }
 }

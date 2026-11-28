@@ -27,6 +27,7 @@ pub use model::{
 };
 pub use model_discovery::{
     DiscoveredModel, ModelDiscoveryError, derive_models_url, fetch_available_models,
+    infer_known_context_window,
 };
 pub use onboarding::{
     OnboardingError, OnboardingInput, default_config_path, default_store_dir,

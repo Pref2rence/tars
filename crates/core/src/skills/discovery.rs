@@ -16,13 +16,15 @@ const MAX_RESOURCE_DEPTH: usize = 16;
 const MAX_RESOURCE_ENTRIES: usize = 1024;
 
 impl SkillDiscovery {
-    /// Discovers skills across ordered directories and optional workspace `.tars/skills`.
+    /// Discovers skills across ordered directories and optional workspace `.agents/skills` + `.tars/skills`.
     ///
     /// Later directories in `dirs` override earlier entries with the same name.
     /// When `include_workspace` is `true` and `workspace_root` is provided,
-    /// `<workspace_root>/.tars/skills` is scanned last (highest precedence); if
-    /// that default workspace directory does not exist, it is silently skipped.
-    /// Invalid individual skills are skipped and recorded in `diagnostics`.
+    /// `<workspace_root>/.agents/skills` is scanned next (unless it canonicalizes to
+    /// the same directory as `<workspace_root>/.tars/skills`), followed by
+    /// `<workspace_root>/.tars/skills` last (highest precedence); absent workspace
+    /// directories are silently skipped. Canonical root deduplication prevents
+    /// duplicate diagnostics.
     pub fn discover(
         dirs: &[PathBuf],
         workspace_root: Option<&Path>,
@@ -33,28 +35,52 @@ impl SkillDiscovery {
             diagnostics: Vec::new(),
         };
 
+        let mut scanned_roots = HashSet::new();
         for dir in dirs {
-            scan_skills_root(dir, &mut discovery);
+            scan_skills_root(dir, &mut discovery, &mut scanned_roots);
         }
 
         if include_workspace && let Some(root) = workspace_root {
-            let ws_skills = root.join(".tars").join("skills");
-            match fs::metadata(&ws_skills) {
-                Ok(_) => scan_skills_root(&ws_skills, &mut discovery),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => discovery.diagnostics.push(SkillDiagnostic {
-                    path: ws_skills,
-                    kind: SkillDiagnosticKind::DirectoryUnavailable,
-                    message: format!("failed to inspect workspace skills directory: {error}"),
-                }),
+            let agents_skills = root.join(".agents").join("skills");
+            let tars_skills = root.join(".tars").join("skills");
+            let tars_canon = fs::canonicalize(&tars_skills).ok();
+            let agents_canon = fs::canonicalize(&agents_skills).ok();
+            let same_as_tars = agents_canon.is_some() && agents_canon == tars_canon;
+            if !same_as_tars {
+                scan_optional_workspace_skills_dir(
+                    &agents_skills,
+                    &mut discovery,
+                    &mut scanned_roots,
+                );
             }
+            scan_optional_workspace_skills_dir(&tars_skills, &mut discovery, &mut scanned_roots);
         }
 
         discovery
     }
 }
 
-fn scan_skills_root(root: &Path, discovery: &mut SkillDiscovery) {
+fn scan_optional_workspace_skills_dir(
+    ws_skills: &Path,
+    discovery: &mut SkillDiscovery,
+    scanned_roots: &mut HashSet<PathBuf>,
+) {
+    match fs::metadata(ws_skills) {
+        Ok(_) => scan_skills_root(ws_skills, discovery, scanned_roots),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => discovery.diagnostics.push(SkillDiagnostic {
+            path: ws_skills.to_owned(),
+            kind: SkillDiagnosticKind::DirectoryUnavailable,
+            message: format!("failed to inspect workspace skills directory: {error}"),
+        }),
+    }
+}
+
+fn scan_skills_root(
+    root: &Path,
+    discovery: &mut SkillDiscovery,
+    scanned_roots: &mut HashSet<PathBuf>,
+) {
     let canon_root = match fs::canonicalize(root) {
         Ok(path) => path,
         Err(error) => {
@@ -66,22 +92,27 @@ fn scan_skills_root(root: &Path, discovery: &mut SkillDiscovery) {
             return;
         }
     };
+    let emit_diagnostics = scanned_roots.insert(canon_root.clone());
     match fs::metadata(&canon_root) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
-            discovery.diagnostics.push(SkillDiagnostic {
-                path: root.to_owned(),
-                kind: SkillDiagnosticKind::DirectoryUnavailable,
-                message: "skills path is not a directory".into(),
-            });
+            if emit_diagnostics {
+                discovery.diagnostics.push(SkillDiagnostic {
+                    path: root.to_owned(),
+                    kind: SkillDiagnosticKind::DirectoryUnavailable,
+                    message: "skills path is not a directory".into(),
+                });
+            }
             return;
         }
         Err(error) => {
-            discovery.diagnostics.push(SkillDiagnostic {
-                path: root.to_owned(),
-                kind: SkillDiagnosticKind::DirectoryUnavailable,
-                message: format!("cannot inspect skills directory: {error}"),
-            });
+            if emit_diagnostics {
+                discovery.diagnostics.push(SkillDiagnostic {
+                    path: root.to_owned(),
+                    kind: SkillDiagnosticKind::DirectoryUnavailable,
+                    message: format!("cannot inspect skills directory: {error}"),
+                });
+            }
             return;
         }
     }
@@ -89,22 +120,26 @@ fn scan_skills_root(root: &Path, discovery: &mut SkillDiscovery) {
     let entries = match read_sorted_dir(&canon_root) {
         Ok(entries) => entries,
         Err(error) => {
-            discovery.diagnostics.push(SkillDiagnostic {
-                path: canon_root,
-                kind: SkillDiagnosticKind::DirectoryUnavailable,
-                message: format!("cannot read skills directory: {error}"),
-            });
+            if emit_diagnostics {
+                discovery.diagnostics.push(SkillDiagnostic {
+                    path: canon_root,
+                    kind: SkillDiagnosticKind::DirectoryUnavailable,
+                    message: format!("cannot read skills directory: {error}"),
+                });
+            }
             return;
         }
     };
 
     for (entry_name, entry_path) in entries {
         let Some(dir_name) = entry_name.to_str() else {
-            discovery.diagnostics.push(SkillDiagnostic {
-                path: entry_path,
-                kind: SkillDiagnosticKind::InvalidName,
-                message: "skill directory name is not valid UTF-8".into(),
-            });
+            if emit_diagnostics {
+                discovery.diagnostics.push(SkillDiagnostic {
+                    path: entry_path,
+                    kind: SkillDiagnosticKind::InvalidName,
+                    message: "skill directory name is not valid UTF-8".into(),
+                });
+            }
             continue;
         };
 
@@ -113,11 +148,13 @@ fn scan_skills_root(root: &Path, discovery: &mut SkillDiscovery) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => continue,
             Err(error) => {
-                discovery.diagnostics.push(SkillDiagnostic {
-                    path: entry_path,
-                    kind: SkillDiagnosticKind::IoError,
-                    message: format!("cannot inspect skill entry: {error}"),
-                });
+                if emit_diagnostics {
+                    discovery.diagnostics.push(SkillDiagnostic {
+                        path: entry_path,
+                        kind: SkillDiagnosticKind::IoError,
+                        message: format!("cannot inspect skill entry: {error}"),
+                    });
+                }
                 continue;
             }
         }
@@ -125,18 +162,24 @@ fn scan_skills_root(root: &Path, discovery: &mut SkillDiscovery) {
         let canon_skill_dir = match fs::canonicalize(&entry_path) {
             Ok(path) => path,
             Err(error) => {
-                discovery.diagnostics.push(SkillDiagnostic {
-                    path: entry_path,
-                    kind: SkillDiagnosticKind::IoError,
-                    message: format!("cannot canonicalize skill directory: {error}"),
-                });
+                if emit_diagnostics {
+                    discovery.diagnostics.push(SkillDiagnostic {
+                        path: entry_path,
+                        kind: SkillDiagnosticKind::IoError,
+                        message: format!("cannot canonicalize skill directory: {error}"),
+                    });
+                }
                 continue;
             }
         };
 
-        if let Some(entry) =
-            load_skill_from_dir(dir_name, &canon_skill_dir, &mut discovery.diagnostics)
-        {
+        let mut sink = Vec::new();
+        let diag_target = if emit_diagnostics {
+            &mut discovery.diagnostics
+        } else {
+            &mut sink
+        };
+        if let Some(entry) = load_skill_from_dir(dir_name, &canon_skill_dir, diag_target) {
             discovery.registry.insert(entry);
         }
     }

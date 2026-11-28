@@ -241,6 +241,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
         permission_mode: crate::permission::PermissionMode::AcceptEdits,
         capabilities: BTreeSet::new(),
         platform: "linux".into(),
+        discovered_instruction_dirs: BTreeSet::new(),
     };
     // WorkspaceInstructions came from original ws_v1 without ws_root file -> check Env + UserInstructions stay 0.
     let update = evaluate_dynamic_updates(after, &p_def, &p_state, &PreludeBudgetConfig::default());

@@ -3546,3 +3546,98 @@ async fn test_mc06_manual_compact_is_never_intercepted_by_micro_compaction() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn managed_session_context_breakdown_reports_categories_and_rejects_busy_or_closed() {
+    let store = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(store.path().into()));
+    let hold_gateway = Arc::new(HoldTurnGateway::new());
+    host.set_test_gateway(Some(hold_gateway.clone() as Arc<dyn ModelGateway>));
+
+    let session = host
+        .create(PreparedCreate::persistent(
+            compacting_definition(Some(128_000)),
+            earlier_conversation(),
+        ))
+        .await
+        .unwrap();
+
+    let idle = session.context_breakdown().unwrap();
+    assert_eq!(idle.context_window, Some(128_000));
+    assert!(idle.auto_compact);
+    assert_eq!(idle.compact_threshold, 70);
+    assert!(idle.conversation_tokens > 0);
+    assert_eq!(idle.upstream_prompt_tokens, None);
+
+    // While a turn is running, context_breakdown returns Busy.
+    let receipt = session
+        .submit(SubmitRequest {
+            request_key: "busy-check".into(),
+            blocks: short_request(),
+        })
+        .unwrap();
+    hold_gateway.entered.notified().await;
+    let busy_err = session.context_breakdown().unwrap_err();
+    assert!(
+        matches!(
+            busy_err,
+            ApplicationError::Session(crate::session::SessionError::Busy { .. })
+        ),
+        "expected Busy, got {busy_err:?}"
+    );
+    hold_gateway.release.notify_waiters();
+    finished(&session, &receipt.work).await;
+    session.wait_saved().await.unwrap();
+
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let closed_err = session.context_breakdown().unwrap_err();
+    assert!(
+        matches!(closed_err, ApplicationError::Closed),
+        "expected Closed, got {closed_err:?}"
+    );
+}
+
+struct HoldTurnGateway {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl HoldTurnGateway {
+    fn new() -> Self {
+        Self {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelGateway for HoldTurnGateway {
+    async fn invoke(
+        &self,
+        _request: &causa::kernel::ModelRequest,
+        _control: &causa::kernel::CallControl,
+    ) -> Result<causa::kernel::ModelOutput, causa::kernel::ModelInvokeError> {
+        self.entered.notify_waiters();
+        self.release.notified().await;
+        Ok(causa::kernel::ModelOutput::new(
+            causa::kernel::ModelResponse {
+                items: vec![causa::kernel::ModelItem::text("done")],
+            },
+            causa::kernel::ModelStopReason::EndTurn,
+        ))
+    }
+
+    async fn stream(
+        &self,
+        request: &causa::kernel::ModelRequest,
+        control: &causa::kernel::CallControl,
+    ) -> Result<causa::kernel::ModelStream, causa::kernel::ModelInvokeError> {
+        let out = self.invoke(request, control).await?;
+        Ok(Box::pin(futures_util::stream::once(async move {
+            causa::kernel::StreamDelta::Done { final_output: out }
+        })))
+    }
+}

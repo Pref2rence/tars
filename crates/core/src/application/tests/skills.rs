@@ -601,3 +601,254 @@ async fn test_si06_parallel_same_skill_calls_in_one_batch_dedup_race_free() {
         .await
         .unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subdir_instructions_discovered_on_read_are_injected_on_next_submit() {
+    struct SubdirCaptureGateway {
+        steps: Mutex<std::collections::VecDeque<ScriptStep>>,
+        captured_blocks: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelGateway for SubdirCaptureGateway {
+        async fn invoke(
+            &self,
+            request: &ModelRequest,
+            _: &causa::kernel::CallControl,
+        ) -> Result<ModelOutput, ModelInvokeError> {
+            let block_texts: Vec<String> = request.frame.blocks.iter().map(text_of).collect();
+            self.captured_blocks.lock().unwrap().push(block_texts);
+            match self.steps.lock().unwrap().pop_front().expect("step") {
+                ScriptStep::ToolCalls(calls) => Ok(ModelOutput::new(
+                    ModelResponse {
+                        items: calls
+                            .into_iter()
+                            .map(|(name, args)| {
+                                ModelItem::tool_call(ToolCallDraft::new(name, args))
+                            })
+                            .collect(),
+                    },
+                    ModelStopReason::ToolUse,
+                )),
+                ScriptStep::Answer(text) => Ok(ModelOutput::new(
+                    ModelResponse {
+                        items: vec![ModelItem::text(text)],
+                    },
+                    ModelStopReason::EndTurn,
+                )),
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let store_dir = temp.path().join("store");
+    let ws_dir = temp.path().join("ws");
+    let nested = ws_dir.join("nested");
+    let nested_mod = nested.join("mod");
+    std::fs::create_dir_all(&nested_mod).unwrap();
+    std::fs::write(ws_dir.join("AGENTS.md"), "ROOT_CONVENTIONS").unwrap();
+    std::fs::write(nested.join("AGENTS.md"), "NESTED_AGENTS_RULES").unwrap();
+    std::fs::write(nested_mod.join("CLAUDE.md"), "MOD_CLAUDE_RULES").unwrap();
+    std::fs::write(nested_mod.join("hello.txt"), "hello world").unwrap();
+
+    let host = SessionHost::new(Some(store_dir));
+    let recorded_requests = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let gateway: Arc<dyn ModelGateway> = Arc::new(SubdirCaptureGateway {
+        steps: Mutex::new(
+            vec![
+                ScriptStep::ToolCalls(vec![(
+                    "read_file",
+                    serde_json::json!({ "path": "nested/mod/hello.txt" }),
+                )]),
+                ScriptStep::Answer("read complete"),
+                ScriptStep::Answer("turn 2 ok"),
+            ]
+            .into(),
+        ),
+        captured_blocks: recorded_requests.clone(),
+    });
+    host.set_test_gateway(Some(gateway));
+
+    let mut def = definition();
+    def.workspace_root = Some(ws_dir.canonicalize().unwrap());
+    def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    def.permission_mode = Some(PermissionMode::FullAccess);
+    def.max_model_rounds = 4;
+    def.max_tool_calls = 4;
+    def.prelude.skills_enabled = false;
+
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+
+    submit_and_wait(&session, "sub-1", "read nested file").await;
+    submit_and_wait(&session, "sub-2", "follow nested rules").await;
+
+    let joined = {
+        let reqs = recorded_requests.lock().unwrap();
+        let turn2_blocks = reqs.last().expect("turn 2 request");
+        turn2_blocks.join("\n---\n")
+    };
+    assert!(joined.contains("ROOT_CONVENTIONS"), "{joined}");
+    assert!(
+        joined.contains("<!-- nested/AGENTS.md -->\nNESTED_AGENTS_RULES"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("<!-- nested/mod/CLAUDE.md -->\nMOD_CLAUDE_RULES"),
+        "{joined}"
+    );
+
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn subdir_instructions_survive_persistent_reopen_without_spurious_updates() {
+    struct ReopenSubdirGateway {
+        steps: Mutex<std::collections::VecDeque<ScriptStep>>,
+        captured_blocks: Arc<Mutex<Vec<Vec<String>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelGateway for ReopenSubdirGateway {
+        async fn invoke(
+            &self,
+            request: &ModelRequest,
+            _: &causa::kernel::CallControl,
+        ) -> Result<ModelOutput, ModelInvokeError> {
+            let block_texts: Vec<String> = request.frame.blocks.iter().map(text_of).collect();
+            self.captured_blocks.lock().unwrap().push(block_texts);
+            match self.steps.lock().unwrap().pop_front().expect("step") {
+                ScriptStep::ToolCalls(calls) => Ok(ModelOutput::new(
+                    ModelResponse {
+                        items: calls
+                            .into_iter()
+                            .map(|(name, args)| {
+                                ModelItem::tool_call(ToolCallDraft::new(name, args))
+                            })
+                            .collect(),
+                    },
+                    ModelStopReason::ToolUse,
+                )),
+                ScriptStep::Answer(text) => Ok(ModelOutput::new(
+                    ModelResponse {
+                        items: vec![ModelItem::text(text)],
+                    },
+                    ModelStopReason::EndTurn,
+                )),
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let store_dir = temp.path().join("store");
+    let ws_dir = temp.path().join("ws");
+    let sub_dir = ws_dir.join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    std::fs::write(ws_dir.join("AGENTS.md"), "ROOT_RULES").unwrap();
+    std::fs::write(sub_dir.join("AGENTS.md"), "SUB_RULES").unwrap();
+    std::fs::write(sub_dir.join("file.txt"), "sub file content").unwrap();
+
+    let recorded_requests = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let gateway: Arc<dyn ModelGateway> = Arc::new(ReopenSubdirGateway {
+        steps: Mutex::new(
+            vec![
+                ScriptStep::ToolCalls(vec![(
+                    "read_file",
+                    serde_json::json!({ "path": "sub/file.txt" }),
+                )]),
+                ScriptStep::Answer("turn 1 read done"),
+                ScriptStep::Answer("turn 2 saw sub rules"),
+                ScriptStep::Answer("turn 3 after reopen"),
+            ]
+            .into(),
+        ),
+        captured_blocks: recorded_requests.clone(),
+    });
+
+    let host = SessionHost::new(Some(store_dir.clone()));
+    host.set_test_gateway(Some(gateway.clone()));
+
+    let mut def = definition();
+    def.workspace_root = Some(ws_dir.canonicalize().unwrap());
+    def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    def.permission_mode = Some(PermissionMode::FullAccess);
+    def.max_model_rounds = 4;
+    def.max_tool_calls = 4;
+    def.prelude.skills_enabled = false;
+
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+    let conv_id = session.target().conversation_id().clone();
+
+    submit_and_wait(&session, "reopen-t1", "read sub/file.txt").await;
+    submit_and_wait(&session, "reopen-t2", "check sub rules").await;
+
+    let ws_update_src = DynamicSection::WorkspaceInstructions.update_source();
+    let updates_before_close = session
+        .read_materials()
+        .unwrap()
+        .context
+        .blocks()
+        .iter()
+        .filter(|b| b.meta().source.as_deref() == Some(ws_update_src))
+        .count();
+    assert_eq!(
+        updates_before_close, 1,
+        "Turn 2 must inject exactly one workspace-instructions update block"
+    );
+
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // Reopen persistent session on a fresh SessionHost over the same store.
+    let reopened_host = SessionHost::new(Some(store_dir));
+    reopened_host.set_test_gateway(Some(gateway));
+    let reopened = reopened_host.open(conv_id).await.unwrap();
+
+    submit_and_wait(&reopened, "reopen-t3", "verify after reopen").await;
+
+    let blocks_after_reopen = reopened.read_materials().unwrap().context.blocks().to_vec();
+    let updates_after_reopen = blocks_after_reopen
+        .iter()
+        .filter(|b| b.meta().source.as_deref() == Some(ws_update_src))
+        .count();
+    assert_eq!(
+        updates_after_reopen, 1,
+        "Turn 3 after reopen must emit ZERO spurious workspace-instructions update blocks"
+    );
+
+    let effective = crate::prelude::effective_section_contents(&blocks_after_reopen);
+    let effective_ws = effective
+        .get(&DynamicSection::WorkspaceInstructions)
+        .and_then(|v| v.as_deref())
+        .expect("effective workspace instructions");
+    assert!(
+        effective_ws.contains("<!-- sub/AGENTS.md -->\nSUB_RULES"),
+        "sub/AGENTS.md must stay in effective workspace instructions: {effective_ws}"
+    );
+
+    let turn3_joined = recorded_requests
+        .lock()
+        .unwrap()
+        .last()
+        .expect("turn 3 request")
+        .join("\n---\n");
+    assert!(
+        turn3_joined.contains("<!-- sub/AGENTS.md -->\nSUB_RULES"),
+        "Turn 3 model request must include sub/AGENTS.md: {turn3_joined}"
+    );
+
+    reopened_host
+        .close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}

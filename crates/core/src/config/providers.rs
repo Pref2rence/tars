@@ -125,6 +125,8 @@ pub struct ProfileUpsertInput {
     pub endpoint: Option<String>,
     /// Optional maximum output tokens per model call (required and positive for Anthropic).
     pub max_tokens: Option<u32>,
+    /// Optional model context window in tokens (`Some(0)` is rejected; `None` preserves existing manual config).
+    pub context_window: Option<u64>,
 }
 
 struct NormalizedUpsert<'a> {
@@ -135,6 +137,7 @@ struct NormalizedUpsert<'a> {
     credential: &'a str,
     endpoint: Option<&'a str>,
     max_tokens: Option<u32>,
+    context_window: Option<u64>,
 }
 
 /// Insert or update `[profiles.<profile_name>]` in `config_path` using only a
@@ -271,6 +274,11 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
             crate::definition::DefinitionError::InvalidMaxTokens,
         ));
     }
+    if input.context_window == Some(0) {
+        return Err(ConfigError::Definition(
+            crate::definition::DefinitionError::InvalidContextWindow,
+        ));
+    }
     if input.provider == Provider::Anthropic && input.max_tokens.is_none() {
         return Err(ConfigError::AnthropicRequiresMaxTokens);
     }
@@ -283,6 +291,7 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         credential,
         endpoint,
         max_tokens: input.max_tokens,
+        context_window: input.context_window,
     })
 }
 
@@ -323,6 +332,9 @@ fn rendered_profile_fields(input: &NormalizedUpsert<'_>) -> Vec<String> {
     }
     if let Some(max_tokens) = input.max_tokens {
         lines.push(format!("max_tokens = {max_tokens}"));
+    }
+    if let Some(context_window) = input.context_window {
+        lines.push(format!("context_window = {context_window}"));
     }
     lines
 }
@@ -702,7 +714,7 @@ fn merge_existing_config(
             }
             ActiveSection::TargetProfile => {
                 if lhs.len() == 1
-                    && let Some(key) = managed_key_name(&lhs[0])
+                    && let Some(key) = managed_key_name(&lhs[0], input.context_window.is_some())
                 {
                     managed_spans.insert(key, (start_line, end_line));
                     target_last_managed_line = Some(end_line);
@@ -867,7 +879,7 @@ fn merge_existing_config(
 }
 
 fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<String>)> {
-    vec![
+    let mut lines = vec![
         (
             "provider",
             Some(format!(
@@ -894,10 +906,17 @@ fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<
             "max_tokens",
             input.max_tokens.map(|mt| format!("max_tokens = {mt}")),
         ),
-    ]
+    ];
+    if let Some(context_window) = input.context_window {
+        lines.push((
+            "context_window",
+            Some(format!("context_window = {context_window}")),
+        ));
+    }
+    lines
 }
 
-fn managed_key_name(key: &str) -> Option<&'static str> {
+fn managed_key_name(key: &str, manage_context_window: bool) -> Option<&'static str> {
     match key {
         "provider" => Some("provider"),
         "model" => Some("model"),
@@ -906,6 +925,7 @@ fn managed_key_name(key: &str) -> Option<&'static str> {
         "api_key_env" => Some("api_key_env"),
         "endpoint" => Some("endpoint"),
         "max_tokens" => Some("max_tokens"),
+        "context_window" if manage_context_window => Some("context_window"),
         _ => None,
     }
 }
@@ -1077,6 +1097,7 @@ mod tests {
                 credential: "openai".into(),
                 endpoint: Some("   ".into()),
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1143,6 +1164,7 @@ max_tokens = 8192
                 credential: "openai".into(),
                 endpoint: None,
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1213,6 +1235,7 @@ mcp = ["echo"]
                 credential: "deepseek".into(),
                 endpoint: Some("https://api.deepseek.com/v1/chat/completions".into()),
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1250,6 +1273,7 @@ mcp = ["missing_server"]
                 credential: "deepseek".into(),
                 endpoint: None,
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap_err();
@@ -1270,6 +1294,7 @@ mcp = ["missing_server"]
             credential: "openai".into(),
             endpoint: None,
             max_tokens: None,
+            context_window: None,
         };
 
         // Validation checks before disk writes
@@ -1385,6 +1410,7 @@ temperature = 0.2
                 credential: "openrouter".into(),
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1416,6 +1442,7 @@ temperature = 0.2
                 credential: "openrouter".into(),
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1455,6 +1482,7 @@ models = [
                 credential: "openrouter".into(),
                 endpoint: None,
                 max_tokens: None,
+                context_window: None,
             },
         )
         .unwrap();
@@ -1478,10 +1506,106 @@ models = [
                     credential: "openrouter".into(),
                     endpoint: None,
                     max_tokens: None,
+                    context_window: None,
                 },
             )
             .unwrap_err();
             assert!(matches!(err, ConfigError::InvalidProfileModels(ref p) if p == "openrouter"));
         }
+    }
+
+    #[test]
+    fn upsert_profile_in_config_writes_and_preserves_context_window_and_rejects_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+
+        let zero_err = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "local".into(),
+                provider: Provider::OpenAiChat,
+                model: "local-model".into(),
+                models: Vec::new(),
+                credential: "local".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: Some(0),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            zero_err,
+            ConfigError::Definition(DefinitionError::InvalidContextWindow)
+        ));
+        assert!(!config_path.exists());
+
+        let created = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "local".into(),
+                provider: Provider::OpenAiChat,
+                model: "local-model".into(),
+                models: Vec::new(),
+                credential: "local".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: Some(262_144),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            created.model_profiles()["local"].context_window,
+            Some(262_144)
+        );
+        let text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(text.contains("context_window = 262144"), "{text}");
+
+        // Reconfiguring with context_window: None must preserve existing manual context_window.
+        let preserved = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "local".into(),
+                provider: Provider::OpenAiChat,
+                model: "custom-model-v2".into(),
+                models: Vec::new(),
+                credential: "local".into(),
+                endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".into()),
+                max_tokens: None,
+                context_window: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            preserved.model_profiles()["local"].context_window,
+            Some(262_144)
+        );
+        let preserved_text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(
+            preserved_text.contains("context_window = 262144"),
+            "{preserved_text}"
+        );
+
+        // Updating with Some(new_window) replaces existing context_window in place.
+        let replaced = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "local".into(),
+                provider: Provider::OpenAiChat,
+                model: "custom-model-v2".into(),
+                models: Vec::new(),
+                credential: "local".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: Some(524_288),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            replaced.model_profiles()["local"].context_window,
+            Some(524_288)
+        );
+        let replaced_text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(replaced_text.contains("context_window = 524288"));
+        assert!(!replaced_text.contains("262144"));
     }
 }

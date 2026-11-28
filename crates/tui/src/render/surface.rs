@@ -1364,6 +1364,24 @@ pub(super) fn context_label(usage: Option<tars_core::application::ContextUsage>)
     Some(label)
 }
 
+pub(super) fn context_label_color(usage: Option<tars_core::application::ContextUsage>) -> Color {
+    let Some(usage) = usage else {
+        return MUTED;
+    };
+    let Some(window) = usage.context_window.filter(|&w| w > 0) else {
+        return MUTED;
+    };
+    let percent =
+        (u128::from(usage.estimate_tokens) * 100 + u128::from(window) / 2) / u128::from(window);
+    if percent >= 95 {
+        super::theme::ERR
+    } else if percent >= 80 {
+        super::theme::WARN
+    } else {
+        MUTED
+    }
+}
+
 fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>) {
     let open = entry.is_some_and(|e| e.session.is_some());
     let displayed_workspace = if let Some(entry) = entry {
@@ -1496,16 +1514,9 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
                     head.to_owned()
                 };
             }
-            let over = usage.is_some_and(|usage| {
-                usage
-                    .context_window
-                    .is_some_and(|window| usage.estimate_tokens >= window)
-            });
+            let ctx_color = context_label_color(usage);
             spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
-            spans.push(Span::styled(
-                label,
-                Style::default().fg(if over { Color::Yellow } else { MUTED }),
-            ));
+            spans.push(Span::styled(label, Style::default().fg(ctx_color)));
         }
         if e.active_bg_count > 0 {
             spans.push(Span::styled(
@@ -1725,7 +1736,8 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::context_label;
+    use super::super::theme;
+    use super::{MUTED, context_label, context_label_color};
     use tars_core::application::ContextUsage;
 
     #[test]
@@ -1751,5 +1763,37 @@ mod tests {
             "ctx 63% / 200k · auto off"
         );
         assert_eq!(context_label(None), None);
+    }
+
+    #[test]
+    fn context_label_color_uses_warn_and_err_thresholds() {
+        let make = |estimate_tokens, context_window| ContextUsage {
+            estimate_tokens,
+            context_window,
+            auto_compact: true,
+            compact_threshold: 70,
+        };
+        assert_eq!(context_label_color(None), MUTED);
+        assert_eq!(context_label_color(Some(make(50_000, None))), MUTED);
+        assert_eq!(
+            context_label_color(Some(make(79_000, Some(100_000)))),
+            MUTED
+        );
+        assert_eq!(
+            context_label_color(Some(make(80_000, Some(100_000)))),
+            theme::WARN
+        );
+        assert_eq!(
+            context_label_color(Some(make(94_000, Some(100_000)))),
+            theme::WARN
+        );
+        assert_eq!(
+            context_label_color(Some(make(95_000, Some(100_000)))),
+            theme::ERR
+        );
+        assert_eq!(
+            context_label_color(Some(make(120_000, Some(100_000)))),
+            theme::ERR
+        );
     }
 }

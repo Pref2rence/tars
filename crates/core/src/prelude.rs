@@ -21,13 +21,14 @@ pub use contract::{
     dynamic_section_from_prefix_source, dynamic_section_from_update_source, has_prelude,
     is_any_prelude_source, is_prelude_prefix_source, is_prelude_update_source,
 };
-pub use engine::{build_initial_prelude, effective_section_contents, evaluate_dynamic_updates};
 pub(crate) use engine::{
-    build_initial_prelude_with_registries, discover_skills_for_prelude,
-    evaluate_dynamic_updates_with_registries, fold_dynamic_prefix,
+    SubdirInstructionsProcessor, build_initial_prelude_with_registries,
+    discover_skills_for_prelude, evaluate_dynamic_updates_with_registries,
+    extract_discovered_instruction_dirs_from_context, fold_dynamic_prefix,
 };
+pub use engine::{build_initial_prelude, effective_section_contents, evaluate_dynamic_updates};
 pub use types::{
-    CapabilityCategory, DynamicCustomSlot, DynamicUpdate, InitialPrelude, PreludeBudgetConfig,
-    PreludeDefinition, PreludeDiagnostic, PreludeDiagnosticKind, PreludeError, PreludeRuntimeState,
-    StaticCustomSlot,
+    CapabilityCategory, DynamicCustomSlot, DynamicUpdate, InitialPrelude,
+    MAX_DISCOVERED_INSTRUCTION_DIRS, PreludeBudgetConfig, PreludeDefinition, PreludeDiagnostic,
+    PreludeDiagnosticKind, PreludeError, PreludeRuntimeState, StaticCustomSlot,
 };

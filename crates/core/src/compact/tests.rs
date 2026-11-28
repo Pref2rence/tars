@@ -3480,3 +3480,165 @@ async fn test_be08_spilled_preview_and_record_pointer_contain_recall_id_and_reca
     };
     assert!(output_text.contains("compacted original block body"));
 }
+
+#[test]
+fn estimate_context_breakdown_classifies_all_eight_categories_including_sealed_and_media() {
+    use super::SUMMARY_SOURCE;
+    use super::estimate::estimate_context_breakdown;
+    use crate::prelude::{
+        PRELUDE_BASE_SOURCE, PRELUDE_DYNAMIC_CUSTOM_SOURCE, PRELUDE_ENV_SOURCE,
+        PRELUDE_SKILLS_SOURCE, PRELUDE_STATIC_CUSTOM_SOURCE, PRELUDE_USER_INSTRUCTIONS_SOURCE,
+        PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
+    };
+    use crate::skills::SKILL_SOURCE;
+    use causa::kernel::{MediaRef, ModelItem, ModelUsage, SealedPart, TextPayload, ToolChange};
+
+    let mut blocks = Vec::new();
+    let push = |blocks: &mut Vec<ContextBlock>, content: BlockContent, source: Option<&str>| {
+        let meta = match source {
+            Some(s) => BlockMeta::from_source(s),
+            None => BlockMeta::default(),
+        };
+        blocks.push(ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            content,
+            meta,
+        ));
+    };
+
+    push(
+        &mut blocks,
+        BlockContent::text(Role::System, "base contract"),
+        Some(PRELUDE_BASE_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::System, "static custom"),
+        Some(PRELUDE_STATIC_CUSTOM_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "dynamic custom"),
+        Some(PRELUDE_DYNAMIC_CUSTOM_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "user instructions"),
+        Some(PRELUDE_USER_INSTRUCTIONS_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "workspace instructions"),
+        Some(PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "skills list"),
+        Some(PRELUDE_SKILLS_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "loaded skill"),
+        Some(SKILL_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "<env>platform: linux</env>"),
+        Some(PRELUDE_ENV_SOURCE),
+    );
+    push(
+        &mut blocks,
+        BlockContent::text(Role::User, "summary brief"),
+        Some(SUMMARY_SOURCE),
+    );
+    // Assistant message containing ONLY a Sealed part must be counted in conversation_tokens!
+    push(
+        &mut blocks,
+        BlockContent::Message {
+            role: Role::Assistant,
+            parts: vec![ContentPart::Sealed(SealedPart::new(
+                "anthropic",
+                serde_json::json!({"type": "thinking", "thinking": "deep sealed reasoning trace".repeat(4)}),
+            ))],
+        },
+        None,
+    );
+    // User message containing both Text and Media splits cleanly without double counting.
+    push(
+        &mut blocks,
+        BlockContent::Message {
+            role: Role::User,
+            parts: vec![
+                ContentPart::Text(TextPayload::new("look at this image")),
+                ContentPart::Media(MediaRef::new("image/png", "media-ref-1")),
+            ],
+        },
+        None,
+    );
+    let call_id = BlockId::new(uuid::Uuid::now_v7());
+    blocks.push(ContextBlock::new(
+        call_id,
+        BlockContent::ToolCall(ToolCallPayload::new(
+            "read_file",
+            serde_json::json!({"path": "src/lib.rs"}),
+        )),
+        BlockMeta::default(),
+    ));
+    let mut tool_result = ToolResultPayload::new(
+        call_id,
+        ToolResultStatus::Succeeded,
+        ToolOutput::new(serde_json::json!({"content": "fn main() {}"})),
+    );
+    tool_result
+        .media
+        .push(MediaRef::new("image/webp", "tool-media-2"));
+    push(&mut blocks, BlockContent::ToolResult(tool_result), None);
+    push(
+        &mut blocks,
+        BlockContent::ToolChange(ToolChange::between(&[], &[])),
+        None,
+    );
+    let ctx = Context::from_blocks(blocks).unwrap();
+
+    let tracker = UsageTracker::default();
+    assert_eq!(tracker.last_prompt_tokens(), None);
+    tracker.note_prepare_bytes(1024);
+    let mut usage = ModelUsage::new(1_500, 50);
+    usage.cache_read_tokens = Some(200);
+    usage.cache_write_tokens = Some(100);
+    let mut output = ModelOutput::new(
+        ModelResponse {
+            items: vec![ModelItem::text("ok")],
+        },
+        ModelStopReason::EndTurn,
+    );
+    output.usage = Some(usage);
+    tracker.record_output(&output);
+    assert_eq!(tracker.last_prompt_tokens(), Some(1_800));
+
+    let breakdown =
+        estimate_context_breakdown(&ctx, tracker.last_prompt_tokens(), Some(200_000), true, 70);
+    assert!(breakdown.system_prelude_tokens > 0);
+    assert!(breakdown.instructions_tokens > 0);
+    assert!(breakdown.skills_agents_tokens > 0);
+    assert!(breakdown.env_tokens > 0);
+    assert!(breakdown.briefs_tokens > 0);
+    assert!(breakdown.conversation_tokens > 0);
+    assert!(breakdown.tool_tokens > 0);
+    assert!(breakdown.media_tokens > 0);
+    assert_eq!(breakdown.upstream_prompt_tokens, Some(1_800));
+    assert_eq!(breakdown.context_window, Some(200_000));
+    assert!(breakdown.auto_compact);
+    assert_eq!(breakdown.compact_threshold, 70);
+    assert_eq!(
+        breakdown.total_estimated_tokens,
+        breakdown.system_prelude_tokens
+            + breakdown.instructions_tokens
+            + breakdown.skills_agents_tokens
+            + breakdown.env_tokens
+            + breakdown.briefs_tokens
+            + breakdown.conversation_tokens
+            + breakdown.tool_tokens
+            + breakdown.media_tokens
+    );
+}

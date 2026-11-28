@@ -2043,3 +2043,67 @@ credential = "work"
         );
     }
 }
+
+#[test]
+fn context_window_resolution_prefers_explicit_then_profile_then_known_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+version = 1
+default_profile = "known_no_window"
+
+[profiles.known_no_window]
+provider = "openai-responses"
+model = "gpt-5.4"
+credential = "openai"
+
+[profiles.known_with_profile_window]
+provider = "openai-responses"
+model = "gpt-5.4"
+credential = "openai"
+context_window = 128000
+
+[profiles.unknown_local]
+provider = "openai-chat"
+model = "qwen3:8b"
+credential = "ollama"
+"#,
+    )
+    .unwrap();
+    let cfg = Config::load(ConfigSource::File(path)).unwrap();
+
+    // 1. Known model without explicit or profile window -> inferred
+    let inferred = cfg
+        .definition(Some("known_no_window"), DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(inferred.context_window, Some(400_000));
+
+    // 2. Profile window overrides inferred window
+    let from_profile = cfg
+        .definition(
+            Some("known_with_profile_window"),
+            DefinitionOverrides::default(),
+        )
+        .unwrap();
+    assert_eq!(from_profile.context_window, Some(128_000));
+
+    // 3. Explicit override wins over both profile and inferred window
+    let from_override = cfg
+        .definition(
+            Some("known_with_profile_window"),
+            DefinitionOverrides {
+                context_window: Some(64_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(from_override.context_window, Some(64_000));
+
+    // 4. Unknown local model stays None when no profile/explicit window is set
+    let unknown = cfg
+        .definition(Some("unknown_local"), DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(unknown.context_window, None);
+}

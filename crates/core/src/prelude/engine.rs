@@ -7,17 +7,23 @@ use super::contract::{
     dynamic_section_from_prefix_source, dynamic_section_from_update_source,
 };
 use super::types::{
-    CapabilityCategory, DynamicCustomSlot, DynamicUpdate, InitialPrelude, PreludeBudgetConfig,
-    PreludeDefinition, PreludeDiagnostic, PreludeDiagnosticKind, PreludeError, PreludeRuntimeState,
+    CapabilityCategory, DynamicCustomSlot, DynamicUpdate, InitialPrelude,
+    MAX_DISCOVERED_INSTRUCTION_DIRS, PreludeBudgetConfig, PreludeDefinition, PreludeDiagnostic,
+    PreludeDiagnosticKind, PreludeError, PreludeRuntimeState,
 };
 use crate::agents::{AgentDiscovery, AgentPreset, AgentRegistry, ModelProfile};
 use crate::policy::escape_untrusted_text;
 use crate::skills::{SkillDiscovery, SkillEntry, SkillRegistry};
-use causa::kernel::{BlockContent, BlockId, BlockMeta, ContentPart, ContextBlock, Role};
-use std::collections::BTreeMap;
+use async_trait::async_trait;
+use causa::kernel::{
+    BlockContent, BlockId, BlockMeta, ContentPart, ContextBlock, ProcessorContext, ProcessorError,
+    Role, ToolBatch, ToolBatchProcessor, ToolResultStatus,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const MAX_PRELUDE_FILE_BYTES: usize = 1024 * 1024;
 
@@ -154,6 +160,97 @@ pub fn effective_section_contents(
     map
 }
 
+/// Reconstructs discovered subdirectory instruction paths from persisted context
+/// blocks on session reopen so `evaluate_dynamic_updates` does not emit spurious
+/// removal/re-injection blocks when those subdirectories still exist.
+pub(crate) fn extract_discovered_instruction_dirs_from_context(
+    blocks: &[ContextBlock],
+    workspace_root: Option<&Path>,
+) -> BTreeSet<PathBuf> {
+    let effective = effective_section_contents(blocks);
+    let Some(Some(ws_xml)) = effective.get(&DynamicSection::WorkspaceInstructions) else {
+        return BTreeSet::new();
+    };
+    let canon_root = match workspace_root {
+        Some(root) => match fs::canonicalize(root) {
+            Ok(canon) => Some(canon),
+            Err(_) => return BTreeSet::new(),
+        },
+        None => None,
+    };
+
+    let mut dirs = BTreeSet::new();
+    for line in ws_xml.lines() {
+        let Some(inner) = line
+            .strip_prefix("<!-- ")
+            .and_then(|rest| rest.strip_suffix(" -->"))
+        else {
+            continue;
+        };
+        let Some(rel_str) = inner
+            .strip_suffix("/AGENTS.md")
+            .or_else(|| inner.strip_suffix("/CLAUDE.md"))
+        else {
+            continue;
+        };
+        let Some(rel_dir) = validate_relative_instruction_dir(rel_str) else {
+            continue;
+        };
+        if let Some(canon_root) = &canon_root
+            && !subdir_instruction_exists_inside_root(canon_root, &rel_dir)
+        {
+            continue;
+        }
+        if !dirs.contains(&rel_dir) {
+            if dirs.len() >= MAX_DISCOVERED_INSTRUCTION_DIRS {
+                break;
+            }
+            dirs.insert(rel_dir);
+        }
+    }
+    dirs
+}
+
+fn validate_relative_instruction_dir(rel_str: &str) -> Option<PathBuf> {
+    if rel_str.is_empty()
+        || rel_str.contains('\0')
+        || rel_str.starts_with('/')
+        || rel_str.ends_with('/')
+        || rel_str.contains("//")
+    {
+        return None;
+    }
+    let rel_path = Path::new(rel_str);
+    if rel_path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(part) if !part.is_empty() => normalized.push(part),
+            _ => return None,
+        }
+    }
+    (!normalized.as_os_str().is_empty()).then_some(normalized)
+}
+
+fn subdir_instruction_exists_inside_root(canon_root: &Path, rel_dir: &Path) -> bool {
+    let candidate_dir = canon_root.join(rel_dir);
+    let Ok(canon_dir) = fs::canonicalize(&candidate_dir) else {
+        return false;
+    };
+    if !canon_dir.starts_with(canon_root) || canon_dir == canon_root {
+        return false;
+    }
+    let Ok(Some((_, candidate_file))) = select_dir_instruction_candidate(&canon_dir) else {
+        return false;
+    };
+    let Ok(canon_file) = fs::canonicalize(&candidate_file) else {
+        return false;
+    };
+    canon_file.starts_with(canon_root) && fs::metadata(&canon_file).is_ok_and(|meta| meta.is_file())
+}
+
 /// Evaluates current dynamic prelude state in tolerant mode and emits incremental
 /// `tars:prelude:update:*` `Role::User` blocks only for sections that changed,
 /// were newly added, or were removed compared to `existing_blocks`.
@@ -227,7 +324,12 @@ pub(crate) fn evaluate_dynamic_updates_with_registries(
         DynamicSection::WorkspaceInstructions,
         &mut diagnostics,
     ) {
-        Ok(val) => val,
+        Ok(root_opt) => merge_subdir_workspace_instructions(
+            state.workspace_root.as_deref(),
+            root_opt,
+            &state.discovered_instruction_dirs,
+            &mut diagnostics,
+        ),
         Err(()) => {
             keep_previous[section_index(DynamicSection::WorkspaceInstructions)] = true;
             previous
@@ -586,6 +688,55 @@ pub(crate) fn discover_agents_non_workspace_for_prelude(
     (discovery.registry, diagnostics)
 }
 
+enum InstructionReadOutcome {
+    Found(String),
+    NotFound,
+    Failed {
+        path: PathBuf,
+        failure: FileReadFailure,
+    },
+}
+
+fn read_dir_instructions(dir: &Path, section: DynamicSection) -> InstructionReadOutcome {
+    let primary_path = dir.join("AGENTS.md");
+    match read_text_file(&primary_path) {
+        Ok(text) => {
+            if text.trim().is_empty() {
+                InstructionReadOutcome::NotFound
+            } else {
+                InstructionReadOutcome::Found(sanitize_instruction_text(&text, section.xml_tag()))
+            }
+        }
+        Err(FileReadFailure::NotFound) => {
+            if section != DynamicSection::WorkspaceInstructions {
+                return InstructionReadOutcome::NotFound;
+            }
+            let fallback_path = dir.join("CLAUDE.md");
+            match read_text_file(&fallback_path) {
+                Ok(text) => {
+                    if text.trim().is_empty() {
+                        InstructionReadOutcome::NotFound
+                    } else {
+                        InstructionReadOutcome::Found(sanitize_instruction_text(
+                            &text,
+                            section.xml_tag(),
+                        ))
+                    }
+                }
+                Err(FileReadFailure::NotFound) => InstructionReadOutcome::NotFound,
+                Err(failure) => InstructionReadOutcome::Failed {
+                    path: fallback_path,
+                    failure,
+                },
+            }
+        }
+        Err(failure) => InstructionReadOutcome::Failed {
+            path: primary_path,
+            failure,
+        },
+    }
+}
+
 fn read_optional_agents_md_strict(
     dir: Option<&Path>,
     section: DynamicSection,
@@ -593,17 +744,10 @@ fn read_optional_agents_md_strict(
     let Some(dir) = dir else {
         return Ok(None);
     };
-    let path = dir.join("AGENTS.md");
-    match read_text_file(&path) {
-        Ok(text) => {
-            if text.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(sanitize_instruction_text(&text, section.xml_tag())))
-            }
-        }
-        Err(FileReadFailure::NotFound) => Ok(None),
-        Err(err) => Err(err.into_error(path)),
+    match read_dir_instructions(dir, section) {
+        InstructionReadOutcome::Found(sanitized_text) => Ok(Some(sanitized_text)),
+        InstructionReadOutcome::NotFound => Ok(None),
+        InstructionReadOutcome::Failed { path, failure } => Err(failure.into_error(path)),
     }
 }
 
@@ -717,20 +861,153 @@ fn read_optional_agents_md_tolerant(
     let Some(dir) = dir else {
         return Ok(None);
     };
-    let path = dir.join("AGENTS.md");
-    match read_text_file(&path) {
-        Ok(text) => {
-            if text.trim().is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(sanitize_instruction_text(&text, section.xml_tag())))
-            }
-        }
-        Err(FileReadFailure::NotFound) => Ok(None),
-        Err(err) => {
-            diagnostics.push(err.into_diagnostic(section, path));
+    match read_dir_instructions(dir, section) {
+        InstructionReadOutcome::Found(sanitized_text) => Ok(Some(sanitized_text)),
+        InstructionReadOutcome::NotFound => Ok(None),
+        InstructionReadOutcome::Failed { path, failure } => {
+            diagnostics.push(failure.into_diagnostic(section, path));
             Err(())
         }
+    }
+}
+
+fn merge_subdir_workspace_instructions(
+    workspace_root: Option<&Path>,
+    root_opt: Option<String>,
+    discovered_dirs: &BTreeSet<PathBuf>,
+    diagnostics: &mut Vec<PreludeDiagnostic>,
+) -> Option<String> {
+    if discovered_dirs.is_empty() {
+        return root_opt;
+    }
+    let Some(root) = workspace_root else {
+        return root_opt;
+    };
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return root_opt;
+    };
+
+    let mut segments = Vec::new();
+    if let Some(root_text) = root_opt {
+        segments.push(root_text);
+    }
+    for rel_dir in discovered_dirs.iter().take(MAX_DISCOVERED_INSTRUCTION_DIRS) {
+        if rel_dir.as_os_str().is_empty() {
+            continue;
+        }
+        if let Some((file_name, sanitized_text)) =
+            read_subdir_instructions_tolerant(&canon_root, rel_dir, diagnostics)
+        {
+            let rel_display = escape_untrusted_text(&rel_dir.to_string_lossy()).replace('\\', "/");
+            let header = sanitize_instruction_text(
+                &format!("<!-- {rel_display}/{file_name} -->"),
+                DynamicSection::WorkspaceInstructions.xml_tag(),
+            );
+            segments.push(format!("{header}\n{sanitized_text}"));
+        }
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments.join("\n\n"))
+    }
+}
+
+fn read_subdir_instructions_tolerant(
+    canon_root: &Path,
+    rel_dir: &Path,
+    diagnostics: &mut Vec<PreludeDiagnostic>,
+) -> Option<(&'static str, String)> {
+    let candidate_dir = canon_root.join(rel_dir);
+    let canon_dir = match fs::canonicalize(&candidate_dir) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            diagnostics.push(
+                FileReadFailure::Io(error.kind())
+                    .into_diagnostic(DynamicSection::WorkspaceInstructions, candidate_dir),
+            );
+            return None;
+        }
+    };
+    if !canon_dir.starts_with(canon_root) || canon_dir == canon_root {
+        diagnostics.push(PreludeDiagnostic {
+            section: Some(DynamicSection::WorkspaceInstructions),
+            path: candidate_dir,
+            kind: PreludeDiagnosticKind::IoError,
+            message: "subdirectory instruction path resolves outside workspace root".into(),
+        });
+        return None;
+    }
+
+    let (file_name, candidate_file) = match select_dir_instruction_candidate(&canon_dir) {
+        Ok(Some(chosen)) => chosen,
+        Ok(None) => return None,
+        Err((path, failure)) => {
+            diagnostics.push(failure.into_diagnostic(DynamicSection::WorkspaceInstructions, path));
+            return None;
+        }
+    };
+    let canon_file = match fs::canonicalize(&candidate_file) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            diagnostics.push(
+                FileReadFailure::Io(error.kind())
+                    .into_diagnostic(DynamicSection::WorkspaceInstructions, candidate_file),
+            );
+            return None;
+        }
+    };
+    if !canon_file.starts_with(canon_root) {
+        diagnostics.push(PreludeDiagnostic {
+            section: Some(DynamicSection::WorkspaceInstructions),
+            path: candidate_file,
+            kind: PreludeDiagnosticKind::IoError,
+            message: "subdirectory instruction file resolves outside workspace root".into(),
+        });
+        return None;
+    }
+
+    match read_text_file(&canon_file) {
+        Ok(text) => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some((
+                    file_name,
+                    sanitize_instruction_text(
+                        &text,
+                        DynamicSection::WorkspaceInstructions.xml_tag(),
+                    ),
+                ))
+            }
+        }
+        Err(FileReadFailure::NotFound) => None,
+        Err(failure) => {
+            diagnostics.push(
+                failure.into_diagnostic(DynamicSection::WorkspaceInstructions, candidate_file),
+            );
+            None
+        }
+    }
+}
+
+fn select_dir_instruction_candidate(
+    canon_dir: &Path,
+) -> Result<Option<(&'static str, PathBuf)>, (PathBuf, FileReadFailure)> {
+    let primary = canon_dir.join("AGENTS.md");
+    match fs::symlink_metadata(&primary) {
+        Ok(_) => Ok(Some(("AGENTS.md", primary))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let fallback = canon_dir.join("CLAUDE.md");
+            match fs::symlink_metadata(&fallback) {
+                Ok(_) => Ok(Some(("CLAUDE.md", fallback))),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(err) => Err((fallback, FileReadFailure::Io(err.kind()))),
+            }
+        }
+        Err(error) => Err((primary, FileReadFailure::Io(error.kind()))),
     }
 }
 
@@ -877,4 +1154,133 @@ fn make_block(role: Role, source: &str, text: String) -> ContextBlock {
         BlockContent::text(role, text),
         BlockMeta::from_source(source),
     )
+}
+
+/// Post-execution processor discovering `AGENTS.md` / `CLAUDE.md` in ancestor
+/// subdirectories touched by successful `read_file`, `write_file`, or `edit_file` calls.
+pub(crate) struct SubdirInstructionsProcessor {
+    canon_workspace_root: PathBuf,
+    discovered_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+impl SubdirInstructionsProcessor {
+    /// Construct a processor bound to `workspace_root` and the session's shared set.
+    ///
+    /// Returns `None` if `workspace_root` cannot be canonicalized.
+    pub(crate) fn new(
+        workspace_root: &Path,
+        discovered_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+    ) -> Option<Self> {
+        let canon_workspace_root = fs::canonicalize(workspace_root).ok()?;
+        Some(Self {
+            canon_workspace_root,
+            discovered_dirs,
+        })
+    }
+
+    fn inspect_tool_path(&self, raw_path: &str) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return;
+        }
+        let candidate_path = {
+            let p = Path::new(trimmed);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.canon_workspace_root.join(p)
+            }
+        };
+        let Ok(canon_target) = fs::canonicalize(&candidate_path) else {
+            return;
+        };
+        if !canon_target.starts_with(&self.canon_workspace_root) {
+            return;
+        }
+        let Some(target_parent) = canon_target.parent() else {
+            return;
+        };
+        if !target_parent.starts_with(&self.canon_workspace_root) {
+            return;
+        }
+        let Ok(rel_parent) = target_parent.strip_prefix(&self.canon_workspace_root) else {
+            return;
+        };
+        if rel_parent.as_os_str().is_empty() {
+            return;
+        }
+
+        let mut acc = PathBuf::new();
+        for comp in rel_parent.components() {
+            let Component::Normal(part) = comp else {
+                continue;
+            };
+            acc.push(part);
+            let dir_path = self.canon_workspace_root.join(&acc);
+            let Ok(canon_dir) = fs::canonicalize(&dir_path) else {
+                continue;
+            };
+            if !canon_dir.starts_with(&self.canon_workspace_root)
+                || canon_dir == self.canon_workspace_root
+            {
+                continue;
+            }
+            let Ok(Some((_, candidate_file))) = select_dir_instruction_candidate(&canon_dir) else {
+                continue;
+            };
+            let Ok(canon_file) = fs::canonicalize(&candidate_file) else {
+                continue;
+            };
+            if !canon_file.starts_with(&self.canon_workspace_root)
+                || !fs::metadata(&canon_file).is_ok_and(|meta| meta.is_file())
+            {
+                continue;
+            }
+            let Ok(canon_rel_dir) = canon_dir.strip_prefix(&self.canon_workspace_root) else {
+                continue;
+            };
+            if canon_rel_dir.as_os_str().is_empty() {
+                continue;
+            }
+            let mut set = self
+                .discovered_dirs
+                .lock()
+                .expect("discovered instruction dirs lock");
+            if !set.contains(canon_rel_dir) && set.len() < MAX_DISCOVERED_INSTRUCTION_DIRS {
+                set.insert(canon_rel_dir.to_path_buf());
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl ToolBatchProcessor for SubdirInstructionsProcessor {
+    async fn process(
+        &self,
+        batch: &mut ToolBatch,
+        _ctx: &ProcessorContext<'_>,
+    ) -> Result<(), ProcessorError> {
+        for entry in batch.results() {
+            let Some((_, payload)) = entry.result() else {
+                continue;
+            };
+            if payload.status != ToolResultStatus::Succeeded {
+                continue;
+            }
+            let tool_name = entry.call().input.tool_name.as_str();
+            if !matches!(tool_name, "read_file" | "write_file" | "edit_file") {
+                continue;
+            }
+            if let Some(raw_path) = entry
+                .call()
+                .input
+                .arguments
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+            {
+                self.inspect_tool_path(raw_path);
+            }
+        }
+        Ok(())
+    }
 }

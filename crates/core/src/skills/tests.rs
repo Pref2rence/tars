@@ -456,3 +456,112 @@ async fn test_si08_load_skill_blocks_path_traversal_and_runtime_symlink_escape()
         assert!(!res.output.content.to_string().contains("TOP_SECRET_VALUE"));
     }
 }
+
+#[test]
+fn discover_scans_dot_agents_skills_with_tars_override_and_deduplicates_canonical_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("ws");
+    let configured_other = temp.path().join("configured-other");
+    let ws_agents = ws.join(".agents/skills");
+    let ws_tars = ws.join(".tars/skills");
+    fs::create_dir_all(&configured_other).unwrap();
+    fs::create_dir_all(&ws_agents).unwrap();
+    fs::create_dir_all(&ws_tars).unwrap();
+
+    // `shared-1`: present in configured, .agents/skills, and .tars/skills -> .tars/skills wins
+    // `shared-2`: present in configured and .agents/skills -> .agents/skills wins
+    // `agent-only`: only in .agents/skills -> discovered
+    let doc = |name: &str, desc: &str, body: &str| {
+        format!("---\nname: {name}\ndescription: {desc}\n---\n{body}\n")
+    };
+    write_skill(
+        &configured_other,
+        "shared-1",
+        &doc("shared-1", "from configured", "cfg"),
+    );
+    write_skill(
+        &configured_other,
+        "shared-2",
+        &doc("shared-2", "from configured", "cfg"),
+    );
+    write_skill(
+        &ws_agents,
+        "shared-1",
+        &doc("shared-1", "from dot-agents", "agents"),
+    );
+    write_skill(
+        &ws_agents,
+        "shared-2",
+        &doc("shared-2", "from dot-agents", "agents"),
+    );
+    write_skill(
+        &ws_agents,
+        "agent-only",
+        &doc("agent-only", "agent only desc", "body"),
+    );
+    write_skill(
+        &ws_tars,
+        "shared-1",
+        &doc("shared-1", "from dot-tars", "tars"),
+    );
+    // Broken skill inside .tars/skills to verify diagnostics are never duplicated
+    fs::create_dir_all(ws_tars.join("broken-skill")).unwrap();
+    fs::write(
+        ws_tars.join("broken-skill/SKILL.md"),
+        "not valid frontmatter",
+    )
+    .unwrap();
+
+    // Even when configured `dirs` contains `ws/.tars/skills` before `configured_other`,
+    // workspace `.tars/skills` still wins last and diagnostics appear only once.
+    let discovery = SkillDiscovery::discover(
+        &[ws_tars.clone(), configured_other.clone()],
+        Some(&ws),
+        true,
+    );
+    assert_eq!(
+        discovery.registry.get("shared-1").unwrap().description,
+        "from dot-tars"
+    );
+    assert_eq!(
+        discovery.registry.get("shared-2").unwrap().description,
+        "from dot-agents"
+    );
+    assert_eq!(
+        discovery.registry.get("agent-only").unwrap().description,
+        "agent only desc"
+    );
+    assert_eq!(
+        discovery
+            .diagnostics
+            .iter()
+            .filter(|d| d.path.to_string_lossy().contains("broken-skill"))
+            .count(),
+        1
+    );
+
+    // When include_workspace is false, neither .agents/skills nor .tars/skills is scanned.
+    let no_ws = SkillDiscovery::discover(&[configured_other], Some(&ws), false);
+    assert!(no_ws.registry.get("agent-only").is_none());
+    assert_eq!(
+        no_ws.registry.get("shared-1").unwrap().description,
+        "from configured"
+    );
+
+    // Symlinked .agents/skills -> .tars/skills skips .agents/skills and avoids duplicate diagnostics.
+    #[cfg(unix)]
+    {
+        let sym_ws = temp.path().join("sym-ws");
+        let sym_tars = sym_ws.join(".tars/skills");
+        fs::create_dir_all(&sym_tars).unwrap();
+        fs::create_dir_all(sym_ws.join(".agents")).unwrap();
+        write_skill(&sym_tars, "only-one", &doc("only-one", "canonical", "body"));
+        fs::create_dir_all(sym_tars.join("broken")).unwrap();
+        fs::write(sym_tars.join("broken/SKILL.md"), "bad").unwrap();
+        std::os::unix::fs::symlink(&sym_tars, sym_ws.join(".agents/skills")).unwrap();
+
+        let sym_disc = SkillDiscovery::discover(&[], Some(&sym_ws), true);
+        assert_eq!(sym_disc.registry.len(), 1);
+        assert_eq!(sym_disc.diagnostics.len(), 1);
+    }
+}

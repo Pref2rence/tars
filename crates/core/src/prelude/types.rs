@@ -167,6 +167,9 @@ impl CapabilityCategory {
     }
 }
 
+/// Maximum number of discovered subdirectory instruction paths retained per session.
+pub const MAX_DISCOVERED_INSTRUCTION_DIRS: usize = 16;
+
 /// Mutable runtime facts evaluated when building or refreshing the dynamic prelude.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreludeRuntimeState {
@@ -178,6 +181,9 @@ pub struct PreludeRuntimeState {
     pub capabilities: BTreeSet<CapabilityCategory>,
     /// Host OS platform name (defaults to `std::env::consts::OS`).
     pub platform: Cow<'static, str>,
+    /// Relative ancestor subdirectories within `workspace_root` whose `AGENTS.md`
+    /// or `CLAUDE.md` files were discovered during prior tool calls (capped at 16).
+    pub discovered_instruction_dirs: BTreeSet<PathBuf>,
 }
 
 impl PreludeRuntimeState {
@@ -215,6 +221,7 @@ impl PreludeRuntimeState {
             permission_mode,
             capabilities,
             platform: Cow::Borrowed(std::env::consts::OS),
+            discovered_instruction_dirs: BTreeSet::new(),
         }
     }
 }
