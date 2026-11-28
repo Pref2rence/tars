@@ -3576,7 +3576,9 @@ async fn managed_session_context_breakdown_reports_categories_and_rejects_busy_o
             blocks: short_request(),
         })
         .unwrap();
-    hold_gateway.entered.notified().await;
+    tokio::time::timeout(Duration::from_secs(5), hold_gateway.entered.notified())
+        .await
+        .expect("gateway should enter invoke");
     let busy_err = session.context_breakdown().unwrap_err();
     assert!(
         matches!(
@@ -3585,7 +3587,7 @@ async fn managed_session_context_breakdown_reports_categories_and_rejects_busy_o
         ),
         "expected Busy, got {busy_err:?}"
     );
-    hold_gateway.release.notify_waiters();
+    hold_gateway.release.notify_one();
     finished(&session, &receipt.work).await;
     session.wait_saved().await.unwrap();
 
@@ -3620,7 +3622,7 @@ impl ModelGateway for HoldTurnGateway {
         _request: &causa::kernel::ModelRequest,
         _control: &causa::kernel::CallControl,
     ) -> Result<causa::kernel::ModelOutput, causa::kernel::ModelInvokeError> {
-        self.entered.notify_waiters();
+        self.entered.notify_one();
         self.release.notified().await;
         Ok(causa::kernel::ModelOutput::new(
             causa::kernel::ModelResponse {
