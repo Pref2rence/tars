@@ -122,12 +122,8 @@ fn read_linux_clipboard_image() -> ClipboardImageResult {
         CLIPBOARD_READ_TIMEOUT,
     );
     match wl_res {
-        Ok(bytes) => {
-            return Ok((!bytes.is_empty()).then_some(bytes));
-        }
-        Err(err @ (ClipboardImageError::Timeout | ClipboardImageError::TooLarge)) => {
-            return Err(err);
-        }
+        Ok(bytes) => Ok((!bytes.is_empty()).then_some(bytes)),
+        Err(err @ (ClipboardImageError::Timeout | ClipboardImageError::TooLarge)) => Err(err),
         Err(wl_err) => {
             let xclip_res = run_clipboard_command_with_timeout(
                 "xclip",
