@@ -147,6 +147,7 @@ pub(super) async fn initialize(
         history,
         auto_compact,
         compact_threshold,
+        reasoning_effort,
         usage,
         saved,
     ) = match &prepared {
@@ -180,6 +181,7 @@ pub(super) async fn initialize(
                 None,
                 None,
                 None,
+                None,
                 crate::store::RecordMetadata::unsaved(entry.target.conversation_id.as_str()),
             )
         }
@@ -207,6 +209,7 @@ pub(super) async fn initialize(
                 record.history,
                 record.auto_compact,
                 record.compact_threshold,
+                record.reasoning_effort,
                 Some(usage),
                 saved,
             )
@@ -325,6 +328,7 @@ pub(super) async fn initialize(
             history,
             auto_compact,
             compact_threshold,
+            reasoning_effort.clone(),
             usage,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
@@ -355,6 +359,7 @@ pub(super) async fn initialize(
             history,
             auto_compact,
             compact_threshold,
+            reasoning_effort.clone(),
             usage,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
@@ -435,15 +440,20 @@ pub(super) async fn initialize(
     state.workspace_agents_snapshot = workspace_agents_snapshot;
     state.trusted_workspace_agents = trusted_workspace_agents;
     state.saved = saved;
-    let (def_auto, def_thresh) = {
+    let (def_auto, def_thresh, def_effort) = {
         let def_ref = state.definition.as_ref().expect("published definition");
-        (def_ref.auto_compact, def_ref.compact_threshold)
+        (
+            def_ref.auto_compact,
+            def_ref.compact_threshold,
+            def_ref.reasoning_effort.clone(),
+        )
     };
     state.saved_effective_mode = Some(current_mode);
     state.saved_compaction_settings = Some((
         auto_compact.unwrap_or(def_auto),
         compact_threshold.unwrap_or(def_thresh),
     ));
+    state.saved_reasoning_effort = Some(reasoning_effort.or(def_effort));
     if state.closing.is_some() {
         state
             .handle
@@ -787,6 +797,7 @@ async fn assembled(
     history: Vec<crate::compact::HistoryRecordEntry>,
     auto_compact: Option<bool>,
     compact_threshold: Option<u8>,
+    reasoning_effort: Option<String>,
     usage: Option<crate::usage::SessionUsage>,
     initial_skills: Option<crate::skills::SkillRegistry>,
     command_rules: crate::permission::CommandRuleSet,
@@ -834,6 +845,9 @@ async fn assembled(
     }
     if let Some(dirs) = discovered_instruction_dirs {
         base = base.with_discovered_instruction_dirs(dirs);
+    }
+    if let Some(effort) = reasoning_effort {
+        base = base.with_reasoning_effort_override(Arc::new(std::sync::RwLock::new(Some(effort))));
     }
     let base = match host.external_tools.clone() {
         Some(tools) => base.with_external_tools(tools),

@@ -1202,10 +1202,13 @@ async fn cc06_tick_animation_idle_zero_redraw_and_activity_strip_variants() {
 
     // Missing `turn_started_at` while preview active also omits `0.0s`.
     app.entries[0].active_bg_count = 0;
-    app.entries[0].preview.start(InvocationId {
-        turn_id: TurnId::new("t2"),
-        round_id: RoundId(0),
-    });
+    app.entries[0].preview.start(
+        InvocationId {
+            turn_id: TurnId::new("t2"),
+            round_id: RoundId(0),
+        },
+        false,
+    );
     let no_ts_screen = screen(&app);
     assert!(no_ts_screen.contains("Generating"), "{no_ts_screen}");
     assert!(!no_ts_screen.contains("0.0s"), "{no_ts_screen}");

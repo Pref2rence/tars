@@ -1263,7 +1263,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     footer(frame, app, regions[7], heights.queue_bar > 0);
     if let Some(crate::app::Panel::Commands { query, selected }) = &app.panel {
-        let matches = crate::app::matching_commands(query);
+        let matches = app.matching_slash_command_items(query);
         let desired_rows = if matches.is_empty() {
             if body.width < 33 { 2 } else { 1 }
         } else {
@@ -1281,7 +1281,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             width: body.width,
             height: popup_height,
         };
-        super::panels::commands_popup(frame, query, *selected, show_header, popup_area);
+        super::panels::commands_popup(frame, app, query, *selected, show_header, popup_area);
     } else if let Some(panel) = &app.panel {
         super::panels::draw(
             frame,
@@ -1503,6 +1503,21 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
                 _ => Style::default().fg(MUTED),
             };
             spans.push(Span::styled(mode.to_string(), mode_style));
+        }
+        if let Some(session) = e.session.as_ref()
+            && let Some(effort) = session.reasoning_effort()
+        {
+            let is_off = effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
+            let is_override =
+                Some(effort.as_str()) != session.definition().reasoning_effort.as_deref();
+            if !is_off || is_override {
+                let escaped = tars_core::permission::escape_untrusted_text(&effort);
+                spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                spans.push(Span::styled(
+                    format!("effort:{escaped}"),
+                    Style::default().fg(MUTED),
+                ));
+            }
         }
         let usage = e.session.as_ref().and_then(|s| s.context_usage());
         if let Some(mut label) = context_label(usage) {

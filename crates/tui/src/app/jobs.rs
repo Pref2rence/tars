@@ -559,6 +559,7 @@ impl App {
                             entry.session = Some(session);
                             entry.prepared = None;
                             self.refresh_size_flags();
+                            self.refresh_custom_commands();
                             self.update_workspace_trust_guard();
                         }
                         Err(error) => {
@@ -990,6 +991,7 @@ impl App {
                     FolderTrustCheck::Trusted(canonical) => {
                         self.trusted_workspace = Some(canonical);
                         self.trusted_workspace_raw = Some(workspace);
+                        self.refresh_custom_commands();
                         self.finish_startup_after_trust(None);
                     }
                     FolderTrustCheck::Untrusted(read_error) => {
@@ -1013,6 +1015,7 @@ impl App {
                     self.folder_trust = None;
                     self.trusted_workspace = Some(canonical);
                     self.trusted_workspace_raw = Some(workspace);
+                    self.refresh_custom_commands();
                     self.refresh_size_flags();
                     self.update_approval_guard();
                     self.update_workspace_trust_guard();

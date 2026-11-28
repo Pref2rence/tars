@@ -34,7 +34,7 @@ impl Entry {
         self.progress = None;
         self.preview = Preview::default();
     }
-    fn apply_progress(&mut self, event: &WorkProgress, now: Instant) {
+    fn apply_progress(&mut self, event: &WorkProgress, now: Instant, show_thinking: bool) {
         if self.work.as_ref() != Some(&event.work)
             || event.invocation_id.turn_id != event.work.turn_id
         {
@@ -60,10 +60,14 @@ impl Entry {
             return;
         }
         if self.preview.invocation.as_ref() != Some(&event.invocation_id) {
-            self.preview.start(event.invocation_id.clone());
+            self.preview
+                .start(event.invocation_id.clone(), show_thinking);
         }
         match &event.update {
-            ProgressUpdate::ModelStarted => self.preview.start(event.invocation_id.clone()),
+            ProgressUpdate::ModelStarted => {
+                self.preview
+                    .start(event.invocation_id.clone(), show_thinking);
+            }
             ProgressUpdate::Text { delta, truncated } => {
                 self.preview.append(delta, *truncated);
                 if !delta.is_empty() && self.scroll.is_some() {
@@ -212,6 +216,7 @@ impl App {
             return;
         }
         let now = self.clock.now();
+        let show_thinking = self.show_thinking;
         let mut remaining = MAX_TICK_UPDATES;
         for distance in 0..count {
             let index = (self.progress_cursor + distance) % count;
@@ -228,7 +233,7 @@ impl App {
                 match feed.receiver.try_recv() {
                     Ok(event) => {
                         remaining -= 1;
-                        entry.apply_progress(&event, now);
+                        entry.apply_progress(&event, now, show_thinking);
                         self.dirty = true;
                     }
                     Err(TryRecvError::Lagged(lost)) => {

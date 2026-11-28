@@ -44,6 +44,9 @@ pub(crate) struct SavedSessionRecord {
     /// Running trigger percentage when it differs from the definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) compact_threshold: Option<u8>,
+    /// Running reasoning-effort override when it differs from the definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_effort: Option<String>,
     /// Replaced conversation segments, in creation order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) history: Vec<crate::compact::HistoryRecordEntry>,
@@ -64,6 +67,7 @@ impl PartialEq for SavedSessionRecord {
             && self.permission_mode == other.permission_mode
             && self.auto_compact == other.auto_compact
             && self.compact_threshold == other.compact_threshold
+            && self.reasoning_effort == other.reasoning_effort
             && self.history == other.history
             && self.usage == other.usage
     }
@@ -136,11 +140,23 @@ impl SavedSessionRecord {
             permission_mode,
             auto_compact,
             compact_threshold,
+            reasoning_effort: None,
             history,
             usage,
         };
         record.validate(&record.conversation_id)?;
         Ok(record)
+    }
+
+    /// Attach and validate a runtime `reasoning_effort` override for this record.
+    pub(crate) fn with_reasoning_effort(
+        mut self,
+        effort: Option<String>,
+    ) -> Result<Self, StoreError> {
+        let def_effort = self.definition.reasoning_effort.as_deref();
+        self.reasoning_effort = effort.filter(|val| Some(val.as_str()) != def_effort);
+        self.validate(&self.conversation_id)?;
+        Ok(self)
     }
     pub(crate) fn validate(&self, identity: &str) -> Result<(), StoreError> {
         if self.format != RECORD_FORMAT {
@@ -178,6 +194,10 @@ impl SavedSessionRecord {
             return Err(StoreError::Definition(Arc::new(
                 crate::definition::DefinitionError::InvalidCompactThreshold,
             )));
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            crate::definition::validate_reasoning_effort(effort)
+                .map_err(|e| StoreError::Definition(Arc::new(e)))?;
         }
         crate::compact::history::validate_index(&self.history)?;
         crate::material::validate_managed_references(&self.context, &self.history)

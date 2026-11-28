@@ -276,6 +276,9 @@ impl SessionDefinition {
         if self.max_tokens == Some(0) {
             return Err(DefinitionError::InvalidMaxTokens);
         }
+        if let Some(effort) = &self.reasoning_effort {
+            validate_reasoning_effort(effort)?;
+        }
         if let Some(temperature) = self.temperature
             && self.provider == Provider::Anthropic
             && temperature.as_f32() > 1.0
@@ -376,10 +379,68 @@ impl SessionDefinition {
         }
         options.limits = TurnLimits::new(self.max_model_rounds, self.max_tool_calls);
         options.generation.max_tokens = self.max_tokens;
-        options.generation.reasoning_effort = self.reasoning_effort.clone();
         options.generation.temperature = self.temperature.map(Temperature::as_f32);
         options.generation.extra_body = self.extra_body.clone();
+        apply_reasoning_effort(
+            self.provider,
+            self.reasoning_effort.clone(),
+            &mut options.generation,
+        );
         options
+    }
+}
+
+/// Validate and normalize a `reasoning_effort` string.
+///
+/// Trims surrounding whitespace and rejects blank strings or strings containing
+/// control characters (`char::is_control`).
+pub fn validate_reasoning_effort(raw: &str) -> Result<String, DefinitionError> {
+    if raw.chars().any(char::is_control) {
+        return Err(DefinitionError::InvalidReasoningEffort);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DefinitionError::InvalidReasoningEffort);
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Apply an effective `reasoning_effort` value onto provider `GenerationOptions`.
+///
+/// For OpenAI protocols, sets `generation.reasoning_effort` directly. For
+/// Anthropic, auto-maps `"off"`/`"none"` to `extra_body["thinking"] = {"type": "disabled"}`
+/// (and `reasoning_effort = None`) and other values to `{"type": "adaptive"}`,
+/// unless `extra_body` already contains `"thinking"` (which is preserved verbatim).
+pub fn apply_reasoning_effort(
+    provider: Provider,
+    effort: Option<String>,
+    generation: &mut causa::kernel::GenerationOptions,
+) {
+    match provider {
+        Provider::OpenAiChat | Provider::OpenAiResponses => {
+            generation.reasoning_effort = effort;
+        }
+        Provider::Anthropic => {
+            if generation.extra_body.contains_key("thinking") {
+                generation.reasoning_effort = effort;
+            } else if let Some(value) = effort {
+                if value.eq_ignore_ascii_case("off") || value.eq_ignore_ascii_case("none") {
+                    generation.extra_body.insert(
+                        "thinking".to_owned(),
+                        serde_json::json!({ "type": "disabled" }),
+                    );
+                    generation.reasoning_effort = None;
+                } else {
+                    generation.extra_body.insert(
+                        "thinking".to_owned(),
+                        serde_json::json!({ "type": "adaptive" }),
+                    );
+                    generation.reasoning_effort = Some(value);
+                }
+            } else {
+                generation.reasoning_effort = None;
+            }
+        }
     }
 }
 
@@ -493,4 +554,7 @@ pub enum DefinitionError {
     /// Code execution settings have a bound outside supported limits.
     #[error("code execution settings exceed supported bounds")]
     InvalidCodeExecutionSettings,
+    /// Reasoning effort is blank or contains control characters.
+    #[error("reasoning_effort must not be blank or contain control characters")]
+    InvalidReasoningEffort,
 }

@@ -732,6 +732,10 @@ pub(crate) struct App {
     pub(crate) at_popup: Option<AtPopupState>,
     /// In-conversation search bar state (`/find` / `Ctrl+F`).
     pub(crate) find: Option<FindState>,
+    /// Whether streaming reasoning preview stays expanded during body text and >6 rows.
+    pub(crate) show_thinking: bool,
+    /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
+    pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
 }
 impl App {
     pub fn new(options: Options) -> Self {
@@ -755,7 +759,7 @@ impl App {
                 .map(|path| format!("Config: {} · F2 new / F3 open", path.display()))
                 .unwrap_or_else(|| "F2 creates a session. F3 opens the selection.".into())
         };
-        Self {
+        let mut app = Self {
             host,
             options,
             entries: Vec::new(),
@@ -812,7 +816,11 @@ impl App {
             ctrl_c_exit_armed: false,
             at_popup: None,
             find: None,
-        }
+            show_thinking: false,
+            custom_commands: tars_core::commands::CommandDiscovery::default(),
+        };
+        app.refresh_custom_commands();
+        app
     }
 
     /// Clear transient session-scoped UI overlays (`at_popup` and `find`) on view/session switch.

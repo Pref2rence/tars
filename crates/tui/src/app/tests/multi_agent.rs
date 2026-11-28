@@ -381,7 +381,7 @@ async fn agents_panel_readonly_child_view_input_interception_and_stale_discard()
         turn_id: causa::kernel::TurnId::new("t-root"),
         round_id: causa::kernel::RoundId(1),
     };
-    app.entries[app.selected].preview.start(preview_inv);
+    app.entries[app.selected].preview.start(preview_inv, false);
     app.entries[app.selected]
         .preview
         .append("ROOT_PREVIEW_HIDDEN_IN_CHILD", false);

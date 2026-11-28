@@ -80,6 +80,8 @@ pub(crate) struct State {
     pub saved_effective_mode: Option<crate::policy::PermissionMode>,
     /// Effective compaction settings `(auto_compact, compact_threshold)` of the last stored record.
     pub saved_compaction_settings: Option<(bool, u8)>,
+    /// Effective reasoning effort of the last stored record (`None` before initialization).
+    pub saved_reasoning_effort: Option<Option<String>>,
     /// Non-fatal prelude diagnostics recorded during creation or last submit.
     pub prelude_diagnostics: Vec<crate::prelude::PreludeDiagnostic>,
 }
@@ -156,6 +158,7 @@ impl Entry {
                 desired_title: None,
                 saved_effective_mode: None,
                 saved_compaction_settings: None,
+                saved_reasoning_effort: None,
                 prelude_diagnostics,
             }),
             changed: Notify::new(),
@@ -282,6 +285,44 @@ impl State {
         {
             return true;
         }
+        if let Some(saved_effort) = &self.saved_reasoning_effort
+            && &self.current_reasoning_effort() != saved_effort
+        {
+            return true;
+        }
         false
+    }
+
+    /// Current effective `reasoning_effort` (runtime override or frozen definition default).
+    pub fn current_reasoning_effort(&self) -> Option<String> {
+        let runtime = self.owner.as_ref().and_then(|owner| {
+            owner
+                .reasoning_effort_override()
+                .read()
+                .expect("reasoning_effort lock")
+                .clone()
+        });
+        runtime.or_else(|| {
+            self.definition
+                .as_ref()
+                .and_then(|def| def.reasoning_effort.clone())
+        })
+    }
+
+    /// Runtime `reasoning_effort` override to store in [`SavedSessionRecord`], omitted
+    /// when `None` or identical to the frozen definition default.
+    pub fn reasoning_effort_record_override(&self) -> Option<String> {
+        let runtime = self.owner.as_ref().and_then(|owner| {
+            owner
+                .reasoning_effort_override()
+                .read()
+                .expect("reasoning_effort lock")
+                .clone()
+        })?;
+        let def_effort = self
+            .definition
+            .as_ref()
+            .and_then(|def| def.reasoning_effort.as_deref());
+        (Some(runtime.as_str()) != def_effort).then_some(runtime)
     }
 }

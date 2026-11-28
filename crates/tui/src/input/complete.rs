@@ -1,4 +1,3 @@
-use crate::app::{COMMANDS, matching_commands};
 use ratatui_textarea::{CursorMove, TextArea};
 use std::path::Path;
 use tars_core::permission::escape_untrusted_text;
@@ -6,6 +5,13 @@ use tars_core::workspace::{WorkspacePathCandidate, complete_workspace_paths};
 
 const MAX_WORKSPACE_CANDIDATES: usize = 64;
 const MAX_NOTICE_CANDIDATES: usize = 6;
+
+/// One slash command candidate passed to editor `Tab` completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SlashCommandCandidate<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) takes_args: bool,
+}
 
 pub(crate) enum CompleteResult {
     None,
@@ -36,6 +42,7 @@ pub(crate) fn complete_editor(
     editor: &mut TextArea<'static>,
     workspace_root: Option<&Path>,
     profile_names: &[String],
+    slash_commands: &[SlashCommandCandidate<'_>],
 ) -> CompleteResult {
     let cursor = editor.cursor();
     let (line_count, line) = {
@@ -52,7 +59,7 @@ pub(crate) fn complete_editor(
         && before_cursor.starts_with('/')
         && !before_cursor.chars().any(char::is_whitespace)
     {
-        return complete_slash_command(editor, &line, cursor_byte);
+        return complete_slash_command(editor, &line, cursor_byte, slash_commands);
     }
 
     if line_count == 1
@@ -74,6 +81,20 @@ pub(crate) fn complete_editor(
         && let Some(arg_prefix) = strip_copy_command_prefix(before_cursor)
     {
         return complete_copy_in_editor(editor, &line, cursor_byte, arg_prefix);
+    }
+
+    if line_count == 1
+        && before_cursor.starts_with('/')
+        && let Some(arg_prefix) = strip_effort_command_prefix(before_cursor)
+    {
+        return complete_effort_in_editor(editor, &line, cursor_byte, arg_prefix);
+    }
+
+    if line_count == 1
+        && before_cursor.starts_with('/')
+        && let Some(arg_prefix) = strip_thinking_command_prefix(before_cursor)
+    {
+        return complete_thinking_in_editor(editor, &line, cursor_byte, arg_prefix);
     }
 
     let token_start = before_cursor
@@ -104,6 +125,8 @@ pub(crate) fn slash_command_takes_args(cmd: &str) -> bool {
             | "resume"
             | "model"
             | "copy"
+            | "effort"
+            | "thinking"
             | "find"
             | "auto_compact"
             | "agents"
@@ -277,22 +300,127 @@ fn complete_copy_in_editor(
     }
 }
 
+pub(crate) fn strip_effort_command_prefix(input: &str) -> Option<&str> {
+    let rest = input
+        .strip_prefix("/effort")
+        .or_else(|| input.strip_prefix("effort"))?;
+    let first = rest.chars().next()?;
+    first.is_whitespace().then(|| rest.trim_start())
+}
+
+pub(crate) fn complete_effort_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const EFFORT_CHOICES: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "default"];
+    complete_fixed_subcommand("Effort", "effort", &EFFORT_CHOICES, arg_prefix)
+}
+
+fn complete_effort_in_editor(
+    editor: &mut TextArea<'static>,
+    line: &str,
+    cursor_byte: usize,
+    arg_prefix: &str,
+) -> CompleteResult {
+    match complete_effort_arg(arg_prefix) {
+        ModelArgCompletion::None => CompleteResult::None,
+        ModelArgCompletion::Modified {
+            replacement,
+            notice,
+        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
+        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
+    }
+}
+
+pub(crate) fn strip_thinking_command_prefix(input: &str) -> Option<&str> {
+    let rest = input
+        .strip_prefix("/thinking")
+        .or_else(|| input.strip_prefix("thinking"))?;
+    let first = rest.chars().next()?;
+    first.is_whitespace().then(|| rest.trim_start())
+}
+
+pub(crate) fn complete_thinking_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const THINKING_CHOICES: [&str; 2] = ["on", "off"];
+    complete_fixed_subcommand("Thinking", "thinking", &THINKING_CHOICES, arg_prefix)
+}
+
+fn complete_thinking_in_editor(
+    editor: &mut TextArea<'static>,
+    line: &str,
+    cursor_byte: usize,
+    arg_prefix: &str,
+) -> CompleteResult {
+    match complete_thinking_arg(arg_prefix) {
+        ModelArgCompletion::None => CompleteResult::None,
+        ModelArgCompletion::Modified {
+            replacement,
+            notice,
+        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
+        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
+    }
+}
+
+fn complete_fixed_subcommand(
+    label: &str,
+    cmd_name: &str,
+    choices: &[&str],
+    arg_prefix: &str,
+) -> ModelArgCompletion {
+    if arg_prefix.chars().any(char::is_whitespace) {
+        return ModelArgCompletion::None;
+    }
+    let lower = arg_prefix.to_ascii_lowercase();
+    let matches: Vec<&str> = choices
+        .iter()
+        .copied()
+        .filter(|choice| choice.starts_with(&lower))
+        .collect();
+    match matches.as_slice() {
+        [] => ModelArgCompletion::Notice(format!(
+            "No matching /{cmd_name} option for '{}'",
+            escape_untrusted_text(arg_prefix)
+        )),
+        [single] => {
+            if *single == lower {
+                ModelArgCompletion::None
+            } else {
+                ModelArgCompletion::Modified {
+                    replacement: (*single).to_owned(),
+                    notice: None,
+                }
+            }
+        }
+        many => {
+            let lcp = longest_common_prefix(many);
+            let notice = format_candidate_notice(label, many.iter().map(|s| (*s).to_owned()));
+            if lcp.len() > lower.len() {
+                ModelArgCompletion::Modified {
+                    replacement: lcp,
+                    notice: Some(notice),
+                }
+            } else {
+                ModelArgCompletion::Notice(notice)
+            }
+        }
+    }
+}
+
 fn complete_slash_command(
     editor: &mut TextArea<'static>,
     line: &str,
     cursor_byte: usize,
+    slash_commands: &[SlashCommandCandidate<'_>],
 ) -> CompleteResult {
     let prefix = line[..cursor_byte].strip_prefix('/').unwrap_or("");
     let lower = prefix.to_lowercase();
-    let mut matches: Vec<&str> = COMMANDS
+    let mut matches: Vec<SlashCommandCandidate<'_>> = slash_commands
         .iter()
-        .filter(|(name, _)| name.starts_with(&lower))
-        .map(|(name, _)| *name)
+        .copied()
+        .filter(|cmd| cmd.name.starts_with(&lower))
         .collect();
     if matches.is_empty() && !lower.is_empty() {
-        matches = matching_commands(&lower)
-            .into_iter()
-            .map(|idx| COMMANDS[idx].0)
+        matches = slash_commands
+            .iter()
+            .copied()
+            .filter(|cmd| cmd.name.contains(&lower))
             .collect();
     }
 
@@ -302,10 +430,10 @@ fn complete_slash_command(
             escape_untrusted_text(prefix)
         )),
         [cmd] => {
-            let replacement = if slash_command_takes_args(cmd) {
-                format!("/{cmd} ")
+            let replacement = if cmd.takes_args {
+                format!("/{} ", cmd.name)
             } else {
-                format!("/{cmd}")
+                format!("/{}", cmd.name)
             };
             let new_line = format!("{replacement}{}", &line[cursor_byte..]);
             let target_col = replacement.chars().count();
@@ -313,8 +441,9 @@ fn complete_slash_command(
             CompleteResult::Modified { notice: None }
         }
         many => {
-            let lcp = longest_common_prefix(many);
-            let notice = format_candidate_notice("Commands", many.iter().map(|s| format!("/{s}")));
+            let names: Vec<&str> = many.iter().map(|c| c.name).collect();
+            let lcp = longest_common_prefix(&names);
+            let notice = format_candidate_notice("Commands", names.iter().map(|s| format!("/{s}")));
             if lcp.len() > lower.len() {
                 let replacement = format!("/{lcp}");
                 let new_line = format!("{replacement}{}", &line[cursor_byte..]);

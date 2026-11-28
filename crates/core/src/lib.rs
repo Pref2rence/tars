@@ -10,6 +10,7 @@ pub mod agents;
 pub mod application;
 pub(crate) mod assembly;
 pub mod collaboration;
+pub mod commands;
 pub mod compact;
 pub mod config;
 pub mod definition;

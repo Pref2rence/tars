@@ -884,6 +884,7 @@ impl ManagedSession {
         let pending = if state.persistent {
             self.entry.cloned_snapshot();
             let (auto_compact, compact_threshold, history) = saving::compaction_record(state);
+            let reasoning_effort_override = state.reasoning_effort_record_override();
             let usage = state.owner.as_ref().map(|o| o.session_usage());
             let (title, updated_at_ms) = saving::next_metadata(state, &candidate);
             let record = SavedSessionRecord::new_with_compaction(
@@ -899,7 +900,8 @@ impl ManagedSession {
                 usage,
                 title,
                 updated_at_ms,
-            )?;
+            )?
+            .with_reasoning_effort(reasoning_effort_override)?;
             Some(Arc::new(PreparedCommit::new(state.revision, record)?))
         } else {
             None
@@ -1157,6 +1159,93 @@ impl ManagedSession {
             compact_threshold,
             context_window: runtime.window(),
         })
+    }
+
+    /// Sorted snapshot of skills currently available in this open session.
+    ///
+    /// Returns an empty vector after the session closes or if the owner is absent.
+    pub fn available_skills(&self) -> Vec<crate::skills::SkillEntry> {
+        let state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Vec::new();
+        }
+        let Some(owner) = state.owner.as_ref() else {
+            return Vec::new();
+        };
+        let registry = owner.skill_registry();
+        let guard = registry.read().expect("skill registry lock");
+        guard.iter().cloned().collect()
+    }
+
+    /// Current effective `reasoning_effort` for this session.
+    ///
+    /// Returns the active runtime override when set, otherwise falls back to the
+    /// frozen `SessionDefinition.reasoning_effort`. Returns `None` if unset or closed.
+    pub fn reasoning_effort(&self) -> Option<String> {
+        let state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return None;
+        }
+        state.owner.as_ref()?;
+        state.current_reasoning_effort()
+    }
+
+    /// Replace or reset the running `reasoning_effort` override for this session.
+    ///
+    /// Passing `None` clears the runtime override and restores the frozen
+    /// `SessionDefinition.reasoning_effort`. Passing `Some(value)` trims and
+    /// validates `value`, rejecting blank strings or control characters with
+    /// [`crate::definition::DefinitionError::InvalidReasoningEffort`]. When the
+    /// effective effort changes on an idle persistent session, a save is initiated.
+    pub fn set_reasoning_effort(
+        &self,
+        effort: Option<String>,
+    ) -> Result<Option<String>, ApplicationError> {
+        let normalized_input = match effort {
+            Some(raw) => Some(crate::definition::validate_reasoning_effort(&raw)?),
+            None => None,
+        };
+        let mut state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if state.lifecycle == Lifecycle::Closing {
+            return Err(ApplicationError::Closing);
+        }
+        if state.forking > 0 {
+            return Err(ApplicationError::ForkNotReady(
+                "session is currently being forked".into(),
+            ));
+        }
+        let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+        let def_effort = state
+            .definition
+            .as_ref()
+            .ok_or(ApplicationError::InstanceGone)?
+            .reasoning_effort
+            .clone();
+        let prev_effective = state.current_reasoning_effort();
+        let next_override = match normalized_input {
+            Some(val) if Some(val.as_str()) != def_effort.as_deref() => Some(val),
+            _ => None,
+        };
+        *owner
+            .reasoning_effort_override()
+            .write()
+            .expect("reasoning_effort lock") = next_override;
+        let new_effective = state.current_reasoning_effort();
+        if prev_effective != new_effective
+            && state.persistent
+            && state.active.is_none()
+            && state.pending.is_none()
+            && !state.compacting
+            && !matches!(state.save, SaveStatus::SaveBlocked { .. })
+            && state.lifecycle == Lifecycle::Open
+        {
+            saving::prepare(&self.entry, &mut state)?;
+            self.entry.notify();
+        }
+        Ok(new_effective)
     }
 
     /// Replace the running automatic-compaction switch.

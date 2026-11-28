@@ -602,6 +602,7 @@ impl App {
                         self.selected = (self.selected + 1) % self.entries.len();
                         self.clear_session_overlays();
                         self.refresh_size_flags();
+                        self.refresh_custom_commands();
                         self.update_approval_guard();
                         self.update_workspace_trust_guard();
                     }

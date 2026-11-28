@@ -467,8 +467,39 @@ impl App {
                     self.command(cmd_idx, clean);
                     return;
                 }
+                self.refresh_custom_commands();
+                let (word, raw_args) = clean
+                    .split_once(char::is_whitespace)
+                    .map_or((clean, ""), |(w, r)| (w, r.trim_start()));
+                if let Some(custom_cmd) = self.custom_commands.commands.get(word).cloned() {
+                    let expanded =
+                        tars_core::commands::expand_command_template(&custom_cmd.body, raw_args);
+                    if expanded.trim().is_empty() {
+                        *self.active_editor_mut() = input::editor();
+                        if let Some(entry) = self.entries.get_mut(self.selected) {
+                            entry.reset_history_cursor();
+                        }
+                        self.set_active_notice(format!(
+                            "Custom command '/{}' expanded to an empty prompt.",
+                            tars_core::permission::escape_untrusted_text(&custom_cmd.name)
+                        ));
+                        return;
+                    }
+                    self.submit_expanded_prompt(expanded, true);
+                    return;
+                }
+                if let Some(skill_name) = word.strip_prefix("skill:") {
+                    if let Some(prompt) = self.build_skill_command_prompt(skill_name, raw_args) {
+                        self.submit_expanded_prompt(prompt, true);
+                    }
+                    return;
+                }
             }
         }
+        self.submit_expanded_prompt(text, true);
+    }
+
+    pub(super) fn submit_expanded_prompt(&mut self, text: String, clear_editor_on_submit: bool) {
         let Some(entry) = self.entries.get_mut(self.selected) else {
             if !text.trim().is_empty() {
                 self.notice =
@@ -510,7 +541,9 @@ impl App {
             entry
                 .queued_prompts
                 .push_back(super::state::QueuedPrompt::new(text.clone(), images));
-            entry.editor = input::editor();
+            if clear_editor_on_submit {
+                entry.editor = input::editor();
+            }
             if has_text {
                 entry.push_input_history(&text);
             } else {
@@ -534,16 +567,19 @@ impl App {
         }
         let prompt =
             super::state::QueuedPrompt::new(text, std::mem::take(&mut entry.pending_images));
-        match self.submit_prompt_at(self.selected, prompt, true) {
+        match self.submit_prompt_at(self.selected, prompt, clear_editor_on_submit) {
             Ok(()) => {
                 if let Some(entry) = self.entries.get_mut(self.selected) {
                     entry.queue_paused = false;
                 }
                 self.refresh_viewport_height();
             }
-            Err((_, returned)) => {
+            Err((err, returned)) => {
                 if let Some(entry) = self.entries.get_mut(self.selected) {
                     entry.pending_images = returned.images;
+                    if !clear_editor_on_submit && let Some(reason) = err {
+                        entry.notice = format!("Input retained: {reason}");
+                    }
                 }
                 self.refresh_viewport_height();
             }
@@ -1303,7 +1339,16 @@ impl App {
     }
 
     pub(super) fn complete_input(&mut self) {
+        self.refresh_custom_commands();
         let candidates = self.model_completion_candidates();
+        let slash_items = self.all_slash_command_items();
+        let slash_candidates: Vec<input::SlashCommandCandidate<'_>> = slash_items
+            .iter()
+            .map(|item| input::SlashCommandCandidate {
+                name: item.name.as_str(),
+                takes_args: item.takes_args,
+            })
+            .collect();
         if let Some(entry) = self.entries.get_mut(self.selected) {
             if entry.viewed_agent_id.is_some() {
                 return;
@@ -1312,8 +1357,12 @@ impl App {
                 .session
                 .as_ref()
                 .and_then(|session| session.definition().workspace_root);
-            let result =
-                input::complete_editor(&mut entry.editor, workspace_root.as_deref(), &candidates);
+            let result = input::complete_editor(
+                &mut entry.editor,
+                workspace_root.as_deref(),
+                &candidates,
+                &slash_candidates,
+            );
             if matches!(result, input::CompleteResult::Modified { .. }) {
                 entry.reset_history_cursor();
             }
@@ -1324,6 +1373,7 @@ impl App {
             &mut self.scratch_editor,
             self.options.workspace.as_deref(),
             &candidates,
+            &slash_candidates,
         );
         apply_completion_result(&mut self.notice, result);
     }

@@ -1,6 +1,6 @@
 use super::theme::{ACCENT, ERR, MUTED, SPINNER_FRAMES};
 use crate::app::{
-    App, AtPopupState, COMMANDS, Panel, matching_commands,
+    App, AtPopupState, Panel, SlashCommandKind,
     provider::{ModelFetchStatus, ProviderFieldKind, ProviderWizardState, ProviderWizardStep},
 };
 use ratatui::{
@@ -13,6 +13,7 @@ use ratatui::{
 
 pub(super) fn commands_popup(
     frame: &mut Frame<'_>,
+    app: &App,
     query: &str,
     selected: usize,
     show_header: bool,
@@ -35,7 +36,7 @@ pub(super) fn commands_popup(
     } else {
         area
     };
-    let matches = matching_commands(query);
+    let matches = app.matching_slash_command_items(query);
     if matches.is_empty() {
         frame.render_widget(
             Paragraph::new("No matching commands · Esc closes")
@@ -48,20 +49,69 @@ pub(super) fn commands_popup(
     let max_item_width = usize::from(list_area.width).saturating_sub(2);
     let items: Vec<_> = matches
         .iter()
-        .map(|&index| {
-            let (name, description) = COMMANDS[index];
-            let label = if name.len() > 12 {
-                format!("/{name}  ")
-            } else {
-                format!("/{name:<13}")
+        .map(|item| {
+            let mut spans = match &item.kind {
+                SlashCommandKind::Builtin(_) => {
+                    let label = if item.name.len() > 12 {
+                        format!("/{}  ", item.name)
+                    } else {
+                        format!("/{:<13}", item.name)
+                    };
+                    vec![
+                        Span::raw(label),
+                        Span::styled(
+                            item.description.clone().unwrap_or_default(),
+                            Style::default().fg(MUTED),
+                        ),
+                    ]
+                }
+                SlashCommandKind::Custom { scope, .. } => {
+                    let scope_tag = match scope {
+                        tars_core::commands::CommandScope::User => "[user]",
+                        tars_core::commands::CommandScope::Workspace => "[workspace]",
+                    };
+                    let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                    let hint = item
+                        .argument_hint
+                        .as_deref()
+                        .map(|h| format!(" {}", tars_core::permission::escape_untrusted_text(h)))
+                        .unwrap_or_default();
+                    let label = format!("/{escaped_name}{hint}  ");
+                    let desc = item
+                        .description
+                        .as_deref()
+                        .map(tars_core::permission::escape_untrusted_text)
+                        .unwrap_or_default();
+                    let detail = if desc.is_empty() {
+                        scope_tag.to_owned()
+                    } else {
+                        format!("{scope_tag} {desc}")
+                    };
+                    vec![
+                        Span::raw(label),
+                        Span::styled(detail, Style::default().fg(MUTED)),
+                    ]
+                }
+                SlashCommandKind::Skill { .. } => {
+                    let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                    let label = format!("/{escaped_name}  ");
+                    let desc = item
+                        .description
+                        .as_deref()
+                        .map(tars_core::permission::escape_untrusted_text)
+                        .unwrap_or_default();
+                    let detail = if desc.is_empty() {
+                        "[skill]".to_owned()
+                    } else {
+                        format!("[skill] {desc}")
+                    };
+                    vec![
+                        Span::raw(label),
+                        Span::styled(detail, Style::default().fg(MUTED)),
+                    ]
+                }
             };
-            let spans = super::surface::truncate_spans_display_width(
-                vec![
-                    Span::raw(label),
-                    Span::styled(description, Style::default().fg(MUTED)),
-                ],
-                max_item_width,
-            );
+            spans = super::surface::truncate_spans_display_width(spans, max_item_width);
             ListItem::new(Line::from(spans))
         })
         .collect();

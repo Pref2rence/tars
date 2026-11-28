@@ -879,7 +879,7 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
     let user_version: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 2);
+    assert_eq!(user_version, 3);
 
     let tables: Vec<String> = {
         let mut stmt = conn
@@ -908,7 +908,7 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
         ]
     );
 
-    // Future schema version (> 2) must fail closed on both read and write opens.
+    // Future schema version (> 3) must fail closed on both read and write opens.
     drop(writer);
     conn.execute_batch("PRAGMA user_version = 99;").unwrap();
     drop(conn);
@@ -917,21 +917,21 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
         store.list(),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 2
+            supported: 3
         })
     ));
     assert!(matches!(
         store.read_saved(&fresh_id),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 2
+            supported: 3
         })
     ));
     assert!(matches!(
         store.acquire_writer(&fresh_id),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 2
+            supported: 3
         })
     ));
 }
@@ -2241,12 +2241,12 @@ fn schema_v1_migrates_in_place_to_v2_preserving_sessions_and_workspace_trust() {
         assert_eq!(has_table, 0);
     }
 
-    // First read-write open migrates v1 -> v2 idempotently while preserving existing data.
+    // First read-write open migrates v1 -> v3 idempotently while preserving existing data.
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn).unwrap(), 2);
+    assert_eq!(schema::read_user_version(&conn).unwrap(), 3);
     drop(conn);
     let conn2 = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn2).unwrap(), 2);
+    assert_eq!(schema::read_user_version(&conn2).unwrap(), 3);
     drop(conn2);
 
     assert!(store.read_saved(&session_id).unwrap().is_some());
@@ -2276,52 +2276,52 @@ fn folder_trust_missing_db_and_version_bounds_fail_closed() {
     assert!(!store.revoke_workspace_folder_trust(&workspace).unwrap());
     assert!(!store.db_path().exists());
 
-    // Initialize v2 DB, then bump user_version to 3 (> supported 2).
+    // Initialize v3 DB, then bump user_version to 4 (> supported 3).
     store.trust_workspace_folder(&workspace).unwrap();
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+    conn.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(conn);
 
     assert!(matches!(
         schema::open_read_only(store.db_path()),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         schema::open_read_write(store.db_path()),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         store.is_workspace_folder_trusted(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         store.trust_workspace_folder(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         store.list_trusted_workspace_folders(),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
     assert!(matches!(
         store.revoke_workspace_folder_trust(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 3,
-            supported: 2
+            found: 4,
+            supported: 3
         })
     ));
 }
@@ -2555,4 +2555,232 @@ fn revoke_workspace_folder_trust_handles_deleted_dir_via_relative_and_symlinked_
     assert!(!rel_path.is_absolute());
     assert!(store.revoke_workspace_folder_trust(&rel_path).unwrap());
     assert!(store.list_trusted_workspace_folders().unwrap().is_empty());
+}
+
+#[test]
+fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+    fs::create_dir_all(store.root()).unwrap();
+
+    let session_id = uuid::Uuid::now_v7().to_string();
+    let record = SavedSessionRecord::new(
+        session_id.clone(),
+        uuid::Uuid::now_v7().to_string(),
+        None,
+        definition(),
+        Context::default(),
+        None,
+        Some("v2 session".into()),
+        1_000,
+    )
+    .unwrap();
+
+    // Create a genuine v2 database (has trusted_workspaces, lacks sessions.reasoning_effort).
+    {
+        let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL,
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE agents (
+                session_id         TEXT NOT NULL,
+                agent_id           TEXT NOT NULL,
+                name               TEXT NOT NULL,
+                preset_name        TEXT,
+                interaction        TEXT NOT NULL,
+                definition_json    TEXT NOT NULL,
+                material_revision  INTEGER NOT NULL,
+                context_json       TEXT NOT NULL,
+                history_index_json TEXT NOT NULL DEFAULT '[]',
+                usage_json         TEXT,
+                created_at_ms      INTEGER NOT NULL,
+                updated_at_ms      INTEGER NOT NULL,
+                PRIMARY KEY (session_id, agent_id)
+            );
+            CREATE TABLE history_records (
+                session_id    TEXT NOT NULL,
+                agent_id      TEXT NOT NULL,
+                record_id     TEXT NOT NULL,
+                seq           INTEGER NOT NULL,
+                kind          TEXT NOT NULL,
+                summary_json  TEXT NOT NULL,
+                document_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, agent_id, record_id)
+            );
+            CREATE TABLE artifacts (
+                session_id  TEXT NOT NULL,
+                agent_id    TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                content     BLOB NOT NULL,
+                PRIMARY KEY (session_id, agent_id, artifact_id)
+            );
+            CREATE TABLE operations (
+                operation_id        TEXT PRIMARY KEY,
+                session_id          TEXT NOT NULL,
+                target_agent_id     TEXT NOT NULL,
+                parent_operation_id TEXT,
+                parent_agent_id     TEXT,
+                source_block_id     TEXT,
+                dedup_fingerprint   TEXT,
+                execution_mode      TEXT NOT NULL,
+                on_parent_complete  TEXT NOT NULL,
+                depth               INTEGER NOT NULL,
+                status              TEXT NOT NULL,
+                input_json          TEXT NOT NULL,
+                outcome_json        TEXT,
+                result_text         TEXT,
+                result_bytes        INTEGER,
+                created_at_ms       INTEGER NOT NULL,
+                finished_at_ms      INTEGER
+            );
+            CREATE TABLE agent_events (
+                event_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id      TEXT NOT NULL,
+                target_agent_id TEXT NOT NULL,
+                priority        TEXT NOT NULL,
+                source_kind     TEXT NOT NULL,
+                source_id       TEXT NOT NULL,
+                coalesce_key    TEXT,
+                wake_policy     TEXT NOT NULL,
+                payload_json    TEXT NOT NULL,
+                state           TEXT NOT NULL,
+                claimed_op_id   TEXT,
+                created_at_ms   INTEGER NOT NULL,
+                delivered_at_ms INTEGER
+            );
+            CREATE TABLE workspace_trust (
+                workspace_hash TEXT NOT NULL,
+                kind           TEXT NOT NULL,
+                workspace_root TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                content        TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL,
+                PRIMARY KEY (workspace_hash, kind)
+            );
+            CREATE TABLE trusted_workspaces (
+                workspace_hash TEXT PRIMARY KEY,
+                workspace_root TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL
+            );
+            PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (
+                session_id, revision, last_commit_id, policy_json, entry_agent_id,
+                title, permission_mode, auto_compact, compact_threshold, usage_json,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 1, 70, NULL, ?7, ?8)",
+            params![
+                &session_id,
+                1_i64,
+                &record.last_commit_id,
+                r#"{"format":"tars-session-v2.4"}"#,
+                &session_id,
+                "v2 session",
+                1_000_i64,
+                1_000_i64,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agents (
+                session_id, agent_id, name, preset_name, interaction,
+                definition_json, material_revision, context_json, history_index_json,
+                usage_json, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, 'main', NULL, 'reusable', ?3, 1, ?4, '[]', NULL, ?5, ?6)",
+            params![
+                &session_id,
+                &session_id,
+                serde_json::to_string(&record.definition).unwrap(),
+                serde_json::to_string(&record.context).unwrap(),
+                1_000_i64,
+                1_000_i64,
+            ],
+        )
+        .unwrap();
+    }
+
+    // Read-only list() and read_saved() must work on v2 without migrating.
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    let ro_record = listed[0].record.as_ref().unwrap();
+    assert_eq!(ro_record.reasoning_effort, None);
+    let read_back = store.read_saved(&session_id).unwrap().unwrap();
+    assert_eq!(read_back.reasoning_effort, None);
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 2);
+    }
+
+    // Read-write open migrates v2 -> v3 idempotently and preserves data.
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    assert_eq!(schema::read_user_version(&conn).unwrap(), 3);
+    drop(conn);
+    let conn2 = schema::open_read_write(store.db_path()).unwrap();
+    assert_eq!(schema::read_user_version(&conn2).unwrap(), 3);
+    drop(conn2);
+
+    // Persisting reasoning_effort override and forking preserves reasoning_effort.
+    let writer = store.acquire_writer(&session_id).unwrap();
+    let updated = SavedSessionRecord::new_with_compaction(
+        session_id.clone(),
+        uuid::Uuid::now_v7().to_string(),
+        Some(1),
+        definition(),
+        Context::default(),
+        None,
+        None,
+        None,
+        Vec::new(),
+        None,
+        Some("v3 session".into()),
+        2_000,
+    )
+    .unwrap()
+    .with_reasoning_effort(Some("xhigh".into()))
+    .unwrap();
+    let commit = super::PreparedCommit::new(Some(1), updated).unwrap();
+    writer.commit(&commit).unwrap();
+    drop(writer);
+
+    let reloaded = store.read_saved(&session_id).unwrap().unwrap();
+    assert_eq!(reloaded.reasoning_effort.as_deref(), Some("xhigh"));
+    let listed_v3 = store.list().unwrap();
+    assert_eq!(
+        listed_v3[0]
+            .record
+            .as_ref()
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("xhigh")
+    );
+
+    let forked_id = uuid::Uuid::now_v7().to_string();
+    let forked = store
+        .fork_session_with_lock_check(&session_id, &forked_id, None, true)
+        .unwrap();
+    assert_eq!(forked.reasoning_effort.as_deref(), Some("xhigh"));
+    assert_eq!(
+        store
+            .read_saved(&forked_id)
+            .unwrap()
+            .unwrap()
+            .reasoning_effort
+            .as_deref(),
+        Some("xhigh")
+    );
 }

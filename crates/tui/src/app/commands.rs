@@ -90,6 +90,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ),
     ("mode", "Show or change the permission mode"),
     (
+        "effort",
+        "Show or change reasoning effort: off | low | medium | high | xhigh | default",
+    ),
+    (
+        "thinking",
+        "Toggle expanded streaming reasoning preview: on | off",
+    ),
+    (
         "rules",
         "Show active command rules or manage in-memory session rules",
     ),
@@ -139,6 +147,28 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("quit", "Save sessions and exit TARS"),
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SlashCommandKind {
+    Builtin(usize),
+    Custom {
+        scope: tars_core::commands::CommandScope,
+        body: String,
+    },
+    Skill {
+        skill_name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlashCommandItem {
+    pub(crate) name: String,
+    pub(crate) description: Option<String>,
+    pub(crate) argument_hint: Option<String>,
+    pub(crate) takes_args: bool,
+    pub(crate) kind: SlashCommandKind,
+}
+
+#[allow(dead_code)]
 pub(crate) fn matching_commands(query: &str) -> Vec<usize> {
     let clean = query.trim_start_matches('/').trim().to_lowercase();
     let word = clean.split_whitespace().next().unwrap_or("");
@@ -263,11 +293,117 @@ impl App {
     }
 
     pub(super) fn show_commands(&mut self) {
+        self.refresh_custom_commands();
         self.at_popup = None;
         self.panel = Some(Panel::Commands {
             query: String::new(),
             selected: 0,
         });
+    }
+
+    pub(crate) fn refresh_custom_commands(&mut self) {
+        let config_dir = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.as_ref())
+            .and_then(|session| session.definition().prelude.config_dir)
+            .or_else(|| {
+                self.options
+                    .config
+                    .config_dir()
+                    .map(std::path::Path::to_path_buf)
+            });
+        let workspace_root = self.active_or_cli_workspace();
+        let workspace_trusted = workspace_root
+            .as_deref()
+            .is_some_and(|ws| self.is_workspace_trusted_cached(ws));
+        self.custom_commands = tars_core::commands::CommandDiscovery::discover(
+            config_dir.as_deref(),
+            workspace_root.as_deref(),
+            workspace_trusted,
+        );
+    }
+
+    fn is_workspace_trusted_cached(&self, ws: &std::path::Path) -> bool {
+        self.trusted_workspace
+            .as_ref()
+            .is_some_and(|trusted| super::actions::workspaces_match(trusted, ws))
+            || self
+                .trusted_workspace_raw
+                .as_ref()
+                .is_some_and(|trusted| trusted == ws)
+    }
+
+    pub(crate) fn all_slash_command_items(&self) -> Vec<SlashCommandItem> {
+        let mut items = Vec::with_capacity(COMMANDS.len() + self.custom_commands.commands.len());
+        let mut seen = std::collections::HashSet::new();
+
+        for (idx, &(name, desc)) in COMMANDS.iter().enumerate() {
+            seen.insert(name.to_owned());
+            items.push(SlashCommandItem {
+                name: name.to_owned(),
+                description: Some(desc.to_owned()),
+                argument_hint: None,
+                takes_args: input::slash_command_takes_args(name),
+                kind: SlashCommandKind::Builtin(idx),
+            });
+        }
+
+        for cmd in self.custom_commands.commands.values() {
+            if !seen.insert(cmd.name.clone()) {
+                // Built-in commands always win and cannot be shadowed or hijacked.
+                continue;
+            }
+            let takes_args = cmd.argument_hint.is_some()
+                || cmd.body.contains("$ARGUMENTS")
+                || (1..=9).any(|n| cmd.body.contains(&format!("${n}")));
+            items.push(SlashCommandItem {
+                name: cmd.name.clone(),
+                description: cmd.description.clone(),
+                argument_hint: cmd.argument_hint.clone(),
+                takes_args,
+                kind: SlashCommandKind::Custom {
+                    scope: cmd.scope,
+                    body: cmd.body.clone(),
+                },
+            });
+        }
+
+        if let Some(session) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.as_ref())
+        {
+            for skill in session.available_skills() {
+                let name = format!("skill:{}", skill.name);
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                items.push(SlashCommandItem {
+                    name,
+                    description: Some(skill.description),
+                    argument_hint: None,
+                    takes_args: false,
+                    kind: SlashCommandKind::Skill {
+                        skill_name: skill.name,
+                    },
+                });
+            }
+        }
+
+        items
+    }
+
+    pub(crate) fn matching_slash_command_items(&self, query: &str) -> Vec<SlashCommandItem> {
+        let clean = query.trim_start_matches('/').trim().to_lowercase();
+        let word = clean.split_whitespace().next().unwrap_or("");
+        let mut matches: Vec<SlashCommandItem> = self
+            .all_slash_command_items()
+            .into_iter()
+            .filter(|item| item.name.contains(&clean) || (!word.is_empty() && item.name == word))
+            .collect();
+        matches.sort_by_key(|item| item.name != word);
+        matches
     }
     pub(super) fn request_quit(&mut self) {
         let has_drafts = (self.entries.is_empty() && self.scratch_has_text_draft())
@@ -412,6 +548,16 @@ impl App {
                     }
                 }
             }
+            "effort" => {
+                let clean = query.trim_start_matches('/').trim();
+                let arg = clean.strip_prefix("effort").unwrap_or("").trim();
+                self.effort_command(arg);
+            }
+            "thinking" => {
+                let clean = query.trim_start_matches('/').trim();
+                let arg = clean.strip_prefix("thinking").unwrap_or("").trim();
+                self.thinking_command(arg);
+            }
             "rules" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("rules").unwrap_or("").trim();
@@ -532,6 +678,11 @@ impl App {
                         lines.extend(tars_core::usage::session_usage_lines(&usage));
                     }
                     if let Some(session) = entry.session.as_ref() {
+                        let effort_label = session
+                            .reasoning_effort()
+                            .map(|effort| tars_core::permission::escape_untrusted_text(&effort))
+                            .unwrap_or_else(|| "default (unset)".to_owned());
+                        lines.push(format!("Reasoning effort: {effort_label}"));
                         let agents = session.list_agents();
                         let running_agents = agents
                             .iter()
@@ -1069,6 +1220,169 @@ impl App {
         self.notice = "Usage: /rules [list | remove <N> | clear]".into();
         self.dirty = true;
     }
+
+    fn effort_command(&mut self, arg: &str) {
+        let Some(session) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.clone())
+        else {
+            self.set_active_notice("Open a session first to inspect or change reasoning effort");
+            return;
+        };
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            let effective = session.reasoning_effort();
+            let default_effort = session.definition().reasoning_effort;
+            let current_label = effective
+                .as_deref()
+                .map(tars_core::permission::escape_untrusted_text)
+                .unwrap_or_else(|| "unset".to_owned());
+            let source_note = if effective == default_effort {
+                "default"
+            } else {
+                "override"
+            };
+            self.set_active_notice(format!(
+                "Reasoning effort: {current_label} ({source_note}) · /effort off | low | medium | high | xhigh | default"
+            ));
+            self.dirty = true;
+            return;
+        }
+        if trimmed.eq_ignore_ascii_case("default") {
+            match session.set_reasoning_effort(None) {
+                Ok(effective) => {
+                    let label = effective
+                        .as_deref()
+                        .map(tars_core::permission::escape_untrusted_text)
+                        .unwrap_or_else(|| "unset".to_owned());
+                    self.set_active_notice(format!("Reasoning effort reset to default ({label})"));
+                }
+                Err(error) => {
+                    self.set_active_notice(format!("Failed to reset reasoning effort: {error}"));
+                }
+            }
+            self.dirty = true;
+            return;
+        }
+        match session.set_reasoning_effort(Some(trimmed.to_owned())) {
+            Ok(effective) => {
+                let label = effective
+                    .as_deref()
+                    .map(tars_core::permission::escape_untrusted_text)
+                    .unwrap_or_else(|| "unset".to_owned());
+                self.set_active_notice(format!("Reasoning effort set to {label}"));
+            }
+            Err(error) => {
+                self.set_active_notice(format!("Failed to set reasoning effort: {error}"));
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn thinking_command(&mut self, arg: &str) {
+        let trimmed = arg.trim();
+        let next = if trimmed.is_empty() {
+            !self.show_thinking
+        } else if trimmed.eq_ignore_ascii_case("on") {
+            true
+        } else if trimmed.eq_ignore_ascii_case("off") {
+            false
+        } else {
+            self.set_active_notice("Usage: /thinking [on | off]");
+            self.dirty = true;
+            return;
+        };
+        self.show_thinking = next;
+        for entry in &mut self.entries {
+            entry.preview.set_show_thinking(next);
+        }
+        if let Some(entry) = self.entries.get_mut(self.selected)
+            && self.view_width > 0
+        {
+            entry.preview.layout(self.view_width);
+        }
+        self.set_active_notice(if next {
+            "Streaming thinking preview: expanded (on)"
+        } else {
+            "Streaming thinking preview: auto-collapse (off)"
+        });
+        self.dirty = true;
+    }
+
+    pub(super) fn execute_slash_command_item(
+        &mut self,
+        item: &SlashCommandItem,
+        raw_query: &str,
+        clear_editor_on_submit: bool,
+    ) {
+        let clean = raw_query.trim_start_matches('/').trim();
+        let raw_args = clean
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, rest)| rest)
+            .trim_start();
+        match &item.kind {
+            SlashCommandKind::Builtin(idx) => {
+                self.command(*idx, clean);
+            }
+            SlashCommandKind::Custom { body, .. } => {
+                let expanded = tars_core::commands::expand_command_template(body, raw_args);
+                if expanded.trim().is_empty() {
+                    if clear_editor_on_submit {
+                        *self.active_editor_mut() = input::editor();
+                        if let Some(entry) = self.entries.get_mut(self.selected) {
+                            entry.reset_history_cursor();
+                        }
+                    }
+                    self.set_active_notice(format!(
+                        "Custom command '/{}' expanded to an empty prompt.",
+                        tars_core::permission::escape_untrusted_text(&item.name)
+                    ));
+                    return;
+                }
+                self.submit_expanded_prompt(expanded, clear_editor_on_submit);
+            }
+            SlashCommandKind::Skill { skill_name } => {
+                let Some(prompt) = self.build_skill_command_prompt(skill_name, raw_args) else {
+                    return;
+                };
+                self.submit_expanded_prompt(prompt, clear_editor_on_submit);
+            }
+        }
+    }
+
+    pub(super) fn build_skill_command_prompt(
+        &mut self,
+        skill_name: &str,
+        raw_args: &str,
+    ) -> Option<String> {
+        let Some(session) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.as_ref())
+        else {
+            self.set_active_notice("Open a session before running a skill command.");
+            return None;
+        };
+        let skills = session.available_skills();
+        if !skills.iter().any(|skill| skill.name == skill_name) {
+            self.set_active_notice(format!(
+                "Unknown skill '{}'.",
+                tars_core::permission::escape_untrusted_text(skill_name)
+            ));
+            return None;
+        }
+        let args = raw_args.trim();
+        Some(if args.is_empty() {
+            format!(
+                "Load and follow the `{skill_name}` skill using the `load_skill` tool (name: `{skill_name}`)."
+            )
+        } else {
+            format!(
+                "Load and follow the `{skill_name}` skill using the `load_skill` tool (name: `{skill_name}`).\n\nUser request:\n{args}"
+            )
+        })
+    }
     /// `/auto_compact`: report the running settings, or change the switch or
     /// the trigger percentage. Only this session changes; shared TOML is never
     /// rewritten from here.
@@ -1546,12 +1860,25 @@ impl App {
             }
         };
         let filter_ws = current_workspace_only.as_deref().copied().unwrap_or(false);
-        let matches = if commands {
-            matching_commands(query)
+        if commands {
+            self.refresh_custom_commands();
+        }
+        let command_matches = if commands {
+            self.matching_slash_command_items(query)
+        } else {
+            Vec::new()
+        };
+        let session_matches = if commands {
+            Vec::new()
         } else {
             self.matching_sessions_filtered(query, filter_ws)
         };
-        *selected = (*selected).min(matches.len().saturating_sub(1));
+        let match_count = if commands {
+            command_matches.len()
+        } else {
+            session_matches.len()
+        };
+        *selected = (*selected).min(match_count.saturating_sub(1));
         match key.code {
             KeyCode::Tab
                 if !commands && key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
@@ -1577,18 +1904,35 @@ impl App {
                 let clean = query.trim_start_matches('/');
                 if !clean.chars().any(char::is_whitespace) {
                     let lower = clean.to_lowercase();
-                    let cmd_matches: Vec<&str> = COMMANDS
+                    let all_items = self.all_slash_command_items();
+                    let mut cmd_matches: Vec<&SlashCommandItem> = all_items
                         .iter()
-                        .filter(|(name, _)| name.starts_with(&lower))
-                        .map(|(name, _)| *name)
+                        .filter(|item| item.name.starts_with(&lower))
                         .collect();
-                    if let [cmd] = cmd_matches.as_slice() {
-                        *query = if input::slash_command_takes_args(cmd) {
-                            format!("{cmd} ")
-                        } else {
-                            (*cmd).to_owned()
-                        };
-                        *selected = 0;
+                    if cmd_matches.is_empty() && !lower.is_empty() {
+                        cmd_matches = all_items
+                            .iter()
+                            .filter(|item| item.name.contains(&lower))
+                            .collect();
+                    }
+                    match cmd_matches.as_slice() {
+                        [single] => {
+                            *query = if single.takes_args {
+                                format!("{} ", single.name)
+                            } else {
+                                single.name.clone()
+                            };
+                            *selected = 0;
+                        }
+                        many if many.len() > 1 => {
+                            let names: Vec<&str> = many.iter().map(|c| c.name.as_str()).collect();
+                            let lcp = longest_common_prefix(&names);
+                            if lcp.len() > lower.len() {
+                                *query = lcp;
+                                *selected = 0;
+                            }
+                        }
+                        _ => {}
                     }
                 } else if let Some(arg_prefix) =
                     crate::input::image::strip_image_command_prefix(clean)
@@ -1622,74 +1966,65 @@ impl App {
                     }
                 } else if let Some(arg_prefix) = input::strip_model_command_prefix(clean) {
                     let candidates = self.model_completion_candidates();
-                    match input::complete_model_arg(arg_prefix, &candidates) {
-                        input::ModelArgCompletion::Modified {
-                            replacement,
-                            notice,
-                        } => {
-                            *query = format!("model {replacement}");
-                            *selected = 0;
-                            if let Some(msg) = notice {
-                                if let Some(entry) = self.entries.get_mut(self.selected) {
-                                    entry.notice = msg;
-                                } else {
-                                    self.notice = msg;
-                                }
-                            }
-                        }
-                        input::ModelArgCompletion::Notice(msg) => {
-                            if let Some(entry) = self.entries.get_mut(self.selected) {
-                                entry.notice = msg;
-                            } else {
-                                self.notice = msg;
-                            }
-                        }
-                        input::ModelArgCompletion::None => {}
-                    }
+                    let result = input::complete_model_arg(arg_prefix, &candidates);
+                    apply_panel_subcommand_completion(
+                        "model",
+                        result,
+                        query,
+                        selected,
+                        self.entries.get_mut(self.selected),
+                        &mut self.notice,
+                    );
                 } else if let Some(arg_prefix) = input::strip_copy_command_prefix(clean) {
-                    match input::complete_copy_arg(arg_prefix) {
-                        input::ModelArgCompletion::Modified {
-                            replacement,
-                            notice,
-                        } => {
-                            *query = format!("copy {replacement}");
-                            *selected = 0;
-                            if let Some(msg) = notice {
-                                if let Some(entry) = self.entries.get_mut(self.selected) {
-                                    entry.notice = msg;
-                                } else {
-                                    self.notice = msg;
-                                }
-                            }
-                        }
-                        input::ModelArgCompletion::Notice(msg) => {
-                            if let Some(entry) = self.entries.get_mut(self.selected) {
-                                entry.notice = msg;
-                            } else {
-                                self.notice = msg;
-                            }
-                        }
-                        input::ModelArgCompletion::None => {}
-                    }
+                    let result = input::complete_copy_arg(arg_prefix);
+                    apply_panel_subcommand_completion(
+                        "copy",
+                        result,
+                        query,
+                        selected,
+                        self.entries.get_mut(self.selected),
+                        &mut self.notice,
+                    );
+                } else if let Some(arg_prefix) = input::strip_effort_command_prefix(clean) {
+                    let result = input::complete_effort_arg(arg_prefix);
+                    apply_panel_subcommand_completion(
+                        "effort",
+                        result,
+                        query,
+                        selected,
+                        self.entries.get_mut(self.selected),
+                        &mut self.notice,
+                    );
+                } else if let Some(arg_prefix) = input::strip_thinking_command_prefix(clean) {
+                    let result = input::complete_thinking_arg(arg_prefix);
+                    apply_panel_subcommand_completion(
+                        "thinking",
+                        result,
+                        query,
+                        selected,
+                        self.entries.get_mut(self.selected),
+                        &mut self.notice,
+                    );
                 }
             }
             KeyCode::Up => *selected = selected.saturating_sub(1),
-            KeyCode::Down => *selected = (*selected + 1).min(matches.len().saturating_sub(1)),
+            KeyCode::Down => *selected = (*selected + 1).min(match_count.saturating_sub(1)),
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                if let Some(&index) = matches.get(*selected) {
-                    if commands {
+                if commands {
+                    if let Some(item) = command_matches.get(*selected).cloned() {
                         let query_str = query.clone();
                         self.panel = None;
-                        self.command(index, &query_str);
-                    } else {
-                        self.panel = None;
-                        self.selected = index;
-                        self.clear_session_overlays();
-                        self.refresh_size_flags();
-                        self.open();
-                        self.update_approval_guard();
-                        self.update_workspace_trust_guard();
+                        self.execute_slash_command_item(&item, &query_str, false);
+                        return;
                     }
+                } else if let Some(&index) = session_matches.get(*selected) {
+                    self.panel = None;
+                    self.selected = index;
+                    self.clear_session_overlays();
+                    self.refresh_size_flags();
+                    self.open();
+                    self.update_approval_guard();
+                    self.update_workspace_trust_guard();
                     return;
                 }
             }
@@ -1703,7 +2038,7 @@ impl App {
             KeyCode::Delete
                 if !commands
                     && key.kind == KeyEventKind::Press
-                    && let Some(&index) = matches.get(*selected)
+                    && let Some(&index) = session_matches.get(*selected)
                     && self.request_delete_session_at(index) =>
             {
                 return;
@@ -1715,7 +2050,7 @@ impl App {
                         .modifiers
                         .contains(crossterm::event::KeyModifiers::CONTROL)
                     && !key.modifiers.contains(crossterm::event::KeyModifiers::ALT)
-                    && let Some(&index) = matches.get(*selected)
+                    && let Some(&index) = session_matches.get(*selected)
                     && self.request_delete_session_at(index) =>
             {
                 return;
@@ -1916,4 +2251,53 @@ fn auto_compact_lines(
     lines.push(String::new());
     lines.push("/auto_compact on | off | PERCENT (10-95)".into());
     lines
+}
+
+fn apply_panel_subcommand_completion(
+    cmd: &str,
+    result: input::ModelArgCompletion,
+    query: &mut String,
+    selected: &mut usize,
+    entry: Option<&mut super::state::Entry>,
+    app_notice: &mut String,
+) {
+    let set_notice = |msg: String| {
+        if let Some(entry) = entry {
+            entry.notice = msg;
+        } else {
+            *app_notice = msg;
+        }
+    };
+    match result {
+        input::ModelArgCompletion::Modified {
+            replacement,
+            notice,
+        } => {
+            *query = format!("{cmd} {replacement}");
+            *selected = 0;
+            if let Some(msg) = notice {
+                set_notice(msg);
+            }
+        }
+        input::ModelArgCompletion::Notice(msg) => set_notice(msg),
+        input::ModelArgCompletion::None => {}
+    }
+}
+
+fn longest_common_prefix(items: &[&str]) -> String {
+    let Some((first, rest)) = items.split_first() else {
+        return String::new();
+    };
+    let mut prefix_end = first.len();
+    for other in rest {
+        let mut matched = 0;
+        for (a, b) in first.chars().zip(other.chars()) {
+            if a != b {
+                break;
+            }
+            matched += a.len_utf8();
+        }
+        prefix_end = prefix_end.min(matched);
+    }
+    first[..prefix_end].to_owned()
 }

@@ -624,6 +624,8 @@ impl CompactionRuntime {
             model.clone(),
         );
         let mut generation = generation.clone();
+        generation.reasoning_effort = None;
+        generation.extra_body.remove("thinking");
         generation.max_tokens = Some(match self.max_tokens {
             Some(limit) => SUMMARY_MAX_TOKENS.min(limit),
             None => SUMMARY_MAX_TOKENS,

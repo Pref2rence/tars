@@ -329,10 +329,13 @@ fn resize_scroll_and_switch_keep_draft_progress_and_do_not_submit() {
 #[test]
 fn incremental_wrap_matches_full_grapheme_layout_across_split_unicode() {
     let mut preview = crate::preview::Preview::default();
-    preview.start(InvocationId {
-        turn_id: TurnId::new("unicode"),
-        round_id: RoundId(0),
-    });
+    preview.start(
+        InvocationId {
+            turn_id: TurnId::new("unicode"),
+            round_id: RoundId(0),
+        },
+        false,
+    );
     for delta in [
         "你", "好 ", "👩", "\u{200d}", "💻 ", "e", "\u{301}", "\n", "🙂xyz",
     ] {
@@ -397,10 +400,13 @@ async fn rejected_submit_keeps_the_existing_progress_receiver_and_draft() {
 #[test]
 fn long_combining_sequence_has_bounded_incremental_lookback() {
     let mut preview = crate::preview::Preview::default();
-    preview.start(InvocationId {
-        turn_id: TurnId::new("combining"),
-        round_id: RoundId(0),
-    });
+    preview.start(
+        InvocationId {
+            turn_id: TurnId::new("combining"),
+            round_id: RoundId(0),
+        },
+        false,
+    );
     preview.append("e", false);
     for _ in 0..100 {
         preview.append(&"\u{301}".repeat(128), false);

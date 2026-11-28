@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 const TRUSTED_WORKSPACES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS trusted_workspaces (
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     permission_mode   TEXT,
     auto_compact      INTEGER,
     compact_threshold INTEGER,
+    reasoning_effort  TEXT,
     usage_json        TEXT,
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL
@@ -211,7 +212,7 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(version)
 }
 
-/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v2.
+/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v3.
 pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = db_path.parent()
         && !parent.as_os_str().is_empty()
@@ -267,7 +268,7 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
             supported: SCHEMA_VERSION,
         });
     }
-    if version == 1 {
+    if version == 1 || version == 2 {
         let tx = ImmediateTx::begin(&conn)?;
         let current = read_user_version(&conn)?;
         if current > SCHEMA_VERSION {
@@ -278,6 +279,11 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
         }
         if current == 1 {
             conn.execute_batch(TRUSTED_WORKSPACES_DDL)?;
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;")?;
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            tx.commit()?;
+        } else if current == 2 {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;")?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
         } else {

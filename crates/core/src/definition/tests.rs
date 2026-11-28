@@ -1098,3 +1098,66 @@ fn valid_credential_name_and_session_definition_reject_invalid_names_without_ech
         }
     }
 }
+
+#[test]
+fn apply_reasoning_effort_maps_anthropic_thinking_and_preserves_explicit_thinking() {
+    use super::apply_reasoning_effort;
+
+    // OpenAI Chat & Responses pass effort verbatim without touching extra_body.
+    for provider in [Provider::OpenAiChat, Provider::OpenAiResponses] {
+        let mut opts = causa::kernel::GenerationOptions::default();
+        apply_reasoning_effort(provider, Some("xhigh".into()), &mut opts);
+        assert_eq!(opts.reasoning_effort.as_deref(), Some("xhigh"));
+        assert!(!opts.extra_body.contains_key("thinking"));
+
+        apply_reasoning_effort(provider, Some("off".into()), &mut opts);
+        assert_eq!(opts.reasoning_effort.as_deref(), Some("off"));
+        assert!(!opts.extra_body.contains_key("thinking"));
+    }
+
+    // Anthropic: None leaves extra_body untouched.
+    let mut opts = causa::kernel::GenerationOptions::default();
+    apply_reasoning_effort(Provider::Anthropic, None, &mut opts);
+    assert_eq!(opts.reasoning_effort, None);
+    assert!(!opts.extra_body.contains_key("thinking"));
+
+    // Anthropic: "off" / "none" (case-insensitive) -> disabled + None.
+    for off_val in ["off", "OFF", "none", "None"] {
+        let mut opts = causa::kernel::GenerationOptions::default();
+        apply_reasoning_effort(Provider::Anthropic, Some(off_val.into()), &mut opts);
+        assert_eq!(opts.reasoning_effort, None);
+        assert_eq!(
+            opts.extra_body.get("thinking"),
+            Some(&serde_json::json!({"type": "disabled"}))
+        );
+    }
+
+    // Anthropic: active effort -> adaptive + Some(effort).
+    let mut opts = causa::kernel::GenerationOptions::default();
+    apply_reasoning_effort(Provider::Anthropic, Some("high".into()), &mut opts);
+    assert_eq!(opts.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(
+        opts.extra_body.get("thinking"),
+        Some(&serde_json::json!({"type": "adaptive"}))
+    );
+
+    // Anthropic: explicit extra_body.thinking is NEVER overwritten.
+    let explicit = serde_json::json!({"type": "enabled", "budget_tokens": 4096});
+    for effort in [None, Some("off".into()), Some("high".into())] {
+        let mut opts = causa::kernel::GenerationOptions::default();
+        opts.extra_body.insert("thinking".into(), explicit.clone());
+        apply_reasoning_effort(Provider::Anthropic, effort.clone(), &mut opts);
+        assert_eq!(opts.extra_body.get("thinking"), Some(&explicit));
+        assert_eq!(opts.reasoning_effort, effort);
+    }
+
+    // SessionDefinition::validate rejects blank or control-char reasoning_effort.
+    for bad in ["", "   ", "high\n", "low\0"] {
+        let mut def = definition();
+        def.reasoning_effort = Some(bad.into());
+        assert_eq!(
+            def.validate().unwrap_err(),
+            DefinitionError::InvalidReasoningEffort
+        );
+    }
+}

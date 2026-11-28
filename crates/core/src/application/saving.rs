@@ -52,6 +52,7 @@ pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), Applicatio
         })?;
     let current_mode = state.permissions.as_ref().map(|p| p.get().0);
     let (auto_compact, compact_threshold, history) = compaction_record(state);
+    let reasoning_effort_override = state.reasoning_effort_record_override();
     let usage = state.owner.as_ref().map(|o| o.session_usage());
     let (title, updated_at_ms) = next_metadata(state, &context);
     let record = SavedSessionRecord::new_with_compaction(
@@ -67,7 +68,8 @@ pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), Applicatio
         usage,
         title,
         updated_at_ms,
-    )?;
+    )?
+    .with_reasoning_effort(reasoning_effort_override)?;
     state.pending = Some(Arc::new(PreparedCommit::new(state.revision, record)?));
     if let Some(coord) = entry.coordinator.get() {
         let taken = coord.entry_inbox().take_consumed();
@@ -202,12 +204,18 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     .unwrap_or(crate::policy::PermissionMode::Ask);
                 state.saved_effective_mode = Some(record.permission_mode.unwrap_or(initial_mode));
                 if let Some(definition) = &state.definition {
-                    state.saved_compaction_settings = Some((
+                    let comp = (
                         record.auto_compact.unwrap_or(definition.auto_compact),
                         record
                             .compact_threshold
                             .unwrap_or(definition.compact_threshold),
-                    ));
+                    );
+                    let effort = record
+                        .reasoning_effort
+                        .clone()
+                        .or_else(|| definition.reasoning_effort.clone());
+                    state.saved_compaction_settings = Some(comp);
+                    state.saved_reasoning_effort = Some(effort);
                 }
                 state.pending = None;
                 let committed_consumed = std::mem::take(&mut state.pending_consumed);

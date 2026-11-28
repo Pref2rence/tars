@@ -7,6 +7,7 @@ mod media;
 mod multi_agent;
 mod opening;
 mod progress;
+mod reasoning_effort;
 mod release;
 mod repair;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

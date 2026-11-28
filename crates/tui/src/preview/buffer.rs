@@ -43,6 +43,7 @@ pub(crate) struct Preview {
     laid_out_bytes: usize,
     reasoning_laid_out_bytes: usize,
     reasoning_collapsed_laid_out: bool,
+    show_thinking: bool,
     tool_calls_dirty: bool,
     layout_ready: bool,
     #[cfg(test)]
@@ -54,13 +55,25 @@ impl Preview {
         self.invocation.is_some()
     }
 
-    pub fn start(&mut self, invocation: InvocationId) {
+    pub fn start(&mut self, invocation: InvocationId, show_thinking: bool) {
         let lost = self.lost;
         *self = Self {
             invocation: Some(invocation),
             lost,
+            show_thinking,
             ..Self::default()
         };
+    }
+
+    pub fn set_show_thinking(&mut self, show: bool) {
+        if self.show_thinking != show {
+            self.show_thinking = show;
+            self.refresh_reasoning_header();
+            if self.width > 0 {
+                let width = self.width;
+                self.layout(width);
+            }
+        }
     }
 
     pub fn mark_ready(&mut self) {
@@ -140,8 +153,8 @@ impl Preview {
         self.tool_calls_dirty = true;
     }
 
-    fn is_reasoning_collapsed(&self) -> bool {
-        !self.text.is_empty() || self.ready
+    pub(crate) fn is_reasoning_collapsed(&self) -> bool {
+        !self.show_thinking && (!self.text.is_empty() || self.ready)
     }
 
     fn refresh_reasoning_header(&mut self) {
@@ -266,13 +279,16 @@ impl Preview {
         }
     }
 
-    fn reasoning_tail_window(&self) -> (usize, usize) {
+    pub(crate) fn reasoning_tail_window(&self) -> (usize, usize) {
         if self.reasoning.is_empty() || self.is_reasoning_collapsed() {
             return (0, 0);
         }
         let trailing_blank = self.reasoning_ranges.len() > 1
             && self.reasoning_ranges.last().is_some_and(Range::is_empty);
         let available = self.reasoning_ranges.len() - usize::from(trailing_blank);
+        if self.show_thinking {
+            return (0, available);
+        }
         let count = available.min(MAX_REASONING_VISIBLE_ROWS);
         let start = available.saturating_sub(count);
         (start, count)

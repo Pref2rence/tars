@@ -15,7 +15,9 @@ mod state;
 pub(crate) use clock::Clock;
 #[allow(unused_imports)]
 pub(crate) use commands::TRUST_PANEL_TITLE;
-pub(crate) use commands::{COMMANDS, InfoKind, Panel, matching_commands};
+#[cfg(test)]
+pub(crate) use commands::{COMMANDS, matching_commands};
+pub(crate) use commands::{InfoKind, Panel, SlashCommandKind};
 pub(crate) use startup::Startup;
 #[cfg(test)]
 pub(crate) use state::CTRL_C_EXIT_GRACE_WINDOW;

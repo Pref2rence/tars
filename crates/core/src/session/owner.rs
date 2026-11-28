@@ -21,6 +21,7 @@ pub struct Session {
     skill_registry: Arc<RwLock<crate::skills::SkillRegistry>>,
     loaded_skills: Arc<crate::skills::LoadedSkillsState>,
     discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+    reasoning_effort_override: Arc<RwLock<Option<String>>>,
     approval_origin_slot: Option<Arc<Mutex<Option<crate::permission::ApprovalOrigin>>>>,
     #[cfg(test)]
     pub(crate) workspace_tools: Option<Arc<crate::tools::WorkspaceTools>>,
@@ -70,6 +71,18 @@ impl Session {
 
     pub(crate) fn discovered_instruction_dirs(&self) -> Arc<Mutex<BTreeSet<PathBuf>>> {
         self.discovered_instruction_dirs.clone()
+    }
+
+    pub(crate) fn with_reasoning_effort_override(
+        mut self,
+        slot: Arc<RwLock<Option<String>>>,
+    ) -> Self {
+        self.reasoning_effort_override = slot;
+        self
+    }
+
+    pub(crate) fn reasoning_effort_override(&self) -> Arc<RwLock<Option<String>>> {
+        self.reasoning_effort_override.clone()
     }
 
     /// The probed command sandbox captured when this instance was assembled.
@@ -169,6 +182,7 @@ impl Session {
             skill_registry: Arc::new(RwLock::new(crate::skills::SkillRegistry::new())),
             loaded_skills: Arc::new(crate::skills::LoadedSkillsState::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
+            reasoning_effort_override: Arc::new(RwLock::new(None)),
             approval_origin_slot: None,
             #[cfg(test)]
             workspace_tools: None,

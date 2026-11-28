@@ -190,7 +190,8 @@ impl SessionStore {
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(Vec::new());
         };
-        let mut stmt = conn.prepare(
+        let has_reasoning_effort = schema::read_user_version(&conn)? >= 3;
+        let sql = if has_reasoning_effort {
             "SELECT
                 s.session_id,
                 s.revision,
@@ -207,13 +208,39 @@ impl SessionStore {
                 a.definition_json,
                 a.context_json,
                 a.history_index_json,
-                a.usage_json
+                a.usage_json,
+                s.reasoning_effort
              FROM sessions s
              LEFT JOIN agents a
                ON s.session_id = a.session_id
               AND s.entry_agent_id = a.agent_id
-             ORDER BY s.session_id ASC",
-        )?;
+             ORDER BY s.session_id ASC"
+        } else {
+            "SELECT
+                s.session_id,
+                s.revision,
+                s.last_commit_id,
+                s.policy_json,
+                s.entry_agent_id,
+                s.title,
+                s.permission_mode,
+                s.auto_compact,
+                s.compact_threshold,
+                s.usage_json,
+                s.updated_at_ms,
+                a.agent_id,
+                a.definition_json,
+                a.context_json,
+                a.history_index_json,
+                a.usage_json,
+                NULL AS reasoning_effort
+             FROM sessions s
+             LEFT JOIN agents a
+               ON s.session_id = a.session_id
+              AND s.entry_agent_id = a.agent_id
+             ORDER BY s.session_id ASC"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let mut rows = stmt.query([])?;
         let mut raw_rows = Vec::new();
         while let Some(row) = rows.next()? {
@@ -441,6 +468,7 @@ impl SessionStore {
             permission_mode,
             auto_compact: existing.auto_compact,
             compact_threshold: existing.compact_threshold,
+            reasoning_effort: existing.reasoning_effort,
             history: existing.history,
             usage: None,
         };
@@ -914,6 +942,7 @@ struct RawSessionRow {
     context_json: Option<String>,
     history_index_json: Option<String>,
     agent_usage_json: Option<String>,
+    reasoning_effort: Option<String>,
 }
 
 impl RawSessionRow {
@@ -935,6 +964,7 @@ impl RawSessionRow {
             context_json: row.get(13)?,
             history_index_json: row.get(14)?,
             agent_usage_json: row.get(15)?,
+            reasoning_effort: row.get(16)?,
         })
     }
 }
@@ -1070,9 +1100,9 @@ pub(super) fn upsert_session_and_entry_agent(
     conn.execute(
         "INSERT INTO sessions (
             session_id, revision, last_commit_id, policy_json, entry_agent_id,
-            title, permission_mode, auto_compact, compact_threshold,
+            title, permission_mode, auto_compact, compact_threshold, reasoning_effort,
             usage_json, created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(session_id) DO UPDATE SET
             revision = excluded.revision,
             last_commit_id = excluded.last_commit_id,
@@ -1082,6 +1112,7 @@ pub(super) fn upsert_session_and_entry_agent(
             permission_mode = excluded.permission_mode,
             auto_compact = excluded.auto_compact,
             compact_threshold = excluded.compact_threshold,
+            reasoning_effort = excluded.reasoning_effort,
             usage_json = excluded.usage_json,
             updated_at_ms = excluded.updated_at_ms",
         params![
@@ -1094,6 +1125,7 @@ pub(super) fn upsert_session_and_entry_agent(
             permission_mode,
             auto_compact,
             compact_threshold,
+            record.reasoning_effort,
             columns.usage_json,
             created_at_ms_i64,
             updated_at_ms_i64,
@@ -1139,33 +1171,58 @@ fn read_session_record_with_entry_agent(
     conn: &Connection,
     id: &str,
 ) -> Result<Option<(SavedSessionRecord, String)>, StoreError> {
+    let has_reasoning_effort = schema::read_user_version(conn)? >= 3;
+    let sql = if has_reasoning_effort {
+        "SELECT
+            s.session_id,
+            s.revision,
+            s.last_commit_id,
+            s.policy_json,
+            s.entry_agent_id,
+            s.title,
+            s.permission_mode,
+            s.auto_compact,
+            s.compact_threshold,
+            s.usage_json,
+            s.updated_at_ms,
+            a.agent_id,
+            a.definition_json,
+            a.context_json,
+            a.history_index_json,
+            a.usage_json,
+            s.reasoning_effort
+         FROM sessions s
+         LEFT JOIN agents a
+           ON s.session_id = a.session_id
+          AND s.entry_agent_id = a.agent_id
+         WHERE s.session_id = ?1"
+    } else {
+        "SELECT
+            s.session_id,
+            s.revision,
+            s.last_commit_id,
+            s.policy_json,
+            s.entry_agent_id,
+            s.title,
+            s.permission_mode,
+            s.auto_compact,
+            s.compact_threshold,
+            s.usage_json,
+            s.updated_at_ms,
+            a.agent_id,
+            a.definition_json,
+            a.context_json,
+            a.history_index_json,
+            a.usage_json,
+            NULL AS reasoning_effort
+         FROM sessions s
+         LEFT JOIN agents a
+           ON s.session_id = a.session_id
+          AND s.entry_agent_id = a.agent_id
+         WHERE s.session_id = ?1"
+    };
     let raw = conn
-        .query_row(
-            "SELECT
-                s.session_id,
-                s.revision,
-                s.last_commit_id,
-                s.policy_json,
-                s.entry_agent_id,
-                s.title,
-                s.permission_mode,
-                s.auto_compact,
-                s.compact_threshold,
-                s.usage_json,
-                s.updated_at_ms,
-                a.agent_id,
-                a.definition_json,
-                a.context_json,
-                a.history_index_json,
-                a.usage_json
-             FROM sessions s
-             LEFT JOIN agents a
-               ON s.session_id = a.session_id
-              AND s.entry_agent_id = a.agent_id
-             WHERE s.session_id = ?1",
-            params![id],
-            RawSessionRow::from_row,
-        )
+        .query_row(sql, params![id], RawSessionRow::from_row)
         .optional()?;
     raw.map(|row| {
         let entry_agent_id = row.entry_agent_id.clone();
@@ -1268,6 +1325,7 @@ fn decode_session_row(
         permission_mode,
         auto_compact,
         compact_threshold,
+        reasoning_effort: row.reasoning_effort,
         history,
         usage,
     };

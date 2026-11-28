@@ -152,6 +152,8 @@ pub(crate) struct SessionResources {
     /// Shared per-session set of discovered subdirectory instruction paths.
     pub(crate) discovered_instruction_dirs:
         Option<Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>>,
+    /// Shared per-session runtime `reasoning_effort` override (`None` = use definition default).
+    pub(crate) reasoning_effort_override: Option<Arc<std::sync::RwLock<Option<String>>>>,
     /// Test-only command sandbox probe result injected into the real assembly
     /// path. Mirrors `CommandRuntime::bind_with_sandbox`: no production code
     /// can choose a backend or a probe result.
@@ -186,6 +188,7 @@ impl SessionResources {
             extra_tools: Vec::new(),
             media_vault: None,
             discovered_instruction_dirs: None,
+            reasoning_effort_override: None,
             #[cfg(test)]
             gateway_override: None,
             #[cfg(test)]
@@ -283,6 +286,15 @@ impl SessionResources {
         dirs: Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>,
     ) -> Self {
         self.discovered_instruction_dirs = Some(dirs);
+        self
+    }
+
+    /// Attach the shared runtime `reasoning_effort` override slot for per-work assembly.
+    pub(crate) fn with_reasoning_effort_override(
+        mut self,
+        slot: Arc<std::sync::RwLock<Option<String>>>,
+    ) -> Self {
+        self.reasoning_effort_override = Some(slot);
         self
     }
 
@@ -385,6 +397,7 @@ pub(crate) fn assemble(
         extra_tools,
         media_vault,
         discovered_instruction_dirs,
+        reasoning_effort_override,
         #[cfg(test)]
         gateway_override,
         #[cfg(test)]
@@ -692,6 +705,12 @@ pub(crate) fn assemble(
         .map(Arc::new);
     let discovered_instruction_dirs = discovered_instruction_dirs
         .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())));
+    let reasoning_effort_slot =
+        reasoning_effort_override.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(None)));
+    let reasoning_effort_for_work = reasoning_effort_slot.clone();
+    let provider_for_work = definition.provider;
+    let default_effort_for_work = definition.reasoning_effort.clone();
+    let base_extra_body_for_work = definition.extra_body.clone();
     let session = Session::new_with_tools(
         conversation_id,
         context,
@@ -707,9 +726,20 @@ pub(crate) fn assemble(
             let approval_origin_for_work = approval_origin_for_work.clone();
             let extra_tools_for_work = extra_tools_for_work.clone();
             let subdir_instructions_for_work = subdir_instructions_processor.clone();
-            let options = options
+            let mut options = options
                 .clone()
                 .with_processor_data(causa::kernel::ProcessorData::new(view.clone()));
+            let runtime_effort = reasoning_effort_for_work
+                .read()
+                .expect("reasoning_effort lock")
+                .clone();
+            let effective_effort = runtime_effort.or_else(|| default_effort_for_work.clone());
+            options.generation.extra_body = base_extra_body_for_work.clone();
+            crate::definition::apply_reasoning_effort(
+                provider_for_work,
+                effective_effort,
+                &mut options.generation,
+            );
             let mut tools: Vec<Arc<dyn causa::kernel::Tool>> = Vec::new();
             if let Some(wt) = &workspace_tools {
                 tools.extend(wt.bind_work(&selected, reporter.clone()));
@@ -861,7 +891,8 @@ pub(crate) fn assemble(
     .with_approval_origin_slot(approval_origin_slot)
     .with_preview_reset_slot(preview_reset_slot)
     .with_skills(skill_registry, loaded_skills)
-    .with_discovered_instruction_dirs(discovered_instruction_dirs);
+    .with_discovered_instruction_dirs(discovered_instruction_dirs)
+    .with_reasoning_effort_override(reasoning_effort_slot);
     let session = match mcp {
         Some(mcp) => session.with_mcp(mcp),
         None => session,
