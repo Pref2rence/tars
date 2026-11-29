@@ -55,7 +55,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "linux"))]
 fn is_process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -64,14 +64,52 @@ fn is_process_alive(pid: i32) -> bool {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn wait_until_dead(pid: i32) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while is_process_alive(pid) {
+async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
+    #[cfg(not(target_os = "linux"))]
+    assert!(is_process_alive(pid), "expected pid {pid} to be alive");
+    #[cfg(target_os = "linux")]
+    let _ = pid;
+
+    let initial = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let now_len = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        if now_len > initial {
+            return;
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "timed out waiting for pid {pid} to exit"
+            "timed out waiting for heartbeat {} to grow beyond {initial}",
+            heartbeat.display()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_until_dead(pid: i32, heartbeat: &std::path::Path) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = heartbeat;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while is_process_alive(pid) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for pid {pid} to exit"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = pid;
+        let before = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            after, before,
+            "background child continued writing heartbeat after cleanup ({before} -> {after})"
+        );
     }
 }
 
@@ -351,10 +389,15 @@ async fn user_shell_esc_and_ctrl_c_cancel_process_group_with_grace_window() {
 
     // 1. Esc cancels running `!` command cleanly.
     let pid1_path = workspace.join("esc.pid");
+    let hb1_path = workspace.join("esc.hb");
     app.event(key(KeyCode::Char('!')));
     type_str(
         &mut app,
-        &format!("echo $$ > '{}'; sleep 60", pid1_path.display()),
+        &format!(
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            pid1_path.display(),
+            hb1_path.display()
+        ),
     );
     app.event(key(KeyCode::Enter));
     let pid1 = wait_for_pid_file(&pid1_path).await;
@@ -373,14 +416,19 @@ async fn user_shell_esc_and_ctrl_c_cancel_process_group_with_grace_window() {
     })
     .await;
     assert!(app.entries[0].user_shell_cards[0].cancelled);
-    wait_until_dead(pid1).await;
+    wait_until_dead(pid1, &hb1_path).await;
 
     // 2. Ctrl-C cancels running `!` command and preserves Ctrl-C grace window.
     let pid2_path = workspace.join("ctrlc.pid");
+    let hb2_path = workspace.join("ctrlc.hb");
     app.event(key(KeyCode::Char('!')));
     type_str(
         &mut app,
-        &format!("echo $$ > '{}'; sleep 60", pid2_path.display()),
+        &format!(
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            pid2_path.display(),
+            hb2_path.display()
+        ),
     );
     app.event(key(KeyCode::Enter));
     let pid2 = wait_for_pid_file(&pid2_path).await;
@@ -394,7 +442,7 @@ async fn user_shell_esc_and_ctrl_c_cancel_process_group_with_grace_window() {
     })
     .await;
     assert!(app.entries[0].user_shell_cards[1].cancelled);
-    wait_until_dead(pid2).await;
+    wait_until_dead(pid2, &hb2_path).await;
 
     // Within grace window while idle: second Ctrl-C arms exit, third quits.
     app.advance_clock(CTRL_C_EXIT_GRACE_WINDOW / 2);
@@ -414,7 +462,12 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
     std::fs::create_dir(&workspace).unwrap();
 
     let tool_pid_path = workspace.join("tool-bg.pid");
-    let tool_cmd = format!("echo $$ > '{}'; sleep 60", tool_pid_path.display());
+    let tool_hb_path = workspace.join("tool-bg.hb");
+    let tool_cmd = format!(
+        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+        tool_pid_path.display(),
+        tool_hb_path.display()
+    );
     let rounds = vec![
         vec![wire::tool(
             "openai-chat",
@@ -475,14 +528,19 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
 
     // 2. Active `!` user shell moved to background via Ctrl-B frees foreground and updates `bg 1 running`.
     let user_pid_path = workspace.join("user-bg.pid");
+    let user_hb_path = workspace.join("user-bg.hb");
     app.event(key(KeyCode::Char('!')));
     type_str(
         &mut app,
-        &format!("echo $$ > '{}'; sleep 60", user_pid_path.display()),
+        &format!(
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            user_pid_path.display(),
+            user_hb_path.display()
+        ),
     );
     app.event(key(KeyCode::Enter));
     let user_pid = wait_for_pid_file(&user_pid_path).await;
-    assert!(is_process_alive(user_pid));
+    assert_child_alive(user_pid, &user_hb_path).await;
 
     app.event(ctrl('b'));
     assert!(app.entries[0].user_shell_running.is_none());
@@ -521,7 +579,7 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
     type_str(&mut app, "run a long command");
     app.event(key(KeyCode::Enter));
     let tool_pid = wait_for_pid_file(&tool_pid_path).await;
-    assert!(is_process_alive(tool_pid));
+    assert_child_alive(tool_pid, &tool_hb_path).await;
 
     app.event(ctrl('b'));
     assert!(app.entries[0].notice.starts_with("Moved "));
@@ -534,14 +592,14 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
     })
     .await;
     assert_eq!(server.requests.lock().unwrap().len(), 3);
-    assert!(is_process_alive(user_pid));
-    assert!(is_process_alive(tool_pid));
+    assert_child_alive(user_pid, &user_hb_path).await;
+    assert_child_alive(tool_pid, &tool_hb_path).await;
 
     // 4. Closing session via `Ctrl-Q` terminates all backgrounded process groups cleanly.
     app.event(ctrl('q'));
     until(&mut app, |a| a.done).await;
-    wait_until_dead(user_pid).await;
-    wait_until_dead(tool_pid).await;
+    wait_until_dead(user_pid, &user_hb_path).await;
+    wait_until_dead(tool_pid, &tool_hb_path).await;
 }
 
 // Keep unused-import lint happy on non-unix targets when gated helpers are excluded.
