@@ -587,7 +587,11 @@ impl App {
             .or_else(|| entry.map(|e| e.mcp_servers.clone()))
             .unwrap_or_default();
         let session_definitions = session
-            .map(|s| s.definition().mcp_servers)
+            .map(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .mcp_servers
+            })
             .unwrap_or_default();
         let workspace_report = session.map(|s| s.open_report().workspace_mcp);
         let workspace_pending_servers = session
@@ -595,10 +599,20 @@ impl App {
             .map(|p| p.servers)
             .unwrap_or_default();
 
+        let active_profile = entry.and_then(|e| {
+            e.session
+                .as_ref()
+                .and_then(|s| s.active_profile())
+                .or_else(|| e.profile().map(str::to_owned))
+        });
         let selected_ids = self
             .options
             .config
-            .selected_mcp_ids(self.options.profile.as_deref())
+            .selected_mcp_ids(
+                active_profile
+                    .as_deref()
+                    .or(self.options.profile.as_deref()),
+            )
             .unwrap_or_default();
 
         let (config_path, config_path_error, configured_entries) = if self.options.no_config {

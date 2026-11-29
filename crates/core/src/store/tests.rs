@@ -3365,3 +3365,328 @@ fn schema_v6_migrates_v5_workspace_trust_check_preserving_prior_rows() {
         schema::SCHEMA_VERSION
     );
 }
+
+#[test]
+fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("v6-store"));
+    fs::create_dir_all(store.root()).unwrap();
+
+    // Seed a genuine v6 database (lacks sessions.model_override_json).
+    let session_id = Uuid::now_v7().to_string();
+    let commit_id = Uuid::now_v7().to_string();
+    let def_json = serde_json::to_string(&definition()).unwrap();
+    let ctx_json = serde_json::to_string(&Context::new()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL CHECK (revision >= 0),
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                reasoning_effort  TEXT,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE agents (
+                session_id         TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                agent_id           TEXT NOT NULL,
+                name               TEXT NOT NULL,
+                preset_name        TEXT,
+                interaction        TEXT NOT NULL CHECK (interaction IN ('single_work', 'reusable')),
+                definition_json    TEXT NOT NULL,
+                material_revision  INTEGER NOT NULL CHECK (material_revision >= 0),
+                context_json       TEXT NOT NULL,
+                history_index_json TEXT NOT NULL DEFAULT '[]',
+                usage_json         TEXT,
+                created_at_ms      INTEGER NOT NULL,
+                updated_at_ms      INTEGER NOT NULL,
+                PRIMARY KEY (session_id, agent_id)
+            );
+            CREATE TABLE operations (
+                operation_id        TEXT PRIMARY KEY,
+                session_id          TEXT NOT NULL,
+                target_agent_id     TEXT NOT NULL,
+                parent_operation_id TEXT REFERENCES operations(operation_id),
+                parent_agent_id     TEXT,
+                source_block_id     TEXT,
+                dedup_fingerprint   TEXT,
+                execution_mode      TEXT NOT NULL CHECK (execution_mode IN ('sync', 'background')),
+                on_parent_complete  TEXT NOT NULL CHECK (on_parent_complete IN ('continue', 'cancel')),
+                depth               INTEGER NOT NULL CHECK (depth >= 0),
+                status              TEXT NOT NULL CHECK (status IN (
+                                        'creating', 'running', 'completed', 'cancelled',
+                                        'failed', 'deadline', 'faulted', 'interrupted'
+                                    )),
+                input_json          TEXT NOT NULL,
+                outcome_json        TEXT,
+                result_text         TEXT,
+                result_bytes        INTEGER,
+                created_at_ms       INTEGER NOT NULL,
+                finished_at_ms      INTEGER,
+                FOREIGN KEY (session_id, target_agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            CREATE TABLE agent_events (
+                event_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id      TEXT NOT NULL,
+                target_agent_id TEXT NOT NULL,
+                priority        TEXT NOT NULL CHECK (priority IN ('urgent', 'normal', 'low')),
+                source_kind     TEXT NOT NULL CHECK (source_kind IN (
+                                    'agent_operation', 'background_command', 'timer', 'user_steer'
+                                )),
+                source_id       TEXT NOT NULL,
+                coalesce_key    TEXT,
+                wake_policy     TEXT NOT NULL CHECK (wake_policy IN (
+                                    'wake_if_idle', 'deliver_on_next_turn', 'suppress_wake'
+                                )),
+                payload_json    TEXT NOT NULL,
+                state           TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'delivered', 'dropped')),
+                claimed_op_id   TEXT,
+                created_at_ms   INTEGER NOT NULL,
+                delivered_at_ms INTEGER,
+                FOREIGN KEY (session_id, target_agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            CREATE TABLE history_records (
+                session_id    TEXT NOT NULL,
+                agent_id      TEXT NOT NULL,
+                record_id     TEXT NOT NULL,
+                seq           INTEGER NOT NULL,
+                kind          TEXT NOT NULL,
+                summary_json  TEXT NOT NULL,
+                document_json TEXT NOT NULL,
+                PRIMARY KEY (session_id, agent_id, record_id),
+                FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            CREATE TABLE artifacts (
+                session_id  TEXT NOT NULL,
+                agent_id    TEXT NOT NULL,
+                artifact_id TEXT NOT NULL,
+                content     BLOB NOT NULL,
+                PRIMARY KEY (session_id, agent_id, artifact_id),
+                FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            CREATE TABLE workspace_trust (
+                workspace_hash TEXT NOT NULL,
+                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+                workspace_root TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                content        TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL,
+                PRIMARY KEY (workspace_hash, kind)
+            );
+            CREATE TABLE trusted_workspaces (
+                workspace_hash TEXT PRIMARY KEY,
+                workspace_root TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL
+            );
+            CREATE TABLE prompt_history (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_hash TEXT,
+                prompt_text    TEXT NOT NULL,
+                created_at_ms  INTEGER NOT NULL
+            );
+            CREATE TABLE checkpoints (
+                checkpoint_id          TEXT PRIMARY KEY,
+                session_id             TEXT NOT NULL,
+                agent_id               TEXT NOT NULL,
+                turn_seq               INTEGER NOT NULL,
+                work_id                TEXT,
+                prompt_preview         TEXT NOT NULL,
+                anchor_block_id        TEXT NOT NULL,
+                context_block_count    INTEGER NOT NULL,
+                history_record_count   INTEGER NOT NULL,
+                last_history_record_id TEXT,
+                created_at_ms          INTEGER NOT NULL,
+                FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            CREATE TABLE checkpoint_files (
+                checkpoint_id TEXT NOT NULL REFERENCES checkpoints(checkpoint_id) ON DELETE CASCADE,
+                rel_path      TEXT NOT NULL,
+                existed       INTEGER NOT NULL,
+                file_mode     INTEGER,
+                pre_sha256    TEXT,
+                post_sha256   TEXT,
+                pre_blob_id   TEXT,
+                size_bytes    INTEGER NOT NULL,
+                PRIMARY KEY (checkpoint_id, rel_path)
+            );
+            CREATE TABLE checkpoint_blobs (
+                session_id TEXT NOT NULL,
+                agent_id   TEXT NOT NULL,
+                blob_id    TEXT PRIMARY KEY,
+                content    BLOB NOT NULL,
+                FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+            );
+            PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (
+                session_id, revision, last_commit_id, policy_json, entry_agent_id,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, 1, ?2, '{\"format\":\"tars-session-v2.4\"}', ?1, 1000, 1000)",
+            params![&session_id, &commit_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agents (
+                session_id, agent_id, name, preset_name, interaction,
+                definition_json, material_revision, context_json, history_index_json,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?1, 'main', NULL, 'reusable', ?2, 1, ?3, '[]', 1000, 1000)",
+            params![&session_id, &def_json, &ctx_json],
+        )
+        .unwrap();
+    }
+
+    // Read-only list() and read_saved() on unmigrated v6 DB succeed without migrating.
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    let ro_record = listed[0].record.as_ref().unwrap();
+    assert_eq!(ro_record.model_override, None);
+    assert_eq!(
+        store
+            .read_saved(&session_id)
+            .unwrap()
+            .unwrap()
+            .model_override,
+        None
+    );
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 6);
+    }
+
+    // Read-write open migrates v6 -> v7 and adds sessions.model_override_json idempotently.
+    let writer = store.acquire_writer(&session_id).unwrap();
+    let latest = writer.read_latest().unwrap().unwrap();
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(
+            schema::read_user_version(&ro_conn).unwrap(),
+            schema::SCHEMA_VERSION
+        );
+        let has_col: i64 = ro_conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'model_override_json'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_col, 1);
+    }
+
+    // Persist a model_override (using CredentialRef::Store, zero plaintext secret).
+    let override_cfg = crate::definition::SessionModelOverride {
+        profile: Some("anthropic-main".into()),
+        provider: Provider::Anthropic,
+        model: "claude-sonnet-4-5".into(),
+        endpoint: Some("https://api.anthropic.com/v1/messages".into()),
+        credential: crate::definition::CredentialRef::Store("anthropic-key".into()),
+        max_tokens: Some(4096),
+        reasoning_effort: Some("high".into()),
+        temperature: Some(crate::definition::Temperature::new(0.4).unwrap()),
+        extra_body: serde_json::Map::new(),
+        context_window: Some(200_000),
+        prompt_cache: false,
+        max_model_attempts: Some(3),
+        render_options: serde_json::Map::new(),
+    };
+    let next_record = SavedSessionRecord::new_with_compaction(
+        session_id.clone(),
+        Uuid::now_v7().to_string(),
+        Some(latest.revision),
+        latest.definition.clone(),
+        latest.context.clone(),
+        None,
+        None,
+        None,
+        Vec::new(),
+        None,
+        None,
+        2000,
+    )
+    .unwrap()
+    .with_model_override(Some(override_cfg.clone()))
+    .unwrap();
+    let commit = PreparedCommit::new(Some(latest.revision), next_record).unwrap();
+    writer.commit(&commit).unwrap();
+    drop(writer);
+
+    let saved = store.read_saved(&session_id).unwrap().unwrap();
+    assert_eq!(saved.model_override.as_ref(), Some(&override_cfg));
+    assert_eq!(saved.definition, definition());
+    assert_eq!(saved.effective_definition().model, "claude-sonnet-4-5");
+    assert_eq!(saved.effective_definition().provider, Provider::Anthropic);
+
+    // Forking preserves model_override on the forked session.
+    let forked_id = Uuid::now_v7().to_string();
+    let forked = store.fork_session(&session_id, &forked_id, None).unwrap();
+    assert_eq!(forked.model_override.as_ref(), Some(&override_cfg));
+    assert_eq!(
+        store
+            .read_saved(&forked_id)
+            .unwrap()
+            .unwrap()
+            .model_override
+            .as_ref(),
+        Some(&override_cfg)
+    );
+
+    // Corrupt model_override_json fails closed per-record on read_saved and list.
+    let corrupt_id = Uuid::now_v7().to_string();
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO sessions (
+            session_id, revision, last_commit_id, policy_json, entry_agent_id,
+            model_override_json, created_at_ms, updated_at_ms
+         ) VALUES (?1, 1, ?1, '{\"format\":\"tars-session-v2.4\"}', ?1, '{bad json', 1000, 1000)",
+        params![&corrupt_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agents (
+            session_id, agent_id, name, preset_name, interaction,
+            definition_json, material_revision, context_json, history_index_json,
+            created_at_ms, updated_at_ms
+         ) VALUES (?1, ?1, 'main', NULL, 'reusable', ?2, 1, ?3, '[]', 1000, 1000)",
+        params![&corrupt_id, &def_json, &ctx_json],
+    )
+    .unwrap();
+    drop(conn);
+
+    assert!(store.read_saved(&corrupt_id).is_err());
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 3);
+    assert!(
+        listed
+            .iter()
+            .find(|s| s.conversation_id == session_id)
+            .unwrap()
+            .record
+            .is_ok()
+    );
+    assert!(
+        listed
+            .iter()
+            .find(|s| s.conversation_id == forked_id)
+            .unwrap()
+            .record
+            .is_ok()
+    );
+    assert!(
+        listed
+            .iter()
+            .find(|s| s.conversation_id == corrupt_id)
+            .unwrap()
+            .record
+            .is_err()
+    );
+}

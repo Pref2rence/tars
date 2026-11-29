@@ -38,6 +38,7 @@ mod prompt_cache;
 mod provider;
 mod sessions;
 mod user_shell;
+mod wave3;
 mod wave_a2;
 mod workflow;
 mod workspace_rules;

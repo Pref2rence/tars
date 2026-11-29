@@ -429,11 +429,18 @@ impl App {
                             let id = item.conversation_id.as_str().to_owned();
                             if let Some(existing) = self.entries.iter_mut().find(|e| e.id() == id) {
                                 if let Ok(summary) = &item.record {
+                                    let eff = summary.effective_definition();
                                     if existing.workspace_root.is_none() {
-                                        existing.workspace_root =
-                                            summary.definition.workspace_root.clone();
+                                        existing.workspace_root = eff.workspace_root.clone();
                                     }
                                     if existing.session.is_none() {
+                                        existing.model = eff.model;
+                                        existing.profile = summary
+                                            .model_override
+                                            .as_ref()
+                                            .and_then(|o| o.profile.clone());
+                                        existing.prompt_cache = eff.prompt_cache;
+                                        existing.code_execution = eff.code_execution;
                                         existing.title = summary.title.clone();
                                         if summary.updated_at_ms > 0 {
                                             existing.updated_at_ms = summary.updated_at_ms;
@@ -444,23 +451,34 @@ impl App {
                             }
                             let (
                                 model,
+                                profile,
                                 title,
                                 updated_at_ms,
                                 prompt_cache,
                                 code_execution,
                                 workspace_root,
                             ) = match &item.record {
-                                Ok(summary) => (
-                                    summary.definition.model.clone(),
-                                    summary.title.clone(),
-                                    summary.updated_at_ms,
-                                    summary.definition.prompt_cache,
-                                    summary.definition.code_execution,
-                                    summary.definition.workspace_root.clone(),
-                                ),
-                                Err(_) => ("invalid record".into(), None, 0, true, None, None),
+                                Ok(summary) => {
+                                    let eff = summary.effective_definition();
+                                    (
+                                        eff.model,
+                                        summary
+                                            .model_override
+                                            .as_ref()
+                                            .and_then(|o| o.profile.clone()),
+                                        summary.title.clone(),
+                                        summary.updated_at_ms,
+                                        eff.prompt_cache,
+                                        eff.code_execution,
+                                        eff.workspace_root,
+                                    )
+                                }
+                                Err(_) => {
+                                    ("invalid record".into(), None, None, 0, true, None, None)
+                                }
                             };
                             let mut entry = Entry::new(id, model);
+                            entry.profile = profile;
                             entry.title = title;
                             if updated_at_ms > 0 {
                                 entry.updated_at_ms = updated_at_ms;
@@ -618,13 +636,17 @@ impl App {
                             entry.approval_reason = None;
                             entry.approval_scroll = 0;
                             entry.clear_clarifications(Some("session reopened"));
-                            let def = session.definition();
-                            entry.model = def.model;
+                            let def = session
+                                .effective_definition()
+                                .unwrap_or_else(|| session.definition());
+                            let prior_profile = entry.profile.take();
+                            let active_profile = session.active_profile();
+                            entry.model = def.model.clone();
                             entry.title = session.title();
                             entry.updated_at_ms = session.updated_at_ms();
                             entry.prompt_cache = def.prompt_cache;
                             entry.code_execution = def.code_execution;
-                            entry.workspace_root = def.workspace_root;
+                            entry.workspace_root = def.workspace_root.clone();
                             let report = session.open_report();
                             entry.workspace_rules_trust =
                                 super::state::WorkspaceRulesTrustPrompt::from_report(
@@ -664,6 +686,15 @@ impl App {
                             entry.session = Some(session);
                             entry.prepared = None;
                             let opened_ws = entry.workspace_root.clone();
+                            let resolved_profile = active_profile
+                                .or_else(|| {
+                                    prior_profile
+                                        .filter(|name| self.profile_matches_definition(name, &def))
+                                })
+                                .or_else(|| self.unambiguous_profile_for_definition(&def));
+                            if let Some(entry) = self.entry_mut(&key) {
+                                entry.profile = resolved_profile;
+                            }
                             self.refresh_size_flags();
                             self.refresh_custom_commands();
                             if let Some(ws) = opened_ws {
@@ -1425,6 +1456,7 @@ impl App {
                     }
                     (
                         entry.model.clone(),
+                        entry.profile.clone(),
                         entry.prompt_cache,
                         entry.code_execution,
                         entry.workspace_root.clone(),
@@ -1437,27 +1469,37 @@ impl App {
                         if self.entries.iter().all(|e| e.id() != new_id_str) {
                             let (
                                 model,
+                                profile,
                                 title,
                                 updated_at_ms,
                                 prompt_cache,
                                 code_execution,
                                 workspace_root,
                             ) = match listing.and_then(|item| item.record.ok()) {
-                                Some(summary) => (
-                                    summary.definition.model,
-                                    summary.title,
-                                    summary.updated_at_ms,
-                                    summary.definition.prompt_cache,
-                                    summary.definition.code_execution,
-                                    summary.definition.workspace_root,
-                                ),
+                                Some(summary) => {
+                                    let eff = summary.effective_definition();
+                                    (
+                                        eff.model,
+                                        summary
+                                            .model_override
+                                            .as_ref()
+                                            .and_then(|o| o.profile.clone()),
+                                        summary.title,
+                                        summary.updated_at_ms,
+                                        eff.prompt_cache,
+                                        eff.code_execution,
+                                        eff.workspace_root,
+                                    )
+                                }
                                 None => {
-                                    let (m, pc, ce, ws) = fallback
-                                        .unwrap_or_else(|| ("unknown".into(), true, None, None));
-                                    (m, None, 0, pc, ce, ws)
+                                    let (m, p, pc, ce, ws) = fallback.unwrap_or_else(|| {
+                                        ("unknown".into(), None, true, None, None)
+                                    });
+                                    (m, p, None, 0, pc, ce, ws)
                                 }
                             };
                             let mut entry = Entry::new(new_id_str.clone(), model);
+                            entry.profile = profile;
                             entry.title = title;
                             if updated_at_ms > 0 {
                                 entry.updated_at_ms = updated_at_ms;

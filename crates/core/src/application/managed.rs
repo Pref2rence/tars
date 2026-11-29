@@ -12,12 +12,14 @@ use crate::agent::{
     AgentSnapshot,
 };
 use crate::compact::{CompactionOutcome, CompactionRuntime, HistoryRecordEntry};
-use crate::definition::SessionDefinition;
+use crate::definition::{
+    ModelSwitchOutcome, ModelSwitchTarget, SessionDefinition, SessionModelOverride,
+};
 use crate::events::{BackgroundTaskSnapshot, ConsumedInboxEvents, SessionEvent};
 use crate::session::{
     SessionError, SubmitRequest, WorkObservation, WorkProgress, WorkReceipt, WorkRef,
 };
-use crate::store::{PreparedCommit, SavedSessionRecord};
+use crate::store::PreparedCommit;
 use crate::tools::{BackgroundShellInfo, CommandRuntime, ExecutionGrant};
 use crate::usage::{SessionUsage, WorkUsage};
 use causa::kernel::{CallControl, CancellationToken, Context, ContextBlock};
@@ -269,6 +271,199 @@ impl ManagedSession {
             .definition
             .clone()
             .expect("published definition")
+    }
+
+    /// Effective execution definition with any active [`SessionModelOverride`] overlaid.
+    ///
+    /// Unlike [`Self::definition`], this reflects any live or persisted mid-session
+    /// model switch. Returns `None` after the session closes or before assembly completes.
+    pub fn effective_definition(&self) -> Option<SessionDefinition> {
+        let state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return None;
+        }
+        state.owner.as_ref()?;
+        state.effective_definition()
+    }
+
+    /// Name of the active model profile when switched to a named profile, or `None`.
+    pub fn active_profile(&self) -> Option<String> {
+        let state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return None;
+        }
+        state.owner.as_ref()?;
+        state.current_model_override().and_then(|cfg| cfg.profile)
+    }
+
+    /// Switch the active model, profile, protocol, gateway, or generation settings
+    /// in place on an idle session while keeping [`Self::definition`] immutable.
+    ///
+    /// Validates `target`, resolves credentials, and constructs the new protocol
+    /// gateways eagerly before mutating any state so validation, credential, or
+    /// gateway failures leave the session untouched. Refuses active turns,
+    /// compaction, rewind, fork, `SaveBlocked`, or uncommitted saves.
+    ///
+    /// When `(previous_provider, previous_model) != (target.provider, target.model)`,
+    /// strips incompatible `ContentPart::Sealed` parts from `Context` (dropping
+    /// pure-thinking blocks), resets single-turn `UsageTracker` estimates (preserving
+    /// cumulative `UsageHub`), and persists everything in one atomic commit.
+    pub fn switch_model(
+        &self,
+        target: ModelSwitchTarget,
+    ) -> Result<ModelSwitchOutcome, ApplicationError> {
+        target.validate()?;
+
+        let (
+            base_def,
+            current_override,
+            current_effective_def,
+            slot,
+            credentials_path,
+            initial_generation,
+        ) = {
+            let state = self.entry.lock();
+            self.entry.new_mutation(&state)?;
+            if state.closing.is_some() {
+                return Err(ApplicationError::Closing);
+            }
+            let base_def = state
+                .definition
+                .clone()
+                .ok_or(ApplicationError::InstanceGone)?;
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let slot = owner
+                .runtime_model_slot()
+                .ok_or(ApplicationError::InstanceGone)?
+                .clone();
+            let current_override = slot.model_override();
+            let current_effective_def = slot.effective_definition();
+            let current_effective_override = SessionModelOverride::from_definition(
+                current_override.as_ref().and_then(|o| o.profile.clone()),
+                &current_effective_def,
+            );
+            if target == current_effective_override {
+                return Ok(ModelSwitchOutcome {
+                    changed: false,
+                    previous_model: current_effective_def.model.clone(),
+                    previous_provider: current_effective_def.provider,
+                    current_model: current_effective_def.model,
+                    current_provider: current_effective_def.provider,
+                    stripped_sealed_blocks: 0,
+                });
+            }
+            let credentials_path = self
+                .entry
+                .coordinator
+                .get()
+                .map(|coord| coord.host.credentials_path())
+                .unwrap_or_else(|| slot.credentials_path());
+            (
+                base_def,
+                current_override,
+                current_effective_def,
+                slot,
+                credentials_path,
+                state.generation,
+            )
+        };
+
+        let effective_def = base_def.with_model_override(Some(&target));
+        let gateways = slot
+            .build_gateways(&effective_def, credentials_path.as_deref())
+            .map_err(ApplicationError::Assembly)?;
+
+        let mut state = self.entry.lock();
+        self.entry.new_mutation(&state)?;
+        if state.closing.is_some() {
+            return Err(ApplicationError::Closing);
+        }
+        if state.generation != initial_generation || slot.model_override() != current_override {
+            return Err(ApplicationError::StaleMaterial);
+        }
+
+        let prev_provider = current_effective_def.provider;
+        let prev_model = current_effective_def.model;
+        let prev_profile = current_override.and_then(|o| o.profile);
+        let cross_model =
+            (prev_provider, prev_model.as_str()) != (target.provider, target.model.as_str());
+        let identity_changed = cross_model || prev_profile != target.profile;
+        let normalized_override = target.normalized_against(&base_def);
+
+        let (candidate_to_commit, stripped_sealed_blocks) = if cross_model {
+            let mut candidate = state
+                .owner
+                .as_mut()
+                .expect("published owner")
+                .with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    context.clone()
+                })?;
+            let blocks = candidate.blocks();
+            let stripped_count = blocks
+                .iter()
+                .filter(|b| crate::compact::sealed::has_sealed(b))
+                .count();
+            if stripped_count > 0 {
+                let mut new_blocks = Vec::with_capacity(blocks.len());
+                for block in blocks {
+                    if crate::compact::sealed::has_sealed(block) {
+                        if let Some(stripped) = crate::compact::sealed::without_sealed(block) {
+                            new_blocks.push(stripped);
+                        }
+                    } else {
+                        new_blocks.push(block.clone());
+                    }
+                }
+                let len = blocks.len();
+                candidate
+                    .edit()
+                    .replace(0..len, new_blocks)
+                    .commit()
+                    .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+                (Some(candidate), stripped_count)
+            } else {
+                (None, 0)
+            }
+        } else {
+            (None, 0)
+        };
+
+        let owner = state.owner.as_ref().expect("published owner");
+        if identity_changed {
+            *owner
+                .reasoning_effort_override()
+                .write()
+                .expect("reasoning_effort lock") = None;
+        }
+        slot.update(
+            normalized_override,
+            effective_def.clone(),
+            gateways.main,
+            gateways.summary.clone(),
+        );
+        if let Some(compaction) = owner.compaction() {
+            compaction.update_model_config(&effective_def, gateways.summary);
+        }
+        if cross_model || stripped_sealed_blocks > 0 {
+            owner.reset_prompt_usage();
+        }
+
+        if let Some(candidate) = candidate_to_commit {
+            self.commit_materials(&mut state, candidate)?;
+        } else if state.persistent && !matches!(state.save, SaveStatus::SaveBlocked { .. }) {
+            saving::prepare(&self.entry, &mut state)?;
+            self.entry.notify();
+        }
+
+        Ok(ModelSwitchOutcome {
+            changed: true,
+            previous_model: prev_model,
+            previous_provider: prev_provider,
+            current_model: effective_def.model,
+            current_provider: effective_def.provider,
+            stripped_sealed_blocks,
+        })
     }
     /// Read execution, lifecycle and save progress independently.
     pub fn status(&self) -> SessionStatus {
@@ -806,11 +1001,7 @@ impl ManagedSession {
             }
         }
         let persistent = state.persistent;
-        let definition = state
-            .definition
-            .as_ref()
-            .expect("published definition")
-            .clone();
+        let definition = state.effective_definition().expect("published definition");
         let current_mode = state
             .permissions
             .as_ref()
@@ -1078,28 +1269,9 @@ impl ManagedSession {
             .generation
             .checked_add(1)
             .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
-        let current_mode = state.permissions.as_ref().map(|p| p.get().0);
         let pending = if state.persistent {
             self.entry.cloned_snapshot();
-            let (auto_compact, compact_threshold, history) = saving::compaction_record(state);
-            let reasoning_effort_override = state.reasoning_effort_record_override();
-            let usage = state.owner.as_ref().map(|o| o.session_usage());
-            let (title, updated_at_ms) = saving::next_metadata(state, &candidate);
-            let record = SavedSessionRecord::new_with_compaction(
-                self.entry.target.conversation_id.as_str().to_owned(),
-                uuid::Uuid::now_v7().to_string(),
-                state.revision,
-                state.definition.clone().expect("definition"),
-                candidate.clone(),
-                current_mode,
-                auto_compact,
-                compact_threshold,
-                history,
-                usage,
-                title,
-                updated_at_ms,
-            )?
-            .with_reasoning_effort(reasoning_effort_override)?;
+            let record = saving::build_record(&self.entry, state, candidate.clone())?;
             Some(Arc::new(PreparedCommit::new(state.revision, record)?))
         } else {
             None
@@ -1415,13 +1587,11 @@ impl ManagedSession {
                 "session is currently being forked".into(),
             ));
         }
-        let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
         let def_effort = state
-            .definition
-            .as_ref()
+            .effective_definition()
             .ok_or(ApplicationError::InstanceGone)?
-            .reasoning_effort
-            .clone();
+            .reasoning_effort;
+        let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
         let prev_effective = state.current_reasoning_effort();
         let next_override = match normalized_input {
             Some(val) if Some(val.as_str()) != def_effort.as_deref() => Some(val),
@@ -1569,8 +1739,7 @@ impl ManagedSession {
             Lifecycle::Open => {}
         }
         let definition = state
-            .definition
-            .clone()
+            .effective_definition()
             .ok_or(ApplicationError::InstanceGone)?;
         let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
         let runtime = owner.compaction();

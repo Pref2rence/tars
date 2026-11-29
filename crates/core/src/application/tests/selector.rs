@@ -13,6 +13,7 @@ fn listing_ok(id: &str, title: Option<&str>, model: &str, updated_at_ms: u64) ->
         conversation_id: ConversationId::from(id),
         record: Ok(SavedSessionSummary {
             definition: def,
+            model_override: None,
             revision: 1,
             block_count: 1,
             title: title.map(str::to_owned),

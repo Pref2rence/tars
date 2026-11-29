@@ -739,25 +739,31 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
     app.event(key(KeyCode::Esc));
     assert!(app.panel.is_none());
 
-    // Re-open `/model`, filter to `fast`, press Enter -> creates NEW session with `fast` profile!
+    // Re-open `/model`, filter to `fast`, press Enter -> switches active session in-place to `fast` profile!
+    let entry0_id = app.entries[0].id().to_owned();
     run_command(&mut app, "model");
     app.event(Event::Paste("fast".into()));
     app.event(key(KeyCode::Enter));
-    until(&mut app, |a| {
-        a.entries.len() == 2 && a.entries[1].session.is_some()
-    })
-    .await;
 
-    assert_eq!(app.selected, 1);
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.selected, 0);
+    assert_eq!(app.entries[0].id(), entry0_id);
     assert!(
         app.notice
-            .contains("Switched to profile fast (fast-model) in new session"),
+            .contains("Switched active session model to fast (fast-model)"),
         "{}",
         app.notice
     );
-    let fast_def = app.entries[1].session.as_ref().unwrap().definition();
-    assert_eq!(fast_def.model, "fast-model");
-    assert_eq!(fast_def.workspace_root, orig_def.workspace_root);
+    let fast_eff = app.entries[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .effective_definition()
+        .unwrap();
+    assert_eq!(fast_eff.model, "fast-model");
+    assert_eq!(fast_eff.workspace_root, orig_def.workspace_root);
+    assert_eq!(app.entries[0].model(), "fast-model");
+    assert_eq!(app.entries[0].profile(), Some("fast"));
     // Original session's `SessionDefinition` was NOT mutated.
     assert_eq!(
         app.entries[0].session.as_ref().unwrap().definition(),
@@ -767,51 +773,78 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
     // Subsequent `/clear` inherits the newly chosen `fast` profile!
     run_command(&mut app, "clear");
     until(&mut app, |a| {
-        a.entries.len() == 3 && a.entries[2].session.is_some()
+        a.entries.len() == 2 && a.entries[1].session.is_some()
     })
     .await;
     assert_eq!(
-        app.entries[2].session.as_ref().unwrap().definition().model,
+        app.entries[1].session.as_ref().unwrap().definition().model,
         "fast-model"
     );
+    assert_eq!(app.entries[1].profile(), Some("fast"));
 
-    // Direct `/model default` switches back (default has NO explicit tools in config.toml),
-    // and subsequent `/clear` must still inject default workspace tools.
+    // Direct `/model default` switches entry 1 in-place back to `default`, updating `options.preset`
+    // while keeping `options.preset.tools` empty so closing entry 1 and running `/clear` still
+    // injects dynamic workspace tools.
     app.sandbox = Some(crate::app::startup::SandboxCheck {
         available: true,
         detail: "sandbox ok".into(),
     });
     run_command(&mut app, "model default");
-    until(&mut app, |a| {
-        a.entries.len() == 4 && a.entries[3].session.is_some()
-    })
-    .await;
-    let switched_default_def = app.entries[3].session.as_ref().unwrap().definition();
-    assert_eq!(switched_default_def.model, "default-model");
-    assert_eq!(switched_default_def.tools, default_tools_for_sandbox(true));
+    assert_eq!(app.entries.len(), 2);
+    assert_eq!(app.entries[1].model(), "default-model");
+    assert_eq!(app.entries[1].profile(), Some("default"));
+    assert_eq!(
+        app.entries[1]
+            .session
+            .as_ref()
+            .unwrap()
+            .effective_definition()
+            .unwrap()
+            .model,
+        "default-model"
+    );
     assert!(app.options.preset.as_ref().unwrap().tools.is_empty());
 
-    // While entry 3 is open, `/clear` clones its SessionDefinition directly.
-    // Close entry 3 first so `/clear` falls back to `options.preset` and re-derives
+    // Close entry 1 so `/clear` falls back to `options.preset` and re-derives
     // dynamic tools when sandbox availability flips.
     app.sandbox = Some(crate::app::startup::SandboxCheck {
         available: false,
         detail: "sandbox off".into(),
     });
-    app.close(3, ClosePolicy::Save);
+    app.close(1, ClosePolicy::Save);
     until(&mut app, |a| {
-        a.entries[3].session.is_none() && a.jobs.is_empty()
+        a.entries[1].session.is_none() && a.jobs.is_empty()
     })
     .await;
     run_command(&mut app, "clear");
     until(&mut app, |a| {
-        a.entries.len() == 5 && a.entries[4].session.is_some()
+        a.entries.len() == 3 && a.entries[2].session.is_some()
     })
     .await;
-    let cleared_default_def = app.entries[4].session.as_ref().unwrap().definition();
+    let cleared_default_def = app.entries[2].session.as_ref().unwrap().definition();
     assert_eq!(cleared_default_def.model, "default-model");
     assert!(!cleared_default_def.tools.is_empty());
     assert_eq!(cleared_default_def.tools, default_tools_for_sandbox(false));
+
+    // When the selected entry is closed (`session.is_none()`), `/model fast` falls back to opening a new session.
+    app.close(2, ClosePolicy::Save);
+    until(&mut app, |a| {
+        a.entries[2].session.is_none() && a.jobs.is_empty()
+    })
+    .await;
+    run_command(&mut app, "model fast");
+    until(&mut app, |a| {
+        a.entries.len() == 4 && a.entries[3].session.is_some()
+    })
+    .await;
+    assert!(
+        app.notice
+            .contains("Switched to profile fast (fast-model) in new session"),
+        "{}",
+        app.notice
+    );
+    assert_eq!(app.entries[3].model(), "fast-model");
+    assert_eq!(app.entries[3].profile(), Some("fast"));
 
     run_command(&mut app, "model unknown-profile");
     assert!(
@@ -820,7 +853,7 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
         "{}",
         app.notice
     );
-    assert_eq!(app.entries.len(), 5);
+    assert_eq!(app.entries.len(), 4);
 }
 
 #[test]
@@ -942,6 +975,7 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
 
     // `/help` documents Ctrl-O / F6.
     run_command(&mut app, "help");
+    app.event(key(KeyCode::Down));
     let help_screen = screen(&app);
     assert!(
         help_screen.contains("Ctrl-O / F6 / /tools"),
@@ -2373,7 +2407,7 @@ async fn slash_popup_keeps_input_box_fixed_shows_cursor_and_handles_backspace_an
     let tiny_long = render_buffer(&app, 30, 12);
     let (tiny_x_long, tiny_y_long) = find_prompt_row(&tiny_long).unwrap();
     assert_eq!(tiny_y_long, tiny_y_before);
-    let right_edge = 30 - 2 - 1;
+    let right_edge = 30 - 5;
     assert!(
         tiny_long[(right_edge, tiny_y_long)]
             .modifier
@@ -2584,29 +2618,38 @@ api_key_env = "PATH"
     assert!(!models_view.contains("Custom settings (/new)..."));
     app.event(key(KeyCode::Esc));
 
-    // 2. `/model qwen3:8b` treats `qwen3:8b` as model ID (because `qwen3` is not a profile name) and switches to `ollama`!
+    // 2. `/model qwen3:8b` treats `qwen3:8b` as model ID (because `qwen3` is not a profile name) and switches in-place to `ollama`!
     run_command(&mut app, "model qwen3:8b");
-    until(&mut app, |a| {
-        a.entries.len() == 2 && a.entries[1].session.is_some()
-    })
-    .await;
-    assert_eq!(app.selected, 1);
-    assert_eq!(app.entries[1].model(), "qwen3:8b");
+    assert_eq!(app.entries.len(), 1);
+    assert_eq!(app.selected, 0);
+    assert_eq!(app.entries[0].model(), "qwen3:8b");
+    assert_eq!(app.entries[0].profile(), Some("ollama"));
     assert_eq!(app.options.profile.as_deref(), Some("ollama"));
     assert_eq!(app.options.preset.as_ref().unwrap().model, "qwen3:8b");
-    // Original session #0 definition remains strictly immutable.
+    // Original session #0 definition remains strictly immutable while effective_definition updates.
     assert_eq!(
         app.entries[0].session.as_ref().unwrap().definition(),
         orig_def
+    );
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .effective_definition()
+            .unwrap()
+            .model,
+        "qwen3:8b"
     );
 
     // 3. Subsequent `/new` inherits the switched model `qwen3:8b` and settings!
     run_command(&mut app, "new");
     until(&mut app, |a| {
-        a.entries.len() == 3 && a.entries[2].session.is_some()
+        a.entries.len() == 2 && a.entries[1].session.is_some()
     })
     .await;
-    assert_eq!(app.entries[2].model(), "qwen3:8b");
+    assert_eq!(app.entries[1].model(), "qwen3:8b");
+    assert_eq!(app.entries[1].profile(), Some("ollama"));
     assert!(
         app.notice.contains("Started fresh session"),
         "{}",
@@ -2615,19 +2658,19 @@ api_key_env = "PATH"
 
     // 3b. Closing the switched session (so `entry.session.is_none()`) and running `/new`
     //     still preserves non-default `qwen3:8b` via `resolve_preset_definition` instead of reverting to `llama3.2:latest`.
-    app.close(2, ClosePolicy::Save);
+    app.close(1, ClosePolicy::Save);
     until(&mut app, |a| {
-        a.entries[2].session.is_none() && a.jobs.is_empty()
+        a.entries[1].session.is_none() && a.jobs.is_empty()
     })
     .await;
     run_command(&mut app, "new");
     until(&mut app, |a| {
-        a.entries.len() == 4 && a.entries[3].session.is_some()
+        a.entries.len() == 3 && a.entries[2].session.is_some()
     })
     .await;
-    assert_eq!(app.entries[3].model(), "qwen3:8b");
+    assert_eq!(app.entries[2].model(), "qwen3:8b");
     assert_eq!(
-        app.entries[3].session.as_ref().unwrap().definition().model,
+        app.entries[2].session.as_ref().unwrap().definition().model,
         "qwen3:8b"
     );
 
@@ -2645,13 +2688,37 @@ api_key_env = "PATH"
     ));
     app.event(key(KeyCode::Esc));
 
-    // 5. Explicit `/model openai:shared-model` switches unambiguously and updates preset.
+    // 5. Explicit `/model openai:shared-model` switches entry 2 in-place unambiguously and updates preset.
+    let pre_switch_def = app.entries[2].session.as_ref().unwrap().definition();
     run_command(&mut app, "model openai:shared-model");
+    assert_eq!(app.entries.len(), 3);
+    let switched_eff = app.entries[2]
+        .session
+        .as_ref()
+        .unwrap()
+        .effective_definition()
+        .unwrap();
+    assert_eq!(switched_eff.model, "shared-model");
+    assert!(!switched_eff.prompt_cache);
+    assert_eq!(
+        app.entries[2].session.as_ref().unwrap().definition(),
+        pre_switch_def
+    );
+    assert_eq!(app.options.profile.as_deref(), Some("openai"));
+    assert_eq!(app.options.preset.as_ref().unwrap().model, "shared-model");
+
+    // Closing entry 2 and running `/model openai:shared-model` opens a fresh session with `openai`'s full definition.
+    app.close(2, ClosePolicy::Save);
     until(&mut app, |a| {
-        a.entries.len() == 5 && a.entries[4].session.is_some()
+        a.entries[2].session.is_none() && a.jobs.is_empty()
     })
     .await;
-    let switched_def = app.entries[4].session.as_ref().unwrap().definition();
+    run_command(&mut app, "model openai:shared-model");
+    until(&mut app, |a| {
+        a.entries.len() == 4 && a.entries[3].session.is_some()
+    })
+    .await;
+    let switched_def = app.entries[3].session.as_ref().unwrap().definition();
     assert_eq!(switched_def.model, "shared-model");
     assert_eq!(
         switched_def.permission_mode,
@@ -2659,8 +2726,6 @@ api_key_env = "PATH"
     );
     assert!(!switched_def.prompt_cache);
     assert_eq!(switched_def.code_execution.unwrap().timeout_secs, 42);
-    assert_eq!(app.options.profile.as_deref(), Some("openai"));
-    assert_eq!(app.options.preset.as_ref().unwrap().model, "shared-model");
 
     // 6. Unknown model on valid profile reports configured models clearly.
     run_command(&mut app, "model openai:no-such-model");
@@ -2669,30 +2734,30 @@ api_key_env = "PATH"
         "{}",
         app.notice
     );
-    assert_eq!(app.entries.len(), 5);
+    assert_eq!(app.entries.len(), 4);
 
-    // 7. `F2` and `/clear` preserve open session's full SessionDefinition in a fresh session.
+    // 7. `F2` and `/clear` preserve open session's full effective SessionDefinition in a fresh session.
     app.event(key(KeyCode::F(2)));
     until(&mut app, |a| {
-        a.entries.len() == 6 && a.entries[5].session.is_some()
+        a.entries.len() == 5 && a.entries[4].session.is_some()
     })
     .await;
-    let f2_def = app.entries[5].session.as_ref().unwrap().definition();
+    let f2_def = app.entries[4].session.as_ref().unwrap().definition();
     assert_eq!(f2_def, switched_def);
-    assert_ne!(app.entries[5].id(), app.entries[4].id());
+    assert_ne!(app.entries[4].id(), app.entries[3].id());
 
     // 8. Tab completion suggests profile:model as well as profile names and model IDs.
     app.event(Event::Paste("/model openai:".into()));
     app.event(key(KeyCode::Tab));
-    assert_eq!(app.entries[5].editor.lines(), &["/model openai:"]);
+    assert_eq!(app.entries[4].editor.lines(), &["/model openai:"]);
     assert!(
-        app.entries[5].notice.contains("openai:gpt-5.4"),
+        app.entries[4].notice.contains("openai:gpt-5.4"),
         "{}",
-        app.entries[5].notice
+        app.entries[4].notice
     );
     app.event(Event::Paste("gpt-".into()));
     app.event(key(KeyCode::Tab));
-    assert_eq!(app.entries[5].editor.lines(), &["/model openai:gpt-5.4"]);
+    assert_eq!(app.entries[4].editor.lines(), &["/model openai:gpt-5.4"]);
 
     // 9. `--no-config` with no active session or preset refuses `/new` and `F2` cleanly.
     let mut no_cfg = app_from_args(&[

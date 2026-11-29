@@ -759,6 +759,8 @@ pub struct SessionListing {
 pub struct SavedSessionSummary {
     /// Frozen execution definition; no credentials are resolved by listing.
     pub definition: SessionDefinition,
+    /// Active runtime model/profile override if switched from the frozen definition.
+    pub model_override: Option<crate::definition::SessionModelOverride>,
     /// Current validated persistent revision.
     pub revision: u64,
     /// Number of Context blocks in the current record.
@@ -771,6 +773,14 @@ pub struct SavedSessionSummary {
     pub updated_at_ms: u64,
 }
 
+impl SavedSessionSummary {
+    /// Effective execution definition with any persisted [`crate::definition::SessionModelOverride`] applied.
+    pub fn effective_definition(&self) -> SessionDefinition {
+        self.definition
+            .with_model_override(self.model_override.as_ref())
+    }
+}
+
 /// Read-only inspection of one saved session record without resolving credentials or locking.
 #[derive(Clone, Debug)]
 pub struct SavedSessionInspection {
@@ -778,6 +788,8 @@ pub struct SavedSessionInspection {
     pub conversation_id: ConversationId,
     /// Frozen execution definition.
     pub definition: SessionDefinition,
+    /// Active runtime model/profile override if switched from the frozen definition.
+    pub model_override: Option<crate::definition::SessionModelOverride>,
     /// Current validated persistent revision.
     pub revision: u64,
     /// Number of Context blocks in the current record.
@@ -802,6 +814,14 @@ pub struct SavedSessionInspection {
     pub dynamic_context_file_exists: Option<bool>,
     /// Lock-free summary of all persisted agents belonging to this session.
     pub agents: Vec<SavedAgentSummary>,
+}
+
+impl SavedSessionInspection {
+    /// Effective execution definition with any persisted [`crate::definition::SessionModelOverride`] applied.
+    pub fn effective_definition(&self) -> SessionDefinition {
+        self.definition
+            .with_model_override(self.model_override.as_ref())
+    }
 }
 
 /// Summary of one persisted agent row within a saved session.
@@ -1090,7 +1110,7 @@ pub fn resolve_session_selector_from_listings(
                             conversation_id: item.conversation_id.clone(),
                             short_id,
                             title: rec.title.clone(),
-                            model: rec.definition.model.clone(),
+                            model: rec.effective_definition().model,
                             updated_at_ms: rec.updated_at_ms,
                         },
                         Err(_) => SessionCandidate {

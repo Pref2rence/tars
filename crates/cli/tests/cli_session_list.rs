@@ -222,3 +222,112 @@ fn test_be23_cli_session_list_ordering_and_fields() {
     assert!(show_rep["created_at_ms"].as_u64().is_some());
     assert!(show_rep["updated_at_ms"].as_u64().is_some());
 }
+
+#[test]
+fn cli_session_list_and_show_reflect_persisted_model_override() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    let id = create_session(&store, "initial-model", None, None);
+
+    // Apply a persisted v7 model_override directly in SQLite (simulating an in-session switch).
+    let override_json = serde_json::json!({
+        "profile": "anthropic-fast",
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-5",
+        "credential": { "environment": "TARS_TEST_KEY" },
+        "max_tokens": 4096,
+        "context_window": 200000,
+        "prompt_cache": false
+    })
+    .to_string();
+    let conn = rusqlite::Connection::open(store.join("tars.db")).unwrap();
+    conn.execute(
+        "UPDATE sessions SET model_override_json = ?1 WHERE session_id = ?2",
+        rusqlite::params![override_json, &id],
+    )
+    .unwrap();
+    drop(conn);
+
+    // `session list --json` and text mode both display the active model while keeping `definition` immutable.
+    let list_json = tars_cmd()
+        .args([
+            "session",
+            "list",
+            "--no-config",
+            "--store",
+            store.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(list_json.status.success(), "{list_json:?}");
+    let list_rep = report(&list_json);
+    let entry = &list_rep["sessions"][0];
+    assert_eq!(entry["definition"]["model"], "initial-model");
+    assert_eq!(entry["active_provider"], "anthropic");
+    assert_eq!(entry["active_model"], "claude-sonnet-4-5");
+    assert_eq!(entry["active_profile"], "anthropic-fast");
+    assert_eq!(entry["model_override"]["model"], "claude-sonnet-4-5");
+
+    let list_text = tars_cmd()
+        .args([
+            "session",
+            "list",
+            "--no-config",
+            "--store",
+            store.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(list_text.status.success(), "{list_text:?}");
+    let list_stdout = String::from_utf8(list_text.stdout).unwrap();
+    assert!(
+        list_stdout.contains("anthropic claude-sonnet-4-5"),
+        "{list_stdout}"
+    );
+
+    // `session show --json` and text mode both reflect the active switched model and profile.
+    let show_json = tars_cmd()
+        .args([
+            "session",
+            "show",
+            &id,
+            "--no-config",
+            "--store",
+            store.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(show_json.status.success(), "{show_json:?}");
+    let show_rep = report(&show_json);
+    assert_eq!(show_rep["definition"]["model"], "initial-model");
+    assert_eq!(show_rep["active_provider"], "anthropic");
+    assert_eq!(show_rep["active_model"], "claude-sonnet-4-5");
+    assert_eq!(show_rep["active_profile"], "anthropic-fast");
+    assert_eq!(
+        show_rep["effective_definition"]["model"],
+        "claude-sonnet-4-5"
+    );
+    assert_eq!(show_rep["prompt_cache"], false);
+    assert_eq!(show_rep["context_window"], 200000);
+
+    let show_text = tars_cmd()
+        .args([
+            "session",
+            "show",
+            &id,
+            "--no-config",
+            "--store",
+            store.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(show_text.status.success(), "{show_text:?}");
+    let show_stdout = String::from_utf8(show_text.stdout).unwrap();
+    assert!(
+        show_stdout.contains("Model: anthropic claude-sonnet-4-5 (profile: anthropic-fast)"),
+        "{show_stdout}"
+    );
+    assert!(show_stdout.contains("Prompt cache: off"), "{show_stdout}");
+}

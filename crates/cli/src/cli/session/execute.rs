@@ -327,7 +327,7 @@ async fn export_markdown(
             Some(agent_insp.name),
         )
     } else {
-        (Some(inspection.definition.model), None, None)
+        (Some(inspection.effective_definition().model), None, None)
     };
     let expansion = match host
         .read_saved_history(&resolved_id, agent.as_deref(), last)
@@ -1052,10 +1052,15 @@ async fn list(store: PathBuf, json_output: bool) -> ExitCode {
             let active_error = entry.active.as_ref().err().map(ToString::to_string);
             errors |= record_error.is_some() || active_error.is_some();
             let summary = entry.record.as_ref().ok();
+            let effective = summary.map(|r| r.effective_definition());
             json!({
                 "conversation_id": entry.conversation_id.as_str(),
                 "revision": summary.map(|r| r.revision),
                 "definition": summary.map(|r| &r.definition),
+                "model_override": summary.and_then(|r| r.model_override.as_ref()),
+                "active_provider": effective.as_ref().map(|d| d.provider.as_str()),
+                "active_model": effective.as_ref().map(|d| d.model.as_str()),
+                "active_profile": summary.and_then(|r| r.model_override.as_ref().and_then(|o| o.profile.as_deref())),
                 "block_count": summary.map(|r| r.block_count),
                 "title": summary.and_then(|r| r.title.clone()),
                 "created_at_ms": summary.and_then(|r| r.created_at_ms),
@@ -1081,8 +1086,13 @@ async fn list(store: PathBuf, json_output: bool) -> ExitCode {
                         } else {
                             "saved"
                         };
+                        let effective = summary.effective_definition();
                         let title = summary.title.as_deref().unwrap_or("");
-                        format!("{id}\t{last_activity}\t{status}\t{title}\n")
+                        format!(
+                            "{id}\t{last_activity}\t{status}\t{} {}\t{title}\n",
+                            effective.provider.as_str(),
+                            effective.model,
+                        )
                     }
                     Err(err) => {
                         format!("{id}\t-\tinvalid\t{err}\n")

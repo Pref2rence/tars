@@ -1,4 +1,4 @@
-//! SQLite v6 schema definition, PRAGMA setup, and connection helpers.
+//! SQLite v7 schema definition, PRAGMA setup, and connection helpers.
 
 use super::StoreError;
 use rusqlite::{Connection, OpenFlags};
@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 6;
+pub(crate) const SCHEMA_VERSION: u32 = 7;
 
 const TRUSTED_WORKSPACES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS trusted_workspaces (
@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     auto_compact      INTEGER,
     compact_threshold INTEGER,
     reasoning_effort  TEXT,
+    model_override_json TEXT,
     usage_json        TEXT,
     created_at_ms     INTEGER NOT NULL,
     updated_at_ms     INTEGER NOT NULL
@@ -306,7 +307,7 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(version)
 }
 
-/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v6.
+/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v7.
 pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = db_path.parent()
         && !parent.as_os_str().is_empty()
@@ -386,6 +387,9 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
             }
             if current < 6 {
                 migrate_workspace_trust_v6(&conn)?;
+            }
+            if current < 7 {
+                conn.execute_batch("ALTER TABLE sessions ADD COLUMN model_override_json TEXT;")?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;

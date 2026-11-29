@@ -5,7 +5,7 @@ mod retry;
 
 #[cfg(test)]
 pub(crate) use provider::protocol_gateway;
-pub(crate) use provider::{AssembledSession, SessionResources, assemble};
+pub(crate) use provider::{AssembledSession, RuntimeModelSlot, SessionResources, assemble};
 pub use provider::{AssemblyError, CredentialUnavailableReason};
 pub(crate) use retry::StreamRetryHook;
 

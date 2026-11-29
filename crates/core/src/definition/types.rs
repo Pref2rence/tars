@@ -237,28 +237,19 @@ impl SessionDefinition {
     /// Validate without resolving credentials, contacting providers or editing data.
     /// Error messages omit endpoint and model contents to avoid accidental disclosure.
     pub fn validate(&self) -> Result<(), DefinitionError> {
-        if self.model.trim().is_empty() {
-            return Err(DefinitionError::BlankModel);
-        }
-        match &self.credential {
-            CredentialRef::Environment(name) => {
-                if !valid_environment_name(name) {
-                    return Err(DefinitionError::InvalidCredentialReference);
-                }
-            }
-            CredentialRef::Store(name) => {
-                if !valid_credential_name(name) {
-                    return Err(DefinitionError::InvalidCredentialReference);
-                }
-            }
-        }
-        if self
-            .endpoint
-            .as_deref()
-            .is_some_and(|endpoint| !valid_http_endpoint(endpoint))
-        {
-            return Err(DefinitionError::InvalidEndpoint);
-        }
+        validate_model_fields(
+            self.provider,
+            &self.model,
+            self.endpoint.as_deref(),
+            &self.credential,
+            self.max_tokens,
+            self.reasoning_effort.as_deref(),
+            self.temperature,
+            self.context_window,
+            self.max_model_attempts,
+            &self.render_options,
+            false,
+        )?;
         if self.work_timeout_secs.is_some_and(|seconds| {
             Instant::now()
                 .checked_add(Duration::from_secs(seconds))
@@ -273,28 +264,9 @@ impl SessionDefinition {
         {
             return Err(DefinitionError::InvalidWorkspaceRoot);
         }
-        if self.max_tokens == Some(0) {
-            return Err(DefinitionError::InvalidMaxTokens);
-        }
-        if let Some(effort) = &self.reasoning_effort {
-            validate_reasoning_effort(effort)?;
-        }
-        if let Some(temperature) = self.temperature
-            && self.provider == Provider::Anthropic
-            && temperature.as_f32() > 1.0
-        {
-            return Err(DefinitionError::InvalidTemperature);
-        }
-        if self.context_window == Some(0) {
-            return Err(DefinitionError::InvalidContextWindow);
-        }
         if !(MIN_COMPACT_THRESHOLD..=MAX_COMPACT_THRESHOLD).contains(&self.compact_threshold) {
             return Err(DefinitionError::InvalidCompactThreshold);
         }
-        if self.max_model_attempts == Some(0) {
-            return Err(DefinitionError::InvalidModelAttempts);
-        }
-        self.protocol_render_options()?;
         if !self.tools.is_empty() && self.workspace_root.is_none() {
             return Err(DefinitionError::WorkspaceRequired);
         }
@@ -354,21 +326,37 @@ impl SessionDefinition {
         }
     }
 
+    /// Return a copy of this definition with `override_cfg`'s model, protocol,
+    /// gateway, and generation fields overlaid, leaving workspace, tools,
+    /// permissions, MCP servers, prelude, and execution bounds untouched.
+    pub fn with_model_override(
+        &self,
+        override_cfg: Option<&SessionModelOverride>,
+    ) -> SessionDefinition {
+        let Some(cfg) = override_cfg else {
+            return self.clone();
+        };
+        let mut out = self.clone();
+        out.provider = cfg.provider;
+        out.model = cfg.model.clone();
+        out.endpoint = cfg.endpoint.clone();
+        out.credential = cfg.credential.clone();
+        out.max_tokens = cfg.max_tokens;
+        out.reasoning_effort = cfg.reasoning_effort.clone();
+        out.temperature = cfg.temperature;
+        out.extra_body = cfg.extra_body.clone();
+        out.context_window = cfg.context_window;
+        out.prompt_cache = cfg.prompt_cache;
+        out.max_model_attempts = cfg.max_model_attempts;
+        out.render_options = cfg.render_options.clone();
+        out
+    }
+
     /// Read the render options as the provider's protocol type. The protocol
     /// types reject unknown keys and values, so a key meant for another
     /// protocol fails here instead of being ignored.
     pub(crate) fn protocol_render_options(&self) -> Result<RenderOptions, DefinitionError> {
-        fn read<T: serde::de::DeserializeOwned>(
-            table: &serde_json::Map<String, serde_json::Value>,
-        ) -> Result<T, DefinitionError> {
-            serde_json::from_value(serde_json::Value::Object(table.clone()))
-                .map_err(|_| DefinitionError::InvalidRenderOptions)
-        }
-        Ok(match self.provider {
-            Provider::OpenAiChat => RenderOptions::Chat(read(&self.render_options)?),
-            Provider::OpenAiResponses => RenderOptions::Responses(read(&self.render_options)?),
-            Provider::Anthropic => RenderOptions::Anthropic(read(&self.render_options)?),
-        })
+        protocol_render_options_for(self.provider, &self.render_options)
     }
 
     /// Construct per-work options with the saved model and explicit execution limits.
@@ -388,6 +376,246 @@ impl SessionDefinition {
         );
         options
     }
+}
+
+/// Runtime model, protocol, gateway, and generation overrides for a persistent or live session.
+///
+/// Stored separately from the immutable [`SessionDefinition`] so switching models or
+/// profiles mid-session preserves original workspace, tool, and permission guarantees
+/// while never persisting plaintext credentials (only [`CredentialRef`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionModelOverride {
+    /// Optional profile name active when this override was selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Selected provider wire protocol.
+    pub provider: Provider,
+    /// Explicit provider model identifier.
+    pub model: String,
+    /// Full HTTP(S) endpoint, without credentials, query or fragment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Credential reference; resolving it is assembly's responsibility.
+    pub credential: CredentialRef,
+    /// Upper bound on generated tokens per model call, or none to leave it to the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Requested reasoning effort, or none for the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<Temperature>,
+    /// Further request fields sent at the top level of every model request.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// Model context window in tokens, or `None` when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Whether prompt caching is enabled for model requests.
+    #[serde(default = "default_prompt_cache")]
+    pub prompt_cache: bool,
+    /// Total model calls allowed per logical invocation on transient failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_model_attempts: Option<u32>,
+    /// Render options for the provider's protocol, as written.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub render_options: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Target model/profile configuration accepted by [`crate::application::ManagedSession::switch_model`].
+pub type ModelSwitchTarget = SessionModelOverride;
+
+/// Outcome returned by [`crate::application::ManagedSession::switch_model`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelSwitchOutcome {
+    /// Whether the active model, protocol, generation, or profile configuration changed.
+    pub changed: bool,
+    /// Model identifier active prior to the switch.
+    pub previous_model: String,
+    /// Wire protocol active prior to the switch.
+    pub previous_provider: Provider,
+    /// Model identifier active after the switch.
+    pub current_model: String,
+    /// Wire protocol active after the switch.
+    pub current_provider: Provider,
+    /// Number of blocks in `Context` whose `ContentPart::Sealed` parts were stripped or dropped.
+    pub stripped_sealed_blocks: usize,
+}
+
+impl SessionModelOverride {
+    /// Extract a [`SessionModelOverride`] from a [`SessionDefinition`] and optional active profile name.
+    pub fn from_definition(profile: Option<String>, def: &SessionDefinition) -> Self {
+        Self {
+            profile,
+            provider: def.provider,
+            model: def.model.clone(),
+            endpoint: def.endpoint.clone(),
+            credential: def.credential.clone(),
+            max_tokens: def.max_tokens,
+            reasoning_effort: def.reasoning_effort.clone(),
+            temperature: def.temperature,
+            extra_body: def.extra_body.clone(),
+            context_window: def.context_window,
+            prompt_cache: def.prompt_cache,
+            max_model_attempts: def.max_model_attempts,
+            render_options: def.render_options.clone(),
+        }
+    }
+
+    /// Build and validate a [`SessionModelOverride`] from a named [`crate::agents::ModelProfile`].
+    pub fn from_profile(
+        profile: &crate::agents::ModelProfile,
+        model_override: Option<&str>,
+        prompt_cache: bool,
+    ) -> Result<Self, DefinitionError> {
+        let model = match model_override {
+            Some(raw) => {
+                if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+                    return Err(DefinitionError::BlankModel);
+                }
+                raw.trim().to_owned()
+            }
+            None => profile.model.clone(),
+        };
+        let cfg = Self {
+            profile: Some(profile.name.clone()),
+            provider: profile.provider,
+            max_tokens: profile.effective_max_tokens(&model),
+            context_window: profile.effective_context_window(&model),
+            model,
+            endpoint: profile.endpoint.clone(),
+            credential: profile.credential.clone(),
+            reasoning_effort: profile.reasoning_effort.clone(),
+            temperature: profile.temperature,
+            extra_body: profile.extra_body.clone(),
+            prompt_cache,
+            max_model_attempts: profile.max_model_attempts,
+            render_options: profile.render_options.clone(),
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate all model, protocol, credential reference, and generation fields.
+    pub fn validate(&self) -> Result<(), DefinitionError> {
+        if let Some(profile) = &self.profile
+            && (profile.trim().is_empty() || profile.chars().any(char::is_control))
+        {
+            return Err(DefinitionError::InvalidProfile);
+        }
+        validate_model_fields(
+            self.provider,
+            &self.model,
+            self.endpoint.as_deref(),
+            &self.credential,
+            self.max_tokens,
+            self.reasoning_effort.as_deref(),
+            self.temperature,
+            self.context_window,
+            self.max_model_attempts,
+            &self.render_options,
+            true,
+        )
+    }
+
+    /// Whether all 12 model, gateway, and generation fields match `base` (ignoring `profile`).
+    pub fn same_model_fields_as(&self, base: &SessionDefinition) -> bool {
+        self.provider == base.provider
+            && self.model == base.model
+            && self.endpoint == base.endpoint
+            && self.credential == base.credential
+            && self.max_tokens == base.max_tokens
+            && self.reasoning_effort == base.reasoning_effort
+            && self.temperature == base.temperature
+            && self.extra_body == base.extra_body
+            && self.context_window == base.context_window
+            && self.prompt_cache == base.prompt_cache
+            && self.max_model_attempts == base.max_model_attempts
+            && self.render_options == base.render_options
+    }
+
+    /// Whether this override is completely redundant with `base` (`profile` unset and all model fields equal).
+    pub fn matches_definition(&self, base: &SessionDefinition) -> bool {
+        self.profile.is_none() && self.same_model_fields_as(base)
+    }
+
+    /// Normalize against `base`, returning `None` when [`Self::matches_definition`] is true.
+    pub fn normalized_against(&self, base: &SessionDefinition) -> Option<Self> {
+        (!self.matches_definition(base)).then(|| self.clone())
+    }
+}
+
+fn protocol_render_options_for(
+    provider: Provider,
+    render_options: &serde_json::Map<String, serde_json::Value>,
+) -> Result<RenderOptions, DefinitionError> {
+    fn read<T: serde::de::DeserializeOwned>(
+        table: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<T, DefinitionError> {
+        serde_json::from_value(serde_json::Value::Object(table.clone()))
+            .map_err(|_| DefinitionError::InvalidRenderOptions)
+    }
+    Ok(match provider {
+        Provider::OpenAiChat => RenderOptions::Chat(read(render_options)?),
+        Provider::OpenAiResponses => RenderOptions::Responses(read(render_options)?),
+        Provider::Anthropic => RenderOptions::Anthropic(read(render_options)?),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_model_fields(
+    provider: Provider,
+    model: &str,
+    endpoint: Option<&str>,
+    credential: &CredentialRef,
+    max_tokens: Option<u32>,
+    reasoning_effort: Option<&str>,
+    temperature: Option<Temperature>,
+    context_window: Option<u64>,
+    max_model_attempts: Option<u32>,
+    render_options: &serde_json::Map<String, serde_json::Value>,
+    reject_model_control: bool,
+) -> Result<(), DefinitionError> {
+    if model.trim().is_empty() || (reject_model_control && model.chars().any(char::is_control)) {
+        return Err(DefinitionError::BlankModel);
+    }
+    match credential {
+        CredentialRef::Environment(name) => {
+            if !valid_environment_name(name) {
+                return Err(DefinitionError::InvalidCredentialReference);
+            }
+        }
+        CredentialRef::Store(name) => {
+            if !valid_credential_name(name) {
+                return Err(DefinitionError::InvalidCredentialReference);
+            }
+        }
+    }
+    if endpoint.is_some_and(|ep| !valid_http_endpoint(ep)) {
+        return Err(DefinitionError::InvalidEndpoint);
+    }
+    if max_tokens == Some(0) {
+        return Err(DefinitionError::InvalidMaxTokens);
+    }
+    if let Some(effort) = reasoning_effort {
+        validate_reasoning_effort(effort)?;
+    }
+    if let Some(temp) = temperature
+        && provider == Provider::Anthropic
+        && temp.as_f32() > 1.0
+    {
+        return Err(DefinitionError::InvalidTemperature);
+    }
+    if context_window == Some(0) {
+        return Err(DefinitionError::InvalidContextWindow);
+    }
+    if max_model_attempts == Some(0) {
+        return Err(DefinitionError::InvalidModelAttempts);
+    }
+    protocol_render_options_for(provider, render_options)?;
+    Ok(())
 }
 
 /// Validate and normalize a `reasoning_effort` string.
@@ -557,4 +785,7 @@ pub enum DefinitionError {
     /// Reasoning effort is blank or contains control characters.
     #[error("reasoning_effort must not be blank or contain control characters")]
     InvalidReasoningEffort,
+    /// Profile name is blank or contains control characters.
+    #[error("profile name must not be blank or contain control characters")]
+    InvalidProfile,
 }

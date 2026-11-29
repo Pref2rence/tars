@@ -35,6 +35,7 @@ pub mod usage;
 pub mod workspace;
 
 pub use application::{MAX_SESSION_TITLE_CHARS, validate_session_title};
+pub use definition::{ModelSwitchOutcome, ModelSwitchTarget, SessionModelOverride};
 pub use mcp::{
     McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpStartError, McpTransport,
     WorkspaceMcpReport, WorkspaceMcpTrustPrompt, test_mcp_server_connection,

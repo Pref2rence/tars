@@ -384,6 +384,7 @@ impl SessionHost {
                         .map(|record| SavedSessionSummary {
                             block_count: record.context.blocks().len(),
                             definition: record.definition,
+                            model_override: record.model_override,
                             revision: record.revision,
                             title: record.title,
                             created_at_ms,
@@ -457,17 +458,18 @@ impl SessionHost {
             let Some(record) = store.read_saved(&raw_id)? else {
                 return Ok(None);
             };
+            let effective_definition = record.effective_definition();
             let bytes = crate::compact::estimate::context_bytes(&record.context);
             let estimate_tokens = crate::compact::estimate::estimate_bytes(bytes);
             let context_usage = ContextUsage {
                 estimate_tokens,
-                context_window: record.definition.context_window,
+                context_window: effective_definition.context_window,
                 auto_compact: record
                     .auto_compact
-                    .unwrap_or(record.definition.auto_compact),
+                    .unwrap_or(effective_definition.auto_compact),
                 compact_threshold: record
                     .compact_threshold
-                    .unwrap_or(record.definition.compact_threshold),
+                    .unwrap_or(effective_definition.compact_threshold),
             };
             let work_capacity = WorkCapacity {
                 used: 0,
@@ -525,6 +527,7 @@ impl SessionHost {
             Ok(Some(SavedSessionInspection {
                 conversation_id: record.conversation_id.into(),
                 definition: record.definition,
+                model_override: record.model_override,
                 revision: record.revision,
                 block_count: record.context.blocks().len(),
                 context_usage,

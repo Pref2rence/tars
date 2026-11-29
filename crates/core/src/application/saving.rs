@@ -41,17 +41,14 @@ pub(super) fn next_metadata(
     (title, updated_at_ms)
 }
 
-pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), ApplicationError> {
-    let context = state
-        .owner
-        .as_mut()
-        .expect("assembled owner")
-        .with_context(|context| {
-            entry.cloned_snapshot();
-            context.clone()
-        })?;
+pub(super) fn build_record(
+    entry: &Entry,
+    state: &State,
+    context: causa::kernel::Context,
+) -> Result<SavedSessionRecord, ApplicationError> {
     let current_mode = state.permissions.as_ref().map(|p| p.get().0);
     let (auto_compact, compact_threshold, history) = compaction_record(state);
+    let model_override = state.current_model_override();
     let reasoning_effort_override = state.reasoning_effort_record_override();
     let usage = state.owner.as_ref().map(|o| o.session_usage());
     let (title, updated_at_ms) = next_metadata(state, &context);
@@ -69,7 +66,21 @@ pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), Applicatio
         title,
         updated_at_ms,
     )?
+    .with_model_override(model_override)?
     .with_reasoning_effort(reasoning_effort_override)?;
+    Ok(record)
+}
+
+pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), ApplicationError> {
+    let context = state
+        .owner
+        .as_mut()
+        .expect("assembled owner")
+        .with_context(|context| {
+            entry.cloned_snapshot();
+            context.clone()
+        })?;
+    let record = build_record(entry, state, context)?;
     state.pending = Some(Arc::new(PreparedCommit::new(state.revision, record)?));
     if let Some(coord) = entry.coordinator.get() {
         let taken = coord.entry_inbox().take_consumed();
@@ -220,6 +231,8 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     .unwrap_or(crate::policy::PermissionMode::Ask);
                 state.saved_effective_mode = Some(record.permission_mode.unwrap_or(initial_mode));
                 if let Some(definition) = &state.definition {
+                    let effective_def =
+                        definition.with_model_override(record.model_override.as_ref());
                     let comp = (
                         record.auto_compact.unwrap_or(definition.auto_compact),
                         record
@@ -229,9 +242,10 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     let effort = record
                         .reasoning_effort
                         .clone()
-                        .or_else(|| definition.reasoning_effort.clone());
+                        .or_else(|| effective_def.reasoning_effort.clone());
                     state.saved_compaction_settings = Some(comp);
                     state.saved_reasoning_effort = Some(effort);
+                    state.saved_model_override = Some(record.model_override.clone());
                 }
                 state.pending = None;
                 if !committed_checkpoint_ids.is_empty() {

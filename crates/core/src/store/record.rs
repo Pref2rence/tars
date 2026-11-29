@@ -5,7 +5,7 @@ use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 
 use super::StoreError;
-use crate::definition::SessionDefinition;
+use crate::definition::{SessionDefinition, SessionModelOverride};
 
 pub(crate) const RECORD_FORMAT: &str = "tars-session-v2.4";
 /// Check the format before decoding the fixed permission-bearing definition.
@@ -47,6 +47,9 @@ pub(crate) struct SavedSessionRecord {
     /// Running reasoning-effort override when it differs from the definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) reasoning_effort: Option<String>,
+    /// Runtime model/profile override when switched from the frozen definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_override: Option<SessionModelOverride>,
     /// Replaced conversation segments, in creation order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) history: Vec<crate::compact::HistoryRecordEntry>,
@@ -68,6 +71,7 @@ impl PartialEq for SavedSessionRecord {
             && self.auto_compact == other.auto_compact
             && self.compact_threshold == other.compact_threshold
             && self.reasoning_effort == other.reasoning_effort
+            && self.model_override == other.model_override
             && self.history == other.history
             && self.usage == other.usage
     }
@@ -141,6 +145,7 @@ impl SavedSessionRecord {
             auto_compact,
             compact_threshold,
             reasoning_effort: None,
+            model_override: None,
             history,
             usage,
         };
@@ -148,13 +153,30 @@ impl SavedSessionRecord {
         Ok(record)
     }
 
+    /// Effective execution definition with any persisted `model_override` applied.
+    pub(crate) fn effective_definition(&self) -> SessionDefinition {
+        self.definition
+            .with_model_override(self.model_override.as_ref())
+    }
+
+    /// Attach and validate a runtime `model_override` for this record, normalizing
+    /// redundant overrides (matching the frozen definition with no profile) to `None`.
+    pub(crate) fn with_model_override(
+        mut self,
+        override_cfg: Option<SessionModelOverride>,
+    ) -> Result<Self, StoreError> {
+        self.model_override = override_cfg.and_then(|cfg| cfg.normalized_against(&self.definition));
+        self.validate(&self.conversation_id)?;
+        Ok(self)
+    }
+
     /// Attach and validate a runtime `reasoning_effort` override for this record.
     pub(crate) fn with_reasoning_effort(
         mut self,
         effort: Option<String>,
     ) -> Result<Self, StoreError> {
-        let def_effort = self.definition.reasoning_effort.as_deref();
-        self.reasoning_effort = effort.filter(|val| Some(val.as_str()) != def_effort);
+        let def_effort = self.effective_definition().reasoning_effort;
+        self.reasoning_effort = effort.filter(|val| Some(val.as_str()) != def_effort.as_deref());
         self.validate(&self.conversation_id)?;
         Ok(self)
     }
@@ -197,6 +219,11 @@ impl SavedSessionRecord {
         }
         if let Some(effort) = &self.reasoning_effort {
             crate::definition::validate_reasoning_effort(effort)
+                .map_err(|e| StoreError::Definition(Arc::new(e)))?;
+        }
+        if let Some(model_override) = &self.model_override {
+            model_override
+                .validate()
                 .map_err(|e| StoreError::Definition(Arc::new(e)))?;
         }
         crate::compact::history::validate_index(&self.history)?;

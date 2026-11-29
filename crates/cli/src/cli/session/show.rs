@@ -32,6 +32,11 @@ pub(super) async fn show(
         Err(error) => return early_failure(json_output, &error.to_string()),
     };
     let definition = &inspection.definition;
+    let effective_definition = inspection.effective_definition();
+    let active_profile = inspection
+        .model_override
+        .as_ref()
+        .and_then(|o| o.profile.as_deref());
     let prelude = &definition.prelude;
     let (dynamic_custom_kind, dynamic_custom_file) = match &prelude.dynamic_custom {
         None => ("none", None),
@@ -63,11 +68,16 @@ pub(super) async fn show(
         "title": inspection.title,
         "created_at_ms": inspection.created_at_ms,
         "updated_at_ms": inspection.updated_at_ms,
-        "prompt_cache": definition.prompt_cache,
+        "prompt_cache": effective_definition.prompt_cache,
         "code_execution": definition.code_execution.is_some(),
         "revision": inspection.revision,
         "saved": true,
         "definition": definition,
+        "model_override": inspection.model_override,
+        "effective_definition": &effective_definition,
+        "active_provider": effective_definition.provider.as_str(),
+        "active_model": &effective_definition.model,
+        "active_profile": active_profile,
         "block_count": inspection.block_count,
         "context_estimate_tokens": inspection.context_usage.estimate_tokens,
         "context_window": inspection.context_usage.context_window,
@@ -136,14 +146,25 @@ pub(super) async fn show(
             "Works: {} / {}\n",
             inspection.work_capacity.used, inspection.work_capacity.capacity
         ));
-        text.push_str(&format!(
-            "Model: {} {}\n",
-            provider_name(definition),
-            definition.model
-        ));
+        match active_profile {
+            Some(profile) => text.push_str(&format!(
+                "Model: {} {} (profile: {profile})\n",
+                provider_name(&effective_definition),
+                effective_definition.model
+            )),
+            None => text.push_str(&format!(
+                "Model: {} {}\n",
+                provider_name(&effective_definition),
+                effective_definition.model
+            )),
+        }
         text.push_str(&format!(
             "Prompt cache: {}\n",
-            if definition.prompt_cache { "on" } else { "off" }
+            if effective_definition.prompt_cache {
+                "on"
+            } else {
+                "off"
+            }
         ));
         text.push_str(&format!(
             "Code execution: {}\n",

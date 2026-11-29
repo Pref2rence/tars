@@ -23,7 +23,7 @@ use super::{
     schema::{self, ImmediateTx},
 };
 use crate::compact::HistoryRecordEntry;
-use crate::definition::SessionDefinition;
+use crate::definition::{SessionDefinition, SessionModelOverride};
 use crate::policy::PermissionMode;
 
 /// A resource limit, not a performance claim or a material-history limit.
@@ -190,57 +190,9 @@ impl SessionStore {
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(Vec::new());
         };
-        let has_reasoning_effort = schema::read_user_version(&conn)? >= 3;
-        let sql = if has_reasoning_effort {
-            "SELECT
-                s.session_id,
-                s.revision,
-                s.last_commit_id,
-                s.policy_json,
-                s.entry_agent_id,
-                s.title,
-                s.permission_mode,
-                s.auto_compact,
-                s.compact_threshold,
-                s.usage_json,
-                s.updated_at_ms,
-                a.agent_id,
-                a.definition_json,
-                a.context_json,
-                a.history_index_json,
-                a.usage_json,
-                s.reasoning_effort
-             FROM sessions s
-             LEFT JOIN agents a
-               ON s.session_id = a.session_id
-              AND s.entry_agent_id = a.agent_id
-             ORDER BY s.session_id ASC"
-        } else {
-            "SELECT
-                s.session_id,
-                s.revision,
-                s.last_commit_id,
-                s.policy_json,
-                s.entry_agent_id,
-                s.title,
-                s.permission_mode,
-                s.auto_compact,
-                s.compact_threshold,
-                s.usage_json,
-                s.updated_at_ms,
-                a.agent_id,
-                a.definition_json,
-                a.context_json,
-                a.history_index_json,
-                a.usage_json,
-                NULL AS reasoning_effort
-             FROM sessions s
-             LEFT JOIN agents a
-               ON s.session_id = a.session_id
-              AND s.entry_agent_id = a.agent_id
-             ORDER BY s.session_id ASC"
-        };
-        let mut stmt = conn.prepare(sql)?;
+        let version = schema::read_user_version(&conn)?;
+        let sql = session_select_sql(version, None, Some("s.session_id ASC"));
+        let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query([])?;
         let mut raw_rows = Vec::new();
         while let Some(row) = rows.next()? {
@@ -469,6 +421,7 @@ impl SessionStore {
             auto_compact: existing.auto_compact,
             compact_threshold: existing.compact_threshold,
             reasoning_effort: existing.reasoning_effort,
+            model_override: existing.model_override,
             history: existing.history,
             usage: None,
         };
@@ -965,6 +918,7 @@ struct RawSessionRow {
     history_index_json: Option<String>,
     agent_usage_json: Option<String>,
     reasoning_effort: Option<String>,
+    model_override_json: Option<String>,
 }
 
 impl RawSessionRow {
@@ -987,6 +941,7 @@ impl RawSessionRow {
             history_index_json: row.get(14)?,
             agent_usage_json: row.get(15)?,
             reasoning_effort: row.get(16)?,
+            model_override_json: row.get(17)?,
         })
     }
 }
@@ -996,6 +951,7 @@ pub(super) struct SerializedRecordColumns {
     pub(super) definition_json: String,
     pub(super) context_json: String,
     pub(super) history_index_json: String,
+    pub(super) model_override_json: Option<String>,
     pub(super) usage_json: Option<String>,
     pub(super) total_bytes: usize,
 }
@@ -1087,6 +1043,10 @@ pub(super) fn serialize_record_columns(
     let definition_json = serialize_bounded(&record.definition, &mut remaining)?;
     let context_json = serialize_bounded(&record.context, &mut remaining)?;
     let history_index_json = serialize_bounded(&record.history, &mut remaining)?;
+    let model_override_json = match &record.model_override {
+        Some(model_override) => Some(serialize_bounded(model_override, &mut remaining)?),
+        None => None,
+    };
     let usage_json = match &record.usage {
         Some(usage) => Some(serialize_bounded(usage, &mut remaining)?),
         None => None,
@@ -1097,6 +1057,7 @@ pub(super) fn serialize_record_columns(
         definition_json,
         context_json,
         history_index_json,
+        model_override_json,
         usage_json,
         total_bytes,
     })
@@ -1123,8 +1084,8 @@ pub(super) fn upsert_session_and_entry_agent(
         "INSERT INTO sessions (
             session_id, revision, last_commit_id, policy_json, entry_agent_id,
             title, permission_mode, auto_compact, compact_threshold, reasoning_effort,
-            usage_json, created_at_ms, updated_at_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            model_override_json, usage_json, created_at_ms, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(session_id) DO UPDATE SET
             revision = excluded.revision,
             last_commit_id = excluded.last_commit_id,
@@ -1135,6 +1096,7 @@ pub(super) fn upsert_session_and_entry_agent(
             auto_compact = excluded.auto_compact,
             compact_threshold = excluded.compact_threshold,
             reasoning_effort = excluded.reasoning_effort,
+            model_override_json = excluded.model_override_json,
             usage_json = excluded.usage_json,
             updated_at_ms = excluded.updated_at_ms",
         params![
@@ -1148,6 +1110,7 @@ pub(super) fn upsert_session_and_entry_agent(
             auto_compact,
             compact_threshold,
             record.reasoning_effort,
+            columns.model_override_json,
             columns.usage_json,
             created_at_ms_i64,
             updated_at_ms_i64,
@@ -1189,62 +1152,62 @@ pub(super) fn read_session_record(
     read_session_record_with_entry_agent(conn, id).map(|opt| opt.map(|(record, _)| record))
 }
 
+fn session_select_sql(
+    version: u32,
+    where_clause: Option<&str>,
+    order_clause: Option<&str>,
+) -> String {
+    let reasoning_col = if version >= 3 {
+        "s.reasoning_effort"
+    } else {
+        "NULL AS reasoning_effort"
+    };
+    let model_override_col = if version >= 7 {
+        "s.model_override_json"
+    } else {
+        "NULL AS model_override_json"
+    };
+    let where_part = where_clause
+        .map(|clause| format!(" WHERE {clause}"))
+        .unwrap_or_default();
+    let order_part = order_clause
+        .map(|clause| format!(" ORDER BY {clause}"))
+        .unwrap_or_default();
+    format!(
+        "SELECT
+            s.session_id,
+            s.revision,
+            s.last_commit_id,
+            s.policy_json,
+            s.entry_agent_id,
+            s.title,
+            s.permission_mode,
+            s.auto_compact,
+            s.compact_threshold,
+            s.usage_json,
+            s.updated_at_ms,
+            a.agent_id,
+            a.definition_json,
+            a.context_json,
+            a.history_index_json,
+            a.usage_json,
+            {reasoning_col},
+            {model_override_col}
+         FROM sessions s
+         LEFT JOIN agents a
+           ON s.session_id = a.session_id
+          AND s.entry_agent_id = a.agent_id{where_part}{order_part}"
+    )
+}
+
 fn read_session_record_with_entry_agent(
     conn: &Connection,
     id: &str,
 ) -> Result<Option<(SavedSessionRecord, String)>, StoreError> {
-    let has_reasoning_effort = schema::read_user_version(conn)? >= 3;
-    let sql = if has_reasoning_effort {
-        "SELECT
-            s.session_id,
-            s.revision,
-            s.last_commit_id,
-            s.policy_json,
-            s.entry_agent_id,
-            s.title,
-            s.permission_mode,
-            s.auto_compact,
-            s.compact_threshold,
-            s.usage_json,
-            s.updated_at_ms,
-            a.agent_id,
-            a.definition_json,
-            a.context_json,
-            a.history_index_json,
-            a.usage_json,
-            s.reasoning_effort
-         FROM sessions s
-         LEFT JOIN agents a
-           ON s.session_id = a.session_id
-          AND s.entry_agent_id = a.agent_id
-         WHERE s.session_id = ?1"
-    } else {
-        "SELECT
-            s.session_id,
-            s.revision,
-            s.last_commit_id,
-            s.policy_json,
-            s.entry_agent_id,
-            s.title,
-            s.permission_mode,
-            s.auto_compact,
-            s.compact_threshold,
-            s.usage_json,
-            s.updated_at_ms,
-            a.agent_id,
-            a.definition_json,
-            a.context_json,
-            a.history_index_json,
-            a.usage_json,
-            NULL AS reasoning_effort
-         FROM sessions s
-         LEFT JOIN agents a
-           ON s.session_id = a.session_id
-          AND s.entry_agent_id = a.agent_id
-         WHERE s.session_id = ?1"
-    };
+    let version = schema::read_user_version(conn)?;
+    let sql = session_select_sql(version, Some("s.session_id = ?1"), None);
     let raw = conn
-        .query_row(sql, params![id], RawSessionRow::from_row)
+        .query_row(&sql, params![id], RawSessionRow::from_row)
         .optional()?;
     raw.map(|row| {
         let entry_agent_id = row.entry_agent_id.clone();
@@ -1283,6 +1246,7 @@ fn decode_session_row(
         + definition_json.len()
         + context_json.len()
         + history_index_json.len()
+        + row.model_override_json.as_deref().map_or(0, str::len)
         + usage_json.as_deref().map_or(0, str::len);
     if total_bytes > MAX_RECORD_BYTES {
         return Err(StoreError::RecordTooLarge {
@@ -1330,6 +1294,11 @@ fn decode_session_row(
     let definition: SessionDefinition = serde_json::from_str(&definition_json)?;
     let context: Context = crate::material::decode_stored(context_json.as_bytes())?;
     let history: Vec<HistoryRecordEntry> = serde_json::from_str(&history_index_json)?;
+    let model_override: Option<SessionModelOverride> = row
+        .model_override_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
     let usage: Option<WireSessionUsage> = usage_json
         .as_deref()
         .map(serde_json::from_str)
@@ -1348,6 +1317,7 @@ fn decode_session_row(
         auto_compact,
         compact_threshold,
         reasoning_effort: row.reasoning_effort,
+        model_override,
         history,
         usage,
     };

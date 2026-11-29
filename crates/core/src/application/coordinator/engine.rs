@@ -1084,8 +1084,7 @@ impl SessionCoordinator {
             .ok_or_else(|| CoordinatorError::UnknownAgent(caller_agent_id.to_owned()))?;
         let caller_def = if caller_agent_id == self.entry_agent_id {
             entry_state
-                .definition
-                .clone()
+                .effective_definition()
                 .unwrap_or_else(|| caller_unit.descriptor.definition.clone())
         } else {
             caller_unit.descriptor.definition.clone()
@@ -1262,8 +1261,7 @@ impl SessionCoordinator {
 
             let caller_def = if req.caller_agent_id == self.entry_agent_id {
                 entry_state
-                    .definition
-                    .clone()
+                    .effective_definition()
                     .unwrap_or_else(|| caller_unit.descriptor.definition.clone())
             } else {
                 caller_unit.descriptor.definition.clone()
@@ -1703,14 +1701,13 @@ impl SessionCoordinator {
                 ));
             }
 
-            // Capability compatibility check: caller's frozen capabilities must cover target's.
+            // Capability compatibility check: caller's capabilities must cover target's.
             let caller_def = if req.caller_agent_id == self.entry_agent_id {
                 entry_state
-                    .definition
-                    .as_ref()
-                    .unwrap_or(&caller_unit.descriptor.definition)
+                    .effective_definition()
+                    .unwrap_or_else(|| caller_unit.descriptor.definition.clone())
             } else {
-                &caller_unit.descriptor.definition
+                caller_unit.descriptor.definition.clone()
             };
             let caller_live_mode = if req.caller_agent_id == self.entry_agent_id {
                 entry_live_mode
@@ -1729,7 +1726,7 @@ impl SessionCoordinator {
                 .unwrap_or_else(|| target_def.initial_permission_mode());
 
             verify_capability_coverage(
-                caller_def,
+                &caller_def,
                 caller_live_mode,
                 target_def,
                 target_live_mode,

@@ -34,7 +34,7 @@ Interactive slash commands:
   /new       Create a session with model settings (F2)
   /clear     Start a fresh session with the current model preset and workspace
   /resume    Open the session picker or jump to a session by ID/prefix
-  /model     Switch model profile in a new session
+  /model     Switch model or profile in the current session
   /sessions  Find and open a saved or active session
   /agents    List session agents and switch transcript view
   /mode      Show or change the permission mode (Shift-Tab cycles)

@@ -75,7 +75,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "resume",
         "Resume a saved session by ID/prefix or open session picker",
     ),
-    ("model", "Switch model or profile in a new session"),
+    ("model", "Switch model or profile in the current session"),
     (
         "provider",
         "Add or update a model provider preset and API key",
@@ -297,14 +297,39 @@ impl App {
     }
 
     pub(crate) fn is_model_choice_active(&self, choice: &ModelChoice) -> bool {
-        let active_entry = self.entries.get(self.selected);
-        let active_model = active_entry
-            .map(super::state::Entry::model)
-            .or_else(|| self.options.preset.as_ref().map(|p| p.model.as_str()));
-        let active_provider = active_entry
-            .and_then(|e| e.session.as_ref().map(|s| s.definition().provider))
-            .or_else(|| self.options.preset.as_ref().map(|p| p.provider));
-        match self.options.profile.as_deref() {
+        if let Some(entry) = self.entries.get(self.selected) {
+            let eff_def = entry
+                .session
+                .as_ref()
+                .map(|s| s.effective_definition().unwrap_or_else(|| s.definition()));
+            let active_model = eff_def
+                .as_ref()
+                .map(|d| d.model.as_str())
+                .unwrap_or_else(|| entry.model());
+            let active_provider = eff_def.as_ref().map(|d| d.provider);
+            let active_profile = entry
+                .session
+                .as_ref()
+                .and_then(|s| s.active_profile())
+                .or_else(|| entry.profile().map(str::to_owned));
+            return match active_profile.as_deref() {
+                Some(active_name) => {
+                    active_name == choice.profile_name && active_model == choice.model_id.as_str()
+                }
+                None => {
+                    active_model == choice.model_id.as_str()
+                        && active_provider.is_none_or(|provider| provider == choice.provider)
+                }
+            };
+        }
+        let active_model = self.options.preset.as_ref().map(|p| p.model.as_str());
+        let active_provider = self.options.preset.as_ref().map(|p| p.provider);
+        let fallback_profile = self
+            .options
+            .profile
+            .as_deref()
+            .or_else(|| self.options.config.default_profile());
+        match fallback_profile {
             Some(active_name) => {
                 active_name == choice.profile_name && active_model == Some(choice.model_id.as_str())
             }
@@ -339,7 +364,13 @@ impl App {
             .entries
             .get(self.selected)
             .and_then(|entry| entry.session.as_ref())
-            .and_then(|session| session.definition().prelude.config_dir)
+            .and_then(|session| {
+                session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition())
+                    .prelude
+                    .config_dir
+            })
             .or_else(|| {
                 self.options
                     .config
@@ -1058,10 +1089,12 @@ impl App {
             return false;
         }
 
-        let workspace_root = entry
-            .session
-            .as_ref()
-            .and_then(|session| session.definition().workspace_root);
+        let workspace_root = entry.session.as_ref().and_then(|session| {
+            session
+                .effective_definition()
+                .unwrap_or_else(|| session.definition())
+                .workspace_root
+        });
         let Some(parsed) = crate::input::image::parse_single_image_path(trimmed) else {
             entry.notice = "Usage: /image [<path> | remove <n> | clear]".into();
             self.dirty = true;
@@ -1252,7 +1285,10 @@ impl App {
         let trimmed = arg.trim();
         if trimmed.is_empty() {
             let effective = session.reasoning_effort();
-            let default_effort = session.definition().reasoning_effort;
+            let default_effort = session
+                .effective_definition()
+                .unwrap_or_else(|| session.definition())
+                .reasoning_effort;
             let current_label = effective
                 .as_deref()
                 .map(tars_core::permission::escape_untrusted_text)
@@ -2015,7 +2051,12 @@ impl App {
                     .entries
                     .get(self.selected)
                     .and_then(|entry| entry.session.as_ref())
-                    .and_then(|session| session.definition().workspace_root);
+                    .and_then(|session| {
+                        session
+                            .effective_definition()
+                            .unwrap_or_else(|| session.definition())
+                            .workspace_root
+                    });
                 let clean = query.trim_start_matches('/');
                 if !clean.chars().any(char::is_whitespace) {
                     let lower = clean.to_lowercase();
@@ -2353,7 +2394,7 @@ fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `?` (empty draft) · `/help` — open keyboard shortcuts (`Esc` / `?` / `Enter` / `Space` closes)",
         "- `/new` / `F2`, `/clear` — start a fresh session keeping current model and settings",
         "- `/resume [selector]` · `/sessions` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
-        "- `/model [profile | profile:model]` · `/provider` — switch models in a new session or run the 3-step provider wizard",
+        "- `/model [profile | profile:model]` · `/provider` — switch models in the current session or run the 3-step provider wizard",
         "- `/rename <title> | --clear` · `/fork [title]` — rename or fork the current idle session",
         "- `F3` open · `F4` next session · `F5` refresh · `/`, `Ctrl-P`, or `F1` commands",
         "- `/theme [auto|dark|light|high-contrast]` — switch TUI color theme in memory",

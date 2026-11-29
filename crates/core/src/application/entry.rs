@@ -1,7 +1,7 @@
 use super::coordinator::SessionCoordinator;
 use super::types::*;
 use crate::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
-use crate::definition::SessionDefinition;
+use crate::definition::{SessionDefinition, SessionModelOverride};
 use crate::events::ConsumedInboxEvents;
 use crate::session::{Session, SessionHandle, WorkRef};
 use crate::store::{PreparedCommit, SessionStore, Writer};
@@ -128,6 +128,8 @@ pub(crate) struct State {
     pub saved_compaction_settings: Option<(bool, u8)>,
     /// Effective reasoning effort of the last stored record (`None` before initialization).
     pub saved_reasoning_effort: Option<Option<String>>,
+    /// Runtime model/profile override of the last stored record (`None` before initialization).
+    pub saved_model_override: Option<Option<SessionModelOverride>>,
     /// Non-fatal prelude diagnostics recorded during creation or last submit.
     pub prelude_diagnostics: Vec<crate::prelude::PreludeDiagnostic>,
 }
@@ -213,6 +215,7 @@ impl Entry {
                 saved_effective_mode: None,
                 saved_compaction_settings: None,
                 saved_reasoning_effort: None,
+                saved_model_override: None,
                 prelude_diagnostics,
             }),
             changed: Notify::new(),
@@ -349,10 +352,33 @@ impl State {
         {
             return true;
         }
+        if let Some(saved_model) = &self.saved_model_override
+            && &self.current_model_override() != saved_model
+        {
+            return true;
+        }
         false
     }
 
-    /// Current effective `reasoning_effort` (runtime override or frozen definition default).
+    /// Current live runtime model/profile override if set on the runtime slot.
+    pub fn current_model_override(&self) -> Option<SessionModelOverride> {
+        if let Some(slot) = self.owner.as_ref().and_then(|o| o.runtime_model_slot()) {
+            return slot.model_override();
+        }
+        self.saved_model_override.clone().flatten()
+    }
+
+    /// Current effective definition with any active [`SessionModelOverride`] overlaid.
+    pub fn effective_definition(&self) -> Option<SessionDefinition> {
+        if let Some(slot) = self.owner.as_ref().and_then(|o| o.runtime_model_slot()) {
+            return Some(slot.effective_definition());
+        }
+        self.definition.as_ref().map(|def| {
+            def.with_model_override(self.saved_model_override.as_ref().and_then(|o| o.as_ref()))
+        })
+    }
+
+    /// Current effective `reasoning_effort` (runtime override or effective definition default).
     pub fn current_reasoning_effort(&self) -> Option<String> {
         let runtime = self.owner.as_ref().and_then(|owner| {
             owner
@@ -362,14 +388,13 @@ impl State {
                 .clone()
         });
         runtime.or_else(|| {
-            self.definition
-                .as_ref()
-                .and_then(|def| def.reasoning_effort.clone())
+            self.effective_definition()
+                .and_then(|def| def.reasoning_effort)
         })
     }
 
     /// Runtime `reasoning_effort` override to store in [`SavedSessionRecord`], omitted
-    /// when `None` or identical to the frozen definition default.
+    /// when `None` or identical to the effective definition default.
     pub fn reasoning_effort_record_override(&self) -> Option<String> {
         let runtime = self.owner.as_ref().and_then(|owner| {
             owner
@@ -379,9 +404,8 @@ impl State {
                 .clone()
         })?;
         let def_effort = self
-            .definition
-            .as_ref()
-            .and_then(|def| def.reasoning_effort.as_deref());
-        (Some(runtime.as_str()) != def_effort).then_some(runtime)
+            .effective_definition()
+            .and_then(|def| def.reasoning_effort);
+        (Some(runtime.as_str()) != def_effort.as_deref()).then_some(runtime)
     }
 }

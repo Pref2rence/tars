@@ -1,7 +1,9 @@
 use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
 use crate::compact::preparer::{CompactionPreparer, InboxOnlyPreparer, TransientTrimPreparer};
 use crate::compact::{CompactionRuntime, ProtectedInputs};
-use crate::definition::{CredentialRef, DefinitionError, RenderOptions, SessionDefinition};
+use crate::definition::{
+    CredentialRef, DefinitionError, RenderOptions, SessionDefinition, SessionModelOverride,
+};
 use crate::external_tools::ExternalTools;
 use crate::mcp::McpStartError;
 use crate::session::{ConversationId, Session};
@@ -107,6 +109,118 @@ impl From<McpStartError> for AssemblyError {
     }
 }
 
+#[cfg(test)]
+pub(crate) type TestGatewayResolver =
+    dyn Fn(&SessionDefinition) -> Option<Arc<dyn ModelGateway>> + Send + Sync;
+
+#[derive(Clone)]
+pub(crate) struct RuntimeModelSnapshot {
+    pub(crate) effective_definition: SessionDefinition,
+    pub(crate) main_gateway: Arc<dyn ModelGateway>,
+    pub(crate) transient_trim_window: Option<u64>,
+    pub(crate) max_tokens: Option<u32>,
+}
+
+pub(crate) struct ProtocolGateways {
+    pub(crate) main: Arc<dyn ModelGateway>,
+    pub(crate) summary: Arc<dyn ModelGateway>,
+}
+
+struct RuntimeModelState {
+    model_override: Option<SessionModelOverride>,
+    effective_definition: SessionDefinition,
+    main_gateway: Arc<dyn ModelGateway>,
+    summary_gateway: Arc<dyn ModelGateway>,
+    transient_trim_window: Option<u64>,
+    max_tokens: Option<u32>,
+}
+
+/// Shared mutable model slot updated atomically by [`crate::application::ManagedSession::switch_model`].
+pub(crate) struct RuntimeModelSlot {
+    credentials_path: Option<std::path::PathBuf>,
+    usage_hub: Arc<crate::usage::UsageHub>,
+    usage_tracker: Arc<UsageTracker>,
+    media_vault: Option<Arc<crate::media::MediaVault>>,
+    preview_reset_hook: super::StreamRetryHook,
+    has_compaction: bool,
+    #[cfg(test)]
+    gateway_override: Option<Arc<dyn ModelGateway>>,
+    #[cfg(test)]
+    test_gateway_resolver: Option<Arc<TestGatewayResolver>>,
+    state: std::sync::RwLock<RuntimeModelState>,
+}
+
+impl RuntimeModelSlot {
+    pub(crate) fn snapshot(&self) -> RuntimeModelSnapshot {
+        let guard = self.state.read().expect("runtime model slot lock");
+        RuntimeModelSnapshot {
+            effective_definition: guard.effective_definition.clone(),
+            main_gateway: guard.main_gateway.clone(),
+            transient_trim_window: guard.transient_trim_window,
+            max_tokens: guard.max_tokens,
+        }
+    }
+
+    pub(crate) fn effective_definition(&self) -> SessionDefinition {
+        self.state
+            .read()
+            .expect("runtime model slot lock")
+            .effective_definition
+            .clone()
+    }
+
+    pub(crate) fn model_override(&self) -> Option<SessionModelOverride> {
+        self.state
+            .read()
+            .expect("runtime model slot lock")
+            .model_override
+            .clone()
+    }
+
+    pub(crate) fn credentials_path(&self) -> Option<std::path::PathBuf> {
+        self.credentials_path.clone()
+    }
+
+    pub(crate) fn build_gateways(
+        &self,
+        effective_def: &SessionDefinition,
+        credentials_path: Option<&std::path::Path>,
+    ) -> Result<ProtocolGateways, AssemblyError> {
+        build_protocol_gateways(
+            effective_def,
+            credentials_path,
+            self.media_vault.clone(),
+            &self.usage_hub,
+            &self.usage_tracker,
+            &self.preview_reset_hook,
+            #[cfg(test)]
+            self.gateway_override.as_ref(),
+            #[cfg(test)]
+            self.test_gateway_resolver.as_ref(),
+        )
+    }
+
+    pub(crate) fn update(
+        &self,
+        model_override: Option<SessionModelOverride>,
+        effective_definition: SessionDefinition,
+        main_gateway: Arc<dyn ModelGateway>,
+        summary_gateway: Arc<dyn ModelGateway>,
+    ) {
+        let transient_trim_window = (!self.has_compaction)
+            .then_some(effective_definition.context_window)
+            .flatten();
+        let max_tokens = effective_definition.max_tokens;
+        let mut guard = self.state.write().expect("runtime model slot lock");
+        guard.model_override = model_override;
+        guard.effective_definition = effective_definition;
+        guard.main_gateway = main_gateway;
+        guard.summary_gateway = summary_gateway;
+        guard.transient_trim_window = transient_trim_window;
+        guard.max_tokens = max_tokens;
+    }
+}
+
 /// Host resources an assembly uses, plus the store path a command must not read.
 pub(crate) struct SessionResources {
     pub(crate) tools: Arc<ToolResources>,
@@ -127,6 +241,11 @@ pub(crate) struct SessionResources {
     /// with a scripted model.
     #[cfg(test)]
     pub(crate) gateway_override: Option<Arc<dyn ModelGateway>>,
+    /// Test-only definition-aware gateway resolver for cross-model/provider switch tests.
+    #[cfg(test)]
+    pub(crate) test_gateway_resolver: Option<Arc<TestGatewayResolver>>,
+    /// Initial persisted runtime model override restored when reopening a session.
+    pub(crate) model_override: Option<SessionModelOverride>,
     /// Process-wide external-tool check used to bind the search runtime.
     pub(crate) external_tools: Option<ExternalTools>,
     /// Initial session-wide usage statistics restored from a saved record.
@@ -197,6 +316,9 @@ impl SessionResources {
             ask_user_enabled: false,
             #[cfg(test)]
             gateway_override: None,
+            #[cfg(test)]
+            test_gateway_resolver: None,
+            model_override: None,
             #[cfg(test)]
             command_sandbox: None,
             #[cfg(test)]
@@ -352,9 +474,24 @@ impl SessionResources {
         self
     }
 
+    /// Attach an initial persisted runtime model override for assembly.
+    pub(crate) fn with_model_override(
+        mut self,
+        model_override: Option<SessionModelOverride>,
+    ) -> Self {
+        self.model_override = model_override;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn with_test_gateway(mut self, gateway: Arc<dyn ModelGateway>) -> Self {
         self.gateway_override = Some(gateway);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_gateway_resolver(mut self, resolver: Arc<TestGatewayResolver>) -> Self {
+        self.test_gateway_resolver = Some(resolver);
         self
     }
 
@@ -421,8 +558,11 @@ pub(crate) fn assemble(
         reasoning_effort_override,
         background_shells,
         ask_user_enabled,
+        model_override,
         #[cfg(test)]
         gateway_override,
+        #[cfg(test)]
+        test_gateway_resolver,
         #[cfg(test)]
         command_sandbox,
         #[cfg(test)]
@@ -430,6 +570,11 @@ pub(crate) fn assemble(
     } = resources;
     let storage_for_history = storage.clone();
     definition.validate()?;
+    if let Some(override_cfg) = &model_override {
+        override_cfg.validate()?;
+    }
+    let normalized_override = model_override.and_then(|cfg| cfg.normalized_against(definition));
+    let effective_definition = definition.with_model_override(normalized_override.as_ref());
     let effective_agent_id = agent_id.unwrap_or_else(|| conversation_id.as_str().to_owned());
     let command_settings = definition.effective_command_settings();
     let mut command_status = None;
@@ -538,27 +683,6 @@ pub(crate) fn assemble(
     // counting layers still wrap the fixture.
     // Compaction summary gateway deliberately omits the MediaResolver so
     // images remain deterministic text placeholders and are never re-uploaded.
-    #[cfg(test)]
-    let (main_innermost_gateway, summary_innermost_gateway) = match gateway_override {
-        Some(gateway) => (gateway.clone(), gateway),
-        None => {
-            let resolver: Option<Arc<dyn MediaResolver>> =
-                media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
-            (
-                definition_gateway(definition, credentials_path.as_deref(), resolver)?,
-                definition_gateway(definition, credentials_path.as_deref(), None)?,
-            )
-        }
-    };
-    #[cfg(not(test))]
-    let (main_innermost_gateway, summary_innermost_gateway) = {
-        let resolver: Option<Arc<dyn MediaResolver>> =
-            media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
-        (
-            definition_gateway(definition, credentials_path.as_deref(), resolver)?,
-            definition_gateway(definition, credentials_path.as_deref(), None)?,
-        )
-    };
     let usage_hub = Arc::new(match initial_usage {
         Some(usage) => crate::usage::UsageHub::from_session_usage(usage),
         None => crate::usage::UsageHub::new(),
@@ -575,27 +699,21 @@ pub(crate) fn assemble(
             hook(invocation_id);
         }
     });
-    let conversation_retry = wrap_retry_and_count(
-        main_innermost_gateway,
-        crate::usage::UsagePurpose::Conversation,
-        usage_hub.clone(),
-        definition.max_model_attempts,
-        Some(preview_reset_hook),
-    );
-    let summary_gateway = wrap_retry_and_count(
-        summary_innermost_gateway,
-        crate::usage::UsagePurpose::Compaction,
-        usage_hub.clone(),
-        definition.max_model_attempts,
-        None,
-    );
     let usage = Arc::new(UsageTracker::default());
-    // The summary request bypasses usage capture: its (possibly trimmed)
-    // prompt is not the conversation's next request.
-    let gateway: Arc<dyn ModelGateway> =
-        Arc::new(UsageTrackingGateway::new(conversation_retry, usage.clone()));
+    let gateways = build_protocol_gateways(
+        &effective_definition,
+        credentials_path.as_deref(),
+        media_vault.clone(),
+        &usage_hub,
+        &usage,
+        &preview_reset_hook,
+        #[cfg(test)]
+        gateway_override.as_ref(),
+        #[cfg(test)]
+        test_gateway_resolver.as_ref(),
+    )?;
     let compaction = CompactionRuntime::new_strict_for_agent(
-        definition,
+        &effective_definition,
         &conversation_id,
         &effective_agent_id,
         persistent
@@ -604,18 +722,38 @@ pub(crate) fn assemble(
         history,
         auto_compact,
         compact_threshold,
-        summary_gateway,
+        gateways.summary.clone(),
         usage.clone(),
     );
     if let Some(runtime) = &compaction {
         runtime.attach_usage_hub(usage_hub.clone());
     }
-    let transient_trim = (compaction.is_none())
-        .then_some(definition.context_window)
-        .flatten()
-        .map(|window| (window, Arc::new(ProtectedInputs::default())));
-    let options = definition.run_options();
-    let max_tokens = definition.max_tokens;
+    let transient_protected = compaction
+        .is_none()
+        .then(|| Arc::new(ProtectedInputs::default()));
+    let runtime_model_slot = Arc::new(RuntimeModelSlot {
+        credentials_path,
+        usage_hub: usage_hub.clone(),
+        usage_tracker: usage.clone(),
+        media_vault,
+        preview_reset_hook,
+        has_compaction: compaction.is_some(),
+        #[cfg(test)]
+        gateway_override,
+        #[cfg(test)]
+        test_gateway_resolver,
+        state: std::sync::RwLock::new(RuntimeModelState {
+            model_override: normalized_override,
+            transient_trim_window: compaction
+                .is_none()
+                .then_some(effective_definition.context_window)
+                .flatten(),
+            max_tokens: effective_definition.max_tokens,
+            effective_definition,
+            main_gateway: gateways.main,
+            summary_gateway: gateways.summary,
+        }),
+    });
     let skill_registry = skill_registry
         .unwrap_or_else(|| Arc::new(std::sync::RwLock::new(crate::skills::SkillRegistry::new())));
     let loaded_skills = Arc::new(crate::skills::LoadedSkillsState::new());
@@ -699,8 +837,8 @@ pub(crate) fn assemble(
     let tools_for_session = workspace_tools.clone();
 
     let compaction_for_work = compaction.clone();
-    let transient_trim_for_work = transient_trim.clone();
-    let usage_for_trim = usage;
+    let transient_protected_for_work = transient_protected.clone();
+    let usage_for_trim = usage.clone();
     let skill_registry_for_work = skill_registry.clone();
     let loaded_skills_for_work = loaded_skills.clone();
     let permissions_for_work = permissions.clone();
@@ -721,16 +859,18 @@ pub(crate) fn assemble(
     let reasoning_effort_slot =
         reasoning_effort_override.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(None)));
     let reasoning_effort_for_work = reasoning_effort_slot.clone();
-    let provider_for_work = definition.provider;
-    let default_effort_for_work = definition.reasoning_effort.clone();
-    let base_extra_body_for_work = definition.extra_body.clone();
+    let model_slot_for_work = runtime_model_slot.clone();
     let session = Session::new_with_tools(
         conversation_id,
         context,
         move |work, _control, reporter| {
-            let gateway = gateway.clone();
+            let model_snapshot = model_slot_for_work.snapshot();
+            let gateway = model_snapshot.main_gateway;
+            let effective_def = model_snapshot.effective_definition;
+            let transient_trim_window = model_snapshot.transient_trim_window;
+            let max_tokens = model_snapshot.max_tokens;
             let compact_for_work = compaction_for_work.clone();
-            let transient_trim_for_work = transient_trim_for_work.clone();
+            let transient_protected_for_work = transient_protected_for_work.clone();
             let usage_for_trim = usage_for_trim.clone();
             let reporter_for_compaction = reporter.clone();
             let skill_registry_for_work = skill_registry_for_work.clone();
@@ -739,17 +879,18 @@ pub(crate) fn assemble(
             let approval_origin_for_work = approval_origin_for_work.clone();
             let extra_tools_for_work = extra_tools_for_work.clone();
             let subdir_instructions_for_work = subdir_instructions_processor.clone();
-            let mut options = options
-                .clone()
+            let mut options = effective_def
+                .run_options()
                 .with_processor_data(causa::kernel::ProcessorData::new(view.clone()));
             let runtime_effort = reasoning_effort_for_work
                 .read()
                 .expect("reasoning_effort lock")
                 .clone();
-            let effective_effort = runtime_effort.or_else(|| default_effort_for_work.clone());
-            options.generation.extra_body = base_extra_body_for_work.clone();
+            let effective_effort =
+                runtime_effort.or_else(|| effective_def.reasoning_effort.clone());
+            options.generation.extra_body = effective_def.extra_body.clone();
             crate::definition::apply_reasoning_effort(
-                provider_for_work,
+                effective_def.provider,
                 effective_effort,
                 &mut options.generation,
             );
@@ -906,7 +1047,9 @@ pub(crate) fn assemble(
                         preparer = preparer.with_inbox(inbox);
                     }
                     options = options.with_preparer(Arc::new(preparer));
-                } else if let Some((window, protected)) = transient_trim_for_work {
+                } else if let (Some(window), Some(protected)) =
+                    (transient_trim_window, transient_protected_for_work)
+                {
                     let mut preparer = TransientTrimPreparer::new(
                         window,
                         max_tokens,
@@ -937,7 +1080,9 @@ pub(crate) fn assemble(
     .with_preview_reset_slot(preview_reset_slot)
     .with_skills(skill_registry, loaded_skills)
     .with_discovered_instruction_dirs(discovered_instruction_dirs)
-    .with_reasoning_effort_override(reasoning_effort_slot);
+    .with_reasoning_effort_override(reasoning_effort_slot)
+    .with_runtime_model_slot(runtime_model_slot)
+    .with_usage_tracker(usage);
     let session = match mcp {
         Some(mcp) => session.with_mcp(mcp),
         None => session,
@@ -952,8 +1097,8 @@ pub(crate) fn assemble(
     };
     let session = match compaction {
         Some(runtime) => session.with_compaction(runtime),
-        None => match transient_trim {
-            Some((_, protected)) => session.with_protected_inputs(protected),
+        None => match transient_protected {
+            Some(protected) => session.with_protected_inputs(protected),
             None => session,
         },
     };
@@ -970,6 +1115,65 @@ pub(crate) fn assemble(
     Ok(AssembledSession {
         session,
         permissions,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_protocol_gateways(
+    definition: &SessionDefinition,
+    credentials_path: Option<&std::path::Path>,
+    media_vault: Option<Arc<crate::media::MediaVault>>,
+    usage_hub: &Arc<crate::usage::UsageHub>,
+    usage_tracker: &Arc<UsageTracker>,
+    preview_reset_hook: &super::StreamRetryHook,
+    #[cfg(test)] gateway_override: Option<&Arc<dyn ModelGateway>>,
+    #[cfg(test)] test_gateway_resolver: Option<&Arc<TestGatewayResolver>>,
+) -> Result<ProtocolGateways, AssemblyError> {
+    #[cfg(test)]
+    let (main_innermost_gateway, summary_innermost_gateway) = if let Some(gateway) =
+        gateway_override
+    {
+        (gateway.clone(), gateway.clone())
+    } else if let Some(gateway) = test_gateway_resolver.and_then(|resolver| resolver(definition)) {
+        (gateway.clone(), gateway)
+    } else {
+        let resolver: Option<Arc<dyn MediaResolver>> =
+            media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
+        (
+            definition_gateway(definition, credentials_path, resolver)?,
+            definition_gateway(definition, credentials_path, None)?,
+        )
+    };
+    #[cfg(not(test))]
+    let (main_innermost_gateway, summary_innermost_gateway) = {
+        let resolver: Option<Arc<dyn MediaResolver>> =
+            media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
+        (
+            definition_gateway(definition, credentials_path, resolver)?,
+            definition_gateway(definition, credentials_path, None)?,
+        )
+    };
+    let conversation_retry = wrap_retry_and_count(
+        main_innermost_gateway,
+        crate::usage::UsagePurpose::Conversation,
+        usage_hub.clone(),
+        definition.max_model_attempts,
+        Some(preview_reset_hook.clone()),
+    );
+    let summary_gateway = wrap_retry_and_count(
+        summary_innermost_gateway,
+        crate::usage::UsagePurpose::Compaction,
+        usage_hub.clone(),
+        definition.max_model_attempts,
+        None,
+    );
+    let main_gateway: Arc<dyn ModelGateway> = Arc::new(UsageTrackingGateway::new(
+        conversation_retry,
+        usage_tracker.clone(),
+    ));
+    Ok(ProtocolGateways {
+        main: main_gateway,
+        summary: summary_gateway,
     })
 }
 

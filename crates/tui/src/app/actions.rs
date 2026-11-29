@@ -44,16 +44,99 @@ impl App {
                 entry
                     .session
                     .as_ref()
-                    .and_then(|s| s.definition().workspace_root)
+                    .and_then(|s| {
+                        s.effective_definition()
+                            .unwrap_or_else(|| s.definition())
+                            .workspace_root
+                    })
                     .or_else(|| entry.workspace_root.clone())
             })
             .or_else(|| self.options.workspace.clone())
+    }
+
+    pub(super) fn profile_matches_definition(
+        &self,
+        profile_name: &str,
+        def: &tars_core::definition::SessionDefinition,
+    ) -> bool {
+        self.options
+            .config
+            .model_profiles()
+            .get(profile_name)
+            .is_some_and(|p| {
+                p.provider == def.provider && p.available_models().iter().any(|m| m == &def.model)
+            })
+    }
+
+    pub(super) fn unambiguous_profile_for_definition(
+        &self,
+        def: &tars_core::definition::SessionDefinition,
+    ) -> Option<String> {
+        let profiles = self.options.config.model_profiles();
+        let matches: Vec<_> = profiles
+            .values()
+            .filter(|p| {
+                p.provider == def.provider && p.available_models().iter().any(|m| m == &def.model)
+            })
+            .collect();
+        match matches.as_slice() {
+            [single] => Some(single.name.clone()),
+            many if many.len() > 1 => {
+                let endpoint_matches: Vec<_> = many
+                    .iter()
+                    .copied()
+                    .filter(|p| p.endpoint == def.endpoint)
+                    .collect();
+                if let [single] = endpoint_matches.as_slice() {
+                    Some(single.name.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn infer_profile_for_definition(
+        &self,
+        def: &tars_core::definition::SessionDefinition,
+        preferred_profile: Option<&str>,
+    ) -> Option<String> {
+        preferred_profile
+            .filter(|name| self.profile_matches_definition(name, def))
+            .map(str::to_owned)
+            .or_else(|| {
+                self.options
+                    .profile
+                    .as_deref()
+                    .filter(|name| self.profile_matches_definition(name, def))
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                self.options
+                    .config
+                    .default_profile()
+                    .filter(|name| self.profile_matches_definition(name, def))
+                    .map(str::to_owned)
+            })
+            .or_else(|| self.unambiguous_profile_for_definition(def))
     }
 
     pub(super) fn prepare_and_open_definition(
         &mut self,
         definition: tars_core::definition::SessionDefinition,
     ) -> Result<(String, String), String> {
+        self.prepare_and_open_definition_with_profile(definition, None)
+    }
+
+    pub(super) fn prepare_and_open_definition_with_profile(
+        &mut self,
+        definition: tars_core::definition::SessionDefinition,
+        explicit_profile: Option<String>,
+    ) -> Result<(String, String), String> {
+        let profile = explicit_profile
+            .filter(|name| self.profile_matches_definition(name, &definition))
+            .or_else(|| self.infer_profile_for_definition(&definition, None));
         let model = definition.model.clone();
         let prompt_cache = definition.prompt_cache;
         let code_execution = definition.code_execution;
@@ -62,6 +145,7 @@ impl App {
             .map_err(|error| error.to_string())?;
         let id = prepared.conversation_id().as_str().to_owned();
         let mut entry = Entry::new(id.clone(), model.clone());
+        entry.profile = profile;
         entry.prompt_cache = prompt_cache;
         entry.code_execution = code_execution;
         entry.workspace_root = workspace_root;
@@ -89,13 +173,16 @@ impl App {
         {
             return;
         }
-        let definition = if let Some(entry) = self.entries.get(self.selected)
+        let (definition, inherited_profile) = if let Some(entry) = self.entries.get(self.selected)
             && let Some(session) = entry.session.as_ref()
         {
+            let current_def = session
+                .effective_definition()
+                .unwrap_or_else(|| session.definition());
             if entry.config_generation == self.provider_config_generation {
-                session.definition().clone()
+                let profile = session.active_profile().or_else(|| entry.profile.clone());
+                (current_def, profile)
             } else if let Some(preset) = self.options.preset.clone() {
-                let current_def = session.definition();
                 let workspace_root = current_def
                     .workspace_root
                     .clone()
@@ -118,7 +205,11 @@ impl App {
                     Ok(mut definition) => {
                         definition.permission_mode = current_def.permission_mode;
                         definition.reasoning_effort = current_def.reasoning_effort.clone();
-                        definition
+                        let profile =
+                            self.options.profile.clone().or_else(|| {
+                                self.options.config.default_profile().map(str::to_owned)
+                            });
+                        (definition, profile)
                     }
                     Err(error) => {
                         self.notice = format!(
@@ -129,7 +220,8 @@ impl App {
                     }
                 }
             } else {
-                session.definition().clone()
+                let profile = session.active_profile().or_else(|| entry.profile.clone());
+                (current_def, profile)
             }
         } else if let Some(preset) = self.options.preset.clone() {
             let workspace_root = self
@@ -147,7 +239,14 @@ impl App {
                 workspace_root,
                 tools,
             ) {
-                Ok(definition) => definition,
+                Ok(definition) => {
+                    let profile = self
+                        .options
+                        .profile
+                        .clone()
+                        .or_else(|| self.options.config.default_profile().map(str::to_owned));
+                    (definition, profile)
+                }
                 Err(error) => {
                     self.notice = format!(
                         "Could not start fresh session: {} · Run /doctor or /provider",
@@ -167,7 +266,7 @@ impl App {
             return;
         };
 
-        match self.prepare_and_open_definition(definition) {
+        match self.prepare_and_open_definition_with_profile(definition, inherited_profile) {
             Ok((id, model)) => {
                 let short_id = id.get(..8).unwrap_or(&id);
                 self.notice = format!(
@@ -294,11 +393,7 @@ impl App {
     }
 
     pub(super) fn switch_profile_model(&mut self, profile_name: &str, model_id: Option<&str>) {
-        if self.quitting
-            || self.confirmation.is_some()
-            || self.folder_trust.is_some()
-            || !self.capacity()
-        {
+        if self.quitting || self.confirmation.is_some() || self.folder_trust.is_some() {
             return;
         }
         let trimmed = profile_name.trim();
@@ -317,6 +412,147 @@ impl App {
             && m.chars().any(char::is_control)
         {
             self.notice = "Model identifier must not contain control characters".into();
+            return;
+        }
+
+        if let Some(entry) = self.entries.get(self.selected)
+            && let Some(session) = entry.session.clone()
+        {
+            if entry.turn_in_flight || entry.busy == Some("submitting") {
+                self.notice =
+                    "Cannot switch models while a turn is running; wait or press Esc to interrupt"
+                        .into();
+                self.refresh_viewport_height();
+                self.dirty = true;
+                return;
+            }
+            if let Some(busy_label) = entry.busy {
+                self.notice = format!(
+                    "Cannot switch models while session is {busy_label}; wait for it to finish"
+                );
+                self.refresh_viewport_height();
+                self.dirty = true;
+                return;
+            }
+            let current_effective_def = session
+                .effective_definition()
+                .unwrap_or_else(|| session.definition());
+            let resolved_def = match self.options.config.definition(
+                Some(trimmed),
+                tars_core::config::DefinitionOverrides {
+                    model: explicit_model.clone(),
+                    workspace_root: current_effective_def.workspace_root.clone(),
+                    tools: (!current_effective_def.tools.is_empty())
+                        .then(|| current_effective_def.tools.clone()),
+                    code_execution_enabled: self.options.code_execution_enabled,
+                    ..Default::default()
+                },
+            ) {
+                Ok(definition) => definition,
+                Err(error) => {
+                    self.notice = format!(
+                        "Could not switch to profile {}: {} · Run /doctor or /provider",
+                        crate::transcript::display_single_line(trimmed),
+                        crate::transcript::display_single_line(&error.to_string())
+                    );
+                    self.refresh_viewport_height();
+                    self.dirty = true;
+                    return;
+                }
+            };
+            let target = tars_core::definition::ModelSwitchTarget::from_definition(
+                Some(trimmed.to_owned()),
+                &resolved_def,
+            );
+            match session.switch_model(target) {
+                Ok(outcome) => {
+                    let profile_preset = self
+                        .options
+                        .config
+                        .definition(
+                            Some(trimmed),
+                            tars_core::config::DefinitionOverrides {
+                                model: explicit_model,
+                                code_execution_enabled: self.options.code_execution_enabled,
+                                ..Default::default()
+                            },
+                        )
+                        .ok();
+                    let eff = session
+                        .effective_definition()
+                        .unwrap_or_else(|| resolved_def.clone());
+                    if let Some(entry) = self.entries.get_mut(self.selected) {
+                        entry.model = outcome.current_model.clone();
+                        entry.profile = Some(trimmed.to_owned());
+                        entry.prompt_cache = eff.prompt_cache;
+                        entry.code_execution = eff.code_execution;
+                        entry.updated_at_ms = session.updated_at_ms();
+                        entry.config_generation = self.provider_config_generation;
+                    }
+                    self.options.profile = Some(trimmed.to_owned());
+                    self.options.preset = profile_preset.or(Some(resolved_def));
+                    self.notice = if !outcome.changed {
+                        format!(
+                            "Already using profile {} ({}) in current session",
+                            crate::transcript::display_single_line(trimmed),
+                            crate::transcript::display_single_line(&outcome.current_model),
+                        )
+                    } else {
+                        let mut msg = format!(
+                            "Switched active session model to {} ({})",
+                            crate::transcript::display_single_line(trimmed),
+                            crate::transcript::display_single_line(&outcome.current_model),
+                        );
+                        if outcome.stripped_sealed_blocks > 0 {
+                            msg.push_str(&format!(
+                                " · stripped {} incompatible thinking block(s)",
+                                outcome.stripped_sealed_blocks
+                            ));
+                        }
+                        msg
+                    };
+                }
+                Err(error) => {
+                    self.notice = match error {
+                        tars_core::application::ApplicationError::Session(
+                            tars_core::session::SessionError::Busy { .. },
+                        ) => "Cannot switch models while a turn is running; wait or press Esc to interrupt"
+                            .into(),
+                        tars_core::application::ApplicationError::Compacting => {
+                            "Cannot switch models while session is compacting; wait for it to finish"
+                                .into()
+                        }
+                        tars_core::application::ApplicationError::Saving => {
+                            "Cannot switch models while session is saving; try again in a moment"
+                                .into()
+                        }
+                        tars_core::application::ApplicationError::RewindBlocked(reason)
+                        | tars_core::application::ApplicationError::ForkNotReady(reason) => {
+                            format!(
+                                "Cannot switch models: {}",
+                                crate::transcript::display_single_line(&reason)
+                            )
+                        }
+                        tars_core::application::ApplicationError::SaveBlocked(store_err) => {
+                            format!(
+                                "Cannot switch models while session save is blocked ({}); retry or export first",
+                                crate::transcript::display_single_line(&store_err.to_string())
+                            )
+                        }
+                        other => format!(
+                            "Could not switch to profile {}: {} · Run /doctor or /provider",
+                            crate::transcript::display_single_line(trimmed),
+                            crate::transcript::display_single_line(&other.to_string())
+                        ),
+                    };
+                }
+            }
+            self.refresh_viewport_height();
+            self.dirty = true;
+            return;
+        }
+
+        if !self.capacity() {
             return;
         }
         let active_or_cli_ws = self.active_or_cli_workspace();
@@ -368,7 +604,9 @@ impl App {
         } else {
             base_def
         };
-        match self.prepare_and_open_definition(definition.clone()) {
+        match self
+            .prepare_and_open_definition_with_profile(definition.clone(), Some(trimmed.to_owned()))
+        {
             Ok((id, model)) => {
                 let profile_preset = self
                     .options
@@ -1029,7 +1267,9 @@ impl App {
             .and_then(|entry| entry.session.as_ref());
         let (workspace_root, rules_line, agents_line, mcp_line) =
             if let Some(session) = active_session {
-                let def = session.definition();
+                let def = session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition());
                 let report = session.open_report();
                 let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
                     let escaped =
@@ -1159,14 +1399,18 @@ impl App {
         let config = self.options.config.clone();
         let config_path = self.options.config_path.clone();
         let config_disabled = self.options.no_config;
-        let profile = self.options.profile.clone();
+        let profile = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.profile().map(str::to_owned))
+            .or_else(|| self.options.profile.clone());
         let store_dir = self.options.store.clone();
         let recovery_dir = self.options.recovery_dir.clone();
         let active_def = self
             .entries
             .get(self.selected)
             .and_then(|entry| entry.session.as_ref())
-            .map(ManagedSession::definition);
+            .map(|s| s.effective_definition().unwrap_or_else(|| s.definition()));
         let workspace_root = active_def
             .as_ref()
             .and_then(|def| def.workspace_root.clone());
@@ -1221,7 +1465,9 @@ impl App {
             entry.notice = "Wait for the current session operation before running /init".into();
             return;
         }
-        let definition = session.definition();
+        let definition = session
+            .effective_definition()
+            .unwrap_or_else(|| session.definition());
         if definition.workspace_root.is_none() {
             entry.notice = "Bind a workspace to this session first to run /init".into();
             return;
@@ -1411,10 +1657,12 @@ impl App {
 
     pub(super) fn active_at_completion_workspace(&self) -> Option<PathBuf> {
         if let Some(entry) = self.entries.get(self.selected) {
-            entry
-                .session
-                .as_ref()
-                .and_then(|session| session.definition().workspace_root)
+            entry.session.as_ref().and_then(|session| {
+                session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition())
+                    .workspace_root
+            })
         } else {
             self.options.workspace.clone()
         }
@@ -1897,10 +2145,12 @@ impl App {
         let workspace_root = self.entries.get(self.selected).map_or_else(
             || self.options.workspace.clone(),
             |entry| {
-                entry
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.definition().workspace_root)
+                entry.session.as_ref().and_then(|session| {
+                    session
+                        .effective_definition()
+                        .unwrap_or_else(|| session.definition())
+                        .workspace_root
+                })
             },
         );
         let ctx = input::CompletionContext {

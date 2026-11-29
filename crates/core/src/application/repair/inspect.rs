@@ -378,11 +378,7 @@ impl ManagedSession {
             return Err(ApplicationError::Closed);
         }
         let version = self.entry.version(&state);
-        let definition = state
-            .definition
-            .as_ref()
-            .expect("published definition")
-            .clone();
+        let definition = state.effective_definition().expect("published definition");
         let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
         let history = owner.history_entries();
         let artifacts = owner.compaction().and_then(|c| c.history());

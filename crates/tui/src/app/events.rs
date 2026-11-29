@@ -1447,10 +1447,12 @@ impl App {
             && entry.viewed_agent_id.is_none()
             && let Some(tokens) = crate::input::image::parse_pasted_path_tokens(text)
         {
-            let workspace_root = entry
-                .session
-                .as_ref()
-                .and_then(|session| session.definition().workspace_root);
+            let workspace_root = entry.session.as_ref().and_then(|session| {
+                session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition())
+                    .workspace_root
+            });
             let mut prepared = Vec::with_capacity(tokens.len());
             let mut all_images = true;
             for token in &tokens {

@@ -510,10 +510,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 &mut state,
             );
             frame.render_widget(
-                Paragraph::new(
-                    "↑↓ select · type to filter · Enter switch (new session) · Esc back",
-                )
-                .style(Style::default().fg(theme.muted)),
+                Paragraph::new("↑↓ select · type to filter · Enter switch · Esc back")
+                    .style(Style::default().fg(theme.muted)),
                 rows[2],
             );
             return;
@@ -2106,10 +2104,16 @@ fn provider_wizard(
         ProviderWizardStep::ConfiguredProviders => {
             let profiles = app.options.config.model_profiles();
             let active_profile = app
-                .options
-                .profile
-                .as_deref()
-                .or_else(|| app.options.config.default_profile());
+                .entries
+                .get(app.selected)
+                .and_then(|e| {
+                    e.session
+                        .as_ref()
+                        .and_then(|s| s.active_profile())
+                        .or_else(|| e.profile().map(str::to_owned))
+                })
+                .or_else(|| app.options.profile.clone())
+                .or_else(|| app.options.config.default_profile().map(str::to_owned));
             let default_profile = app.options.config.default_profile();
             let intro_rows = if profiles.is_empty() { 1u16 } else { 0u16 };
             let rows = Layout::vertical([
@@ -2139,7 +2143,7 @@ fn provider_wizard(
                 .map(|(name, profile)| {
                     let escaped_name = crate::transcript::display_single_line(name);
                     let mut badges = String::new();
-                    if active_profile == Some(name.as_str()) {
+                    if active_profile.as_deref() == Some(name.as_str()) {
                         badges.push_str("  [active]");
                     }
                     if default_profile == Some(name.as_str()) {

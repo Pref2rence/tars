@@ -60,7 +60,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
                      /new       Create a session with model settings (F2)\n  \
                      /clear     Start a fresh session with the current model preset and workspace\n  \
                      /resume    Open the session picker or jump to a session by ID/prefix\n  \
-                     /model     Switch model profile in a new session\n  \
+                     /model     Switch model or profile in the current session\n  \
                      /sessions  Find and open a saved or active session\n  \
                      /agents    List session agents and switch transcript view\n  \
                      /mode      Show or change permission mode (Shift-Tab cycles)\n  \

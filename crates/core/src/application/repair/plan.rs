@@ -251,11 +251,7 @@ impl ManagedSession {
         let mut state = self.entry.lock();
         self.entry.new_mutation(&state)?;
         let base = self.entry.version(&state);
-        let definition = state
-            .definition
-            .as_ref()
-            .expect("published definition")
-            .clone();
+        let definition = state.effective_definition().expect("published definition");
         let owner = state.owner.as_mut().expect("published owner");
         let claims_revision = owner.claims_revision();
         let history = owner.history_entries();

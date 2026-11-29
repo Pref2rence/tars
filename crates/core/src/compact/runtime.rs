@@ -42,12 +42,20 @@ struct Settings {
     threshold: u8,
 }
 
-/// Session-wide compaction state: settings, estimator, history and force flag.
-pub(crate) struct CompactionRuntime {
-    settings: Mutex<Settings>,
+#[derive(Clone)]
+struct CompactionModelConfig {
     window: Option<u64>,
     max_tokens: Option<u32>,
     prompt_cache: bool,
+    gateway: Arc<dyn ModelGateway>,
+    model: ModelRef,
+    generation: GenerationOptions,
+}
+
+/// Session-wide compaction state: settings, estimator, history and force flag.
+pub(crate) struct CompactionRuntime {
+    settings: Mutex<Settings>,
+    model_config: std::sync::RwLock<CompactionModelConfig>,
     history: Option<Arc<HistoryStore>>,
     usage: Arc<UsageTracker>,
     last_call_source: OnceLock<Arc<UsageHub>>,
@@ -56,9 +64,6 @@ pub(crate) struct CompactionRuntime {
     current_work_inputs: ProtectedInputs,
     prefix_too_large_reported: AtomicBool,
     rejected_brief_bytes: Mutex<Option<u64>>,
-    gateway: Arc<dyn ModelGateway>,
-    model: ModelRef,
-    generation: GenerationOptions,
 }
 
 impl CompactionRuntime {
@@ -160,9 +165,14 @@ impl CompactionRuntime {
                 auto_compact: current_auto_compact.unwrap_or(definition.auto_compact),
                 threshold: current_threshold.unwrap_or(definition.compact_threshold),
             }),
-            window: definition.context_window,
-            max_tokens: definition.max_tokens,
-            prompt_cache: definition.prompt_cache,
+            model_config: std::sync::RwLock::new(CompactionModelConfig {
+                window: definition.context_window,
+                max_tokens: definition.max_tokens,
+                prompt_cache: definition.prompt_cache,
+                gateway,
+                model: options.model,
+                generation: options.generation,
+            }),
             history: Some(history),
             usage,
             last_call_source: OnceLock::new(),
@@ -171,10 +181,42 @@ impl CompactionRuntime {
             current_work_inputs: ProtectedInputs::default(),
             prefix_too_large_reported: AtomicBool::new(false),
             rejected_brief_bytes: Mutex::new(None),
-            gateway,
-            model: options.model,
-            generation: options.generation,
         })
+    }
+
+    fn model_config(&self) -> CompactionModelConfig {
+        self.model_config
+            .read()
+            .expect("compaction model config lock")
+            .clone()
+    }
+
+    /// Atomically refresh model, window, generation options, and summary gateway after a session model switch.
+    pub(crate) fn update_model_config(
+        &self,
+        effective_def: &SessionDefinition,
+        summary_gateway: Arc<dyn ModelGateway>,
+    ) {
+        let options = effective_def.run_options();
+        {
+            let mut cfg = self
+                .model_config
+                .write()
+                .expect("compaction model config lock");
+            cfg.window = effective_def.context_window;
+            cfg.max_tokens = effective_def.max_tokens;
+            cfg.prompt_cache = effective_def.prompt_cache;
+            cfg.gateway = summary_gateway;
+            cfg.model = options.model;
+            cfg.generation = options.generation;
+        }
+        self.force.store(false, Ordering::SeqCst);
+        self.prefix_too_large_reported
+            .store(false, Ordering::SeqCst);
+        *self
+            .rejected_brief_bytes
+            .lock()
+            .expect("rejected brief size has no callbacks") = None;
     }
 
     /// Attach the session's usage hub so micro-compaction can read `last_call` timestamps.
@@ -251,7 +293,10 @@ impl CompactionRuntime {
 
     /// Configured model context window, or none when it is unknown.
     pub(crate) fn window(&self) -> Option<u64> {
-        self.window
+        self.model_config
+            .read()
+            .expect("compaction model config lock")
+            .window
     }
 
     /// Current history index, possibly empty.
@@ -302,12 +347,13 @@ impl CompactionRuntime {
         context: &Context,
         estimate_before: u64,
     ) -> Option<TrimResult> {
-        let window = self.window?;
+        let cfg = self.model_config();
+        let window = cfg.window?;
         let protected = self.current_work_inputs();
         trim_frame(
             context.blocks(),
             window,
-            self.max_tokens,
+            cfg.max_tokens,
             estimate_before,
             &protected,
         )
@@ -339,6 +385,7 @@ impl CompactionRuntime {
         else {
             return false;
         };
+        let window = self.window();
         let blocks = context.blocks();
         let Ok(interval) = self.summary_interval(blocks) else {
             return false;
@@ -350,7 +397,7 @@ impl CompactionRuntime {
         let (_, threshold) = self.settings();
         let (removed, inserted) = sealed::replaced_bytes(
             blocks,
-            &build_summary_replacements(blocks, &interval, empty, self.window, threshold),
+            &build_summary_replacements(blocks, &interval, empty, window, threshold),
         );
         inserted
             .saturating_sub(empty_bytes)
@@ -360,14 +407,15 @@ impl CompactionRuntime {
 
     /// Ask for one forced compaction after the provider reported an overflow.
     pub(crate) fn request_force(&self) {
-        if self.window.is_some() {
+        if self.window().is_some() {
             self.force.store(true, Ordering::SeqCst);
         }
     }
 
     /// Decide whether this round compacts, consuming the force flag once.
     pub(crate) fn trigger_for(&self, estimate: u64) -> Option<HistoryTrigger> {
-        let window = self.window?;
+        let cfg = self.model_config();
+        let window = cfg.window?;
         if self.force.swap(false, Ordering::SeqCst) {
             return Some(HistoryTrigger::Passive);
         }
@@ -377,7 +425,7 @@ impl CompactionRuntime {
         }
         let threshold = u128::from(window) * u128::from(threshold_percent) / 100;
         let over_threshold = u128::from(estimate) >= threshold;
-        let leaves_no_output = self
+        let leaves_no_output = cfg
             .max_tokens
             .is_some_and(|output| estimate.saturating_add(u64::from(output)) > window);
         (over_threshold || leaves_no_output).then_some(HistoryTrigger::Auto)
@@ -395,7 +443,8 @@ impl CompactionRuntime {
         trigger: HistoryTrigger,
     ) -> Option<MicroCompactPlan> {
         self.history.as_ref()?;
-        let window = self.window?;
+        let cfg = self.model_config();
+        let window = cfg.window?;
         let (_, threshold) = self.settings();
         let trigger_line =
             u64::try_from(u128::from(window) * u128::from(threshold) / 100).unwrap_or(u64::MAX);
@@ -412,7 +461,7 @@ impl CompactionRuntime {
             MicroCompactGate::Hot {
                 trigger_line,
                 window,
-                max_tokens: self.max_tokens,
+                max_tokens: cfg.max_tokens,
                 cache_is_cold,
             },
         )
@@ -421,7 +470,7 @@ impl CompactionRuntime {
     /// Plan an opportunistic cold-cache micro-compaction on Path B.
     pub(crate) fn plan_micro_compact_cold(&self, context: &Context) -> Option<MicroCompactPlan> {
         self.history.as_ref()?;
-        let window = self.window?;
+        let window = self.window()?;
         let (auto_compact, threshold) = self.settings();
         if !auto_compact || self.prefix_too_large_reported() {
             return None;
@@ -470,11 +519,11 @@ impl CompactionRuntime {
             promoted_skills: _,
         } = interval;
 
+        let window = self.window();
         // Only material over the whole window would be refused; it is then
         // trimmed from its earliest interval blocks to 70% of the window,
         // which leaves room for the brief.
-        let limit = self
-            .window
+        let limit = window
             .filter(|&window| self.usage.estimate(segment::blocks_bytes(&blocks[..k])) > window)
             .map(|window| {
                 u64::try_from(u128::from(window) * u128::from(TRIM_TARGET_PERCENT) / 100)
@@ -495,8 +544,7 @@ impl CompactionRuntime {
         );
         let brief_bytes = segment::block_bytes(&brief);
         let (_, threshold) = self.settings();
-        let replacements =
-            build_summary_replacements(blocks, &interval, brief, self.window, threshold);
+        let replacements = build_summary_replacements(blocks, &interval, brief, window, threshold);
         let rewrite = self.rewrite(
             context,
             record_id,
@@ -527,7 +575,7 @@ impl CompactionRuntime {
     ) -> Result<SummaryInterval, CompactionAbandon> {
         let (_, threshold) = self.settings();
         let current_inputs = self.current_work_inputs();
-        let interval = compute_interval_bounds(blocks, self.window, threshold, &current_inputs)?;
+        let interval = compute_interval_bounds(blocks, self.window(), threshold, &current_inputs)?;
         // Protected blocks stay and declarations are only folded, so an
         // interval of nothing else has nothing to summarize.
         let summarizable = (interval.head_end..interval.k).any(|index| {
@@ -544,7 +592,7 @@ impl CompactionRuntime {
     pub(crate) fn needs_merge(&self, context: &Context) -> bool {
         let (_, threshold) = self.settings();
         self.history.is_some()
-            && segment::chain_needs_merge(context.blocks(), self.window, threshold)
+            && segment::chain_needs_merge(context.blocks(), self.window(), threshold)
     }
 
     /// Plan the merge of the brief chain into one brief.
@@ -623,18 +671,19 @@ impl CompactionRuntime {
             causa::kernel::ContextFrame { blocks },
             model.clone(),
         );
+        let cfg = self.model_config();
         let mut generation = generation.clone();
         generation.reasoning_effort = None;
         generation.extra_body.remove("thinking");
-        generation.max_tokens = Some(match self.max_tokens {
+        generation.max_tokens = Some(match cfg.max_tokens {
             Some(limit) => SUMMARY_MAX_TOKENS.min(limit),
             None => SUMMARY_MAX_TOKENS,
         });
         request.generation = generation;
-        if self.prompt_cache {
+        if cfg.prompt_cache {
             request.cache = causa::kernel::CacheDirective::StablePrefix;
         }
-        let output = self
+        let output = cfg
             .gateway
             .invoke(&request, control)
             .await
@@ -707,16 +756,17 @@ impl CompactionRuntime {
         Ok(entry)
     }
 
-    /// Plan one manual compaction with the session's frozen model settings.
+    /// Plan one manual compaction with the session's active model settings.
     pub(crate) async fn manual_plan(
         &self,
         context: &Context,
         control: &CallControl,
     ) -> Result<Rewrite, CompactionAbandon> {
+        let cfg = self.model_config();
         self.plan(
             context,
-            &self.model,
-            &self.generation,
+            &cfg.model,
+            &cfg.generation,
             HistoryTrigger::Manual,
             control,
         )
@@ -736,10 +786,11 @@ impl CompactionRuntime {
         if !self.needs_merge(&after) {
             return None;
         }
+        let cfg = self.model_config();
         self.plan_merge(
             &after,
-            &self.model,
-            &self.generation,
+            &cfg.model,
+            &cfg.generation,
             HistoryTrigger::Manual,
             control,
         )

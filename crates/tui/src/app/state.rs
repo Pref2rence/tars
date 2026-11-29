@@ -901,6 +901,7 @@ pub(crate) struct Entry {
     pub(super) key: Key,
     pub title: Option<String>,
     pub model: String,
+    pub profile: Option<String>,
     pub updated_at_ms: u64,
     pub prompt_cache: bool,
     pub code_execution: Option<tars_core::definition::CodeExecutionSettings>,
@@ -991,6 +992,7 @@ impl Entry {
             key: Key { id, generation: 0 },
             title: None,
             model,
+            profile: None,
             updated_at_ms,
             prompt_cache: true,
             code_execution: None,
@@ -1129,6 +1131,9 @@ impl Entry {
     pub fn model(&self) -> &str {
         &self.model
     }
+    pub(crate) fn profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
     pub fn updated_at_ms(&self) -> u64 {
         self.session
             .as_ref()
@@ -1138,19 +1143,31 @@ impl Entry {
     pub fn prompt_cache(&self) -> bool {
         self.session
             .as_ref()
-            .map(|s| s.definition().prompt_cache)
+            .map(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .prompt_cache
+            })
             .unwrap_or(self.prompt_cache)
     }
     pub fn code_execution(&self) -> Option<tars_core::definition::CodeExecutionSettings> {
         self.session
             .as_ref()
-            .and_then(|s| s.definition().code_execution)
+            .and_then(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .code_execution
+            })
             .or(self.code_execution)
     }
     pub(crate) fn effective_workspace_root(&self) -> Option<PathBuf> {
         self.session
             .as_ref()
-            .and_then(|s| s.definition().workspace_root)
+            .and_then(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .workspace_root
+            })
             .or_else(|| self.workspace_root.clone())
     }
     pub(crate) fn has_text_draft(&self) -> bool {

@@ -18,6 +18,7 @@ mod supervisor;
 mod types;
 
 pub use crate::assembly::{AssemblyError, CredentialUnavailableReason};
+pub use crate::definition::{ModelSwitchOutcome, ModelSwitchTarget, SessionModelOverride};
 pub use crate::mcp::{McpStartError, WorkspaceMcpReport, WorkspaceMcpTrustPrompt};
 pub use crate::store::{
     CommitStage, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES,

@@ -158,6 +158,7 @@ pub(super) async fn initialize(
         auto_compact,
         compact_threshold,
         reasoning_effort,
+        model_override,
         usage,
         saved,
     ) = match &prepared {
@@ -192,6 +193,7 @@ pub(super) async fn initialize(
                 None,
                 None,
                 None,
+                None,
                 crate::store::RecordMetadata::unsaved(entry.target.conversation_id.as_str()),
             )
         }
@@ -220,6 +222,7 @@ pub(super) async fn initialize(
                 record.auto_compact,
                 record.compact_threshold,
                 record.reasoning_effort,
+                record.model_override,
                 Some(usage),
                 saved,
             )
@@ -344,6 +347,7 @@ pub(super) async fn initialize(
             auto_compact,
             compact_threshold,
             reasoning_effort.clone(),
+            model_override.clone(),
             usage,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
@@ -376,6 +380,7 @@ pub(super) async fn initialize(
             auto_compact,
             compact_threshold,
             reasoning_effort.clone(),
+            model_override.clone(),
             usage,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
@@ -450,6 +455,7 @@ pub(super) async fn initialize(
     state.handle = Some(owner.handle());
     state.owner = Some(owner);
     state.permissions = permissions;
+    let effective_def = definition.with_model_override(model_override.as_ref());
     state.definition = Some(definition);
     state.revision = revision;
     state.pending = pending;
@@ -461,20 +467,13 @@ pub(super) async fn initialize(
     state.workspace_mcp_snapshot = workspace_mcp_snapshot;
     state.saved = saved;
     state.checkpoints = super::checkpoints::load_checkpoints_from_stored(restored_checkpoints);
-    let (def_auto, def_thresh, def_effort) = {
-        let def_ref = state.definition.as_ref().expect("published definition");
-        (
-            def_ref.auto_compact,
-            def_ref.compact_threshold,
-            def_ref.reasoning_effort.clone(),
-        )
-    };
     state.saved_effective_mode = Some(current_mode);
     state.saved_compaction_settings = Some((
-        auto_compact.unwrap_or(def_auto),
-        compact_threshold.unwrap_or(def_thresh),
+        auto_compact.unwrap_or(effective_def.auto_compact),
+        compact_threshold.unwrap_or(effective_def.compact_threshold),
     ));
-    state.saved_reasoning_effort = Some(reasoning_effort.or(def_effort));
+    state.saved_reasoning_effort = Some(reasoning_effort.or(effective_def.reasoning_effort));
+    state.saved_model_override = Some(model_override);
     if state.closing.is_some() {
         state
             .handle
@@ -990,6 +989,7 @@ async fn assembled(
     auto_compact: Option<bool>,
     compact_threshold: Option<u8>,
     reasoning_effort: Option<String>,
+    model_override: Option<crate::definition::SessionModelOverride>,
     usage: Option<crate::usage::SessionUsage>,
     initial_skills: Option<crate::skills::SkillRegistry>,
     command_rules: crate::permission::CommandRuleSet,
@@ -1046,6 +1046,7 @@ async fn assembled(
     if let Some(effort) = reasoning_effort {
         base = base.with_reasoning_effort_override(Arc::new(std::sync::RwLock::new(Some(effort))));
     }
+    base = base.with_model_override(model_override);
     let base = match host.external_tools.clone() {
         Some(tools) => base.with_external_tools(tools),
         None => base,
@@ -1066,18 +1067,20 @@ async fn assembled(
     };
     #[cfg(test)]
     let resources = {
-        let host_gw = host.gateway_override.lock().expect("test gateway").clone();
-        let gateway = host_gw.or_else(|| {
-            host.agent_gateway_override
-                .lock()
-                .expect("test agent gateway")
-                .as_ref()
-                .and_then(|f| f("main", definition))
-        });
-        match gateway {
-            Some(gateway) => base.with_test_gateway(gateway),
-            None => base,
+        let mut resources = base;
+        if let Some(host_gw) = host.gateway_override.lock().expect("test gateway").clone() {
+            resources = resources.with_test_gateway(host_gw);
         }
+        if let Some(factory) = host
+            .agent_gateway_override
+            .lock()
+            .expect("test agent gateway")
+            .clone()
+        {
+            resources =
+                resources.with_test_gateway_resolver(Arc::new(move |def| factory("main", def)));
+        }
+        resources
     };
     #[cfg(not(test))]
     let resources = base;

@@ -1162,3 +1162,104 @@ fn apply_reasoning_effort_maps_anthropic_thinking_and_preserves_explicit_thinkin
         );
     }
 }
+
+#[test]
+fn session_model_override_validate_overlay_and_normalization() {
+    use super::{ModelSwitchTarget, SessionModelOverride, Temperature};
+    use crate::agents::{ModelLimits, ModelProfile};
+    use std::collections::BTreeMap;
+
+    let mut base = definition();
+    base.max_tokens = Some(1024);
+    base.context_window = Some(64_000);
+    base.reasoning_effort = Some("low".into());
+    base.temperature = Some(Temperature::new(0.5).unwrap());
+
+    // Roundtrip from definition with no profile normalizes back to None.
+    let same = SessionModelOverride::from_definition(None, &base);
+    assert!(same.validate().is_ok());
+    assert!(same.same_model_fields_as(&base));
+    assert!(same.matches_definition(&base));
+    assert_eq!(same.normalized_against(&base), None);
+
+    // Same model fields with an explicit profile name keep the profile metadata.
+    let with_profile = SessionModelOverride::from_definition(Some("default".into()), &base);
+    assert!(!with_profile.matches_definition(&base));
+    assert_eq!(
+        with_profile.normalized_against(&base),
+        Some(with_profile.clone())
+    );
+
+    // Invalid profile / model / Anthropic temperature / zero bounds / render_options are rejected.
+    for bad_profile in ["", "   ", "fast\n", "bad\0"] {
+        let mut cfg = with_profile.clone();
+        cfg.profile = Some(bad_profile.into());
+        assert_eq!(cfg.validate(), Err(DefinitionError::InvalidProfile));
+    }
+    for bad_model in ["", "  ", "gpt\n5"] {
+        let mut cfg = with_profile.clone();
+        cfg.model = bad_model.into();
+        assert_eq!(cfg.validate(), Err(DefinitionError::BlankModel));
+    }
+    let mut bad_anthropic = with_profile.clone();
+    bad_anthropic.provider = Provider::Anthropic;
+    bad_anthropic.temperature = Some(Temperature::new(1.5).unwrap());
+    assert_eq!(
+        bad_anthropic.validate(),
+        Err(DefinitionError::InvalidTemperature)
+    );
+
+    let mut bad_render = with_profile.clone();
+    bad_render.provider = Provider::Anthropic;
+    bad_render
+        .render_options
+        .insert("store".into(), serde_json::json!(true));
+    assert_eq!(
+        bad_render.validate(),
+        Err(DefinitionError::InvalidRenderOptions)
+    );
+
+    // Overlay updates only model/gateway/generation fields, preserving workspace/tools/bounds.
+    let mut profile_limits = BTreeMap::new();
+    profile_limits.insert(
+        "claude-sonnet".into(),
+        ModelLimits {
+            max_tokens: Some(4096),
+            context_window: Some(200_000),
+        },
+    );
+    let profile = ModelProfile {
+        name: "claude".into(),
+        provider: Provider::Anthropic,
+        model: "claude-haiku".into(),
+        models: vec!["claude-sonnet".into()],
+        model_limits: profile_limits,
+        endpoint: Some("https://api.anthropic.com/v1/messages".into()),
+        credential: CredentialRef::Store("anthropic".into()),
+        max_tokens: Some(2048),
+        reasoning_effort: Some("medium".into()),
+        temperature: Some(Temperature::new(0.7).unwrap()),
+        extra_body: serde_json::Map::new(),
+        context_window: Some(100_000),
+        max_model_attempts: Some(3),
+        render_options: serde_json::Map::new(),
+    };
+    let target: ModelSwitchTarget =
+        ModelSwitchTarget::from_profile(&profile, Some("claude-sonnet"), false).unwrap();
+    assert_eq!(target.profile.as_deref(), Some("claude"));
+    assert_eq!(target.max_tokens, Some(4096));
+    assert_eq!(target.context_window, Some(200_000));
+    assert!(!target.prompt_cache);
+
+    let overlaid = base.with_model_override(Some(&target));
+    assert_eq!(overlaid.provider, Provider::Anthropic);
+    assert_eq!(overlaid.model, "claude-sonnet");
+    assert_eq!(overlaid.max_tokens, Some(4096));
+    assert_eq!(overlaid.context_window, Some(200_000));
+    assert!(!overlaid.prompt_cache);
+    assert_eq!(overlaid.workspace_root, base.workspace_root);
+    assert_eq!(overlaid.tools, base.tools);
+    assert_eq!(overlaid.compact_threshold, base.compact_threshold);
+    assert_eq!(overlaid.auto_compact, base.auto_compact);
+    assert_eq!(overlaid.retained_work_capacity, base.retained_work_capacity);
+}

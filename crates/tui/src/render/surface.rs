@@ -5,7 +5,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
 use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
@@ -259,7 +259,7 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let extra_bars =
         attachment_bar + queue_bar + find_bar + history_bar + activity_bar + scroll_bar;
 
-    let cells = usize::from(width.saturating_sub(6).max(1));
+    let cells = usize::from(width.saturating_sub(10).max(1));
     let rows = app
         .active_editor()
         .lines()
@@ -701,9 +701,11 @@ fn build_header_lines(
             .title()
             .map(|t| crate::transcript::display_single_line(&t));
         let workspace_path = e.workspace_root.clone().or_else(|| {
-            e.session
-                .as_ref()
-                .and_then(|s| s.definition().workspace_root)
+            e.session.as_ref().and_then(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .workspace_root
+            })
         });
 
         let agent_reserve = agent_part.as_ref().map_or(0, |a| 3 + a.width());
@@ -1449,7 +1451,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             theme.muted
         };
         let block = Block::default()
-            .borders(Borders::TOP | Borders::BOTTOM)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color));
         let inner = block.inner(regions[7]);
         frame.render_widget(block, regions[7]);
@@ -1461,10 +1464,18 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         } else {
             ("❯", Style::default().fg(theme.accent))
         };
-        frame.render_widget(Paragraph::new(prompt_glyph).style(prompt_style), inner);
+        let prompt_area = Rect {
+            x: inner.x.saturating_add(1).min(inner.right()),
+            width: inner.width.saturating_sub(1),
+            ..inner
+        };
+        frame.render_widget(
+            Paragraph::new(prompt_glyph).style(prompt_style),
+            prompt_area,
+        );
         let editor_area = Rect {
-            x: inner.x + 2,
-            width: inner.width.saturating_sub(2),
+            x: inner.x.saturating_add(3).min(inner.right()),
+            width: inner.width.saturating_sub(4),
             ..inner
         };
         if let Some(query) = commands_query {
@@ -1766,7 +1777,11 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
         entry
             .session
             .as_ref()
-            .and_then(|s| s.definition().workspace_root)
+            .and_then(|s| {
+                s.effective_definition()
+                    .unwrap_or_else(|| s.definition())
+                    .workspace_root
+            })
             .or_else(|| entry.workspace_root.clone())
     } else {
         app.startup_workspace_root()
@@ -1810,13 +1825,14 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
     }
 
     let model_and_window = if let Some(session) = entry.and_then(|e| e.session.as_ref()) {
-        let model = entry
-            .map(|e| e.model().to_owned())
-            .unwrap_or_else(|| session.definition().model);
+        let eff = session
+            .effective_definition()
+            .unwrap_or_else(|| session.definition());
+        let model = entry.map(|e| e.model().to_owned()).unwrap_or(eff.model);
         let cw = session
             .context_usage()
             .and_then(|u| u.context_window)
-            .or_else(|| session.definition().context_window);
+            .or(eff.context_window);
         Some((model, cw))
     } else if let Some(preset) = &app.options.preset {
         Some((preset.model.clone(), preset.context_window))
@@ -1943,8 +1959,11 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
             && let Some(effort) = session.reasoning_effort()
         {
             let is_off = effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
-            let is_override =
-                Some(effort.as_str()) != session.definition().reasoning_effort.as_deref();
+            let baseline = session
+                .effective_definition()
+                .unwrap_or_else(|| session.definition())
+                .reasoning_effort;
+            let is_override = Some(effort.as_str()) != baseline.as_deref();
             if !is_off || is_override {
                 let escaped = tars_core::permission::escape_untrusted_text(&effort);
                 spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));

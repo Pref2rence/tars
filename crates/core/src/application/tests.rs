@@ -8,6 +8,7 @@ mod compaction;
 mod folder_trust;
 mod lifecycle;
 mod media;
+mod model_switch;
 mod multi_agent;
 mod opening;
 mod progress;
