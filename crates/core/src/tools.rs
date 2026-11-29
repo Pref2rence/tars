@@ -1,5 +1,7 @@
 //! Workspace filesystem tools with bounded operations and work-owned cleanup.
 
+pub(crate) mod ask_user;
+pub(crate) mod background_shell;
 pub(crate) mod code_execution;
 mod command;
 mod diff;
@@ -11,13 +13,18 @@ pub(crate) mod parameters;
 pub(crate) mod resources;
 mod search;
 
-pub(crate) use command::CommandRuntime;
+pub(crate) use ask_user::AskUserTool;
+
+pub(crate) use background_shell::{
+    BackgroundShellCompletion, BackgroundShellHooks, BackgroundShellRegistry,
+    read_command_output_tool_definition, stop_command_tool_definition,
+};
+pub use background_shell::{BackgroundShellInfo, BackgroundShellStatus};
+pub(crate) use command::{CommandHandoffContext, CommandRuntime};
 pub(crate) use search::SearchRuntime;
 
-#[cfg(test)]
-#[cfg_attr(not(unix), allow(unused_imports))]
-pub use diff::DiffSummary;
-pub use diff::compute_diff;
+pub use diff::{DiffSummary, compute_diff};
+pub(crate) use execute::StagedCheckpointFile;
 #[cfg(test)]
 #[cfg_attr(not(unix), allow(unused_imports))]
 pub(crate) use execute::TestGate;

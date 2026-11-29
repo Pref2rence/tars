@@ -232,11 +232,18 @@ impl Tool for SpawnAgentTool {
             Err(err) => return error_result(call, ToolResultStatus::Rejected, err.to_string()),
         };
 
-        let narrowing =
-            match build_narrowing_request(&caller_def, caller_live_mode, &preset, model_override) {
-                Ok(req) => req,
-                Err(msg) => return error_result(call, ToolResultStatus::Rejected, msg),
-            };
+        let caller_permits_ask_user =
+            coord.agent_permits_ask_user(&entry, &self.ctx.caller_agent_id);
+        let narrowing = match build_narrowing_request(
+            &caller_def,
+            caller_live_mode,
+            caller_permits_ask_user,
+            &preset,
+            model_override,
+        ) {
+            Ok(req) => req,
+            Err(msg) => return error_result(call, ToolResultStatus::Rejected, msg),
+        };
 
         let interaction = match args.reusable {
             Some(true) => AgentInteraction::Reusable,
@@ -558,6 +565,7 @@ impl Tool for CancelAgentTool {
 fn build_narrowing_request(
     caller_def: &SessionDefinition,
     caller_live_mode: PermissionMode,
+    caller_permits_ask_user: bool,
     preset: &AgentPreset,
     model_override: Option<crate::definition::ChildModelOverride>,
 ) -> Result<ChildNarrowingRequest, String> {
@@ -632,6 +640,21 @@ fn build_narrowing_request(
                 BuiltinTool::Recall => {
                     // `recall` follows session persistence/compaction settings on assembled
                     // agents rather than per-preset toggles.
+                }
+                BuiltinTool::ReadCommandOutput | BuiltinTool::StopCommand => {
+                    if !caller_def.tools.contains(&WorkspaceTool::RunCommand) {
+                        return Err(format!(
+                            "preset requests {}, which requires run_command on the caller",
+                            tool.name()
+                        ));
+                    }
+                }
+                BuiltinTool::AskUser => {
+                    if !caller_permits_ask_user {
+                        return Err(
+                            "preset requests ask_user, which is not enabled on the caller".into(),
+                        );
+                    }
                 }
             }
         }

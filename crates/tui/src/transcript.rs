@@ -1,6 +1,6 @@
 use causa::kernel::{BlockContent, ContentPart, Context, ContextBlock};
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 use std::ops::Range;
@@ -1743,8 +1743,8 @@ pub(crate) fn tools_detail_lines(
     items: &[String],
     meta: &[ToolDetailMeta],
     width: u16,
+    theme: &crate::render::theme::Theme,
 ) -> Vec<Line<'static>> {
-    use crate::render::{ACCENT, MUTED};
     let max_width = usize::from(width.max(1));
     let mut out = Vec::new();
     for (item_idx, item) in items.iter().enumerate() {
@@ -1754,24 +1754,26 @@ pub(crate) fn tools_detail_lines(
             let styled_line = if item_meta.is_some_and(|m| m.header_line == Some(line_idx)) {
                 Line::from(vec![Span::styled(
                     line,
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
                 )])
             } else if item_meta.is_some_and(|m| m.diff_header_lines.contains(&line_idx)) {
                 Line::from(vec![Span::styled(
                     line,
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme.diff_hunk)
                         .add_modifier(Modifier::BOLD),
                 )])
             } else if let Some((_, is_warning)) = item_meta
                 .and_then(|m| m.note_lines.iter().find(|(i, _)| *i == line_idx))
                 .copied()
             {
-                let color = if is_warning { Color::Yellow } else { MUTED };
+                let color = if is_warning { theme.warn } else { theme.muted };
                 Line::from(vec![Span::styled(line, Style::default().fg(color))])
             } else if item_meta.is_some_and(|m| m.diff_ranges.iter().any(|r| r.contains(&line_idx)))
             {
-                crate::markdown::highlight_diff_line(&line)
+                crate::markdown::highlight_diff_line(&line, theme)
             } else {
                 Line::raw(line)
             };
@@ -1791,15 +1793,16 @@ pub(crate) fn info_panel_lines(
     kind: &crate::app::InfoKind,
     lines: &[String],
     width: u16,
+    theme: &crate::render::theme::Theme,
 ) -> Vec<Line<'static>> {
     match kind {
         crate::app::InfoKind::Plain => detail_rows(lines, width)
             .map(|row| Line::from(row.to_owned()))
             .collect(),
         crate::app::InfoKind::Markdown => {
-            crate::markdown::render_markdown(&lines.join("\n"), width)
+            crate::markdown::render_markdown(&lines.join("\n"), width, theme)
         }
-        crate::app::InfoKind::Tools(meta) => tools_detail_lines(lines, meta, width),
+        crate::app::InfoKind::Tools(meta) => tools_detail_lines(lines, meta, width, theme),
     }
 }
 
@@ -1808,11 +1811,12 @@ pub(crate) fn info_panel_row_count(
     kind: &crate::app::InfoKind,
     lines: &[String],
     width: u16,
+    theme: &crate::render::theme::Theme,
 ) -> usize {
     match kind {
         crate::app::InfoKind::Plain => detail_rows(lines, width).count(),
         crate::app::InfoKind::Markdown | crate::app::InfoKind::Tools(_) => {
-            info_panel_lines(kind, lines, width).len()
+            info_panel_lines(kind, lines, width, theme).len()
         }
     }
 }
@@ -1820,6 +1824,7 @@ pub(crate) fn info_panel_row_count(
 pub(crate) struct Rows {
     pub transcript: Arc<Transcript>,
     pub width: u16,
+    pub theme: crate::render::theme::Theme,
     pub lines: Vec<Line<'static>>,
 }
 impl Rows {
@@ -1845,30 +1850,40 @@ impl Rows {
         Some(out)
     }
 
-    // Run on the blocking pool on new materials/width, never for every frame.
-    pub fn wrap(transcript: Arc<Transcript>, width: u16) -> Self {
+    // Run on the blocking pool on new materials/width/theme, never for every frame.
+    pub fn wrap(
+        transcript: Arc<Transcript>,
+        width: u16,
+        theme: &crate::render::theme::Theme,
+    ) -> Self {
         let lines = if transcript.segments.is_empty() {
             if transcript.text.is_empty() {
                 Vec::new()
             } else {
-                wrap_legacy_text(&transcript.text, width)
+                wrap_legacy_text(&transcript.text, width, theme)
             }
         } else {
-            wrap_segments(&transcript.segments, width)
+            wrap_segments(&transcript.segments, width, theme)
         };
         Self {
             transcript,
             width,
+            theme: *theme,
             lines,
         }
     }
 }
 
-fn wrap_segments(segments: &[TranscriptSegment], width: u16) -> Vec<Line<'static>> {
-    use crate::render::{ACCENT, MUTED};
+fn wrap_segments(
+    segments: &[TranscriptSegment],
+    width: u16,
+    theme: &crate::render::theme::Theme,
+) -> Vec<Line<'static>> {
     let max_width = usize::from(width.max(1));
-    let user_header_style = Style::default().fg(ACCENT).add_modifier(Modifier::BOLD);
-    let muted_style = Style::default().fg(MUTED);
+    let user_header_style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let muted_style = Style::default().fg(theme.muted);
     let mut out = Vec::new();
 
     for (idx, segment) in segments.iter().enumerate() {
@@ -1916,13 +1931,13 @@ fn wrap_segments(segments: &[TranscriptSegment], width: u16) -> Vec<Line<'static
                 }
             }
             TranscriptSegment::MarkdownBody(body) => {
-                out.extend(crate::markdown::render_markdown(body, width));
+                out.extend(crate::markdown::render_markdown(body, width, theme));
                 if !next_is_body {
                     push_blank_separator(&mut out);
                 }
             }
             TranscriptSegment::ToolCard(card) => {
-                wrap_tool_card(card, max_width, &mut out);
+                wrap_tool_card(card, max_width, theme, &mut out);
                 let next_is_tool_card =
                     matches!(segments.get(idx + 1), Some(TranscriptSegment::ToolCard(_)));
                 if !next_is_tool_card || !card.rail_lines.is_empty() {
@@ -1934,14 +1949,17 @@ fn wrap_segments(segments: &[TranscriptSegment], width: u16) -> Vec<Line<'static
     out
 }
 
-fn wrap_tool_card(card: &ToolCardData, max_width: usize, out: &mut Vec<Line<'static>>) {
-    use crate::render::theme;
-
+fn wrap_tool_card(
+    card: &ToolCardData,
+    max_width: usize,
+    theme: &crate::render::theme::Theme,
+    out: &mut Vec<Line<'static>>,
+) {
     let (glyph_color, summary_color) = match card.tone {
-        ToolCardTone::Ok => (theme::OK, theme::MUTED),
-        ToolCardTone::Err => (theme::ERR, theme::ERR),
-        ToolCardTone::Warn => (theme::WARN, theme::WARN),
-        ToolCardTone::Unpaired => (theme::WARN, theme::MUTED),
+        ToolCardTone::Ok => (theme.ok, theme.muted),
+        ToolCardTone::Err => (theme.err, theme.err),
+        ToolCardTone::Warn => (theme.warn, theme.warn),
+        ToolCardTone::Unpaired => (theme.warn, theme.muted),
     };
     let mut header_spans = vec![
         Span::styled(format!("{} ", card.glyph), Style::default().fg(glyph_color)),
@@ -1969,14 +1987,17 @@ fn wrap_tool_card(card: &ToolCardData, max_width: usize, out: &mut Vec<Line<'sta
         &[],
     ));
 
-    let rail_span = Span::styled(theme::RAIL_PREFIX, Style::default().fg(theme::MUTED));
+    let rail_span = Span::styled(
+        crate::render::theme::RAIL_PREFIX,
+        Style::default().fg(theme.muted),
+    );
     for rail in &card.rail_lines {
         match rail {
             ToolRailLine::Note { text, tone } => {
                 let text_color = match tone {
-                    ToolRailTone::Muted => theme::MUTED,
-                    ToolRailTone::Warn => theme::WARN,
-                    ToolRailTone::Err => theme::ERR,
+                    ToolRailTone::Muted => theme.muted,
+                    ToolRailTone::Warn => theme.warn,
+                    ToolRailTone::Err => theme.err,
                 };
                 let line = Line::from(vec![
                     rail_span.clone(),
@@ -1990,10 +2011,10 @@ fn wrap_tool_card(card: &ToolCardData, max_width: usize, out: &mut Vec<Line<'sta
             }
             ToolRailLine::Diff(raw_line) => {
                 let escaped = display_single_line(raw_line);
-                let mut highlighted = crate::markdown::highlight_diff_line(&escaped);
+                let mut highlighted = crate::markdown::highlight_diff_line(&escaped, theme);
                 for span in &mut highlighted.spans {
                     if span.style == Style::default() {
-                        span.style = Style::default().fg(theme::MUTED);
+                        span.style = Style::default().fg(theme.muted);
                     }
                 }
                 let mut spans = Vec::with_capacity(1 + highlighted.spans.len());
@@ -2044,7 +2065,11 @@ fn wrap_grapheme_line(line: &str, max_width: usize, style: Style, out: &mut Vec<
     out.push(Line::styled(line[start..].to_owned(), style));
 }
 
-fn wrap_legacy_text(text: &str, width: u16) -> Vec<Line<'static>> {
+fn wrap_legacy_text(
+    text: &str,
+    width: u16,
+    theme: &crate::render::theme::Theme,
+) -> Vec<Line<'static>> {
     let max_width = usize::from(width.max(1));
     let mut out = Vec::new();
     let mut start = 0;
@@ -2057,7 +2082,7 @@ fn wrap_legacy_text(text: &str, width: u16) -> Vec<Line<'static>> {
             } else {
                 out.push(Line::styled(
                     slice.to_owned(),
-                    legacy_conversation_style(slice),
+                    legacy_conversation_style(slice, theme),
                 ));
             }
             start = offset + 1;
@@ -2069,7 +2094,7 @@ fn wrap_legacy_text(text: &str, width: u16) -> Vec<Line<'static>> {
             let slice = &text[start..offset];
             out.push(Line::styled(
                 slice.to_owned(),
-                legacy_conversation_style(slice),
+                legacy_conversation_style(slice, theme),
             ));
             start = offset;
             columns = 0;
@@ -2082,16 +2107,17 @@ fn wrap_legacy_text(text: &str, width: u16) -> Vec<Line<'static>> {
     } else {
         out.push(Line::styled(
             tail.to_owned(),
-            legacy_conversation_style(tail),
+            legacy_conversation_style(tail, theme),
         ));
     }
     out
 }
 
-fn legacy_conversation_style(text: &str) -> Style {
-    use crate::render::{ACCENT, MUTED};
+fn legacy_conversation_style(text: &str, theme: &crate::render::theme::Theme) -> Style {
     if text.starts_with("❯ ") {
-        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD)
     } else if text.starts_with("── ")
         || text.starts_with("↑ ")
         || text.starts_with("loading earlier conversation")
@@ -2100,7 +2126,7 @@ fn legacy_conversation_style(text: &str) -> Style {
         || text.starts_with("● Context summary")
         || text.starts_with("● Task notification")
     {
-        Style::default().fg(MUTED)
+        Style::default().fg(theme.muted)
     } else {
         Style::default()
     }
@@ -2552,12 +2578,13 @@ mod tests {
     #[test]
     fn md05_segmented_isolation_parses_only_assistant_and_expanded_summary_bodies() {
         use super::{Rows, TranscriptSegment};
-        use crate::render::{ACCENT, MUTED};
+        use crate::render::theme::Theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
         use ratatui::style::{Color, Modifier};
         use std::sync::Arc;
+        let dark = Theme::dark();
 
         let md_payload =
             "# Heading\n\n**bold**\n\n```rust\nlet x = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |";
@@ -2615,7 +2642,7 @@ mod tests {
                 .contains(&TranscriptSegment::PlainBody(md_payload.to_owned()))
         );
 
-        let rows = Rows::wrap(transcript, 80);
+        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
         let all_row_text: Vec<String> =
             (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
 
@@ -2663,17 +2690,20 @@ mod tests {
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content == "❯ You"))
             .unwrap();
-        assert!(
-            user_hdr.spans.iter().any(
-                |s| s.style.fg == Some(ACCENT) && s.style.add_modifier.contains(Modifier::BOLD)
-            )
-        );
+        assert!(user_hdr.spans.iter().any(|s| {
+            s.style.fg == Some(dark.accent) && s.style.add_modifier.contains(Modifier::BOLD)
+        }));
         let asst_hdr = rows
             .lines
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content == "● assistant"))
             .unwrap();
-        assert!(asst_hdr.spans.iter().any(|s| s.style.fg == Some(MUTED)));
+        assert!(
+            asst_hdr
+                .spans
+                .iter()
+                .any(|s| s.style.fg == Some(dark.muted))
+        );
 
         // Assistant Markdown heading/bold/code/table are rendered with rich styles.
         let asst_heading = rows
@@ -2682,7 +2712,7 @@ mod tests {
             .find(|l| {
                 l.spans.iter().any(|s| {
                     s.content.contains("Heading")
-                        && s.style.fg == Some(ACCENT)
+                        && s.style.fg == Some(dark.accent)
                         && s.style
                             .add_modifier
                             .contains(Modifier::BOLD | Modifier::UNDERLINED)
@@ -2735,7 +2765,7 @@ mod tests {
                 TranscriptSegment::MarkdownBody("And **summary**.".into()),
             ]
         );
-        let rows = Rows::wrap(transcript, 80);
+        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert!(row_texts.iter().any(|l| l == "Chart"));
         assert!(row_texts.iter().any(|l| l == "See image:"));
@@ -2799,7 +2829,7 @@ mod tests {
             .collect();
         assert_eq!(md_segments, vec!["## Expanded Brief\n\n- **Goal**: ship"]);
 
-        let rows = Rows::wrap(transcript, 80);
+        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert!(row_texts.iter().any(|l| l == "# RawPrelude"));
         assert!(row_texts.iter().any(|l| l == "**not_bold_prelude**"));
@@ -2816,11 +2846,12 @@ mod tests {
     #[test]
     fn md08_tool_result_diff_expansion_and_styling() {
         use super::tools_detail_lines;
-        use crate::render::{ACCENT, MUTED};
+        use crate::render::theme::Theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
         use ratatui::style::{Color, Modifier};
+        let dark = Theme::dark();
 
         let call_id = causa::runtime::new_block_id();
         let call = ContextBlock::new(
@@ -2852,18 +2883,23 @@ mod tests {
         assert!(detail.contains("+new_line"), "{detail}");
         assert!(!detail.contains("\\n+new_line"), "{detail}");
 
-        let styled = tools_detail_lines(&transcript.tool_details, &transcript.tool_detail_meta, 80);
+        let styled = tools_detail_lines(
+            &transcript.tool_details,
+            &transcript.tool_detail_meta,
+            80,
+            &dark,
+        );
         assert!(styled.iter().any(|l| {
             l.spans.iter().any(|s| {
                 s.content.starts_with("Declaration ")
-                    && s.style.fg == Some(ACCENT)
+                    && s.style.fg == Some(dark.accent)
                     && s.style.add_modifier.contains(Modifier::BOLD)
             })
         }));
         assert!(styled.iter().any(|l| {
             l.spans.iter().any(|s| {
                 s.content.starts_with("Result for ")
-                    && s.style.fg == Some(ACCENT)
+                    && s.style.fg == Some(dark.accent)
                     && s.style.add_modifier.contains(Modifier::BOLD)
             })
         }));
@@ -2877,7 +2913,7 @@ mod tests {
         assert!(styled.iter().any(|l| {
             l.spans
                 .iter()
-                .any(|s| s.content == "--- a/src/lib.rs" && s.style.fg == Some(MUTED))
+                .any(|s| s.content == "--- a/src/lib.rs" && s.style.fg == Some(dark.muted))
         }));
         assert!(styled.iter().any(|l| {
             l.spans
@@ -3000,7 +3036,7 @@ mod tests {
         assert!(!transcript.text.contains('\u{202e}'));
         assert!(!transcript.text.contains("iVBORw0KGgo"));
 
-        let rows = Rows::wrap(transcript, 100);
+        let rows = Rows::wrap(transcript, 100, &crate::render::theme::Theme::dark());
         let joined: String = (0..rows.len())
             .map(|i| rows.row_text(i).unwrap())
             .collect::<Vec<_>>()
@@ -3180,7 +3216,8 @@ mod tests {
         assert_eq!(cards[2].title, "Bash");
         assert_eq!(cards[3].title, "Write");
 
-        let rows = Rows::wrap(transcript.clone(), 100);
+        let dark = theme::Theme::dark();
+        let rows = Rows::wrap(transcript.clone(), 100, &dark);
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert!(
             row_texts
@@ -3221,7 +3258,7 @@ mod tests {
         assert!(rows.lines.iter().any(|l| {
             l.spans
                 .iter()
-                .any(|s| s.content == "▸ " && s.style.fg == Some(theme::OK))
+                .any(|s| s.content == "▸ " && s.style.fg == Some(dark.ok))
                 && l.spans
                     .iter()
                     .any(|s| s.content == "Read" && s.style.add_modifier.contains(Modifier::BOLD))
@@ -3229,17 +3266,17 @@ mod tests {
         assert!(rows.lines.iter().any(|l| {
             l.spans
                 .iter()
-                .any(|s| s.content == "✗ " && s.style.fg == Some(theme::ERR))
+                .any(|s| s.content == "✗ " && s.style.fg == Some(dark.err))
         }));
         assert!(rows.lines.iter().any(|l| {
             l.spans
                 .iter()
-                .any(|s| s.content == "○ " && s.style.fg == Some(theme::WARN))
+                .any(|s| s.content == "○ " && s.style.fg == Some(dark.warn))
         }));
         assert!(rows.lines.iter().any(|l| {
             l.spans
                 .iter()
-                .any(|s| s.content == theme::RAIL_PREFIX && s.style.fg == Some(theme::MUTED))
+                .any(|s| s.content == theme::RAIL_PREFIX && s.style.fg == Some(dark.muted))
         }));
     }
 
@@ -3371,7 +3408,8 @@ mod tests {
         assert!(!transcript.text.contains('\u{202e}'));
         assert!(!transcript.text.contains('\t'));
 
-        let rows = Rows::wrap(transcript, 120);
+        let dark = theme::Theme::dark();
+        let rows = Rows::wrap(transcript, 120, &dark);
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
 
         // Path 1 escaping + highlighting order: prefix is MUTED, @@ is ACCENT, context is MUTED, - is ERR, + is OK.
@@ -3393,8 +3431,8 @@ mod tests {
             .find(|l| l.spans.iter().any(|s| s.content == "@@ -1,3 +1,3 @@"))
             .expect("hunk row");
         assert_eq!(hunk_row.spans[0].content, theme::RAIL_PREFIX);
-        assert_eq!(hunk_row.spans[0].style.fg, Some(theme::MUTED));
-        assert_eq!(hunk_row.spans[1].style.fg, Some(theme::ACCENT));
+        assert_eq!(hunk_row.spans[0].style.fg, Some(dark.muted));
+        assert_eq!(hunk_row.spans[1].style.fg, Some(dark.accent));
 
         let (ctx_row, _) = rows
             .lines
@@ -3402,11 +3440,11 @@ mod tests {
             .zip(&row_texts)
             .find(|(_, text)| *text == "  │  context    line")
             .expect("context row");
-        assert_eq!(ctx_row.spans[0].style.fg, Some(theme::MUTED));
+        assert_eq!(ctx_row.spans[0].style.fg, Some(dark.muted));
         assert!(
             ctx_row.spans[1..]
                 .iter()
-                .all(|s| s.style.fg == Some(theme::MUTED))
+                .all(|s| s.style.fg == Some(dark.muted))
         );
 
         let minus_row = rows
@@ -3414,14 +3452,14 @@ mod tests {
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content == "-old\\x1b[31m"))
             .expect("minus row");
-        assert_eq!(minus_row.spans[1].style.fg, Some(theme::ERR));
+        assert_eq!(minus_row.spans[1].style.fg, Some(dark.err));
 
         let plus_row = rows
             .lines
             .iter()
             .find(|l| l.spans.iter().any(|s| s.content == "+new\\u{202e}"))
             .expect("plus row");
-        assert_eq!(plus_row.spans[1].style.fg, Some(theme::OK));
+        assert_eq!(plus_row.spans[1].style.fg, Some(dark.ok));
 
         // Path 2 synthesized diff keeps max 2 leading context lines (`ctx2`, `ctx3`, not `ctx1`).
         assert!(
@@ -3574,7 +3612,7 @@ mod tests {
         ];
         let ctx = Context::from_blocks(blocks).unwrap();
         let tr = Arc::new(Transcript::from_materials(&ctx, &[]));
-        let rows = Rows::wrap(tr.clone(), 120);
+        let rows = Rows::wrap(tr.clone(), 120, &crate::render::theme::Theme::dark());
 
         let forbidden = [
             '\x1b', '\r', '\0', '\x07', '\x08', '\x0c', '\x7f', '\t', '\n', '\u{061c}', '\u{200e}',
@@ -3646,7 +3684,7 @@ mod tests {
         assert_eq!(cards[1].title, "Read");
         assert_eq!(cards[1].summary, None);
 
-        let rows = Rows::wrap(tr.clone(), 100);
+        let rows = Rows::wrap(tr.clone(), 100, &crate::render::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert_eq!(
             row_texts
@@ -3716,7 +3754,7 @@ mod tests {
         let tr = Arc::new(Transcript::from_materials(&ctx, &[]));
 
         for width in 1u16..=4 {
-            let rows = Rows::wrap(tr.clone(), width);
+            let rows = Rows::wrap(tr.clone(), width, &crate::render::theme::Theme::dark());
             assert!(!rows.is_empty());
             let mut combined = String::new();
             for i in 0..rows.len() {
@@ -3791,7 +3829,7 @@ mod tests {
                 TranscriptSegment::MarkdownBody("Visible answer".into()),
             ]
         );
-        let rows = Rows::wrap(tr, 80);
+        let rows = Rows::wrap(tr, 80, &crate::render::theme::Theme::dark());
         let non_empty: Vec<String> = (0..rows.len())
             .map(|i| rows.row_text(i).unwrap())
             .filter(|l| !l.is_empty())

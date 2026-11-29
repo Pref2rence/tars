@@ -110,6 +110,8 @@ impl App {
             {
                 entry.preview.layout(self.view_width);
             }
+            let theme = self.theme();
+            let view_width = self.view_width;
             if let Some(super::Panel::Info {
                 kind,
                 lines,
@@ -118,7 +120,7 @@ impl App {
             }) = &mut self.panel
             {
                 *scroll = (*scroll).min(
-                    crate::transcript::info_panel_row_count(kind, lines, self.view_width)
+                    crate::transcript::info_panel_row_count(kind, lines, view_width, &theme)
                         .saturating_sub(1),
                 );
             }
@@ -151,6 +153,9 @@ impl App {
                     super::commands::Panel::Provider(wizard) => {
                         wizard.paste_single_line(text);
                     }
+                    super::commands::Panel::Mcp(mcp) => {
+                        mcp.paste_single_line(text);
+                    }
                     _ => {}
                 }
                 return;
@@ -159,17 +164,40 @@ impl App {
                 return;
             }
             if let Some(entry) = self.entries.get_mut(self.selected) {
-                if entry.workspace_rules_trust.is_some() || entry.workspace_agents_trust.is_some() {
+                if entry.workspace_rules_trust.is_some()
+                    || entry.workspace_agents_trust.is_some()
+                    || entry.workspace_mcp_trust.is_some()
+                {
                     return;
                 }
-                if let Some(reason) = &mut entry.approval_reason {
-                    if !is_guarded {
-                        reason.extend(text.chars().filter(|c| !c.is_control()));
+                if let Some(front_kind) = entry.front_prompt_kind() {
+                    match front_kind {
+                        super::state::PromptKind::Approval => {
+                            if let Some(reason) = &mut entry.approval_reason
+                                && !is_guarded
+                            {
+                                reason.extend(text.chars().filter(|c| !c.is_control()));
+                            }
+                            return;
+                        }
+                        super::state::PromptKind::Clarification => {
+                            let too_small = self.too_small
+                                || self.view_height < 19
+                                || self.view_width.saturating_add(4) < 30;
+                            if !is_guarded
+                                && !too_small
+                                && let Some(clar) = entry.clarification_queue.front_mut()
+                                && clar.custom_editing
+                            {
+                                let remaining = super::state::MAX_CLARIFICATION_CUSTOM_CHARS
+                                    .saturating_sub(clar.custom_draft.chars().count());
+                                clar.custom_draft.extend(
+                                    text.chars().filter(|c| !c.is_control()).take(remaining),
+                                );
+                            }
+                            return;
+                        }
                     }
-                    return;
-                }
-                if !entry.approval_queue.is_empty() {
-                    return;
                 }
             }
             if let Some(find) = &mut self.find
@@ -177,6 +205,13 @@ impl App {
             {
                 find.query.extend(text.chars().filter(|c| !c.is_control()));
                 self.recompute_find_matches(true);
+                return;
+            }
+            if let Some(search) = &mut self.history_search {
+                search
+                    .query
+                    .extend(text.chars().filter(|c| !c.is_control()));
+                search.selected = 0;
                 return;
             }
             if self.entries.get(self.selected).is_some() {
@@ -258,6 +293,8 @@ impl App {
                 Some(TrustPromptKind::Rules)
             } else if entry.workspace_agents_trust.is_some() {
                 Some(TrustPromptKind::Agents)
+            } else if entry.workspace_mcp_trust.is_some() {
+                Some(TrustPromptKind::Mcp)
             } else {
                 None
             }
@@ -266,8 +303,16 @@ impl App {
             self.workspace_trust_key(key, kind, is_workspace_trust_guarded);
             return;
         }
+        let front_prompt = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.front_prompt_kind());
+        if let Some(super::state::PromptKind::Clarification) = front_prompt {
+            self.clarification_key(key, is_guarded);
+            return;
+        }
         if let Some(entry) = self.entries.get_mut(self.selected)
-            && !entry.approval_queue.is_empty()
+            && front_prompt == Some(super::state::PromptKind::Approval)
         {
             if key.kind != KeyEventKind::Press {
                 return;
@@ -468,7 +513,8 @@ impl App {
                 }
                 _ => {}
             }
-        } else if self.find.as_ref().is_some_and(|f| !f.editing) {
+        }
+        if self.find.as_ref().is_some_and(|f| !f.editing) {
             let no_ctrl_alt = !key
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -511,6 +557,45 @@ impl App {
                 _ => {}
             }
         }
+        if self.history_search.is_some() {
+            self.history_search_key(key);
+            return;
+        }
+        if key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Char('?')
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && !self.shell_mode
+            && self.find.is_none()
+            && self.history_search.is_none()
+            && !self.has_active_text_draft()
+            && self.at_popup.is_none()
+        {
+            self.show_shortcuts_cheatsheet();
+            return;
+        }
+        if key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Char('!')
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+            && !self.shell_mode
+            && self.find.is_none()
+            && self.history_search.is_none()
+            && !self.has_active_text_draft()
+            && self.at_popup.is_none()
+        {
+            self.shell_mode = true;
+            return;
+        }
+        if self.shell_mode
+            && key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Backspace
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && !self.has_active_text_draft()
+        {
+            self.shell_mode = false;
+            return;
+        }
         let is_backtab = key.code == KeyCode::BackTab
             || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
         if is_backtab {
@@ -518,6 +603,9 @@ impl App {
             return;
         }
         if key.kind == KeyEventKind::Press && key.code == KeyCode::Tab && key.modifiers.is_empty() {
+            if self.shell_mode {
+                return;
+            }
             if self
                 .at_popup
                 .as_ref()
@@ -531,8 +619,10 @@ impl App {
         }
         if key.kind == KeyEventKind::Press
             && (key.code == KeyCode::F(1)
+                || input::control(key, 'p')
                 || (key.code == KeyCode::Char('/')
                     && key.modifiers.is_empty()
+                    && !self.shell_mode
                     && !self.has_active_text_draft()))
         {
             self.show_commands();
@@ -549,7 +639,9 @@ impl App {
                 }
                 self.sync_at_popup();
             } else if key.kind == KeyEventKind::Press {
-                if self
+                if self.shell_mode {
+                    self.submit_user_shell();
+                } else if self
                     .at_popup
                     .as_ref()
                     .is_some_and(|popup| !popup.candidates.is_empty())
@@ -583,11 +675,29 @@ impl App {
             return;
         }
         if input::control(key, 's') {
-            self.submit();
+            if self.shell_mode {
+                self.submit_user_shell();
+            } else {
+                self.submit();
+            }
+        } else if input::control(key, 'b') {
+            self.background_active_command();
         } else if input::control(key, 'c') {
             self.cancel();
         } else if input::control(key, 'r') {
-            self.retry();
+            let needs_retry = self.entries.get(self.selected).is_some_and(|entry| {
+                entry.session.as_ref().is_some_and(|s| {
+                    matches!(
+                        s.status().save,
+                        tars_core::application::SaveStatus::SaveBlocked { .. }
+                    )
+                }) || (entry.prepared.is_some() && entry.session.is_none())
+            });
+            if needs_retry {
+                self.retry();
+            } else {
+                self.toggle_history_search();
+            }
         } else if input::control(key, 'e') {
             self.export();
         } else if input::control(key, 'g') {
@@ -601,7 +711,9 @@ impl App {
         } else if key.modifiers.contains(KeyModifiers::CONTROL)
             && matches!(
                 key.code,
-                KeyCode::Char('q' | 's' | 'c' | 'r' | 'e' | 'g' | 'o' | 'd' | 'w' | 'f')
+                KeyCode::Char(
+                    'q' | 's' | 'b' | 'c' | 'r' | 'e' | 'g' | 'o' | 'd' | 'w' | 'f' | 'p'
+                )
             )
         {
             // Repeated command keys never fall through into text editing.
@@ -613,6 +725,9 @@ impl App {
                 KeyCode::F(3) if key.kind == KeyEventKind::Press => self.open(),
                 KeyCode::F(4) if key.kind == KeyEventKind::Press => {
                     if !self.entries.is_empty() {
+                        if self.entries.len() > 1 {
+                            self.cancel_selected_user_shell();
+                        }
                         self.selected = (self.selected + 1) % self.entries.len();
                         self.clear_session_overlays();
                         self.refresh_size_flags();
@@ -624,6 +739,8 @@ impl App {
                         {
                             self.refresh_folder_trust_cache(ws);
                         }
+                        self.seed_entry_from_history_cache(self.selected);
+                        self.load_prompt_history();
                         self.update_approval_guard();
                         self.update_workspace_trust_guard();
                     }
@@ -632,7 +749,17 @@ impl App {
                 KeyCode::F(6) if key.kind == KeyEventKind::Press => self.show_tools(),
                 KeyCode::F(7) if key.kind == KeyEventKind::Press => self.show_repair(),
                 KeyCode::Esc if key.kind == KeyEventKind::Press => {
-                    if self.at_popup.take().is_none() {
+                    if self.shell_mode {
+                        if self
+                            .entries
+                            .get(self.selected)
+                            .is_some_and(|e| e.user_shell_cancel.is_some())
+                        {
+                            self.cancel();
+                        } else {
+                            self.shell_mode = false;
+                        }
+                    } else if self.at_popup.take().is_none() {
                         self.cancel();
                     }
                 }
@@ -776,9 +903,100 @@ impl App {
 enum TrustPromptKind {
     Rules,
     Agents,
+    Mcp,
 }
 
 impl App {
+    fn history_search_key(&mut self, key: crossterm::event::KeyEvent) {
+        if input::control(key, 'f') {
+            self.open_find(None);
+            return;
+        }
+        if key.kind == KeyEventKind::Press && key.code == KeyCode::Esc {
+            self.close_history_search(true);
+            return;
+        }
+        if input::control(key, 's') {
+            let has_ws = self.active_or_cli_workspace().is_some();
+            if let Some(search) = &mut self.history_search {
+                if has_ws {
+                    search.current_workspace_only = !search.current_workspace_only;
+                    search.selected = 0;
+                } else {
+                    search.current_workspace_only = false;
+                    self.set_active_notice("No active workspace to filter by");
+                }
+            }
+            return;
+        }
+        let matches: Vec<String> = match &self.history_search {
+            Some(search) => self
+                .matching_history_items(search)
+                .into_iter()
+                .map(|item| item.prompt_text.clone())
+                .collect(),
+            None => return,
+        };
+        if key.kind == KeyEventKind::Press
+            && key.code == KeyCode::Enter
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL)
+        {
+            if let Some(search) = &self.history_search
+                && !matches.is_empty()
+            {
+                let idx = search.selected.min(matches.len() - 1);
+                let chosen = matches[idx].clone();
+                self.close_history_search(false);
+                input::set_editor_text(self.active_editor_mut(), &chosen, false);
+                self.clear_active_paste_store();
+                if let Some(entry) = self.entries.get_mut(self.selected) {
+                    entry.reset_history_cursor();
+                }
+                self.refresh_viewport_height();
+                self.sync_at_popup();
+            }
+            return;
+        }
+        if input::control(key, 'r') || (key.code == KeyCode::Down && key.modifiers.is_empty()) {
+            if let Some(search) = &mut self.history_search
+                && !matches.is_empty()
+            {
+                let idx = search.selected.min(matches.len() - 1);
+                search.selected = (idx + 1) % matches.len();
+            }
+            return;
+        }
+        if key.code == KeyCode::Up && key.modifiers.is_empty() {
+            if let Some(search) = &mut self.history_search
+                && !matches.is_empty()
+            {
+                let idx = search.selected.min(matches.len() - 1);
+                search.selected = idx.checked_sub(1).unwrap_or(matches.len() - 1);
+            }
+            return;
+        }
+        if key.code == KeyCode::Backspace && key.modifiers.is_empty() {
+            if let Some(search) = &mut self.history_search {
+                search.query.pop();
+                search.selected = 0;
+            }
+            return;
+        }
+        let no_ctrl_alt = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if let KeyCode::Char(c) = key.code
+            && no_ctrl_alt
+            && !c.is_control()
+            && let Some(search) = &mut self.history_search
+        {
+            search.query.push(c);
+            search.selected = 0;
+        }
+    }
+
     fn handle_ctrl_c(&mut self) {
         if self.folder_trust.is_some() {
             self.quitting = true;
@@ -786,10 +1004,17 @@ impl App {
         }
         let now = self.clock.now();
         if let Some(entry) = self.entries.get_mut(self.selected)
-            && !entry.approval_queue.is_empty()
+            && let Some(front_kind) = entry.front_prompt_kind()
         {
-            clear_approvals(entry);
-            self.cancel();
+            match front_kind {
+                super::state::PromptKind::Approval => {
+                    clear_approvals(entry);
+                    self.cancel();
+                }
+                super::state::PromptKind::Clarification => {
+                    cancel_front_clarification(entry);
+                }
+            }
             self.update_approval_guard();
             self.last_ctrl_c_cancel_at = Some(now);
             self.ctrl_c_exit_armed = false;
@@ -800,6 +1025,8 @@ impl App {
                 Some(TrustPromptKind::Rules)
             } else if entry.workspace_agents_trust.is_some() {
                 Some(TrustPromptKind::Agents)
+            } else if entry.workspace_mcp_trust.is_some() {
+                Some(TrustPromptKind::Mcp)
             } else {
                 None
             }
@@ -911,6 +1138,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('y' | 'Y') if no_ctrl_alt => match kind {
                 TrustPromptKind::Rules => self.trust_workspace_rules(),
                 TrustPromptKind::Agents => self.trust_workspace_agents(),
+                TrustPromptKind::Mcp => self.trust_workspace_mcp(),
             },
             KeyCode::Char('n' | 'N') if no_ctrl_alt => self.decline_workspace_trust(kind),
             KeyCode::Esc => self.decline_workspace_trust(kind),
@@ -937,9 +1165,227 @@ impl App {
                         "Declined workspace agent presets; only built-in/user/configured agents are active"
                             .into();
                 }
+                TrustPromptKind::Mcp => {
+                    entry.workspace_mcp_trust = None;
+                    entry.notice =
+                        "Declined workspace .tars/mcp.json; workspace MCP servers were not started"
+                            .into();
+                }
             }
         }
         self.update_workspace_trust_guard();
+    }
+
+    fn clarification_key(&mut self, key: crossterm::event::KeyEvent, is_guarded: bool) {
+        if key.kind != KeyEventKind::Press {
+            return;
+        }
+        let too_small =
+            self.too_small || self.view_height < 19 || self.view_width.saturating_add(4) < 30;
+        if too_small {
+            if key.code == KeyCode::Esc {
+                if let Some(entry) = self.entries.get_mut(self.selected) {
+                    cancel_front_clarification(entry);
+                }
+                self.update_approval_guard();
+            }
+            return;
+        }
+        if is_guarded {
+            if key.code == KeyCode::Esc {
+                if let Some(entry) = self.entries.get_mut(self.selected) {
+                    cancel_front_clarification(entry);
+                }
+                self.update_approval_guard();
+            } else if let Some(entry) = self.entries.get_mut(self.selected)
+                && let Some(clar) = entry.clarification_queue.front_mut()
+            {
+                match key.code {
+                    KeyCode::PageUp => {
+                        clar.follow_cursor = false;
+                        clar.scroll = clar.scroll.saturating_sub(3);
+                    }
+                    KeyCode::PageDown => {
+                        clar.follow_cursor = false;
+                        clar.scroll = clar.scroll.saturating_add(3);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        if input::control(key, 'w') {
+            self.request_close();
+            return;
+        }
+
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        let Some(clar) = entry.clarification_queue.front_mut() else {
+            return;
+        };
+        let q_idx = clar.current_question;
+        let Some(question) = clar.questions.get(q_idx) else {
+            cancel_front_clarification(entry);
+            self.update_approval_guard();
+            return;
+        };
+        let options_len = question.options.len();
+        let multi_select = question.multi_select;
+        let allow_custom = question.allow_custom;
+        let total_rows = options_len + usize::from(allow_custom);
+
+        if clar.custom_editing {
+            let no_ctrl_alt = !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            match key.code {
+                KeyCode::Esc => {
+                    clar.custom_editing = false;
+                    clar.custom_draft = clar.custom_texts[q_idx].clone().unwrap_or_default();
+                }
+                KeyCode::Backspace => {
+                    clar.custom_draft.pop();
+                }
+                KeyCode::Enter if no_ctrl_alt => {
+                    let trimmed = clar.custom_draft.trim().to_owned();
+                    if trimmed.is_empty() {
+                        entry.notice = "Enter a non-empty response or press Esc to go back".into();
+                    } else {
+                        clar.custom_texts[q_idx] = Some(trimmed);
+                        if !multi_select {
+                            clar.single_selections[q_idx] = None;
+                        }
+                        clar.custom_editing = false;
+                        advance_or_submit_clarification(entry);
+                        self.update_approval_guard();
+                    }
+                }
+                KeyCode::Char(c)
+                    if no_ctrl_alt
+                        && !c.is_control()
+                        && clar.custom_draft.chars().count()
+                            < super::state::MAX_CLARIFICATION_CUSTOM_CHARS =>
+                {
+                    clar.custom_draft.push(c);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let no_ctrl_alt = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let is_backtab = key.code == KeyCode::BackTab
+            || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
+        if is_backtab || (key.code == KeyCode::Left && no_ctrl_alt) {
+            if clar.current_question > 0 {
+                clar.step_to(clar.current_question - 1);
+            }
+            return;
+        }
+
+        match key.code {
+            KeyCode::Esc => {
+                cancel_front_clarification(entry);
+                self.update_approval_guard();
+            }
+            KeyCode::PageUp => {
+                clar.follow_cursor = false;
+                clar.scroll = clar.scroll.saturating_sub(3);
+            }
+            KeyCode::PageDown => {
+                clar.follow_cursor = false;
+                clar.scroll = clar.scroll.saturating_add(3);
+            }
+            KeyCode::Up | KeyCode::Char('k') if no_ctrl_alt => {
+                clar.cursor = clar.cursor.saturating_sub(1);
+                clar.follow_cursor = true;
+            }
+            KeyCode::Down | KeyCode::Char('j') if no_ctrl_alt => {
+                if total_rows > 0 {
+                    clar.cursor = (clar.cursor + 1).min(total_rows - 1);
+                }
+                clar.follow_cursor = true;
+            }
+            KeyCode::Char(c @ '1'..='6') if no_ctrl_alt => {
+                let idx = (c as u8 - b'1') as usize;
+                if idx < options_len {
+                    clar.cursor = idx;
+                    clar.follow_cursor = true;
+                    if multi_select {
+                        clar.multi_selections[q_idx][idx] = !clar.multi_selections[q_idx][idx];
+                    } else {
+                        clar.single_selections[q_idx] = Some(idx);
+                        clar.custom_texts[q_idx] = None;
+                        advance_or_submit_clarification(entry);
+                        self.update_approval_guard();
+                    }
+                }
+            }
+            KeyCode::Char(' ') if no_ctrl_alt && multi_select => {
+                if clar.cursor < options_len {
+                    clar.multi_selections[q_idx][clar.cursor] =
+                        !clar.multi_selections[q_idx][clar.cursor];
+                    clar.follow_cursor = true;
+                } else if allow_custom && clar.cursor == options_len {
+                    clar.custom_editing = true;
+                    clar.custom_draft = clar.custom_texts[q_idx].clone().unwrap_or_default();
+                    clar.follow_cursor = true;
+                }
+            }
+            KeyCode::Enter if no_ctrl_alt => {
+                if allow_custom && clar.cursor == options_len {
+                    clar.custom_editing = true;
+                    clar.custom_draft = clar.custom_texts[q_idx].clone().unwrap_or_default();
+                    clar.follow_cursor = true;
+                } else if multi_select {
+                    let has_selection = clar.multi_selections[q_idx].iter().any(|&v| v)
+                        || clar.custom_texts[q_idx]
+                            .as_ref()
+                            .is_some_and(|s| !s.trim().is_empty());
+                    if has_selection {
+                        advance_or_submit_clarification(entry);
+                        self.update_approval_guard();
+                    } else {
+                        entry.notice = "Select at least one option or enter custom input".into();
+                    }
+                } else if clar.cursor < options_len {
+                    clar.single_selections[q_idx] = Some(clar.cursor);
+                    clar.custom_texts[q_idx] = None;
+                    advance_or_submit_clarification(entry);
+                    self.update_approval_guard();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn advance_or_submit_clarification(entry: &mut super::Entry) {
+    let Some(clar) = entry.clarification_queue.front_mut() else {
+        return;
+    };
+    let next_q = clar.current_question + 1;
+    if next_q < clar.questions.len() {
+        clar.step_to(next_q);
+        return;
+    }
+    if let Some(clar) = entry.clarification_queue.pop_front() {
+        let answers = clar.build_answers();
+        clar.respond(tars_core::permission::ClarificationDecision::Answered { answers });
+        entry.notice.clear();
+    }
+}
+
+fn cancel_front_clarification(entry: &mut super::Entry) {
+    if let Some(clar) = entry.clarification_queue.pop_front() {
+        clar.respond(tars_core::permission::ClarificationDecision::Cancelled {
+            reason: Some("cancelled by user".into()),
+        });
+        entry.notice = "Clarification cancelled".into();
     }
 }
 
@@ -953,6 +1399,12 @@ fn scroll_workspace_trust(entry: &mut super::Entry, kind: TrustPromptKind, code:
         }
         TrustPromptKind::Agents => {
             let Some(prompt) = entry.workspace_agents_trust.as_mut() else {
+                return;
+            };
+            (prompt.body_lines.len(), &mut prompt.scroll)
+        }
+        TrustPromptKind::Mcp => {
+            let Some(prompt) = entry.workspace_mcp_trust.as_mut() else {
                 return;
             };
             (prompt.body_lines.len(), &mut prompt.scroll)
@@ -987,10 +1439,12 @@ fn scroll_approval(entry: &mut super::Entry, code: KeyCode) {
 
 impl App {
     fn paste_into_composer(&mut self, text: &str) {
+        let shell_mode = self.shell_mode;
         let Some(entry) = self.entries.get_mut(self.selected) else {
             return;
         };
-        if entry.viewed_agent_id.is_none()
+        if !shell_mode
+            && entry.viewed_agent_id.is_none()
             && let Some(tokens) = crate::input::image::parse_pasted_path_tokens(text)
         {
             let workspace_root = entry

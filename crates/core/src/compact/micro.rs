@@ -490,6 +490,15 @@ fn format_tool_label(call: Option<&ToolCallPayload>) -> String {
         return name;
     }
 
+    if call.tool_name == BuiltinTool::ReadCommandOutput.name()
+        || call.tool_name == BuiltinTool::StopCommand.name()
+    {
+        if let Some(command_id) = arg_str("command_id") {
+            return format!("{name} command_id=\"{command_id}\"");
+        }
+        return name;
+    }
+
     if call.tool_name == BuiltinTool::Recall.name() {
         if let Some(id) = arg_str("id") {
             return format!("{name} id=\"{id}\"");

@@ -184,6 +184,13 @@ pub(crate) fn prelude_budget_config(
             )
         })
         .collect();
+    if definition
+        .tools
+        .contains(&crate::definition::WorkspaceTool::RunCommand)
+    {
+        tools.push(crate::tools::read_command_output_tool_definition());
+        tools.push(crate::tools::stop_command_tool_definition());
+    }
     if persistent {
         tools.push(crate::compact::recall::recall_tool_definition());
     }
@@ -236,6 +243,12 @@ pub struct HostOptions {
     pub coordinator: super::CoordinatorConfig,
     /// Authorized named model profiles selectable via `spawn_agent` `model.profile`.
     pub model_profiles: std::collections::BTreeMap<String, ModelProfile>,
+    /// Whether `<workspace_root>/.tars/mcp.json` should be trusted and persisted on open.
+    pub trust_workspace_mcp: bool,
+    /// Whether the built-in `ask_user` interactive clarification tool is enabled for sessions.
+    ///
+    /// Defaults to `false` so headless/non-interactive callers and minimal fixtures remain unaffected.
+    pub ask_user_enabled: bool,
 }
 impl Default for HostOptions {
     fn default() -> Self {
@@ -247,6 +260,8 @@ impl Default for HostOptions {
             credentials_path: None,
             coordinator: super::CoordinatorConfig::default(),
             model_profiles: std::collections::BTreeMap::new(),
+            trust_workspace_mcp: false,
+            ask_user_enabled: false,
         }
     }
 }
@@ -374,6 +389,8 @@ pub struct OpenReport {
     pub workspace_rules: WorkspaceRulesReport,
     /// Trust and activation status of workspace `.tars/agents/*.md` presets.
     pub workspace_agents: WorkspaceAgentsReport,
+    /// Trust and activation status of workspace `.tars/mcp.json`.
+    pub workspace_mcp: crate::mcp::WorkspaceMcpReport,
 }
 
 /// Running compaction settings for one open session.
@@ -551,6 +568,152 @@ pub enum ApplicationError {
     /// Material export or sidecar verification failed.
     #[error("material operation failed: {0}")]
     Material(#[source] Arc<crate::material::MaterialError>),
+    /// Command runtime or platform sandbox is unavailable for user shell execution.
+    #[error("command execution unavailable: {0}")]
+    CommandUnavailable(String),
+    /// Referenced background shell command does not exist in this session.
+    #[error("unknown background command: {0}")]
+    UnknownBackgroundCommand(String),
+    /// Background shell capacity reached or command cannot be backgrounded.
+    #[error("background command error: {0}")]
+    BackgroundCommand(String),
+    /// File rewind aborted because one or more files were modified externally after the last checkpoint.
+    #[error("rewind conflict on externally modified files: {}", .0.join(", "))]
+    RewindConflict(Vec<String>),
+    /// Rewind cannot proceed safely in the requested mode or session state.
+    #[error("rewind blocked: {0}")]
+    RewindBlocked(String),
+    /// Pinned workspace filesystem access failed.
+    #[error("workspace access failed: {0}")]
+    Workspace(#[source] Arc<crate::workspace::WorkspaceError>),
+    /// Runtime MCP management or workspace MCP loading/trust failed.
+    #[error("MCP error: {0}")]
+    Mcp(String),
+}
+
+/// Source of a [`WorkspaceDiffReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceDiffSource {
+    /// Diff collected from the Git working tree (`git diff` plus untracked files).
+    Git,
+    /// Diff synthesized from TARS write-tool checkpoints vs current workspace files.
+    Checkpoints,
+    /// No workspace root is configured, or no tracked workspace changes were recorded.
+    Empty,
+}
+
+/// Change kind for one entry in [`WorkspaceDiffReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceDiffStatus {
+    /// Newly created or untracked file.
+    Added,
+    /// Modified existing file.
+    Modified,
+    /// Deleted file.
+    Deleted,
+    /// Renamed file.
+    Renamed,
+}
+
+/// Single file entry in [`WorkspaceDiffReport`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDiffFile {
+    /// Workspace-relative file path.
+    pub path: String,
+    /// File change status.
+    pub status: WorkspaceDiffStatus,
+    /// Number of added lines in `diff`.
+    pub lines_added: usize,
+    /// Number of removed lines in `diff`.
+    pub lines_removed: usize,
+    /// Unified diff text (possibly truncated when bounded).
+    pub diff: String,
+}
+
+/// Aggregated workspace diff report produced by [`crate::application::ManagedSession::workspace_diff`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDiffReport {
+    /// Where the diff information came from.
+    pub source: WorkspaceDiffSource,
+    /// Changed files in deterministic path order.
+    pub files: Vec<WorkspaceDiffFile>,
+    /// Whether any file diffs or total output were truncated to fit bounds.
+    pub truncated: bool,
+    /// Optional informational note (for example, when `workspace_root` is unset or non-Git caveats).
+    pub notice: Option<String>,
+}
+
+/// Summary of one turn checkpoint available for [`crate::application::ManagedSession::rewind`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindPoint {
+    /// Unique checkpoint identifier.
+    pub checkpoint_id: String,
+    /// Monotonic root turn sequence number within this session.
+    pub turn_seq: u64,
+    /// Sanitized single-line preview of the user prompt for this turn.
+    pub prompt_preview: String,
+    /// Sorted list of workspace-relative file paths modified during this turn.
+    pub files_changed: Vec<String>,
+    /// Whether rewinding the conversation Context to before this turn is currently valid.
+    pub can_rewind_conversation: bool,
+    /// Reason conversation rewind is unavailable when `can_rewind_conversation` is `false`.
+    pub conversation_block_reason: Option<String>,
+    /// Unix epoch timestamp in milliseconds when this checkpoint was recorded.
+    pub created_at_ms: u64,
+}
+
+/// Scope of a [`crate::application::ManagedSession::rewind`] operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewindMode {
+    /// Rewind only the conversation Context to before the target turn, leaving workspace files untouched.
+    ConversationOnly,
+    /// Restore only workspace files to their state before the target turn, leaving conversation Context untouched.
+    FilesOnly,
+    /// Synchronously rewind both conversation Context and workspace files.
+    Both,
+}
+
+/// Summary of changes applied by [`crate::application::ManagedSession::rewind`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindOutcome {
+    /// Target checkpoint identifier that was rewound.
+    pub checkpoint_id: String,
+    /// Rewind mode executed.
+    pub mode: RewindMode,
+    /// Workspace-relative file paths whose prior contents and permissions were restored.
+    pub restored_files: Vec<String>,
+    /// Workspace-relative file paths created in or after the target turn that were removed.
+    pub removed_files: Vec<String>,
+    /// Number of Context blocks removed from the end of the conversation.
+    pub blocks_removed: usize,
+}
+
+/// Result of an explicit user shell command (`!`) executed via
+/// [`crate::application::ManagedSession::run_user_shell`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserShellResult {
+    /// Original shell command string.
+    pub command: String,
+    /// Process exit code, when available (`None` when backgrounded or signalled without code).
+    pub exit_code: Option<i32>,
+    /// Terminating Unix signal number, when signalled.
+    pub signal: Option<i32>,
+    /// Bounded captured stdout and stderr output.
+    pub output: String,
+    /// Whether the output was truncated due to byte bounds.
+    pub truncated: bool,
+    /// Number of omitted bytes when truncated.
+    pub omitted_bytes: usize,
+    /// Elapsed foreground execution time in milliseconds.
+    pub wall_time_ms: u64,
+    /// Whether the command executed inside the platform sandbox.
+    pub sandboxed: bool,
+    /// Whether execution was cancelled via the caller's cancellation token.
+    pub cancelled: bool,
+    /// Whether execution exceeded the requested timeout.
+    pub timed_out: bool,
+    /// Assigned background command identifier if moved to background via `Ctrl-B`.
+    pub background_command_id: Option<String>,
 }
 impl From<StoreError> for ApplicationError {
     fn from(error: StoreError) -> Self {
@@ -560,6 +723,11 @@ impl From<StoreError> for ApplicationError {
 impl From<crate::material::MaterialError> for ApplicationError {
     fn from(error: crate::material::MaterialError) -> Self {
         Self::Material(Arc::new(error))
+    }
+}
+impl From<crate::workspace::WorkspaceError> for ApplicationError {
+    fn from(error: crate::workspace::WorkspaceError) -> Self {
+        Self::Workspace(Arc::new(error))
     }
 }
 

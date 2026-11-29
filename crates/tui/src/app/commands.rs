@@ -41,12 +41,14 @@ pub(crate) enum Panel {
         scroll: usize,
     },
     Repair(Box<super::repair::RepairPanel>),
+    Rewind(Box<super::rewind::RewindPanelState>),
     ModeSelect {
         selected: usize,
     },
     Agents {
         selected: usize,
     },
+    Mcp(Box<super::mcp::McpPanelState>),
     Provider(Box<super::provider::ProviderWizardState>),
 }
 
@@ -58,6 +60,7 @@ pub(super) fn command_status_line(status: &tars_core::sandbox::SandboxStatus) ->
 
 pub(super) const DOCTOR_PANEL_TITLE: &str = "Doctor · environment & configuration check";
 pub(crate) const TRUST_PANEL_TITLE: &str = "Workspace trust";
+pub(crate) const KEYBOARD_SHORTCUTS_TITLE: &str = "Keyboard shortcuts · ? / Esc to close";
 
 pub(crate) const COMMANDS: &[(&str, &str)] = &[
     (
@@ -80,6 +83,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("sessions", "Find and open a saved or active session"),
     ("find", "Search text in the current conversation (Ctrl-F)"),
     ("agents", "List session agents and switch transcript view"),
+    (
+        "mcp",
+        "Inspect, reconnect, enable/disable, or configure MCP servers",
+    ),
     ("queue", "Inspect, pop, or clear queued prompts"),
     ("image", "Attach, list, remove, or clear pending images"),
     ("rename", "Rename or clear the current session title"),
@@ -100,6 +107,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     (
         "notify",
         "Configure terminal notifications: auto | osc9 | osc777 | bel | off",
+    ),
+    (
+        "theme",
+        "Show or switch color theme: auto | dark | light | high-contrast",
     ),
     (
         "rules",
@@ -129,6 +140,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ),
     ("help", "Keyboard shortcuts and session behavior"),
     ("tools", "Expand recorded tool calls and complete results"),
+    (
+        "diff",
+        "Show workspace changes from git or session checkpoints",
+    ),
+    (
+        "rewind",
+        "Rewind conversation and/or files to a turn checkpoint",
+    ),
     (
         "repair",
         "Inspect incomplete tool exchanges before continuing",
@@ -294,6 +313,16 @@ impl App {
                     && active_provider.is_none_or(|provider| provider == choice.provider)
             }
         }
+    }
+
+    pub(super) fn show_shortcuts_cheatsheet(&mut self) {
+        self.at_popup = None;
+        self.panel = Some(Panel::Info {
+            title: KEYBOARD_SHORTCUTS_TITLE.into(),
+            kind: InfoKind::Markdown,
+            scroll: 0,
+            lines: keyboard_shortcuts_lines(),
+        });
     }
 
     pub(super) fn show_commands(&mut self) {
@@ -534,9 +563,12 @@ impl App {
                                 tars_core::permission::PermissionMode::AcceptEdits => 2,
                                 tars_core::permission::PermissionMode::FullAccess => 3,
                             };
-                            self.panel = Some(Panel::ModeSelect { selected: selected_idx });
+                            self.panel = Some(Panel::ModeSelect {
+                                selected: selected_idx,
+                            });
                         } else {
-                            self.notice = "Open a session first to change its permission mode".into();
+                            self.notice =
+                                "Open a session first to change its permission mode".into();
                         }
                     } else {
                         self.notice = "Open a session first to change its permission mode".into();
@@ -567,6 +599,11 @@ impl App {
                 let arg = clean.strip_prefix("notify").unwrap_or("").trim();
                 self.notify_command(arg);
             }
+            "theme" => {
+                let clean = query.trim_start_matches('/').trim();
+                let arg = clean.strip_prefix("theme").unwrap_or("").trim();
+                self.theme_command(arg);
+            }
             "rules" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("rules").unwrap_or("").trim();
@@ -583,53 +620,32 @@ impl App {
             "doctor" => self.run_doctor(),
             "trust" => self.show_trust_status(),
             "init" => self.run_init(),
-            "help" => self.panel = Some(Panel::Info {
-                title: "Keyboard shortcuts".into(),
-                kind: InfoKind::Markdown,
-                scroll: 0,
-                lines: [
-                    "## Session & Models",
-                    "- `/new` / `F2`, `/clear` — start a fresh session keeping current model and settings",
-                    "- `/resume [selector]` · `/sessions` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
-                    "- `/model [profile | profile:model]` · `/provider` — switch models in a new session or run the 3-step provider wizard",
-                    "- `/rename <title> | --clear` · `/fork [title]` — rename or fork the current idle session",
-                    "- `F3` open · `F4` next session · `F5` refresh · `/` or `F1` commands",
-                    "",
-                    "## Editing & Input",
-                    "- `Enter` / `Ctrl-S` send (or queue while running) · `Ctrl-J` / `Alt-Enter` newline · `Ctrl-G` / `/edit` external editor",
-                    "- `↑` / `↓` prompt history · `Ctrl-Z` undo · `Ctrl-Y` redo",
-                    "- `Tab` complete `/command`, `/image`, `/model`, `/copy`, or `@workspace/path` · `@` floating workspace file popup (`↑↓` select, `Tab`/`Enter` insert, `Esc` close)",
-                    "- `/image [<path> | remove <n> | clear]` · `/queue [list | pop | clear]` — manage pending images and queued prompts",
-                    "",
-                    "## Navigation & Search",
-                    "- `Ctrl-F` / `/find [query]` — search current conversation (`Enter`/`n` next, `N` prev, `/` edit, `Esc` close)",
-                    "- `PageUp` / `PageDown` · `Alt-U`/`D` · `Alt-↑/↓` · `Shift-↑/↓` — scroll conversation",
-                    "- `Ctrl-Home` / `Ctrl-End` (or `Home`/`End` when empty) — jump to top / bottom",
-                    "- `/export-md [path]` · `/copy [code [N] | id]` — export Markdown or copy reply, code block, or session ID",
-                    "",
-                    "## Tools, Permissions & Agents",
-                    "- Inline approval & `.tars/` trust cards: `1`/`y`/`Enter` allow, `2`/`s` session, `3`/`w` workspace, `n` deny, `Shift-Tab` mode, `↑↓`/`PgUp`/`PgDn` scroll",
-                    "- `/mode [name]` · `Shift-Tab` · `/rules [list | remove <N> | clear]` — inspect or change permission mode and command rules",
-                    "- Ctrl-O / F6 / /tools — expand recorded tool calls and complete results",
-                    "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
-                    "- `/compact` · `/auto_compact [on|off|PERCENT]` · `/summary` · `/context` — manage compaction and inspect token breakdown",
-                    "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, and material repair",
-                    "",
-                    "## Exit & Recovery",
-                    "- `Esc` interrupt work · `Ctrl-C` interrupt/decline, or save and exit when idle (1.5s grace after cancel)",
-                    "- `Ctrl-Q` / `/quit` save and quit · `Ctrl-W` / `/close` save and close · `Ctrl-D` / `/discard` discard local unsaved materials",
-                    "- `Ctrl-R` / `/retry` · `Ctrl-E` / `/export` — retry blocked save or export recovery materials",
-                ]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            }),
+            "help" => {
+                self.panel = Some(Panel::Info {
+                    title: "Keyboard shortcuts".into(),
+                    kind: InfoKind::Markdown,
+                    scroll: 0,
+                    lines: keyboard_shortcuts_lines(),
+                })
+            }
             "tools" => self.show_tools(),
+            "mcp" => self.open_mcp_panel(),
+            "diff" => self.show_workspace_diff(),
+            "rewind" => self.show_rewind(),
             "repair" => self.show_repair(),
             "status" => {
-                let mut lines = vec![format!("Config: {}", self.options.config_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "none".into())),
+                let mut lines = vec![
+                    format!(
+                        "Config: {}",
+                        self.options
+                            .config_path
+                            .as_ref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "none".into())
+                    ),
                     format!("Store: {}", self.options.store.display()),
-                    format!("Recovery exports: {}", self.options.recovery_dir.display())];
+                    format!("Recovery exports: {}", self.options.recovery_dir.display()),
+                ];
                 if let Some(line) = self.search_status_line() {
                     lines.push(line);
                 }
@@ -642,11 +658,7 @@ impl App {
                         format!("Model: {}", entry.model()),
                         format!(
                             "Prompt cache: {}",
-                            if entry.prompt_cache() {
-                                "on"
-                            } else {
-                                "off"
-                            }
+                            if entry.prompt_cache() { "on" } else { "off" }
                         ),
                         format!(
                             "Code execution: {}",
@@ -674,10 +686,7 @@ impl App {
                         .as_ref()
                         .and_then(|session| session.work_capacity())
                     {
-                        lines.push(format!(
-                            "Works: {} / {}",
-                            capacity.used, capacity.capacity
-                        ));
+                        lines.push(format!("Works: {} / {}", capacity.used, capacity.capacity));
                     }
                     if let Some(usage) = entry
                         .session
@@ -704,7 +713,7 @@ impl App {
                         ));
                         lines.push(format!(
                             "Background tasks: {} running",
-                            session.active_finite_background_tasks()
+                            session.active_background_tasks()
                         ));
                         if let Some(viewed_id) = &entry.viewed_agent_id {
                             let label = entry
@@ -1357,6 +1366,38 @@ impl App {
         self.dirty = true;
     }
 
+    fn theme_command(&mut self, arg: &str) {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            let resolved = self.theme_mode.resolved_label(self.detected_terminal_dark);
+            let label = if self.theme_mode == crate::render::theme::ThemeMode::Auto {
+                format!("auto ({resolved})")
+            } else {
+                self.theme_mode.as_str().to_owned()
+            };
+            self.set_active_notice(format!(
+                "Theme: {label} · /theme auto | dark | light | high-contrast"
+            ));
+            self.dirty = true;
+            return;
+        }
+        let Some(mode) = crate::render::theme::ThemeMode::parse(trimmed) else {
+            self.set_active_notice("Usage: /theme [auto | dark | light | high-contrast]");
+            self.dirty = true;
+            return;
+        };
+        self.theme_mode = mode;
+        self.refresh_theme_caches();
+        let resolved = mode.resolved_label(self.detected_terminal_dark);
+        let msg = if mode == crate::render::theme::ThemeMode::Auto {
+            format!("Theme set to auto ({resolved})")
+        } else {
+            format!("Theme set to {resolved}")
+        };
+        self.set_active_notice(msg);
+        self.dirty = true;
+    }
+
     pub(super) fn execute_slash_command_item(
         &mut self,
         item: &SlashCommandItem,
@@ -1455,7 +1496,7 @@ impl App {
             ""
         };
         match arg {
-            "" => {
+            "" | "status" => {
                 let usage = session.context_usage();
                 self.panel = Some(Panel::Info {
                     title: "Automatic compaction".into(),
@@ -1745,6 +1786,14 @@ impl App {
             self.provider_key(key);
             return;
         }
+        if matches!(self.panel, Some(Panel::Rewind(_))) {
+            self.rewind_key(key);
+            return;
+        }
+        if matches!(self.panel, Some(Panel::Mcp(_))) {
+            self.mcp_panel_key(key);
+            return;
+        }
         let Some(mut panel) = self.panel.take() else {
             return;
         };
@@ -1755,8 +1804,8 @@ impl App {
             return;
         }
         let (query, selected, current_workspace_only, commands) = match &mut panel {
-            Panel::Repair(_) | Panel::Provider(_) => {
-                unreachable!("repair and provider keys handled separately")
+            Panel::Repair(_) | Panel::Provider(_) | Panel::Rewind(_) | Panel::Mcp(_) => {
+                unreachable!("repair, provider, rewind, and mcp keys handled separately")
             }
             Panel::ModeSelect { selected } => {
                 const MODES: [tars_core::permission::PermissionMode; 4] = [
@@ -1891,13 +1940,28 @@ impl App {
                 return;
             }
             Panel::Info {
+                title,
                 kind,
                 scroll,
                 lines,
-                ..
             } => {
-                let max = crate::transcript::info_panel_row_count(kind, lines, self.view_width)
-                    .saturating_sub(1);
+                if title == KEYBOARD_SHORTCUTS_TITLE
+                    && key.kind == KeyEventKind::Press
+                    && !key.modifiers.intersects(
+                        crossterm::event::KeyModifiers::CONTROL
+                            | crossterm::event::KeyModifiers::ALT,
+                    )
+                    && matches!(key.code, KeyCode::Char('?' | ' ') | KeyCode::Enter)
+                {
+                    return;
+                }
+                let max = crate::transcript::info_panel_row_count(
+                    kind,
+                    lines,
+                    self.view_width,
+                    &self.theme(),
+                )
+                .saturating_sub(1);
                 match key.code {
                     KeyCode::Down => *scroll = scroll.saturating_add(1).min(max),
                     KeyCode::PageDown => *scroll = scroll.saturating_add(5).min(max),
@@ -1985,87 +2049,27 @@ impl App {
                         }
                         _ => {}
                     }
-                } else if let Some(arg_prefix) =
-                    crate::input::image::strip_image_command_prefix(clean)
-                {
-                    match crate::input::image::complete_image_arg(
-                        arg_prefix,
-                        workspace_root.as_deref(),
-                    ) {
-                        crate::input::image::ImageArgCompletion::Modified {
-                            replacement,
-                            notice,
-                        } => {
-                            *query = format!("image {replacement}");
-                            *selected = 0;
-                            if let Some(msg) = notice {
-                                if let Some(entry) = self.entries.get_mut(self.selected) {
-                                    entry.notice = msg;
-                                } else {
-                                    self.notice = msg;
-                                }
-                            }
-                        }
-                        crate::input::image::ImageArgCompletion::Notice(msg) => {
-                            if let Some(entry) = self.entries.get_mut(self.selected) {
-                                entry.notice = msg;
-                            } else {
-                                self.notice = msg;
-                            }
-                        }
-                        crate::input::image::ImageArgCompletion::None => {}
+                } else {
+                    let profile_names = self.model_completion_candidates();
+                    let agent_candidates = self.agent_completion_candidates();
+                    let resume_ids = self.resume_completion_ids();
+                    let ctx = input::CompletionContext {
+                        workspace_root: workspace_root.as_deref(),
+                        profile_names: &profile_names,
+                        slash_commands: &[],
+                        agent_candidates: &agent_candidates,
+                        resume_ids: &resume_ids,
+                    };
+                    if let Some((cmd, _, result)) = input::complete_slash_arg(clean, &ctx) {
+                        apply_panel_subcommand_completion(
+                            cmd,
+                            result,
+                            query,
+                            selected,
+                            self.entries.get_mut(self.selected),
+                            &mut self.notice,
+                        );
                     }
-                } else if let Some(arg_prefix) = input::strip_model_command_prefix(clean) {
-                    let candidates = self.model_completion_candidates();
-                    let result = input::complete_model_arg(arg_prefix, &candidates);
-                    apply_panel_subcommand_completion(
-                        "model",
-                        result,
-                        query,
-                        selected,
-                        self.entries.get_mut(self.selected),
-                        &mut self.notice,
-                    );
-                } else if let Some(arg_prefix) = input::strip_copy_command_prefix(clean) {
-                    let result = input::complete_copy_arg(arg_prefix);
-                    apply_panel_subcommand_completion(
-                        "copy",
-                        result,
-                        query,
-                        selected,
-                        self.entries.get_mut(self.selected),
-                        &mut self.notice,
-                    );
-                } else if let Some(arg_prefix) = input::strip_effort_command_prefix(clean) {
-                    let result = input::complete_effort_arg(arg_prefix);
-                    apply_panel_subcommand_completion(
-                        "effort",
-                        result,
-                        query,
-                        selected,
-                        self.entries.get_mut(self.selected),
-                        &mut self.notice,
-                    );
-                } else if let Some(arg_prefix) = input::strip_thinking_command_prefix(clean) {
-                    let result = input::complete_thinking_arg(arg_prefix);
-                    apply_panel_subcommand_completion(
-                        "thinking",
-                        result,
-                        query,
-                        selected,
-                        self.entries.get_mut(self.selected),
-                        &mut self.notice,
-                    );
-                } else if let Some(arg_prefix) = input::strip_notify_command_prefix(clean) {
-                    let result = input::complete_notify_arg(arg_prefix);
-                    apply_panel_subcommand_completion(
-                        "notify",
-                        result,
-                        query,
-                        selected,
-                        self.entries.get_mut(self.selected),
-                        &mut self.notice,
-                    );
                 }
             }
             KeyCode::Up => *selected = selected.saturating_sub(1),
@@ -2341,6 +2345,51 @@ fn auto_compact_lines(
     lines.push(String::new());
     lines.push("/auto_compact on | off | PERCENT (10-95)".into());
     lines
+}
+
+fn keyboard_shortcuts_lines() -> Vec<String> {
+    [
+        "## Session & Models",
+        "- `?` (empty draft) · `/help` — open keyboard shortcuts (`Esc` / `?` / `Enter` / `Space` closes)",
+        "- `/new` / `F2`, `/clear` — start a fresh session keeping current model and settings",
+        "- `/resume [selector]` · `/sessions` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
+        "- `/model [profile | profile:model]` · `/provider` — switch models in a new session or run the 3-step provider wizard",
+        "- `/rename <title> | --clear` · `/fork [title]` — rename or fork the current idle session",
+        "- `F3` open · `F4` next session · `F5` refresh · `/`, `Ctrl-P`, or `F1` commands",
+        "- `/theme [auto|dark|light|high-contrast]` — switch TUI color theme in memory",
+        "",
+        "## Editing & Input",
+        "- `Enter` / `Ctrl-S` send (or queue while running) · `Ctrl-J` / `Alt-Enter` newline · `Ctrl-G` / `/edit` external editor",
+        "- `↑` / `↓` prompt history · `Ctrl-R` reverse history search (`Ctrl-S` scope, `Enter` select, `Esc` cancel)",
+        "- `Ctrl-Z` undo · `Ctrl-Y` redo",
+        "- `Tab` complete `/command`, arguments (`/mode`, `/auto_compact`, `/rules`, `/agents`, `/resume`, `/export-md`, `/image`, `/model`, `/copy`, `/effort`, `/thinking`, `/notify`, `/theme`), or `@workspace/path`",
+        "- `@` floating workspace file popup (`↑↓` select, `Tab`/`Enter` insert, `Esc` close)",
+        "- `/image [<path> | remove <n> | clear]` · `/queue [list | pop | clear]` — manage pending images and queued prompts",
+        "",
+        "## Navigation & Search",
+        "- `Ctrl-F` / `/find [query]` — search current conversation (`Enter`/`n` next, `N` prev, `/` edit, `Esc` close)",
+        "- `PageUp` / `PageDown` · `Alt-U`/`D` · `Alt-↑/↓` · `Shift-↑/↓` — scroll conversation",
+        "- `Ctrl-Home` / `Ctrl-End` (or `Home`/`End` when empty) — jump to top / bottom",
+        "- `/export-md [path]` · `/copy [code [N] | id]` — export Markdown or copy reply, code block, or session ID",
+        "",
+        "## Tools, Permissions & Agents",
+        "- Inline approval & `.tars/` trust cards: `1`/`y`/`Enter` allow, `2`/`s` session, `3`/`w` workspace, `n` deny, `Shift-Tab` mode, `↑↓`/`PgUp`/`PgDn` scroll",
+        "- `/mode [name]` · `Shift-Tab` · `/rules [list | remove <N> | clear]` — inspect or change permission mode and command rules",
+        "- `Ctrl-O` / `F6` / `/tools` — expand recorded tool calls and complete results",
+        "- `!` (empty draft) — workspace shell (`!!` local-only silent, `Backspace`/`Esc` exit) · `Ctrl-B` background running command",
+        "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
+        "- `/compact` · `/auto_compact [on|off|status|PERCENT]` · `/summary` · `/context` — manage compaction and inspect token breakdown",
+        "- `/diff` · `/rewind` — inspect workspace changes or rewind conversation and/or files to a turn checkpoint",
+        "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, and material repair",
+        "",
+        "## Exit & Recovery",
+        "- `Esc` interrupt work · `Ctrl-C` interrupt/decline, or save and exit when idle (1.5s grace after cancel)",
+        "- `Ctrl-Q` / `/quit` save and quit · `Ctrl-W` / `/close` save and close · `Ctrl-D` / `/discard` discard local unsaved materials",
+        "- `Ctrl-R` (when save-blocked) / `/retry` · `Ctrl-E` / `/export` — retry blocked save or export recovery materials",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
 }
 
 fn apply_panel_subcommand_completion(

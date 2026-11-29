@@ -67,11 +67,13 @@ impl App {
         entry.workspace_root = workspace_root;
         entry.config_generation = self.provider_config_generation;
         entry.prepared = Some(prepared);
+        self.cancel_selected_user_shell();
         self.entries.push(entry);
         self.scratch_editor = input::editor();
         self.scratch_paste_store.clear();
         self.selected = self.entries.len() - 1;
         self.clear_session_overlays();
+        self.seed_entry_from_history_cache(self.selected);
         self.refresh_size_flags();
         self.open();
         self.update_approval_guard();
@@ -415,6 +417,7 @@ impl App {
             return;
         }
         let now = self.clock.now();
+        let theme = self.theme();
         let Some(entry) = self.entries.get_mut(self.selected) else {
             return;
         };
@@ -423,20 +426,33 @@ impl App {
         }
         // Reopen changes the UI instance key. Old completions can never update it.
         entry.clear_progress();
-        entry.set_turn_error(None, 0);
+        entry.set_turn_error(None, 0, &theme);
         entry.tools = super::tool_progress::ToolView::default();
         entry.key.generation += 1;
         entry.approvals_rx = None;
+        entry.clarifications_rx = None;
         entry.session_events_rx = None;
         entry.active_bg_count = 0;
+        entry.child_progress.clear();
+        entry.known_agent_names.clear();
         entry.viewed_agent_id = None;
         entry.viewed_agent_label = None;
         entry.viewed_agent_dirty = false;
+        if let Some(tok) = entry.user_shell_cancel.take() {
+            tok.cancel();
+        }
+        entry.user_shell_running = None;
+        entry.user_shell_cards.clear();
+        entry.rebuild_user_shell_lines(0, &theme);
+        entry.pending_shell_context.clear();
         entry.approval_queue.clear();
         entry.approval_reason = None;
         entry.approval_scroll = 0;
+        entry.clear_clarifications(Some("session reopened"));
         entry.workspace_rules_trust = None;
         entry.workspace_agents_trust = None;
+        entry.workspace_mcp_trust = None;
+        entry.mcp_servers.clear();
         entry.material_version = None;
         entry.requested_material_version = None;
         entry.superseded_material_version = None;
@@ -542,6 +558,112 @@ impl App {
         self.submit_expanded_prompt(text, true);
     }
 
+    pub(super) fn submit_user_shell(&mut self) {
+        if !self.capacity() {
+            return;
+        }
+        let raw_text = self.active_editor().lines().join("\n");
+        let text = self.expand_active_draft(&raw_text);
+        let trimmed = text.trim();
+        let (silent, cmd_slice) = match trimmed.strip_prefix('!') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, trimmed),
+        };
+        if cmd_slice.is_empty() {
+            self.set_active_notice("Enter a shell command after !, or Esc to cancel");
+            return;
+        }
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            self.notice = "Open a session first to run a shell command".into();
+            return;
+        };
+        let Some(session) = entry.session.clone() else {
+            entry.notice = "Open a session first to run a shell command".into();
+            return;
+        };
+        if entry.viewed_agent_id.is_some() {
+            entry.notice = "Read-only child agent view; run /agents main first".into();
+            return;
+        }
+        if entry.busy.is_some() {
+            entry.notice = "Wait for the current session operation".into();
+            return;
+        }
+        if entry.user_shell_running.is_some() {
+            entry.notice =
+                "A user shell command is already running; Ctrl-B to background or Esc to cancel"
+                    .into();
+            return;
+        }
+        let cmd = cmd_slice.to_owned();
+        let now = self.clock.now();
+        let cancel = causa::kernel::CancellationToken::new();
+        entry.editor = input::editor();
+        entry.paste_store.clear();
+        entry.reset_history_cursor();
+        entry.user_shell_running = Some((cmd.clone(), now));
+        entry.user_shell_cancel = Some(cancel.clone());
+        entry.notice = if silent {
+            "Running local user shell (silent)… Ctrl-B background · Esc cancel".into()
+        } else {
+            "Running user shell… Ctrl-B background · Esc cancel".into()
+        };
+        let key = entry.key.clone();
+        self.shell_mode = false;
+        self.spawn_job(
+            Some(key.clone()),
+            super::jobs::JobKind::RunUserShell,
+            async move {
+                let res = session.run_user_shell(cmd.clone(), None, cancel).await;
+                Message::UserShellFinished(key, cmd, silent, res)
+            },
+        );
+        self.refresh_viewport_height();
+    }
+
+    pub(super) fn background_active_command(&mut self) {
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            self.notice = "No active foreground command to move to background".into();
+            return;
+        };
+        let Some(session) = entry.session.clone() else {
+            entry.notice = "No active foreground command to move to background".into();
+            return;
+        };
+        match session.background_active_command() {
+            Ok(Some(cmd_id)) => {
+                entry.active_bg_count = session.active_background_tasks();
+                let has_running_tool_cmd = entry.tools.calls.iter().any(|call| {
+                    call.tool_name == "run_command"
+                        && call.phase == tars_core::session::ToolPhase::Running
+                });
+                if entry.user_shell_running.is_some() && !has_running_tool_cmd {
+                    entry.user_shell_running = None;
+                    entry.user_shell_cancel = None;
+                }
+                entry.notice = format!("Moved {cmd_id} to background");
+                self.refresh_viewport_height();
+            }
+            Ok(None) => {
+                entry.notice = "No active foreground command to move to background".into();
+            }
+            Err(err) => {
+                entry.notice = format!(
+                    "Background handoff failed: {}",
+                    crate::transcript::display_single_line(&err.to_string())
+                );
+            }
+        }
+    }
+
+    pub(super) fn cancel_selected_user_shell(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected)
+            && let Some(tok) = entry.user_shell_cancel.take()
+        {
+            tok.cancel();
+        }
+    }
+
     pub(super) fn submit_expanded_prompt(&mut self, text: String, clear_editor_on_submit: bool) {
         let Some(entry) = self.entries.get_mut(self.selected) else {
             if !text.trim().is_empty() {
@@ -588,9 +710,7 @@ impl App {
                 entry.editor = input::editor();
                 entry.paste_store.clear();
             }
-            if has_text {
-                entry.push_input_history(&text);
-            } else {
+            if !has_text {
                 entry.reset_history_cursor();
             }
             let count = entry.queued_prompts.len();
@@ -606,6 +726,9 @@ impl App {
             } else {
                 format!("Queued message{image_suffix} ({count} waiting); /queue to manage")
             };
+            if has_text {
+                self.record_input_history(self.selected, &text);
+            }
             self.refresh_viewport_height();
             return;
         }
@@ -662,6 +785,7 @@ impl App {
         if !self.capacity() {
             return Err((None, prompt));
         }
+        let theme = self.theme();
         let Some(entry) = self.entries.get_mut(index) else {
             return Err((None, prompt));
         };
@@ -681,15 +805,22 @@ impl App {
             return Err((None, prompt));
         }
         let history_entry = prompt.text.clone();
+        let shell_prefix = (!entry.pending_shell_context.is_empty())
+            .then(|| entry.pending_shell_context.join("\n\n"));
+        let submitted_text = match &shell_prefix {
+            Some(prefix) if has_text => format!("{prefix}\n\n{}", prompt.text),
+            Some(prefix) => prefix.clone(),
+            None => prompt.text.clone(),
+        };
         let progress = session.subscribe_progress();
         let submit_result = if prompt.images.is_empty() {
             let request = SubmitRequest {
                 request_key: new_block_id().0.to_string(),
-                blocks: vec![tars_core::application::text_input(prompt.text.clone())],
+                blocks: vec![tars_core::application::text_input(submitted_text)],
             };
             session.submit(request).map_err(|rejected| rejected.reason)
         } else {
-            let text_opt = has_text.then_some(prompt.text.as_str());
+            let text_opt = (has_text || shell_prefix.is_some()).then_some(submitted_text.as_str());
             session.submit_with_images(new_block_id().0.to_string(), text_opt, &prompt.images)
         };
         match submit_result {
@@ -706,14 +837,13 @@ impl App {
                 Err((Some(reason), prompt))
             }
             Ok(receipt) => {
-                entry.set_turn_error(None, 0);
+                entry.pending_shell_context.clear();
+                entry.set_turn_error(None, 0, &theme);
                 if push_history {
                     entry.editor = input::editor();
                     entry.paste_store.clear();
                     entry.pending_images.clear();
-                    if has_text {
-                        entry.push_input_history(&history_entry);
-                    } else {
+                    if !has_text {
                         entry.reset_history_cursor();
                     }
                 }
@@ -732,7 +862,11 @@ impl App {
                         .with_appended_user_echo(echo_text, &media_refs),
                 );
                 if entry.transcript.text.len() <= 64 * 1024 && self.view_width > 0 {
-                    entry.rows = Some(Rows::wrap(entry.transcript.clone(), self.view_width));
+                    entry.rows = Some(Rows::wrap(
+                        entry.transcript.clone(),
+                        self.view_width,
+                        &theme,
+                    ));
                 } else {
                     entry.rows = None;
                 }
@@ -758,6 +892,9 @@ impl App {
                     };
                     Message::Finished(key, receipt.work, result)
                 });
+                if push_history && has_text {
+                    self.record_input_history(index, &history_entry);
+                }
                 if index == self.selected && self.find.is_some() {
                     self.recompute_find_matches(false);
                 }
@@ -890,50 +1027,69 @@ impl App {
             .entries
             .get(self.selected)
             .and_then(|entry| entry.session.as_ref());
-        let (workspace_root, rules_line, agents_line) = if let Some(session) = active_session {
-            let def = session.definition();
-            let report = session.open_report();
-            let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
-                let escaped =
-                    tars_core::permission::escape_untrusted_text(&path.display().to_string());
-                let status = if session.workspace_rules_trusted() {
-                    "Trusted (or not present)".to_owned()
-                } else {
-                    format!(
-                        "Not trusted ({} allow rule(s) pending)",
-                        report.workspace_rules.allow_rules.len()
-                    )
-                };
-                format!(".tars/permissions.toml ({escaped}): {status}")
-            });
-            let agents_line = report.workspace_agents.agents_dir.as_ref().map(|dir| {
-                let escaped_dir =
-                    tars_core::permission::escape_untrusted_text(&dir.display().to_string());
-                let status = if report.workspace_agents.trusted {
-                    "Trusted (or not present)".to_owned()
-                } else {
-                    let names: Vec<String> = report
-                        .workspace_agents
-                        .untrusted_agents
-                        .iter()
-                        .map(|n| tars_core::permission::escape_untrusted_text(n))
-                        .collect();
-                    format!(
-                        "Not trusted ({} pending: {})",
-                        names.len(),
-                        names.join(", ")
-                    )
-                };
-                format!(".tars/agents/*.md ({escaped_dir}): {status}")
-            });
-            (def.workspace_root, rules_line, agents_line)
-        } else {
-            let ws = self
-                .active_or_cli_workspace()
-                .or_else(|| self.startup_workspace_root())
-                .or_else(|| std::env::current_dir().ok());
-            (ws, None, None)
-        };
+        let (workspace_root, rules_line, agents_line, mcp_line) =
+            if let Some(session) = active_session {
+                let def = session.definition();
+                let report = session.open_report();
+                let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
+                    let escaped =
+                        tars_core::permission::escape_untrusted_text(&path.display().to_string());
+                    let status = if session.workspace_rules_trusted() {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        format!(
+                            "Not trusted ({} allow rule(s) pending)",
+                            report.workspace_rules.allow_rules.len()
+                        )
+                    };
+                    format!(".tars/permissions.toml ({escaped}): {status}")
+                });
+                let agents_line = report.workspace_agents.agents_dir.as_ref().map(|dir| {
+                    let escaped_dir =
+                        tars_core::permission::escape_untrusted_text(&dir.display().to_string());
+                    let status = if report.workspace_agents.trusted {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        let names: Vec<String> = report
+                            .workspace_agents
+                            .untrusted_agents
+                            .iter()
+                            .map(|n| tars_core::permission::escape_untrusted_text(n))
+                            .collect();
+                        format!(
+                            "Not trusted ({} pending: {})",
+                            names.len(),
+                            names.join(", ")
+                        )
+                    };
+                    format!(".tars/agents/*.md ({escaped_dir}): {status}")
+                });
+                let mcp_line = report.workspace_mcp.file_path.as_ref().map(|path| {
+                    let escaped =
+                        tars_core::permission::escape_untrusted_text(&path.display().to_string());
+                    let status = if let Some(reason) = &report.workspace_mcp.malformed_reason {
+                        format!(
+                            "Not trusted (malformed: {})",
+                            tars_core::permission::escape_untrusted_text(reason)
+                        )
+                    } else if session.workspace_mcp_trusted() {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        let pending_count = session
+                            .pending_workspace_mcp_trust()
+                            .map_or(0, |p| p.servers.len());
+                        format!("Not trusted ({pending_count} server(s) pending)")
+                    };
+                    format!(".tars/mcp.json ({escaped}): {status}")
+                });
+                (def.workspace_root, rules_line, agents_line, mcp_line)
+            } else {
+                let ws = self
+                    .active_or_cli_workspace()
+                    .or_else(|| self.startup_workspace_root())
+                    .or_else(|| std::env::current_dir().ok());
+                (ws, None, None, None)
+            };
 
         let Some(workspace) = workspace_root else {
             self.panel = Some(super::commands::Panel::Info {
@@ -980,6 +1136,9 @@ impl App {
             }
             if let Some(agents) = agents_line {
                 lines.push(agents);
+            }
+            if let Some(mcp) = mcp_line {
+                lines.push(mcp);
             }
             lines.push(String::new());
             lines.push("Run 'tars trust revoke' to revoke folder trust".into());
@@ -1132,6 +1291,37 @@ impl App {
         );
         self.update_workspace_trust_guard();
     }
+    pub(super) fn trust_workspace_mcp(&mut self) {
+        if !self.capacity() {
+            return;
+        }
+        let now = self.clock.now();
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        if entry.busy.is_some() {
+            entry.notice = "Wait for the current session operation".into();
+            return;
+        }
+        let Some(session) = entry.session.clone() else {
+            return;
+        };
+        entry.workspace_mcp_trust = None;
+        entry.set_busy("trusting workspace MCP", now);
+        let key = entry.key.clone();
+        self.spawn_job(
+            Some(key.clone()),
+            super::jobs::JobKind::TrustWorkspaceMcp,
+            async move {
+                let result = session
+                    .trust_workspace_mcp(true)
+                    .await
+                    .map(|merged| (merged, session.mcp_status()));
+                Message::WorkspaceMcpTrusted(key, result)
+            },
+        );
+        self.update_workspace_trust_guard();
+    }
     pub(super) fn set_active_notice(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         if let Some(entry) = self.entries.get_mut(self.selected) {
@@ -1142,28 +1332,34 @@ impl App {
     }
 
     pub(super) fn cancel(&mut self) {
-        if let Some(entry) = self.entries.get_mut(self.selected)
-            && let Some(session) = &entry.session
-        {
-            if let Some(active) = session.status().active_work {
-                if let Some(work) = entry.work.as_ref().filter(|w| **w == active) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            if let Some(tok) = entry.user_shell_cancel.as_ref() {
+                tok.cancel();
+                entry.notice = "Cancelling user shell command…".into();
+                return;
+            }
+            if let Some(session) = &entry.session {
+                if let Some(active) = session.status().active_work {
+                    if let Some(work) = entry.work.as_ref().filter(|w| **w == active) {
+                        entry.notice = match session.cancel(work) {
+                            Ok(()) => "Cancellation requested; waiting for actual result".into(),
+                            Err(e) => e.to_string(),
+                        };
+                    } else {
+                        session.cancel_all_active();
+                        entry.notice = "Cancellation requested for active background tasks".into();
+                    }
+                } else if session.active_finite_background_tasks() > 0
+                    || session.has_active_execution()
+                {
+                    session.cancel_all_active();
+                    entry.notice = "Cancellation requested for active background tasks".into();
+                } else if let Some(work) = &entry.work {
                     entry.notice = match session.cancel(work) {
                         Ok(()) => "Cancellation requested; waiting for actual result".into(),
                         Err(e) => e.to_string(),
                     };
-                } else {
-                    session.cancel_all_active();
-                    entry.notice = "Cancellation requested for active background tasks".into();
                 }
-            } else if session.active_finite_background_tasks() > 0 || session.has_active_execution()
-            {
-                session.cancel_all_active();
-                entry.notice = "Cancellation requested for active background tasks".into();
-            } else if let Some(work) = &entry.work {
-                entry.notice = match session.cancel(work) {
-                    Ok(()) => "Cancellation requested; waiting for actual result".into(),
-                    Err(e) => e.to_string(),
-                };
             }
         }
     }
@@ -1230,11 +1426,13 @@ impl App {
             || self.panel.is_some()
             || self.confirmation.is_some()
             || self.folder_trust.is_some()
+            || self.shell_mode
             || self.find.as_ref().is_some_and(|f| f.editing)
             || self.entries.get(self.selected).is_some_and(|entry| {
                 entry.workspace_rules_trust.is_some()
                     || entry.workspace_agents_trust.is_some()
-                    || !entry.approval_queue.is_empty()
+                    || entry.workspace_mcp_trust.is_some()
+                    || entry.has_pending_prompt()
                     || entry.viewed_agent_id.is_some()
             });
         if blocked {
@@ -1317,6 +1515,7 @@ impl App {
 
     pub(super) fn open_find(&mut self, query: Option<&str>) {
         self.at_popup = None;
+        let closed_history = self.history_search.take().is_some();
         match query {
             None => {
                 if let Some(find) = &mut self.find {
@@ -1329,6 +1528,7 @@ impl App {
                         current: 0,
                     });
                     self.refresh_viewport_height();
+                    return;
                 }
             }
             Some(arg) => {
@@ -1339,7 +1539,7 @@ impl App {
                     matches: Vec::new(),
                     current: 0,
                 });
-                if !had_find {
+                if !had_find || closed_history {
                     self.refresh_viewport_height();
                 }
                 self.recompute_find_matches(true);
@@ -1348,8 +1548,217 @@ impl App {
                 {
                     find.editing = true;
                 }
+                return;
             }
         }
+        if closed_history {
+            self.refresh_viewport_height();
+        }
+    }
+
+    pub(super) fn load_prompt_history(&mut self) {
+        if tokio::runtime::Handle::try_current().is_err() || !self.capacity() {
+            return;
+        }
+        self.history_loading_seq = self.history_loading_seq.wrapping_add(1);
+        let seq = self.history_loading_seq;
+        let workspace_root = self.active_or_cli_workspace();
+        let ws_for_job = workspace_root.clone();
+        let host = self.host.clone();
+        self.spawn_job(None, super::jobs::JobKind::LoadPromptHistory, async move {
+            let result = host
+                .list_prompt_history(
+                    ws_for_job,
+                    false,
+                    tars_core::application::MAX_PROMPT_HISTORY_ENTRIES,
+                )
+                .await;
+            Message::PromptHistoryLoaded {
+                seq,
+                workspace_root,
+                result,
+            }
+        });
+    }
+
+    pub(super) fn on_prompt_history_loaded(
+        &mut self,
+        seq: u64,
+        workspace_root: Option<PathBuf>,
+        result: Result<
+            Vec<tars_core::application::PromptHistoryItem>,
+            tars_core::application::ApplicationError,
+        >,
+    ) {
+        if seq != self.history_loading_seq {
+            return;
+        }
+        let Ok(items) = result else {
+            return;
+        };
+        let same_ws = workspaces_opt_match(
+            self.history_cache_workspace.as_deref(),
+            workspace_root.as_deref(),
+        );
+        let mut merged = Vec::with_capacity(items.len() + 4);
+        if same_ws {
+            for pending in &self.history_cache {
+                if pending.id == 0
+                    && !items.iter().any(|it| {
+                        it.prompt_text == pending.prompt_text
+                            && it.matches_workspace == pending.matches_workspace
+                    })
+                {
+                    merged.push(pending.clone());
+                }
+            }
+        }
+        merged.extend(items);
+        merged.truncate(tars_core::application::MAX_PROMPT_HISTORY_ENTRIES);
+        self.history_cache = merged;
+        self.history_cache_workspace = workspace_root.clone();
+
+        for idx in 0..self.entries.len() {
+            if self.entries[idx].history_cursor.is_none()
+                && workspaces_opt_match(
+                    self.entries[idx].effective_workspace_root().as_deref(),
+                    workspace_root.as_deref(),
+                )
+            {
+                seed_entry_input_history(&mut self.entries[idx], &self.history_cache);
+            }
+        }
+    }
+
+    pub(super) fn seed_entry_from_history_cache(&mut self, index: usize) {
+        let Some(entry) = self.entries.get_mut(index) else {
+            return;
+        };
+        if entry.history_cursor.is_some() || self.history_cache.is_empty() {
+            return;
+        }
+        if workspaces_opt_match(
+            entry.effective_workspace_root().as_deref(),
+            self.history_cache_workspace.as_deref(),
+        ) {
+            seed_entry_input_history(entry, &self.history_cache);
+        }
+    }
+
+    pub(super) fn record_input_history(&mut self, index: usize, text: &str) {
+        let Some(entry) = self.entries.get_mut(index) else {
+            return;
+        };
+        entry.push_input_history(text);
+        let workspace_root = entry.effective_workspace_root();
+        if let Some(cleaned) = sanitize_prompt_history_text(text) {
+            if self.history_cache.is_empty() && self.history_cache_workspace.is_none() {
+                self.history_cache_workspace = workspace_root.clone();
+            }
+            let matches_ws = workspaces_opt_match(
+                self.history_cache_workspace.as_deref(),
+                workspace_root.as_deref(),
+            );
+            self.history_cache.retain(|item| {
+                !(item.prompt_text == cleaned && item.matches_workspace == matches_ws)
+            });
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            self.history_cache.insert(
+                0,
+                tars_core::application::PromptHistoryItem {
+                    id: 0,
+                    matches_workspace: matches_ws,
+                    prompt_text: cleaned,
+                    created_at_ms: now_ms,
+                },
+            );
+            self.history_cache
+                .truncate(tars_core::application::MAX_PROMPT_HISTORY_ENTRIES);
+        }
+        if tokio::runtime::Handle::try_current().is_ok() && self.capacity() {
+            let host = self.host.clone();
+            let prompt_text = text.to_owned();
+            self.spawn_job(
+                None,
+                super::jobs::JobKind::RecordPromptHistory,
+                async move {
+                    let _ = host
+                        .record_prompt_history(workspace_root, prompt_text)
+                        .await;
+                    Message::PromptHistoryRecorded
+                },
+            );
+        }
+    }
+
+    pub(super) fn toggle_history_search(&mut self) {
+        if self.history_search.is_some() {
+            self.close_history_search(true);
+            return;
+        }
+        self.at_popup = None;
+        let had_find = self.find.take().is_some();
+        let saved_draft = self.active_editor().lines().join("\n");
+        let cursor = self.active_editor().cursor();
+        let saved_cursor = (cursor.0, cursor.1);
+        let current_ws = self.active_or_cli_workspace();
+        let current_workspace_only = current_ws.is_some();
+        self.history_search = Some(super::state::HistorySearchState {
+            query: String::new(),
+            selected: 0,
+            current_workspace_only,
+            saved_draft,
+            saved_cursor,
+        });
+        if !had_find {
+            self.refresh_viewport_height();
+        }
+        if self.history_loading_seq == 0
+            || !workspaces_opt_match(
+                self.history_cache_workspace.as_deref(),
+                current_ws.as_deref(),
+            )
+        {
+            self.load_prompt_history();
+        }
+    }
+
+    pub(super) fn close_history_search(&mut self, restore_draft: bool) {
+        let Some(search) = self.history_search.take() else {
+            return;
+        };
+        if restore_draft {
+            let current_text = self.active_editor().lines().join("\n");
+            let cursor = self.active_editor().cursor();
+            let current_cursor = (cursor.0, cursor.1);
+            if current_text != search.saved_draft || current_cursor != search.saved_cursor {
+                input::set_editor_text_and_cursor(
+                    self.active_editor_mut(),
+                    &search.saved_draft,
+                    search.saved_cursor,
+                );
+            }
+        }
+        self.refresh_viewport_height();
+        self.sync_at_popup();
+    }
+
+    pub(crate) fn matching_history_items(
+        &self,
+        search: &super::state::HistorySearchState,
+    ) -> Vec<&tars_core::application::PromptHistoryItem> {
+        let has_ws = self.active_or_cli_workspace().is_some();
+        let ws_only = search.current_workspace_only && has_ws;
+        let needle = search.query.to_lowercase();
+        self.history_cache
+            .iter()
+            .filter(|item| {
+                (!ws_only || item.matches_workspace)
+                    && (needle.is_empty() || item.prompt_text.to_lowercase().contains(&needle))
+            })
+            .collect()
     }
 
     pub(super) fn close_find(&mut self) {
@@ -1423,9 +1832,55 @@ impl App {
         }
     }
 
+    pub(super) fn agent_completion_candidates(&self) -> Vec<String> {
+        let Some(session) = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.as_ref())
+        else {
+            return Vec::new();
+        };
+        let agents = session.list_agents();
+        let mut short_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for agent in &agents {
+            let short = agent.agent_id.get(..8).unwrap_or(&agent.agent_id);
+            *short_counts.entry(short).or_default() += 1;
+        }
+        let mut out = vec!["main".to_owned()];
+        let mut seen = std::collections::HashSet::from(["main".to_owned()]);
+        for agent in &agents {
+            if !agent.name.is_empty()
+                && !agent.name.chars().any(char::is_whitespace)
+                && seen.insert(agent.name.clone())
+            {
+                out.push(agent.name.clone());
+            }
+            let short = agent.agent_id.get(..8).unwrap_or(&agent.agent_id);
+            let id_candidate = if short_counts.get(short).copied().unwrap_or(0) > 1 {
+                agent.agent_id.clone()
+            } else {
+                short.to_owned()
+            };
+            if seen.insert(id_candidate.clone()) {
+                out.push(id_candidate);
+            }
+        }
+        out
+    }
+
+    pub(super) fn resume_completion_ids(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.id().to_owned())
+            .collect()
+    }
+
     pub(super) fn complete_input(&mut self) {
         self.refresh_custom_commands();
         let candidates = self.model_completion_candidates();
+        let agent_candidates = self.agent_completion_candidates();
+        let resume_ids = self.resume_completion_ids();
         let slash_items = self.all_slash_command_items();
         let slash_candidates: Vec<input::SlashCommandCandidate<'_>> = slash_items
             .iter()
@@ -1434,32 +1889,36 @@ impl App {
                 takes_args: item.takes_args,
             })
             .collect();
+        if let Some(entry) = self.entries.get(self.selected)
+            && entry.viewed_agent_id.is_some()
+        {
+            return;
+        }
+        let workspace_root = self.entries.get(self.selected).map_or_else(
+            || self.options.workspace.clone(),
+            |entry| {
+                entry
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.definition().workspace_root)
+            },
+        );
+        let ctx = input::CompletionContext {
+            workspace_root: workspace_root.as_deref(),
+            profile_names: &candidates,
+            slash_commands: &slash_candidates,
+            agent_candidates: &agent_candidates,
+            resume_ids: &resume_ids,
+        };
         if let Some(entry) = self.entries.get_mut(self.selected) {
-            if entry.viewed_agent_id.is_some() {
-                return;
-            }
-            let workspace_root = entry
-                .session
-                .as_ref()
-                .and_then(|session| session.definition().workspace_root);
-            let result = input::complete_editor(
-                &mut entry.editor,
-                workspace_root.as_deref(),
-                &candidates,
-                &slash_candidates,
-            );
+            let result = input::complete_editor(&mut entry.editor, &ctx);
             if matches!(result, input::CompleteResult::Modified { .. }) {
                 entry.reset_history_cursor();
             }
             apply_completion_result(&mut entry.notice, result);
             return;
         }
-        let result = input::complete_editor(
-            &mut self.scratch_editor,
-            self.options.workspace.as_deref(),
-            &candidates,
-            &slash_candidates,
-        );
+        let result = input::complete_editor(&mut self.scratch_editor, &ctx);
         apply_completion_result(&mut self.notice, result);
     }
     pub(super) fn close(&mut self, index: usize, policy: ClosePolicy) {
@@ -1476,12 +1935,19 @@ impl App {
         let Some(status) = self.host.lookup(&entry.id().into()) else {
             return;
         };
+        if let Some(tok) = entry.user_shell_cancel.take() {
+            tok.cancel();
+        }
+        entry.user_shell_running = None;
         entry.set_busy("closing", now);
         entry.approval_queue.clear();
         entry.approval_reason = None;
         entry.approval_scroll = 0;
+        entry.clear_clarifications(Some("session closed"));
         entry.workspace_rules_trust = None;
         entry.workspace_agents_trust = None;
+        entry.workspace_mcp_trust = None;
+        entry.mcp_servers.clear();
         let host = self.host.clone();
         let key = entry.key.clone();
         self.spawn_job(Some(key.clone()), super::jobs::JobKind::Close, async move {
@@ -1915,10 +2381,29 @@ impl App {
         let by_name: Vec<_> = agents.iter().filter(|a| a.name == selector).collect();
         match by_name.as_slice() {
             [] => {
-                self.notice = format!(
-                    "No agent matching '{}'",
-                    tars_core::permission::escape_untrusted_text(selector)
-                );
+                let needle = selector.to_ascii_lowercase();
+                let by_prefix: Vec<_> = agents
+                    .iter()
+                    .filter(|a| a.agent_id.to_ascii_lowercase().starts_with(&needle))
+                    .collect();
+                match by_prefix.as_slice() {
+                    [] => {
+                        self.notice = format!(
+                            "No agent matching '{}'",
+                            tars_core::permission::escape_untrusted_text(selector)
+                        );
+                    }
+                    [single] => {
+                        let id = single.agent_id.clone();
+                        self.switch_viewed_agent(&id);
+                    }
+                    _ => {
+                        self.notice = format!(
+                            "Multiple agents match prefix '{}'; use full agent_id or /agents panel",
+                            tars_core::permission::escape_untrusted_text(selector)
+                        );
+                    }
+                }
             }
             [single] => {
                 let id = single.agent_id.clone();
@@ -1950,6 +2435,14 @@ impl App {
                 if was_empty && !entry.approval_queue.is_empty() {
                     entry.approval_reason = None;
                     entry.approval_scroll = 0;
+                }
+            }
+            if let Some(rx) = &mut entry.clarifications_rx {
+                while let Ok(request) = rx.try_recv() {
+                    entry
+                        .clarification_queue
+                        .push_back(super::state::PendingClarification::from_request(request));
+                    self.dirty = true;
                 }
             }
             if drain_session_events(entry, now) {
@@ -2025,6 +2518,7 @@ impl App {
                         && !entry.refreshing
                         && entry.busy != Some("closing")
                         && entry.busy != Some("compacting")
+                        && entry.busy != Some("rewinding")
                         && self.jobs.len() < super::state::MAX_JOBS
                     {
                         entry.refreshing = true;
@@ -2052,6 +2546,7 @@ impl App {
             }
         }
         self.poll_history();
+        let theme = self.theme();
         let mut wrap_job = None;
         if let Some(entry) = self.entries.get_mut(self.selected)
             && !entry.wrapping
@@ -2060,12 +2555,16 @@ impl App {
             let width = self.view_width;
             let history = entry.history.display();
             let current_stale = entry.rows.as_ref().is_none_or(|rows| {
-                rows.width != width || !Arc::ptr_eq(&rows.transcript, &entry.transcript)
+                rows.width != width
+                    || rows.theme != theme
+                    || !Arc::ptr_eq(&rows.transcript, &entry.transcript)
             });
             let history_stale = match (&entry.history_rows, &history) {
                 (None, None) => false,
                 (Some(rows), Some(display)) => {
-                    rows.width != width || !Arc::ptr_eq(&rows.transcript, display)
+                    rows.width != width
+                        || rows.theme != theme
+                        || !Arc::ptr_eq(&rows.transcript, display)
                 }
                 _ => true,
             };
@@ -2080,12 +2579,12 @@ impl App {
                 Some(key.clone()),
                 super::jobs::JobKind::Wrapping,
                 async move {
-                    let rows = super::jobs::blocking(move || Rows::wrap(transcript, width))
+                    let rows = super::jobs::blocking(move || Rows::wrap(transcript, width, &theme))
                         .await
                         .expect("pure text layout");
                     let history_rows = match history {
                         Some(history) => Some(
-                            super::jobs::blocking(move || Rows::wrap(history, width))
+                            super::jobs::blocking(move || Rows::wrap(history, width, &theme))
                                 .await
                                 .expect("pure text layout"),
                         ),
@@ -2134,6 +2633,7 @@ impl App {
         if self.jobs.len() >= super::state::MAX_JOBS {
             return;
         }
+        let theme = self.theme();
         let viewport_height = self.viewport_height;
         let Some(entry) = self.entries.get_mut(self.selected) else {
             return;
@@ -2154,7 +2654,9 @@ impl App {
         let history_ready = match (&display, &entry.history_rows) {
             (None, None) => true,
             (Some(display), Some(rows)) => {
-                Arc::ptr_eq(&rows.transcript, display) && rows.width == self.view_width
+                Arc::ptr_eq(&rows.transcript, display)
+                    && rows.width == self.view_width
+                    && rows.theme == theme
             }
             _ => false,
         };
@@ -2260,6 +2762,12 @@ impl App {
     }
 
     pub async fn emergency_close(&mut self) -> Vec<String> {
+        for entry in &mut self.entries {
+            if let Some(tok) = entry.user_shell_cancel.take() {
+                tok.cancel();
+            }
+            entry.user_shell_running = None;
+        }
         self.jobs.abort_all();
         while self.jobs.join_next().await.is_some() {}
         let mut reports = Vec::new();
@@ -2363,9 +2871,10 @@ impl App {
                     && !entry.turn_in_flight
                     && entry.busy.is_none()
                     && entry.viewed_agent_id.is_none()
-                    && entry.approval_queue.is_empty()
+                    && !entry.has_pending_prompt()
                     && entry.workspace_rules_trust.is_none()
                     && entry.workspace_agents_trust.is_none()
+                    && entry.workspace_mcp_trust.is_none()
                     && entry.repair_job.is_none();
                 (entry.session.clone(), ok)
             };
@@ -2623,7 +3132,8 @@ impl App {
         };
         if entry.workspace_rules_trust.is_some()
             || entry.workspace_agents_trust.is_some()
-            || !entry.approval_queue.is_empty()
+            || entry.workspace_mcp_trust.is_some()
+            || entry.has_pending_prompt()
         {
             return;
         }
@@ -2730,6 +3240,98 @@ impl App {
     }
 }
 
+fn resolve_child_agent_name(entry: &mut Entry, agent_id: &str) -> String {
+    if let Some(name) = entry.known_agent_names.get(agent_id) {
+        return name.clone();
+    }
+    let resolved = entry
+        .session
+        .as_ref()
+        .and_then(|session| session.agent_snapshot(agent_id))
+        .map(|snap| crate::transcript::display_single_line(&snap.name))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let short = agent_id.get(..8).unwrap_or(agent_id);
+            crate::transcript::display_single_line(short)
+        });
+    entry
+        .known_agent_names
+        .insert(agent_id.to_owned(), resolved.clone());
+    resolved
+}
+
+fn upsert_child_agent_progress(
+    entry: &mut Entry,
+    agent_id: &str,
+    operation_id: &str,
+    status_label: Option<String>,
+    now: std::time::Instant,
+) {
+    let name = resolve_child_agent_name(entry, agent_id);
+    if let Some(existing) = entry
+        .child_progress
+        .iter_mut()
+        .find(|child| child.agent_id == agent_id)
+    {
+        existing.name = name;
+        let op_changed = existing.operation_id != operation_id;
+        if op_changed {
+            existing.operation_id = operation_id.to_owned();
+            existing.started_at = now;
+        }
+        if let Some(label) = status_label {
+            existing.status_label = label;
+        } else if op_changed {
+            existing.status_label = "Running".to_owned();
+        }
+    } else {
+        entry
+            .child_progress
+            .push(super::state::ChildAgentLiveState {
+                agent_id: agent_id.to_owned(),
+                name,
+                operation_id: operation_id.to_owned(),
+                status_label: status_label.unwrap_or_else(|| "Running".to_owned()),
+                started_at: now,
+            });
+    }
+}
+
+fn child_progress_label(update: &tars_core::session::ProgressUpdate) -> Option<String> {
+    use tars_core::session::{ProgressUpdate, ToolPhase};
+    let raw = match update {
+        ProgressUpdate::ModelStarted | ProgressUpdate::Reasoning { .. } => "Thinking".to_owned(),
+        ProgressUpdate::Text { .. } => "Generating".to_owned(),
+        ProgressUpdate::ModelOutputReady => "Processing".to_owned(),
+        ProgressUpdate::ToolCallDelta { .. } => return None,
+        ProgressUpdate::Compaction(_) => "Compacting".to_owned(),
+        ProgressUpdate::Tool(call) => match call.phase {
+            ToolPhase::Waiting | ToolPhase::Running => {
+                let verb = if call.phase == ToolPhase::Waiting {
+                    "Waiting"
+                } else {
+                    "Running"
+                };
+                let parsed_args =
+                    serde_json::from_str::<serde_json::Value>(&call.arguments_summary).ok();
+                let (title, target) = crate::transcript::friendly_tool_title_and_target(
+                    &call.tool_name,
+                    parsed_args.as_ref(),
+                    Some(&call.arguments_summary),
+                    None,
+                );
+                match target {
+                    Some(target) if !target.is_empty() => format!("{verb} {title} ({target})"),
+                    _ => format!("{verb} {title}"),
+                }
+            }
+            _ => "Processing".to_owned(),
+        },
+    };
+    let sanitized = crate::transcript::display_single_line(&raw);
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
 fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
     const MAX_SESSION_EVENTS_PER_TICK: usize = 64;
     let Some(mut rx) = entry.session_events_rx.take() else {
@@ -2742,12 +3344,29 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
             Ok(ev) => {
                 use tars_core::events::{OperationStatus, SessionEvent};
                 match ev.as_ref() {
-                    SessionEvent::AgentRegistered { .. }
-                    | SessionEvent::BackgroundTaskChanged { .. }
+                    SessionEvent::AgentRegistered { agent_id, name, .. } => {
+                        if agent_id != entry.id() {
+                            let clean = crate::transcript::display_single_line(name);
+                            entry
+                                .known_agent_names
+                                .insert(agent_id.clone(), clean.clone());
+                            if let Some(child) = entry
+                                .child_progress
+                                .iter_mut()
+                                .find(|c| c.agent_id == *agent_id)
+                            {
+                                child.name = clean;
+                            }
+                        }
+                        if let Some(session) = &entry.session {
+                            entry.active_bg_count = session.active_background_tasks();
+                        }
+                    }
+                    SessionEvent::BackgroundTaskChanged { .. }
                     | SessionEvent::InboxEventChanged { .. }
                     | SessionEvent::SessionLifecycleChanged { .. } => {
                         if let Some(session) = &entry.session {
-                            entry.active_bg_count = session.active_finite_background_tasks();
+                            entry.active_bg_count = session.active_background_tasks();
                         }
                     }
                     SessionEvent::OperationStateChanged {
@@ -2757,7 +3376,7 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
                         ..
                     } => {
                         if let Some(session) = &entry.session {
-                            entry.active_bg_count = session.active_finite_background_tasks();
+                            entry.active_bg_count = session.active_background_tasks();
                         }
                         if target_agent_id == entry.id()
                             && entry
@@ -2777,6 +3396,35 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
                                 };
                                 entry.turn_started_at = None;
                                 entry.requested_material_version = None;
+                            }
+                        } else if target_agent_id != entry.id() {
+                            if status.is_terminal() {
+                                entry.child_progress.retain(|child| {
+                                    !(child.agent_id == *target_agent_id
+                                        && (child.operation_id == *operation_id
+                                            || child.operation_id.is_empty()))
+                                });
+                            } else {
+                                let label = if *status == OperationStatus::Creating {
+                                    Some("Starting".to_owned())
+                                } else {
+                                    entry
+                                        .child_progress
+                                        .iter()
+                                        .find(|c| {
+                                            c.agent_id == *target_agent_id
+                                                && c.operation_id == *operation_id
+                                        })
+                                        .map(|c| c.status_label.clone())
+                                        .or_else(|| Some("Running".to_owned()))
+                                };
+                                upsert_child_agent_progress(
+                                    entry,
+                                    target_agent_id,
+                                    operation_id,
+                                    label,
+                                    now,
+                                );
                             }
                         }
                         if entry.viewed_agent_id.as_deref() == Some(target_agent_id.as_str()) {
@@ -2799,13 +3447,69 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
                             );
                         }
                     }
-                    SessionEvent::AgentProgress { .. } => {}
+                    SessionEvent::AgentProgress {
+                        agent_id,
+                        operation_id,
+                        progress,
+                        ..
+                    } => {
+                        if agent_id != entry.id() {
+                            let already_idle = entry
+                                .session
+                                .as_ref()
+                                .and_then(|s| s.agent_snapshot(agent_id))
+                                .is_some_and(|snap| snap.active_operation_id.is_none());
+                            if !already_idle {
+                                let label = child_progress_label(&progress.update);
+                                upsert_child_agent_progress(
+                                    entry,
+                                    agent_id,
+                                    operation_id,
+                                    label,
+                                    now,
+                                );
+                            }
+                        }
+                    }
                 }
                 dirty = true;
             }
             Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
                 if let Some(session) = &entry.session {
-                    entry.active_bg_count = session.active_finite_background_tasks();
+                    entry.active_bg_count = session.active_background_tasks();
+                    let agents = session.list_agents();
+                    for snap in &agents {
+                        if snap.agent_id != entry.id() {
+                            entry.known_agent_names.insert(
+                                snap.agent_id.clone(),
+                                crate::transcript::display_single_line(&snap.name),
+                            );
+                        }
+                    }
+                    entry.child_progress.retain(|child| {
+                        agents.iter().any(|snap| {
+                            snap.agent_id == child.agent_id && snap.active_operation_id.is_some()
+                        })
+                    });
+                    for snap in agents {
+                        if snap.agent_id != entry.id()
+                            && let Some(op_id) = snap.active_operation_id
+                            && !entry
+                                .child_progress
+                                .iter()
+                                .any(|child| child.agent_id == snap.agent_id)
+                        {
+                            entry
+                                .child_progress
+                                .push(super::state::ChildAgentLiveState {
+                                    agent_id: snap.agent_id,
+                                    name: crate::transcript::display_single_line(&snap.name),
+                                    operation_id: op_id,
+                                    status_label: "Running".to_owned(),
+                                    started_at: now,
+                                });
+                        }
+                    }
                     if entry.execution == "Running (background wakeup)"
                         && session.status().active_work.is_none()
                         && session
@@ -3058,7 +3762,16 @@ fn is_completion_notice(notice: &str) -> bool {
         || notice.starts_with("Effort: ")
         || notice.starts_with("Thinking: ")
         || notice.starts_with("Notify: ")
+        || notice.starts_with("Theme: ")
+        || notice.starts_with("Mode: ")
+        || notice.starts_with("Auto-compact: ")
+        || notice.starts_with("Rules: ")
+        || notice.starts_with("Agents: ")
+        || notice.starts_with("Sessions: ")
         || notice.starts_with("Subcommands: ")
+        || notice.starts_with("Usage: ")
+        || notice.starts_with("Open a session ")
+        || notice.starts_with("No saved sessions")
         || notice.starts_with("No matching ")
         || notice.starts_with("No workspace ")
         || notice.starts_with("Invalid workspace ")
@@ -3103,6 +3816,72 @@ pub(crate) fn workspaces_match(a: &std::path::Path, b: &std::path::Path) -> bool
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => false,
     }
+}
+
+fn workspaces_opt_match(a: Option<&std::path::Path>, b: Option<&std::path::Path>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(pa), Some(pb)) => workspaces_match(pa, pb),
+        _ => false,
+    }
+}
+
+fn sanitize_prompt_history_text(raw: &str) -> Option<String> {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let cleaned: String = normalized
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let max_bytes = tars_core::application::MAX_PROMPT_HISTORY_BYTES;
+    if trimmed.len() <= max_bytes {
+        return Some(trimmed.to_owned());
+    }
+    let mut end = max_bytes;
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let truncated = trimmed[..end].trim();
+    (!truncated.is_empty()).then(|| truncated.to_owned())
+}
+
+fn seed_entry_input_history(
+    entry: &mut Entry,
+    cache: &[tars_core::application::PromptHistoryItem],
+) {
+    let seeded: Vec<String> = cache
+        .iter()
+        .filter(|item| item.matches_workspace)
+        .take(super::state::MAX_INPUT_HISTORY)
+        .map(|item| item.prompt_text.clone())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let local = std::mem::take(&mut entry.input_history);
+    let local_set: std::collections::HashSet<&str> = local.iter().map(String::as_str).collect();
+    let mut merged =
+        Vec::with_capacity((seeded.len() + local.len()).min(super::state::MAX_INPUT_HISTORY));
+    for item in seeded {
+        if !local_set.contains(item.as_str())
+            && merged.last().map(String::as_str) != Some(item.as_str())
+        {
+            merged.push(item);
+        }
+    }
+    for item in local {
+        if merged.last().map(String::as_str) != Some(item.as_str()) {
+            merged.push(item);
+        }
+    }
+    if merged.len() > super::state::MAX_INPUT_HISTORY {
+        let drop_count = merged.len() - super::state::MAX_INPUT_HISTORY;
+        merged.drain(..drop_count);
+    }
+    entry.input_history = merged;
 }
 
 #[cfg(test)]

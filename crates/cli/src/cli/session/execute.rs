@@ -77,6 +77,7 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                 credentials_path,
                 trust_workspace_rules,
                 trust_workspace_agents,
+                trust_workspace_mcp,
                 load,
                 recovery_dir,
                 json,
@@ -90,6 +91,7 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                     credentials_path,
                     trust_workspace_rules,
                     trust_workspace_agents,
+                    trust_workspace_mcp,
                     load,
                     recovery_dir,
                     json,
@@ -106,6 +108,7 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                 credentials_path,
                 trust_workspace_rules,
                 trust_workspace_agents,
+                trust_workspace_mcp,
                 input,
                 stdin,
                 images,
@@ -122,6 +125,7 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                     credentials_path,
                     trust_workspace_rules,
                     trust_workspace_agents,
+                    trust_workspace_mcp,
                     input,
                     stdin,
                     images,
@@ -192,6 +196,31 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                 title,
                 json,
             } => (fork(store, id, title, json).await, false),
+            SessionCommand::Rewind {
+                store,
+                id,
+                credentials_path,
+                list,
+                checkpoint,
+                turn,
+                mode,
+                force,
+                json,
+            } => (
+                super::rewind::run(
+                    store,
+                    id,
+                    credentials_path,
+                    list,
+                    checkpoint,
+                    turn,
+                    mode,
+                    force,
+                    json,
+                )
+                .await,
+                false,
+            ),
             SessionCommand::ImportLegacy {
                 record,
                 store,
@@ -549,6 +578,7 @@ async fn create(
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
+    trust_workspace_mcp: bool,
     load: Option<PathBuf>,
     recovery_dir: PathBuf,
     json_output: bool,
@@ -573,11 +603,19 @@ async fn create(
     let recovery_context = prepared.context().clone();
     let id = prepared.conversation_id().clone();
     // Creating saves the definition and closes; it starts no MCP server.
-    let host = managed_execution::definition_host(store)
-        .with_external_tools(external_tools)
-        .with_user_rules_path(user_rules_path)
-        .with_credentials_path(credentials_path)
-        .with_model_profiles(model_profiles);
+    let host = SessionHost::with_options(
+        Some(store),
+        tars_core::application::HostOptions {
+            connect_mcp_servers: false,
+            trust_workspace_mcp,
+            ..Default::default()
+        },
+    )
+    .expect("default bounds are positive")
+    .with_external_tools(external_tools)
+    .with_user_rules_path(user_rules_path)
+    .with_credentials_path(credentials_path)
+    .with_model_profiles(model_profiles);
     let session = match host.create(prepared).await {
         Ok(session) => session,
         Err(error) => {
@@ -648,6 +686,16 @@ async fn create(
     } else {
         managed_execution::report_workspace_agents_notice(&session);
     }
+    if trust_workspace_mcp {
+        if !session.workspace_mcp_trusted()
+            && let Err(error) = session.trust_workspace_mcp(true).await
+        {
+            let _ = host.close(&session.target(), ClosePolicy::Save).await;
+            return early_failure(json_output, &error.to_string());
+        }
+    } else {
+        managed_execution::report_workspace_mcp_notice(&session);
+    }
     managed_execution::report_command_details(&session);
     if let Err(error) = host.close(&session.target(), ClosePolicy::Save).await {
         return early_failure(json_output, &error.to_string());
@@ -685,6 +733,7 @@ async fn run_saved(
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
+    trust_workspace_mcp: bool,
     input: Option<String>,
     stdin: bool,
     images: Vec<PathBuf>,
@@ -716,6 +765,7 @@ async fn run_saved(
         credentials_path,
         trust_workspace_rules,
         trust_workspace_agents,
+        trust_workspace_mcp,
         input,
         used_stdin_input,
         prepared_images,
@@ -736,6 +786,7 @@ pub(crate) async fn run_saved_with_format(
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
+    trust_workspace_mcp: bool,
     input: Option<String>,
     used_stdin_input: bool,
     prepared_images: Vec<tars_core::media::PreparedImage>,
@@ -743,11 +794,20 @@ pub(crate) async fn run_saved_with_format(
     recovery_dir: PathBuf,
     output_format: OutputFormat,
 ) -> (ExitCode, bool) {
-    let host = SessionHost::new(Some(store))
-        .with_external_tools(external_tools)
-        .with_user_rules_path(user_rules_path)
-        .with_credentials_path(credentials_path)
-        .with_model_profiles(model_profiles);
+    let connect_approvals = crate::cli::approval::should_connect_stdio(used_stdin_input);
+    let host = SessionHost::with_options(
+        Some(store),
+        tars_core::application::HostOptions {
+            trust_workspace_mcp,
+            ask_user_enabled: connect_approvals,
+            ..Default::default()
+        },
+    )
+    .expect("default bounds are positive")
+    .with_external_tools(external_tools)
+    .with_user_rules_path(user_rules_path)
+    .with_credentials_path(credentials_path)
+    .with_model_profiles(model_profiles);
     let session = match host.open(id.into()).await {
         Ok(session) => session,
         Err(error) => {
@@ -787,6 +847,21 @@ pub(crate) async fn run_saved_with_format(
     } else {
         managed_execution::report_workspace_agents_notice(&session);
     }
+    if trust_workspace_mcp {
+        if !session.workspace_mcp_trusted()
+            && let Err(error) = session.trust_workspace_mcp(true).await
+        {
+            let _ = host
+                .close(&session.target(), ClosePolicy::DiscardLocal)
+                .await;
+            return (
+                early_failure_with_format(output_format, &error.to_string()),
+                false,
+            );
+        }
+    } else {
+        managed_execution::report_workspace_mcp_notice(&session);
+    }
     managed_execution::report_mcp_status(&session);
     managed_execution::report_command_brief(&session);
     if let Some(mode) = permission_mode {
@@ -814,7 +889,6 @@ pub(crate) async fn run_saved_with_format(
     if permission_mode.is_none() {
         managed_execution::report_open_notices(&session);
     }
-    let connect_approvals = crate::cli::approval::should_connect_stdio(used_stdin_input);
     let report = match managed_execution::work(
         &session,
         input,

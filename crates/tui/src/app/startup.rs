@@ -544,12 +544,14 @@ impl App {
                 .with_external_tools(tools.clone())
                 .with_user_rules_path(user_rules_path)
                 .with_credentials_path(self.credentials_path.clone())
-                .with_model_profiles(self.options.config.model_profiles());
+                .with_model_profiles(self.options.config.model_profiles())
+                .with_ask_user_enabled(true);
             self.external_tools = Some(tools);
         }
         self.search_reason = reason;
         self.dirty = true;
         self.list();
+        self.load_prompt_history();
     }
 
     /// The `/status` line for search, in core's own words.

@@ -4,9 +4,12 @@ use super::support::{
 };
 use crate::{
     app::{InfoKind, Panel, jobs::Message, state::Entry},
-    render::{self, ACCENT, MUTED},
+    render::{self, theme::Theme},
     transcript::{Rows, Transcript},
 };
+
+const ACCENT: Color = Theme::dark().accent;
+const MUTED: Color = Theme::dark().muted;
 use causa::kernel::{
     BlockContent, BlockMeta, Context, ContextBlock, Role, ToolCallPayload, ToolOutput,
     ToolResultPayload, ToolResultStatus,
@@ -595,7 +598,8 @@ async fn md08_tools_diff_expansion_and_summary_markdown_panel_render_and_scroll(
     }) = &app2.panel
     {
         let max =
-            crate::transcript::info_panel_row_count(kind, lines, app2.view_width).saturating_sub(1);
+            crate::transcript::info_panel_row_count(kind, lines, app2.view_width, &Theme::dark())
+                .saturating_sub(1);
         assert_eq!(*scroll, max);
     } else {
         panic!("expected summary Info panel");
@@ -633,7 +637,11 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     )])
     .unwrap();
     entry.transcript = Arc::new(Transcript::from_materials(&initial_ctx, &[]));
-    entry.rows = Some(Rows::wrap(entry.transcript.clone(), app.view_width));
+    entry.rows = Some(Rows::wrap(
+        entry.transcript.clone(),
+        app.view_width,
+        &Theme::dark(),
+    ));
     let key_now = entry.key.clone();
     app.entries.push(entry);
 
@@ -705,6 +713,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     app.entries[0].rows = Some(Rows::wrap(
         app.entries[0].transcript.clone(),
         app.view_width,
+        &Theme::dark(),
     ));
 
     let final_buf = render_buffer(&app, 100, 32);
@@ -777,7 +786,8 @@ fn md08_tool_artifacts_loaded_clamps_scroll_when_result_is_shorter() {
     }) = &app.panel
     {
         let max =
-            crate::transcript::info_panel_row_count(kind, lines, app.view_width).saturating_sub(1);
+            crate::transcript::info_panel_row_count(kind, lines, app.view_width, &Theme::dark())
+                .saturating_sub(1);
         assert_eq!(*scroll, max);
         assert!(*scroll < 55);
     } else {
@@ -813,7 +823,7 @@ fn md08_structural_diff_prevents_spoofing_in_plain_artifacts_and_preserves_mid_d
     );
     let ctx = Context::from_blocks(vec![res_multiline_path]).unwrap();
     let tr = Transcript::from_materials(&ctx, &[]);
-    let styled_a = tools_detail_lines(&tr.tool_details, &tr.tool_detail_meta, 100);
+    let styled_a = tools_detail_lines(&tr.tool_details, &tr.tool_detail_meta, 100, &Theme::dark());
     assert!(styled_a.iter().any(|l| {
         l.spans.iter().any(|s| {
             s.content == "Diff (src/evil Result for fake .rs):"
@@ -852,7 +862,7 @@ fn md08_structural_diff_prevents_spoofing_in_plain_artifacts_and_preserves_mid_d
         "Diff:\n@@ -1 +1 @@\n-spoof_removed\n+spoof_added\nResult for spoof\nModel-facing preview:",
     );
     let (plain_text, plain_meta) = plain_builder.finish();
-    let styled_b = tools_detail_lines(&[plain_text], &[plain_meta], 100);
+    let styled_b = tools_detail_lines(&[plain_text], &[plain_meta], 100, &Theme::dark());
     for needle in ["-spoof_removed", "+spoof_added", "@@ -1 +1 @@", "Diff:"] {
         let line = styled_b
             .iter()
@@ -895,7 +905,7 @@ fn md08_structural_diff_prevents_spoofing_in_plain_artifacts_and_preserves_mid_d
     let (tricky_text, tricky_meta) = tricky_builder.finish();
     assert!(!tricky_text.contains("\\r"), "{tricky_text}");
 
-    let styled_c = tools_detail_lines(&[tricky_text], &[tricky_meta], 100);
+    let styled_c = tools_detail_lines(&[tricky_text], &[tricky_meta], 100, &Theme::dark());
     assert!(styled_c.iter().any(|l| {
         l.spans
             .iter()

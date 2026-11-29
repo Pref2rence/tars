@@ -708,7 +708,7 @@ fn resolve_call_payload(
     }
 }
 
-async fn wait_for_control_stop(control: &CallControl) {
+pub(crate) async fn wait_for_control_stop(control: &CallControl) {
     let cancel = control.cancellation_token().cancelled();
     if let Some(deadline) = control.deadline() {
         let sleep = tokio::time::sleep_until(deadline.into());

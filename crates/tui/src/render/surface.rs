@@ -1,9 +1,9 @@
-use super::theme::{ACCENT, ERR, MUTED, SPINNER_FRAMES, THINKING_GLYPH};
+use super::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
 use crate::app::{App, Confirmation, Entry};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
@@ -19,8 +19,10 @@ pub(crate) fn header_height(height: u16) -> u16 {
     if height <= 14 { 1 } else { 2 }
 }
 
-pub(crate) const fn footer_base_height() -> u16 {
-    4
+pub(crate) fn footer_base_height(app: &App) -> u16 {
+    let entry = app.entries.get(app.selected);
+    let notice_rows = collect_notice_strings(app, entry).len().min(2) as u16;
+    2 + notice_rows
 }
 
 fn has_inline_confirm(app: &App) -> bool {
@@ -30,7 +32,8 @@ fn has_inline_confirm(app: &App) -> bool {
         && app.entries.get(app.selected).is_some_and(|e| {
             e.workspace_rules_trust.is_some()
                 || e.workspace_agents_trust.is_some()
-                || !e.approval_queue.is_empty()
+                || e.workspace_mcp_trust.is_some()
+                || e.has_pending_prompt()
         })
 }
 
@@ -67,6 +70,14 @@ fn find_bar_height(app: &App) -> u16 {
     u16::from(!is_obscured(app) && !has_inline_confirm(app) && app.find.is_some())
 }
 
+fn history_search_bar_height(app: &App) -> u16 {
+    if !is_obscured(app) && !has_inline_confirm(app) && app.history_search.is_some() {
+        2
+    } else {
+        0
+    }
+}
+
 fn attachment_bar_height(app: &App) -> u16 {
     u16::from(
         !is_obscured(app)
@@ -95,62 +106,88 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
     };
     let body_width = width.saturating_sub(4).max(1);
     let inner_width = usize::from(body_width.saturating_sub(2).max(1));
-    let (header_rows, body_rows, reason_rows, hint_rows) =
-        if let Some(prompt) = &entry.workspace_rules_trust {
-            let mut h = 2u16;
-            if prompt.has_outside_sandbox {
-                h += 1;
-            }
-            if inner_width >= 48 {
-                h += 1;
-            }
-            let b = prompt.body_lines.len().max(1) as u16;
-            (h, b, 0u16, 1u16)
-        } else if let Some(prompt) = &entry.workspace_agents_trust {
-            let h = if inner_width >= 48 { 3u16 } else { 2u16 };
-            let b = prompt.body_lines.len().max(1) as u16;
-            (h, b, 0u16, 1u16)
-        } else if let Some(req) = entry.approval_queue.front() {
-            let mut h = 1u16;
-            let current_mode = entry
-                .session
-                .as_ref()
-                .and_then(|s| s.permission_mode())
-                .map(|(m, _)| m);
-            if current_mode.is_some_and(|m| m != req.mode) {
-                h += 1;
-            }
-            if entry.approval_queue.len() > 1 {
-                h += 1;
-            }
-            let b = match &req.subject {
-                tars_core::permission::ApprovalSubject::FileWrite { diff, .. } => {
-                    tars_core::permission::escape_untrusted_text(diff)
-                        .lines()
-                        .count()
-                        .max(1) as u16
+    let (header_rows, body_rows, reason_rows, hint_rows) = if let Some(prompt) =
+        &entry.workspace_rules_trust
+    {
+        let mut h = 2u16;
+        if prompt.has_outside_sandbox {
+            h += 1;
+        }
+        if inner_width >= 48 {
+            h += 1;
+        }
+        let b = prompt.body_lines.len().max(1) as u16;
+        (h, b, 0u16, 1u16)
+    } else if let Some(prompt) = &entry.workspace_agents_trust {
+        let h = if inner_width >= 48 { 3u16 } else { 2u16 };
+        let b = prompt.body_lines.len().max(1) as u16;
+        (h, b, 0u16, 1u16)
+    } else if let Some(prompt) = &entry.workspace_mcp_trust {
+        let mut h = 2u16;
+        if prompt.malformed_reason.is_some() || inner_width >= 48 {
+            h += 1;
+        }
+        let b = prompt.body_lines.len().max(1) as u16;
+        (h, b, 0u16, 1u16)
+    } else if let Some(front_kind) = entry.front_prompt_kind() {
+        match front_kind {
+            crate::app::PromptKind::Approval => {
+                let Some(req) = entry.approval_queue.front() else {
+                    return 0;
+                };
+                let mut h = 1u16;
+                let current_mode = entry
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.permission_mode())
+                    .map(|(m, _)| m);
+                if current_mode.is_some_and(|m| m != req.mode) {
+                    h += 1;
                 }
-                tars_core::permission::ApprovalSubject::Command { .. } => {
-                    tars_core::permission::command_body(&req.subject)
-                        .map_or(1, |lines| lines.len().max(1)) as u16
+                if entry.pending_prompt_count() > 1 {
+                    h += 1;
                 }
-                tars_core::permission::ApprovalSubject::McpCall { arguments, .. } => {
-                    tars_core::permission::escape_untrusted_text(arguments)
-                        .lines()
-                        .count()
-                        .max(1) as u16
-                }
-            };
-            let r = u16::from(entry.approval_reason.is_some());
-            let hint = if entry.approval_reason.is_some() || inner_width < 48 {
-                1u16
-            } else {
-                2u16
-            };
-            (h, b, r, hint)
-        } else {
-            return 0;
-        };
+                let b = match &req.subject {
+                    tars_core::permission::ApprovalSubject::FileWrite { diff, .. } => {
+                        tars_core::permission::escape_untrusted_text(diff)
+                            .lines()
+                            .count()
+                            .max(1) as u16
+                    }
+                    tars_core::permission::ApprovalSubject::Command { .. } => {
+                        tars_core::permission::command_body(&req.subject)
+                            .map_or(1, |lines| lines.len().max(1)) as u16
+                    }
+                    tars_core::permission::ApprovalSubject::McpCall { arguments, .. } => {
+                        tars_core::permission::escape_untrusted_text(arguments)
+                            .lines()
+                            .count()
+                            .max(1) as u16
+                    }
+                };
+                let r = u16::from(entry.approval_reason.is_some());
+                let hint = if entry.approval_reason.is_some() || inner_width < 48 {
+                    1u16
+                } else {
+                    2u16
+                };
+                (h, b, r, hint)
+            }
+            crate::app::PromptKind::Clarification => {
+                let theme = app.theme();
+                let Some((h, b, hint)) = super::panels::clarification_card_desired_rows(
+                    entry,
+                    inner_width as u16,
+                    &theme,
+                ) else {
+                    return 0;
+                };
+                (h, b, 0u16, hint)
+            }
+        }
+    } else {
+        return 0;
+    };
 
     // Outer border uses 2 rows (top + bottom); no inner body border.
     let desired = 2u16
@@ -177,6 +214,7 @@ struct LayoutHeights {
     scroll_bar: u16,
     activity_bar: u16,
     find_bar: u16,
+    history_bar: u16,
     attachment_bar: u16,
     input: u16,
     inline_card: u16,
@@ -186,7 +224,7 @@ struct LayoutHeights {
 
 fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let header = header_height(height);
-    let footer_base = footer_base_height();
+    let footer_base = footer_base_height(app);
     if has_inline_confirm(app) {
         let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
         let avail = height.saturating_sub(header + footer_base + queue_bar);
@@ -196,6 +234,7 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
             scroll_bar: 0,
             activity_bar: 0,
             find_bar: 0,
+            history_bar: 0,
             attachment_bar: 0,
             input: 0,
             inline_card,
@@ -212,10 +251,13 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let rem = rem - queue_bar;
     let find_bar = find_bar_height(app).min(rem);
     let rem = rem - find_bar;
+    let history_bar = history_search_bar_height(app).min(rem);
+    let rem = rem - history_bar;
     let activity_bar = activity_bar_height(app).min(rem);
     let rem = rem - activity_bar;
     let scroll_bar = scroll_bar_height(app).min(rem);
-    let extra_bars = attachment_bar + queue_bar + find_bar + activity_bar + scroll_bar;
+    let extra_bars =
+        attachment_bar + queue_bar + find_bar + history_bar + activity_bar + scroll_bar;
 
     let cells = usize::from(width.saturating_sub(6).max(1));
     let rows = app
@@ -234,6 +276,7 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
         scroll_bar,
         activity_bar,
         find_bar,
+        history_bar,
         attachment_bar,
         input,
         inline_card: 0,
@@ -252,7 +295,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn tail_slice_display_width(text: &str, max_width: usize) -> &str {
+pub(super) fn tail_slice_display_width(text: &str, max_width: usize) -> &str {
     if text.width() <= max_width {
         return text;
     }
@@ -296,6 +339,7 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
 pub(crate) fn truncate_spans_display_width(
     spans: Vec<Span<'static>>,
     max_width: usize,
+    theme: &Theme,
 ) -> Vec<Span<'static>> {
     let total: usize = spans.iter().map(|s| s.content.width()).sum();
     if total <= max_width {
@@ -307,13 +351,13 @@ pub(crate) fn truncate_spans_display_width(
     if max_width == 1 {
         let style = spans
             .last()
-            .map_or_else(|| Style::default().fg(MUTED), |s| s.style);
+            .map_or_else(|| Style::default().fg(theme.muted), |s| s.style);
         return vec![Span::styled("…", style)];
     }
     let limit = max_width - 1;
     let mut cols = 0usize;
     let mut out = Vec::new();
-    let mut last_style = Style::default().fg(MUTED);
+    let mut last_style = Style::default().fg(theme.muted);
     for span in spans {
         last_style = span.style;
         let w = span.content.width();
@@ -504,6 +548,7 @@ pub(crate) fn conversation_height(height: u16, width: u16, app: &App) -> usize {
         + h.scroll_bar
         + h.activity_bar
         + h.find_bar
+        + h.history_bar
         + h.attachment_bar
         + h.input
         + h.inline_card
@@ -523,6 +568,7 @@ pub(crate) fn highlight_line_matches(
     line: Line<'static>,
     needle_lower: &str,
     is_active: bool,
+    theme: &Theme,
 ) -> Line<'static> {
     if needle_lower.is_empty() || line.spans.is_empty() {
         return line;
@@ -583,16 +629,7 @@ pub(crate) fn highlight_line_matches(
             new_spans.push(span);
             continue;
         }
-        let highlight_style = if is_active {
-            span.style
-                .fg(ACCENT)
-                .add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            span.style
-                .fg(Color::Yellow)
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::UNDERLINED)
-        };
+        let highlight_style = theme.find_highlight_style(span.style, is_active);
         for &(start, end, matched) in runs {
             let slice = &span.content[start..end];
             let style = if matched { highlight_style } else { span.style };
@@ -620,6 +657,7 @@ fn build_header_lines(
     entry: Option<&Entry>,
     max_width: usize,
     rows: u16,
+    theme: &Theme,
 ) -> Vec<Line<'static>> {
     let raw_model = entry
         .map(|e| e.model.as_str())
@@ -629,9 +667,11 @@ fn build_header_lines(
     let mut spans = vec![
         Span::styled(
             "TARS",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(version.clone(), Style::default().fg(MUTED)),
+        Span::styled(version.clone(), Style::default().fg(theme.muted)),
     ];
     let mut used = "TARS".width() + version.width();
 
@@ -639,8 +679,11 @@ fn build_header_lines(
     if used + 3 < max_width {
         let model_cap = model.width().min(max_width - used - 3);
         let model_fit = truncate_display_width(&model, model_cap);
-        spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
-        spans.push(Span::styled(model_fit.clone(), Style::default().fg(MUTED)));
+        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
+        spans.push(Span::styled(
+            model_fit.clone(),
+            Style::default().fg(theme.primary),
+        ));
         used += 3 + model_fit.width();
     }
 
@@ -681,8 +724,11 @@ fn build_header_lines(
                     .min(remaining.saturating_sub(3));
                 let ws_label = format_workspace_label(&ws, ws_budget);
                 if !ws_label.is_empty() && used + 3 + ws_label.width() <= max_width {
-                    spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
-                    spans.push(Span::styled(ws_label.clone(), Style::default().fg(MUTED)));
+                    spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
+                    spans.push(Span::styled(
+                        ws_label.clone(),
+                        Style::default().fg(theme.muted),
+                    ));
                     used += 3 + ws_label.width();
                 }
             }
@@ -703,10 +749,10 @@ fn build_header_lines(
                 session_base
             };
             if used + 3 + session_label.width() <= max_width {
-                spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
                 spans.push(Span::styled(
                     session_label.clone(),
-                    Style::default().fg(MUTED),
+                    Style::default().fg(theme.muted),
                 ));
                 used += 3 + session_label.width();
             }
@@ -715,20 +761,22 @@ fn build_header_lines(
         if let Some(agent_str) = agent_part
             && used + 3 < max_width
         {
-            spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
             spans.push(Span::styled(
                 agent_str,
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             ));
         }
     } else if used + 3 < max_width {
         spans.push(Span::styled(
             " · Local sessions · /new to begin",
-            Style::default().fg(MUTED),
+            Style::default().fg(theme.muted),
         ));
     }
 
-    let line1 = Line::from(truncate_spans_display_width(spans, max_width));
+    let line1 = Line::from(truncate_spans_display_width(spans, max_width, theme));
     if rows > 1 {
         vec![line1, Line::default()]
     } else {
@@ -742,7 +790,7 @@ fn elapsed_suffix(started_at: Option<std::time::Instant>, now: std::time::Instan
         .unwrap_or_default()
 }
 
-fn build_activity_line(app: &App, entry: &Entry, max_width: usize) -> Line<'static> {
+fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme) -> Line<'static> {
     let now = app.clock.now();
     let spinner = SPINNER_FRAMES[(app.spinner_tick as usize) % SPINNER_FRAMES.len()];
     let active_tools: Vec<_> = entry.tools.active_calls().collect();
@@ -753,11 +801,26 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize) -> Line<'stat
             crate::transcript::display_single_line(label)
         );
         let elapsed = elapsed_suffix(entry.busy_started_at, now);
-        let mut s = vec![Span::styled(primary, Style::default().fg(ACCENT))];
+        let mut s = vec![Span::styled(primary, Style::default().fg(theme.accent))];
         if !elapsed.is_empty() {
-            s.push(Span::styled(elapsed, Style::default().fg(MUTED)));
+            s.push(Span::styled(elapsed, Style::default().fg(theme.muted)));
         }
         s
+    } else if let Some((cmd, started_at)) = &entry.user_shell_running {
+        let elapsed = elapsed_suffix(Some(*started_at), now);
+        let suffix = format!("{elapsed} · Ctrl-B background · Esc interrupt");
+        let fixed_cols = 12usize + unicode_width::UnicodeWidthStr::width(suffix.as_str());
+        let escaped_cmd = truncate_display_width(
+            &crate::transcript::display_single_line(cmd),
+            max_width.saturating_sub(fixed_cols).max(8),
+        );
+        vec![
+            Span::styled(
+                format!("{spinner} Running ! {escaped_cmd}"),
+                Style::default().fg(theme.warn),
+            ),
+            Span::styled(suffix, Style::default().fg(theme.muted)),
+        ]
     } else if !active_tools.is_empty() {
         let running_tools: Vec<_> = active_tools
             .iter()
@@ -789,15 +852,20 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize) -> Line<'stat
             format!("Running {} tools", shown_tools.len())
         };
         let elapsed = elapsed_suffix(entry.turn_started_at, now);
+        let has_running_command = running_tools
+            .iter()
+            .any(|call| call.tool_name == "run_command");
+        let suffix = if has_running_command {
+            format!("{elapsed}  ·  Esc to interrupt · Ctrl-B background")
+        } else {
+            format!("{elapsed}  ·  Esc to interrupt")
+        };
         vec![
             Span::styled(
                 format!("{spinner} {tool_desc}"),
-                Style::default().fg(ACCENT),
+                Style::default().fg(theme.accent),
             ),
-            Span::styled(
-                format!("{elapsed}  ·  Esc to interrupt"),
-                Style::default().fg(MUTED),
-            ),
+            Span::styled(suffix, Style::default().fg(theme.muted)),
         ]
     } else if entry.preview.is_active()
         && !entry.preview.reasoning.is_empty()
@@ -808,11 +876,11 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize) -> Line<'stat
         vec![
             Span::styled(
                 format!("{THINKING_GLYPH} Thinking"),
-                Style::default().fg(ACCENT),
+                Style::default().fg(theme.accent),
             ),
             Span::styled(
                 format!("{elapsed}  ·  Esc to interrupt"),
-                Style::default().fg(MUTED),
+                Style::default().fg(theme.muted),
             ),
         ]
     } else if entry.is_turn_running()
@@ -821,40 +889,147 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize) -> Line<'stat
     {
         let elapsed = elapsed_suffix(entry.turn_started_at, now);
         vec![
-            Span::styled(format!("{spinner} Generating"), Style::default().fg(ACCENT)),
+            Span::styled(
+                format!("{spinner} Generating"),
+                Style::default().fg(theme.accent),
+            ),
             Span::styled(
                 format!("{elapsed}  ·  Esc to interrupt"),
-                Style::default().fg(MUTED),
+                Style::default().fg(theme.muted),
             ),
         ]
-    } else {
+    } else if entry.active_bg_count > 0 {
         let noun = if entry.active_bg_count == 1 {
             "task"
         } else {
             "tasks"
         };
-        vec![Span::styled(
+        let mut spans = vec![Span::styled(
             format!(
                 "{spinner} {} background {noun} running",
                 entry.active_bg_count
             ),
-            Style::default().fg(ACCENT),
+            Style::default().fg(theme.accent),
+        )];
+        if entry.scroll.is_some()
+            && let Some(first) = entry.child_progress.first()
+        {
+            let elapsed = now
+                .saturating_duration_since(first.started_at)
+                .as_secs_f64();
+            let name = crate::transcript::display_single_line(&first.name);
+            let status = crate::transcript::display_single_line(&first.status_label);
+            spans.push(Span::styled(
+                format!(" · [{name}] {status} ({elapsed:.1}s)"),
+                Style::default().fg(theme.muted),
+            ));
+        }
+        spans
+    } else if let Some(first) = entry.child_progress.first() {
+        let elapsed = now
+            .saturating_duration_since(first.started_at)
+            .as_secs_f64();
+        let name = crate::transcript::display_single_line(&first.name);
+        let status = crate::transcript::display_single_line(&first.status_label);
+        let mut spans = vec![
+            Span::styled(
+                format!("[{name}] "),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{spinner} {status}"),
+                Style::default().fg(theme.accent),
+            ),
+            Span::styled(
+                format!(" ({elapsed:.1}s)"),
+                Style::default().fg(theme.muted),
+            ),
+        ];
+        if entry.child_progress.len() > 1 {
+            spans.push(Span::styled(
+                format!(" (+{} more)", entry.child_progress.len() - 1),
+                Style::default().fg(theme.muted),
+            ));
+        }
+        spans
+    } else {
+        vec![Span::styled(
+            format!("{spinner} Active"),
+            Style::default().fg(theme.accent),
         )]
     };
 
-    Line::from(truncate_spans_display_width(spans, max_width))
+    Line::from(truncate_spans_display_width(spans, max_width, theme))
+}
+
+fn build_child_progress_lines(
+    app: &App,
+    entry: &Entry,
+    max_width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    if entry.viewed_agent_id.is_some() || entry.child_progress.is_empty() {
+        return Vec::new();
+    }
+    let now = app.clock.now();
+    let spinner = SPINNER_FRAMES[(app.spinner_tick as usize) % SPINNER_FRAMES.len()];
+    let shown: Vec<_> = entry.child_progress.iter().take(3).collect();
+    let hidden = entry.child_progress.len().saturating_sub(3);
+    let last_idx = shown.len().saturating_sub(1);
+    shown
+        .into_iter()
+        .enumerate()
+        .map(|(idx, child)| {
+            let branch = if idx == last_idx {
+                "  └─ "
+            } else {
+                "  ├─ "
+            };
+            let elapsed = now
+                .saturating_duration_since(child.started_at)
+                .as_secs_f64();
+            let name = crate::transcript::display_single_line(&child.name);
+            let status = crate::transcript::display_single_line(&child.status_label);
+            let mut spans = vec![
+                Span::styled(branch, Style::default().fg(theme.muted)),
+                Span::styled(
+                    format!("[{name}] "),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("{spinner} "), Style::default().fg(theme.accent)),
+                Span::styled(status, Style::default().fg(theme.primary)),
+                Span::styled(
+                    format!(" ({elapsed:.1}s)"),
+                    Style::default().fg(theme.muted),
+                ),
+            ];
+            if idx == last_idx && hidden > 0 {
+                spans.push(Span::styled(
+                    format!(" (+{hidden} more)"),
+                    Style::default().fg(theme.muted),
+                ));
+            }
+            Line::from(truncate_spans_display_width(spans, max_width, theme))
+        })
+        .collect()
 }
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
+    let theme = app.theme();
     if let Some(startup) = &app.startup {
-        super::splash::draw(frame, startup);
+        super::splash::draw(frame, startup, &theme);
         return;
     }
     let area = frame.area();
     let pending = app.entries.get(app.selected).is_some_and(|entry| {
         entry.workspace_rules_trust.is_some()
             || entry.workspace_agents_trust.is_some()
-            || !entry.approval_queue.is_empty()
+            || entry.workspace_mcp_trust.is_some()
+            || entry.has_pending_prompt()
     });
     let approval_visible =
         pending && app.panel.is_none() && app.folder_trust.is_none() && app.confirmation.is_none();
@@ -881,6 +1056,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         Constraint::Length(heights.scroll_bar),
         Constraint::Length(heights.activity_bar),
         Constraint::Length(heights.find_bar),
+        Constraint::Length(heights.history_bar),
         Constraint::Length(heights.attachment_bar),
         Constraint::Length(heights.input + heights.inline_card),
         Constraint::Length(heights.footer_base + heights.queue_bar),
@@ -893,6 +1069,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             entry,
             usize::from(regions[0].width),
             heights.header,
+            &theme,
         )),
         regions[0],
     );
@@ -906,6 +1083,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 height: overlay_height,
                 ..body
             },
+            &theme,
         );
         return;
     }
@@ -918,10 +1096,11 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 height: overlay_height,
                 ..body
             },
+            &theme,
         );
         return;
     }
-    let between_header_and_footer = regions[7].y.saturating_sub(regions[1].y);
+    let between_header_and_footer = regions[8].y.saturating_sub(regions[1].y);
     let mut active_viewport_stats: Option<(usize, usize)> = None;
     if let Some(entry) = entry {
         let history = entry
@@ -931,6 +1110,11 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let current = entry.rows.as_ref().map_or(0, crate::transcript::Rows::len);
         let committed = history + current;
         let show_live_root = entry.viewed_agent_id.is_none();
+        let user_shell_count = if show_live_root {
+            entry.user_shell_line_count()
+        } else {
+            0
+        };
         let error_count = if show_live_root {
             entry.error_line_count()
         } else {
@@ -949,7 +1133,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 let label = entry.preview.compact_label();
                 let text = entry
                     .preview
-                    .line(start.saturating_sub(committed + error_count));
+                    .line(start.saturating_sub(committed + user_shell_count + error_count));
                 let space = usize::from(regions[1].width).saturating_sub(label.width());
                 let mut tail = text.len();
                 let mut cells = 0;
@@ -964,9 +1148,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     Span::styled(
                         label,
                         Style::default().fg(if entry.preview.warning().is_some() {
-                            Color::Yellow
+                            theme.warn
                         } else {
-                            MUTED
+                            theme.muted
                         }),
                     ),
                     Span::raw(&text[tail..]),
@@ -980,21 +1164,32 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     },
                     Style::default().fg(
                         if entry.preview.warning().is_some() && viewport.reserved == 1 {
-                            Color::Yellow
+                            theme.warn
                         } else {
-                            MUTED
+                            theme.muted
                         },
                     ),
                 ));
                 if let Some(warning) = entry.preview.warning()
                     && lines.len() < viewport.reserved
                 {
-                    lines.push(Line::styled(warning, Style::default().fg(Color::Yellow)));
+                    lines.push(Line::styled(warning, Style::default().fg(theme.warn)));
                 }
             }
-            let tool_lines = entry
-                .tools
-                .styled_lines(app.clock.now(), app.spinner_tick as usize);
+            let tool_lines =
+                entry
+                    .tools
+                    .styled_lines(app.clock.now(), app.spinner_tick as usize, &theme);
+            let child_lines = if show_live_root {
+                build_child_progress_lines(app, entry, usize::from(regions[1].width), &theme)
+            } else {
+                Vec::new()
+            };
+            let user_shell_start = committed;
+            let error_start = user_shell_start + user_shell_count;
+            let preview_start = error_start + error_count;
+            let tools_start = preview_start + entry.preview.line_count();
+            let child_start = tools_start + tool_lines.len();
             let active_find = app.find.as_ref().filter(|f| !f.query.is_empty()).map(|f| {
                 (
                     f.query.to_lowercase(),
@@ -1015,7 +1210,12 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         let rendered = if let Some((needle, active_idx, matches)) = &active_find
                             && matches.binary_search(&index).is_ok()
                         {
-                            highlight_line_matches(line.clone(), needle, *active_idx == Some(index))
+                            highlight_line_matches(
+                                line.clone(),
+                                needle,
+                                *active_idx == Some(index),
+                                &theme,
+                            )
                         } else {
                             line.clone()
                         };
@@ -1030,39 +1230,48 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         let rendered = if let Some((needle, active_idx, matches)) = &active_find
                             && matches.binary_search(&index).is_ok()
                         {
-                            highlight_line_matches(line.clone(), needle, *active_idx == Some(index))
+                            highlight_line_matches(
+                                line.clone(),
+                                needle,
+                                *active_idx == Some(index),
+                                &theme,
+                            )
                         } else {
                             line.clone()
                         };
                         lines.push(rendered);
                     }
-                } else if show_live_root && index < committed + error_count {
-                    if let Some(line) = entry.last_turn_error_lines.get(index - committed) {
-                        lines.push(line.clone());
-                    }
-                } else if show_live_root
-                    && index >= committed + error_count + entry.preview.line_count()
-                {
+                } else if show_live_root && index < error_start {
                     if let Some(line) =
-                        tool_lines.get(index - committed - error_count - entry.preview.line_count())
+                        user_shell_card_line(&entry.user_shell_cards, index - user_shell_start)
                     {
                         lines.push(line.clone());
                     }
-                } else if show_live_root {
-                    let offset = index - committed - error_count;
+                } else if show_live_root && index < preview_start {
+                    if let Some(line) = entry.last_turn_error_lines.get(index - error_start) {
+                        lines.push(line.clone());
+                    }
+                } else if show_live_root && index < tools_start {
+                    let offset = index - preview_start;
                     let text = entry.preview.line(offset);
                     let style = match entry.preview.line_kind(offset) {
                         crate::preview::PreviewLineKind::Label
-                        | crate::preview::PreviewLineKind::Reasoning => Style::default().fg(MUTED),
-                        crate::preview::PreviewLineKind::Warning => {
-                            Style::default().fg(Color::Yellow)
+                        | crate::preview::PreviewLineKind::Reasoning => {
+                            Style::default().fg(theme.muted)
                         }
+                        crate::preview::PreviewLineKind::Warning => Style::default().fg(theme.warn),
                         crate::preview::PreviewLineKind::ToolDraft => {
-                            Style::default().fg(Color::Cyan)
+                            Style::default().fg(theme.accent)
                         }
                         crate::preview::PreviewLineKind::Body => Style::default(),
                     };
                     lines.push(Line::styled(text, style));
+                } else if show_live_root && index < child_start {
+                    if let Some(line) = tool_lines.get(index - tools_start) {
+                        lines.push(line.clone());
+                    }
+                } else if show_live_root && let Some(line) = child_lines.get(index - child_start) {
+                    lines.push(line.clone());
                 }
             }
             if entry.viewed_agent_id.is_some() && entry.transcript.text.is_empty() {
@@ -1085,7 +1294,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         Line::from("Waiting for idle materials, or no conversation recorded yet."),
                         Line::styled(
                             "Run /agents main to return to the entry agent.",
-                            Style::default().fg(MUTED),
+                            Style::default().fg(theme.muted),
                         ),
                     ])
                     .wrap(Wrap { trim: false }),
@@ -1094,17 +1303,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             } else if entry.viewed_agent_id.is_none()
                 && entry.transcript.is_conversation_empty()
                 && entry.history.is_empty()
+                && entry.user_shell_cards.is_empty()
                 && entry.last_turn_error.is_none()
                 && !entry.preview.is_active()
                 && entry.tools.calls.is_empty()
+                && entry.child_progress.is_empty()
             {
-                welcome(frame, app, regions[1], Some(entry));
+                welcome(frame, app, regions[1], Some(entry), &theme);
             } else {
                 frame.render_widget(Paragraph::new(lines), regions[1]);
             }
         }
     } else if regions[1].height > 0 {
-        welcome(frame, app, regions[1], None);
+        welcome(frame, app, regions[1], None, &theme);
     }
     if heights.scroll_bar > 0
         && let Some(entry) = entry
@@ -1114,14 +1325,16 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let line = if entry.has_unread_output {
             Line::styled(
                 truncate_display_width("↓ New output · End/PgDn", bar_width),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             )
         } else {
             let pct = (start * 100 / end.max(1)).min(100);
             let label = format!("↑ Scrolled ({pct}%) · End to follow");
             Line::styled(
                 truncate_display_width(&label, bar_width),
-                Style::default().fg(MUTED),
+                Style::default().fg(theme.muted),
             )
         };
         frame.render_widget(Paragraph::new(line), regions[2]);
@@ -1134,6 +1347,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 app,
                 entry,
                 usize::from(regions[3].width),
+                &theme,
             )),
             regions[3],
         );
@@ -1166,62 +1380,88 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let mut spans = vec![
             Span::styled(
                 "Find: ",
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(shown_query.to_owned()),
         ];
         if find.editing {
-            spans.push(Span::styled("▏", Style::default().fg(ACCENT)));
+            spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
         }
         spans.push(Span::styled(
             format!("  {suffix}"),
-            Style::default().fg(MUTED),
+            Style::default().fg(theme.muted),
         ));
         frame.render_widget(
-            Paragraph::new(Line::from(truncate_spans_display_width(spans, width))),
+            Paragraph::new(Line::from(truncate_spans_display_width(
+                spans, width, &theme,
+            ))),
             regions[4],
         );
+    }
+    if heights.history_bar > 0
+        && let Some(search) = &app.history_search
+    {
+        render_history_search_bar(frame, app, search, regions[5], &theme);
     }
     if heights.attachment_bar > 0
         && let Some(entry) = entry
     {
         const PREFIX: &str = "Images: ";
-        let avail = usize::from(regions[5].width).saturating_sub(PREFIX.len());
+        let avail = usize::from(regions[6].width).saturating_sub(PREFIX.len());
         let bar = format_attachment_bar(&entry.pending_images, avail);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(PREFIX, Style::default().fg(ACCENT)),
-                Span::styled(bar, Style::default().fg(MUTED)),
+                Span::styled(PREFIX, Style::default().fg(theme.accent)),
+                Span::styled(bar, Style::default().fg(theme.muted)),
             ])),
-            regions[5],
+            regions[6],
         );
     }
     if inline_confirm && let Some(entry) = entry {
         if entry.workspace_rules_trust.is_some() {
-            super::panels::workspace_rules_trust(frame, app, entry, regions[6]);
+            super::panels::workspace_rules_trust(frame, app, entry, regions[7], &theme);
         } else if entry.workspace_agents_trust.is_some() {
-            super::panels::workspace_agents_trust(frame, app, entry, regions[6]);
-        } else if !entry.approval_queue.is_empty() {
-            super::panels::approval(frame, app, entry, regions[6]);
+            super::panels::workspace_agents_trust(frame, app, entry, regions[7], &theme);
+        } else if entry.workspace_mcp_trust.is_some() {
+            super::panels::workspace_mcp_trust(frame, app, entry, regions[7], &theme);
+        } else if let Some(front_kind) = entry.front_prompt_kind() {
+            match front_kind {
+                crate::app::PromptKind::Approval => {
+                    super::panels::approval(frame, app, entry, regions[7], &theme);
+                }
+                crate::app::PromptKind::Clarification => {
+                    super::panels::clarification(frame, app, entry, regions[7], &theme);
+                }
+            }
         }
     } else {
         let commands_query = match &app.panel {
             Some(crate::app::Panel::Commands { query, .. }) => Some(query.as_str()),
             _ => None,
         };
+        let border_color = if commands_query.is_some() {
+            theme.accent
+        } else if app.shell_mode {
+            theme.warn
+        } else {
+            theme.muted
+        };
         let block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(Style::default().fg(if commands_query.is_some() {
-                ACCENT
-            } else {
-                MUTED
-            }));
-        let inner = block.inner(regions[6]);
-        frame.render_widget(block, regions[6]);
-        frame.render_widget(
-            Paragraph::new("❯").style(Style::default().fg(ACCENT)),
-            inner,
-        );
+            .border_style(Style::default().fg(border_color));
+        let inner = block.inner(regions[7]);
+        frame.render_widget(block, regions[7]);
+        let (prompt_glyph, prompt_style) = if app.shell_mode && commands_query.is_none() {
+            (
+                "!",
+                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("❯", Style::default().fg(theme.accent))
+        };
+        frame.render_widget(Paragraph::new(prompt_glyph).style(prompt_style), inner);
         let editor_area = Rect {
             x: inner.x + 2,
             width: inner.width.saturating_sub(2),
@@ -1242,40 +1482,54 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 if rem > 0 {
                     spans.push(Span::styled(
                         truncate_display_width(" type a command…", rem),
-                        Style::default().fg(MUTED),
+                        Style::default().fg(theme.muted),
                     ));
                 }
             }
             frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
-        } else {
-            frame.render_widget(app.active_editor(), editor_area);
-            if !app.has_active_text_draft() && app.panel.is_none() {
-                let placeholder = if let Some(entry) = entry {
-                    if entry.viewed_agent_id.is_some() {
-                        "Read-only child agent view · /agents to return to main"
-                    } else if entry.session.is_some() {
-                        if entry.pending_images.is_empty() {
-                            "Ask something… · Ctrl-C exit"
-                        } else {
-                            "Add a message or press Enter to send image(s)…"
-                        }
+        } else if !app.has_active_text_draft() && app.panel.is_none() {
+            let placeholder = if app.shell_mode {
+                "Run workspace shell command… (! silent · Esc back)"
+            } else if let Some(entry) = entry {
+                if entry.viewed_agent_id.is_some() {
+                    "Read-only child agent view · /agents to return to main"
+                } else if entry.session.is_some() {
+                    if entry.pending_images.is_empty() {
+                        "Ask something…"
                     } else {
-                        "/open this session, or /new · Ctrl-C exit"
+                        "Add a message or press Enter to send image(s)…"
                     }
                 } else {
-                    "/new to start · /provider · /sessions · Ctrl-C exit"
-                };
-                frame.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
-                        Span::styled(placeholder, Style::default().fg(MUTED)),
-                    ])),
-                    editor_area,
-                );
+                    "/open to resume, or /new"
+                }
+            } else {
+                "/new to start · /provider · /sessions"
+            };
+            let first_char_len = placeholder.chars().next().map_or(0, char::len_utf8);
+            let mut spans = Vec::with_capacity(2);
+            if first_char_len > 0 {
+                spans.push(Span::styled(
+                    &placeholder[..first_char_len],
+                    Style::default().add_modifier(Modifier::REVERSED),
+                ));
+                if first_char_len < placeholder.len() {
+                    spans.push(Span::styled(
+                        &placeholder[first_char_len..],
+                        Style::default().fg(theme.muted),
+                    ));
+                }
+            } else {
+                spans.push(Span::styled(
+                    " ",
+                    Style::default().add_modifier(Modifier::REVERSED),
+                ));
             }
+            frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
+        } else {
+            frame.render_widget(app.active_editor(), editor_area);
         }
     }
-    footer(frame, app, regions[7], heights.queue_bar > 0);
+    footer(frame, app, regions[8], heights.queue_bar > 0, &theme);
     if let Some(crate::app::Panel::Commands { query, selected }) = &app.panel {
         let matches = app.matching_slash_command_items(query);
         let desired_rows = if matches.is_empty() {
@@ -1295,7 +1549,15 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             width: body.width,
             height: popup_height,
         };
-        super::panels::commands_popup(frame, app, query, *selected, show_header, popup_area);
+        super::panels::commands_popup(
+            frame,
+            app,
+            query,
+            *selected,
+            show_header,
+            popup_area,
+            &theme,
+        );
     } else if let Some(panel) = &app.panel {
         super::panels::draw(
             frame,
@@ -1306,6 +1568,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 height: between_header_and_footer,
                 ..body
             },
+            &theme,
         );
     } else if !inline_confirm
         && let Some(at_popup) = &app.at_popup
@@ -1328,7 +1591,105 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             width: body.width,
             height: popup_height,
         };
-        super::panels::at_popup(frame, at_popup, show_header, popup_area);
+        super::panels::at_popup(frame, at_popup, show_header, popup_area, &theme);
+    }
+}
+
+fn user_shell_card_line(
+    cards: &[crate::app::UserShellCard],
+    mut offset: usize,
+) -> Option<&Line<'static>> {
+    for card in cards {
+        let len = card.styled_lines.len();
+        if offset < len {
+            return card.styled_lines.get(offset);
+        }
+        offset -= len;
+    }
+    None
+}
+
+fn render_history_search_bar(
+    frame: &mut Frame<'_>,
+    app: &App,
+    search: &crate::app::HistorySearchState,
+    area: Rect,
+    theme: &Theme,
+) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let has_ws = app.active_or_cli_workspace().is_some();
+    let scope = if search.current_workspace_only && has_ws {
+        "workspace"
+    } else {
+        "all"
+    };
+    let prefix = format!("History ({scope}): ");
+    let escaped_query = crate::transcript::display_single_line(&search.query);
+    let matches = app.matching_history_items(search);
+    let selected_idx = if matches.is_empty() {
+        0
+    } else {
+        search.selected.min(matches.len() - 1)
+    };
+    let preview = matches
+        .get(selected_idx)
+        .map(|item| format_queue_preview(&item.prompt_text, width.saturating_sub(4).max(16)));
+    let controls = "↑↓/Ctrl-R next · Ctrl-S scope · Enter select · Esc cancel";
+    let count_label = if matches.is_empty() {
+        "No matches".to_owned()
+    } else {
+        format!("{}/{}", selected_idx + 1, matches.len())
+    };
+    let suffix = if area.height >= 2 {
+        format!("{count_label}  · {controls}")
+    } else {
+        let preview_part = preview.as_deref().unwrap_or("No matches");
+        format!("{preview_part}  · {controls}")
+    };
+    let max_q_w = width
+        .saturating_sub(prefix.width() + 1 + 2 + suffix.width().min(width / 2))
+        .max(4);
+    let shown_query = tail_slice_display_width(&escaped_query, max_q_w);
+    let line1 = Line::from(truncate_spans_display_width(
+        vec![
+            Span::styled(
+                prefix,
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(shown_query.to_owned()),
+            Span::styled("▏", Style::default().fg(theme.accent)),
+            Span::styled(format!("  {suffix}"), Style::default().fg(theme.muted)),
+        ],
+        width,
+        theme,
+    ));
+    if area.height >= 2 {
+        let line2 = match preview {
+            Some(text) => Line::from(truncate_spans_display_width(
+                vec![Span::styled(
+                    format!("  {text}"),
+                    Style::default().fg(theme.primary),
+                )],
+                width,
+                theme,
+            )),
+            None => Line::from(truncate_spans_display_width(
+                vec![Span::styled(
+                    "  No matches",
+                    Style::default().fg(theme.muted),
+                )],
+                width,
+                theme,
+            )),
+        };
+        frame.render_widget(Paragraph::new(vec![line1, line2]), area);
+    } else {
+        frame.render_widget(Paragraph::new(line1), area);
     }
 }
 
@@ -1378,25 +1739,28 @@ pub(super) fn context_label(usage: Option<tars_core::application::ContextUsage>)
     Some(label)
 }
 
-pub(super) fn context_label_color(usage: Option<tars_core::application::ContextUsage>) -> Color {
+pub(super) fn context_label_color(
+    usage: Option<tars_core::application::ContextUsage>,
+    theme: &Theme,
+) -> ratatui::style::Color {
     let Some(usage) = usage else {
-        return MUTED;
+        return theme.muted;
     };
     let Some(window) = usage.context_window.filter(|&w| w > 0) else {
-        return MUTED;
+        return theme.muted;
     };
     let percent =
         (u128::from(usage.estimate_tokens) * 100 + u128::from(window) / 2) / u128::from(window);
     if percent >= 95 {
-        super::theme::ERR
+        theme.err
     } else if percent >= 80 {
-        super::theme::WARN
+        theme.warn
     } else {
-        MUTED
+        theme.muted
     }
 }
 
-fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>) {
+fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, theme: &Theme) {
     let open = entry.is_some_and(|e| e.session.is_some());
     let displayed_workspace = if let Some(entry) = entry {
         entry
@@ -1410,20 +1774,19 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>) 
     let has_configured_model =
         app.options.preset.is_some() || !app.options.config.model_profiles().is_empty();
 
-    let mut lines = Vec::new();
-    if area.height > 4 {
-        lines.push(Line::default());
-    }
-    lines.push(Line::styled(
+    let mut content = Vec::new();
+    content.push(Line::styled(
         if open {
             "Start a conversation"
         } else {
             "Welcome to TARS"
         },
-        Style::default().add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.primary)
+            .add_modifier(Modifier::BOLD),
     ));
-    if area.height > 5 {
-        lines.push(Line::default());
+    if area.height > 6 {
+        content.push(Line::default());
     }
 
     if let Some(ws) = displayed_workspace {
@@ -1432,89 +1795,147 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>) 
         let max_ws_width = usize::from(area.width).saturating_sub(reserve).max(8);
         let ws_label = format_workspace_label(&ws, max_ws_width);
         let mut ws_spans = vec![
-            Span::styled("Workspace: ", Style::default().fg(MUTED)),
-            Span::raw(ws_label),
+            Span::styled("Workspace: ", Style::default().fg(theme.muted)),
+            Span::styled(ws_label, Style::default().fg(theme.primary)),
         ];
         if is_trusted {
-            ws_spans.push(Span::styled(
-                " ✓ Trusted",
-                Style::default().fg(super::theme::OK),
-            ));
+            ws_spans.push(Span::styled(" ✓ Trusted", Style::default().fg(theme.ok)));
         }
-        lines.push(Line::from(ws_spans));
+        content.push(Line::from(ws_spans));
     } else {
-        lines.push(Line::styled("Workspace: none", Style::default().fg(MUTED)));
+        content.push(Line::styled(
+            "Workspace: none",
+            Style::default().fg(theme.muted),
+        ));
+    }
+
+    let model_and_window = if let Some(session) = entry.and_then(|e| e.session.as_ref()) {
+        let model = entry
+            .map(|e| e.model().to_owned())
+            .unwrap_or_else(|| session.definition().model);
+        let cw = session
+            .context_usage()
+            .and_then(|u| u.context_window)
+            .or_else(|| session.definition().context_window);
+        Some((model, cw))
+    } else if let Some(preset) = &app.options.preset {
+        Some((preset.model.clone(), preset.context_window))
+    } else {
+        entry.map(|e| (e.model().to_owned(), None))
+    };
+
+    if let Some((model, context_window)) = model_and_window {
+        let escaped_model = crate::transcript::display_single_line(&model);
+        let ctx_hint = match context_window {
+            Some(window) if window > 0 => {
+                format!("ctx window: {}", crate::app::history::window_label(window))
+            }
+            _ => "ctx window: unset — configure in /provider".to_owned(),
+        };
+        content.push(Line::from(vec![
+            Span::styled("Model: ", Style::default().fg(theme.muted)),
+            Span::styled(escaped_model, Style::default().fg(theme.primary)),
+            Span::styled(format!(" · {ctx_hint}"), Style::default().fg(theme.muted)),
+        ]));
+    } else {
+        content.push(Line::from(vec![
+            Span::styled("Model: ", Style::default().fg(theme.muted)),
+            Span::styled(
+                "none — configure in /provider",
+                Style::default().fg(theme.muted),
+            ),
+        ]));
     }
 
     if open {
-        lines.push(Line::from("Type below, then press Enter to send."));
-        lines.push(Line::from(
-            "Ctrl-J adds a new line. Paste stays in your draft.",
-        ));
-        lines.push(Line::styled(
-            "/help      Shortcuts, /trust and recovery options",
-            Style::default().fg(MUTED),
+        content.push(Line::styled(
+            "/model · /sessions · /provider · /help",
+            Style::default().fg(theme.muted),
         ));
     } else if has_configured_model {
-        lines.push(Line::from("/new · /sessions · /commands"));
-        lines.push(Line::styled(
-            "/help      Shortcuts, /trust and recovery options",
-            Style::default().fg(MUTED),
+        content.push(Line::styled(
+            "/new · /sessions · /model · /help",
+            Style::default().fg(theme.muted),
         ));
     } else {
-        lines.push(Line::from("/provider to add a model, or /new (F2)"));
-        lines.push(Line::styled(
-            "/sessions  Find and reopen your saved sessions",
-            Style::default().fg(MUTED),
-        ));
-        lines.push(Line::styled(
-            "/help      Shortcuts, /trust and recovery options",
-            Style::default().fg(MUTED),
+        content.push(Line::from("/provider to add a model, or /new (F2)"));
+        content.push(Line::styled(
+            "/sessions · /help",
+            Style::default().fg(theme.muted),
         ));
     }
 
+    let top_pad = if area.height >= 16 {
+        usize::from(area.height)
+            .saturating_sub(content.len())
+            .checked_div(3)
+            .unwrap_or(0)
+            .clamp(1, 5)
+    } else if area.height > 5 {
+        1
+    } else {
+        0
+    };
+    let mut lines = Vec::with_capacity(top_pad + content.len());
+    lines.extend(std::iter::repeat_n(Line::default(), top_pad));
+    lines.extend(content);
+
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
-fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
+
+fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'static>> {
     let build = |compact: bool| -> Vec<Span<'static>> {
-        let exec_text = if compact && e.execution == "No work in this instance" {
+        let exec_text = if e.execution == "No work in this instance" {
             "Idle".to_owned()
         } else {
             e.execution.clone()
         };
         let exec_style = if e.execution.starts_with("Running") {
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(MUTED)
+            Style::default().fg(theme.muted)
         };
 
-        let status_text = if compact {
-            e.status.replace("unsaved / running", "unsaved")
+        let (status_text, status_color) = if e.status.contains("BLOCKED") {
+            ("Save blocked".to_owned(), theme.warn)
+        } else if e.status.contains("unsaved") {
+            ("Unsaved".to_owned(), theme.muted)
+        } else if e.status.contains("saving") {
+            ("Saving".to_owned(), theme.muted)
+        } else if e.status.contains("saved") {
+            ("Saved".to_owned(), theme.muted)
+        } else if e.status.contains("temporary") {
+            ("Temporary".to_owned(), theme.muted)
+        } else if e.status.starts_with("Closed") || e.status.starts_with("Stored") {
+            ("Closed".to_owned(), theme.muted)
         } else {
-            e.status.clone()
+            (e.status.clone(), theme.muted)
         };
-        let status_style = Style::default().fg(if e.status.contains("BLOCKED") {
-            Color::Yellow
-        } else {
-            MUTED
-        });
 
         let mut spans = vec![
             Span::styled(exec_text, exec_style),
-            Span::styled(" · ", Style::default().fg(MUTED)),
-            Span::styled(status_text, status_style),
+            Span::styled(" · ", Style::default().fg(theme.muted)),
+            Span::styled(status_text, Style::default().fg(status_color)),
         ];
         if let Some(b) = e.busy {
-            spans.push(Span::styled(format!(" · {b}"), Style::default().fg(MUTED)));
+            spans.push(Span::styled(
+                format!(" · {b}"),
+                Style::default().fg(theme.muted),
+            ));
         }
         if let Some((mode, _)) = e.session.as_ref().and_then(|s| s.permission_mode()) {
-            spans.push(Span::styled(" · mode ", Style::default().fg(MUTED)));
+            spans.push(Span::styled(" · mode ", Style::default().fg(theme.muted)));
             let mode_style = match mode {
                 tars_core::permission::PermissionMode::FullAccess => Style::default()
-                    .fg(Color::LightRed)
+                    .fg(theme.full_access)
                     .add_modifier(Modifier::BOLD),
-                tars_core::permission::PermissionMode::AcceptEdits => Style::default().fg(ACCENT),
-                _ => Style::default().fg(MUTED),
+                tars_core::permission::PermissionMode::AcceptEdits => {
+                    Style::default().fg(theme.accent)
+                }
+                tars_core::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
+                tars_core::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
             };
             spans.push(Span::styled(mode.to_string(), mode_style));
         }
@@ -1526,10 +1947,10 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
                 Some(effort.as_str()) != session.definition().reasoning_effort.as_deref();
             if !is_off || is_override {
                 let escaped = tars_core::permission::escape_untrusted_text(&effort);
-                spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+                spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
                 spans.push(Span::styled(
                     format!("effort:{escaped}"),
-                    Style::default().fg(MUTED),
+                    Style::default().fg(theme.muted),
                 ));
             }
         }
@@ -1543,14 +1964,16 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
                     head.to_owned()
                 };
             }
-            let ctx_color = context_label_color(usage);
-            spans.push(Span::styled(" · ", Style::default().fg(MUTED)));
+            let ctx_color = context_label_color(usage, theme);
+            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
             spans.push(Span::styled(label, Style::default().fg(ctx_color)));
         }
         if e.active_bg_count > 0 {
             spans.push(Span::styled(
                 format!(" · bg {} running", e.active_bg_count),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             ));
         }
         if let Some(agent_id) = &e.viewed_agent_id {
@@ -1563,7 +1986,9 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
             };
             spans.push(Span::styled(
                 format!(" · viewing agent: {display_name} (read-only)"),
-                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
             ));
         }
         spans
@@ -1576,144 +2001,42 @@ fn build_status_spans(e: &Entry, max_width: usize) -> Vec<Span<'static>> {
     } else {
         full
     };
-    truncate_spans_display_width(chosen, max_width)
+    truncate_spans_display_width(chosen, max_width, theme)
 }
 
-fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
-    let entry = app.entries.get(app.selected);
-    let message = if let Some(confirmation) = &app.confirmation {
-        match confirmation {
-            Confirmation::Quit {
-                has_queue: true, ..
-            } => "Unsubmitted drafts/queued messages will be lost. Save sessions and quit? y / n",
-            Confirmation::Quit { .. } => {
-                "Unsubmitted drafts will be lost. Save sessions and quit? y / n"
-            }
-            Confirmation::Close {
-                has_queue: true, ..
-            } => "Unsubmitted draft/queued messages will be lost. Save and close? y / n",
-            Confirmation::Close { .. } => "Unsubmitted draft will be lost. Save and close? y / n",
-            Confirmation::Discard => {
-                "Discard local unsaved content? Existing commits are NOT rolled back. y / n"
-            }
-            Confirmation::DeleteSession { .. } => "Permanently delete the selected session? y / n",
-        }
-    } else if app.quitting {
-        "Saving and closing sessions; waiting for actual completion..."
-    } else if matches!(app.panel, Some(crate::app::Panel::Repair(_))) {
-        "↑↓ / PageUp/PageDown scroll · Esc back to draft"
-    } else if matches!(app.panel, Some(crate::app::Panel::Info { .. })) {
-        "↑↓ / PageUp PageDown scroll · Esc back"
-    } else if matches!(app.panel, Some(crate::app::Panel::Provider(_))) {
-        "↑↓ / Tab navigate · Enter confirm · Esc back"
-    } else if app.panel.is_some() {
-        "Type to filter · ↑↓ select · Enter choose · Esc back"
-    } else if has_inline_confirm(app) {
-        if app.has_active_text_draft() {
-            "F1 commands · Esc interrupt · Ctrl-C exit"
-        } else {
-            "/ commands · Esc interrupt · Ctrl-C exit"
-        }
-    } else if app.has_active_text_draft() {
-        "Enter send · Ctrl-J newline · F1 commands · Esc interrupt · Ctrl-C exit"
-    } else {
-        "Enter send · Ctrl-J newline · / commands · Esc interrupt · Ctrl-C exit"
-    };
-    let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
-    let (hint_area, status_area, notice_area) = if has_queue {
-        let sections = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(2),
-        ])
-        .split(area);
-        if let Some(e) = entry {
-            let count = e.queued_prompts.len();
-            let (prefix, suffix) = if e.queue_paused {
-                (
-                    format!("Queued ({count}, paused): "),
-                    " · /queue pop | /queue clear",
-                )
-            } else {
-                (format!("Queued ({count}): "), " · /queue")
-            };
-            let avail = usize::from(sections[0].width)
-                .saturating_sub(prefix.len() + suffix.len() + 1)
-                .clamp(8, 48);
-            let preview = e
-                .queued_prompts
-                .front()
-                .map(|front| format_queued_prompt_preview(front, avail))
-                .unwrap_or_default();
-            let queue_line = format!("{prefix}{preview}{suffix}");
-            frame.render_widget(
-                Paragraph::new(queue_line).style(Style::default().fg(if e.queue_paused {
-                    Color::Yellow
-                } else {
-                    MUTED
-                })),
-                sections[0],
-            );
-        }
-        (sections[1], sections[2], sections[3])
-    } else {
-        let sections = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(2),
-        ])
-        .split(area);
-        (sections[0], sections[1], sections[2])
-    };
-    frame.render_widget(
-        Paragraph::new(message)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(if app.confirmation.is_some() {
-                Color::Yellow
-            } else {
-                MUTED
-            })),
-        hint_area,
-    );
-    if let Some(e) = entry {
-        let spans = build_status_spans(e, usize::from(status_area.width));
-        frame.render_widget(Paragraph::new(Line::from(spans)), status_area);
-    } else {
-        let summary = truncate_display_width(
-            &format!("{} saved sessions · F1 commands", app.entries.len()),
-            usize::from(status_area.width),
-        );
-        frame.render_widget(
-            Paragraph::new(summary).style(Style::default().fg(MUTED)),
-            status_area,
-        );
-    }
-
+fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
     let other_waiting = app
         .entries
         .iter()
         .enumerate()
-        .find(|(i, e)| *i != app.selected && !e.approval_queue.is_empty())
+        .find(|(i, e)| *i != app.selected && e.has_pending_prompt())
         .map(|(_, e)| {
+            let what = match e.front_prompt_kind() {
+                Some(crate::app::PromptKind::Clarification) => "clarification",
+                _ => "confirmation",
+            };
             format!(
-                "Session {} is waiting for confirmation",
+                "Session {} is waiting for {what}",
                 e.id().get(..8).unwrap_or(e.id())
             )
         });
 
     let self_waiting =
         if (app.panel.is_some() || app.folder_trust.is_some() || app.confirmation.is_some())
-            && entry.is_some_and(|e| !e.approval_queue.is_empty())
+            && entry.is_some_and(Entry::has_pending_prompt)
         {
-            entry.and_then(|e| {
-                e.approval_queue.front().map(|req| {
+            entry.and_then(|e| match e.front_prompt_kind()? {
+                crate::app::PromptKind::Approval => e.approval_queue.front().map(|req| {
                     let prefix = approval_agent_prefix(&req.origin, e.id());
                     format!(
                         "{prefix}{} is waiting for confirmation · Esc to return",
                         tars_core::permission::escape_untrusted_text(&req.tool_name)
                     )
-                })
+                }),
+                crate::app::PromptKind::Clarification => e.clarification_queue.front().map(|req| {
+                    let prefix = approval_agent_prefix(&req.origin, e.id());
+                    format!("{prefix}ask_user is waiting for clarification · Esc to return")
+                }),
             })
         } else {
             None
@@ -1721,7 +2044,12 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
 
     let waiting_hint = self_waiting.or(other_waiting);
 
-    let entry_notice = entry.map_or("", |e| e.notice.as_str());
+    let raw_entry_notice = entry.map_or("", |e| e.notice.as_str());
+    let entry_notice = if raw_entry_notice == "Ready · new session" {
+        ""
+    } else {
+        raw_entry_notice
+    };
     let mut notice = if app.notice.starts_with("Exit paused") {
         format!("Exit paused · resolve the save failure to quit.\n{entry_notice}")
     } else if !app.notice.starts_with("Config:")
@@ -1748,9 +2076,173 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
             format!("{search}\n{notice}")
         };
     }
-    let notice_lines: Vec<Line<'_>> = notice
+    notice
         .lines()
         .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {
+    let entry = app.entries.get(app.selected);
+    let show_esc_interrupt = entry.is_some_and(|e| {
+        e.is_animating()
+            || e.has_pending_prompt()
+            || e.workspace_rules_trust.is_some()
+            || e.workspace_agents_trust.is_some()
+            || e.workspace_mcp_trust.is_some()
+    });
+    let message = if let Some(confirmation) = &app.confirmation {
+        match confirmation {
+            Confirmation::Quit {
+                has_queue: true, ..
+            } => "Unsubmitted drafts/queued messages will be lost. Save sessions and quit? y / n",
+            Confirmation::Quit { .. } => {
+                "Unsubmitted drafts will be lost. Save sessions and quit? y / n"
+            }
+            Confirmation::Close {
+                has_queue: true, ..
+            } => "Unsubmitted draft/queued messages will be lost. Save and close? y / n",
+            Confirmation::Close { .. } => "Unsubmitted draft will be lost. Save and close? y / n",
+            Confirmation::Discard => {
+                "Discard local unsaved content? Existing commits are NOT rolled back. y / n"
+            }
+            Confirmation::DeleteSession { .. } => "Permanently delete the selected session? y / n",
+        }
+    } else if app.quitting {
+        "Saving and closing sessions; waiting for actual completion..."
+    } else if matches!(app.panel, Some(crate::app::Panel::Repair(_))) {
+        "↑↓ / PageUp/PageDown scroll · Esc back to draft"
+    } else if let Some(crate::app::Panel::Rewind(panel)) = &app.panel {
+        match panel.step {
+            crate::app::RewindStep::SelectPoint => {
+                "↑↓ / j k select · Enter choose mode · Esc close"
+            }
+            crate::app::RewindStep::SelectMode { .. } => {
+                "↑↓ / j k select · Enter rewind · Esc back"
+            }
+            crate::app::RewindStep::ConfirmForce { .. } => "y / Enter overwrite · n / Esc cancel",
+        }
+    } else if let Some(crate::app::Panel::Info { title, .. }) = &app.panel {
+        if title == crate::app::KEYBOARD_SHORTCUTS_TITLE {
+            "↑↓ / PageUp PageDown scroll · ? / Enter / Space / Esc back"
+        } else {
+            "↑↓ / PageUp PageDown scroll · Esc back"
+        }
+    } else if matches!(app.panel, Some(crate::app::Panel::Provider(_))) {
+        "↑↓ / Tab navigate · Enter confirm · Esc back"
+    } else if let Some(crate::app::Panel::Mcp(mcp)) = &app.panel {
+        if mcp.add_form.is_some() {
+            "Tab/↑↓ field · Space toggle · Enter save · Esc back"
+        } else if mcp.expanded {
+            "↑↓/jk select · Enter collapse · PgUp/PgDn scroll · r reconnect · Space toggle · a add · Esc close"
+        } else {
+            "↑↓/jk select · Enter details · r reconnect · Space toggle · a add · Esc close"
+        }
+    } else if app.panel.is_some() {
+        "Type to filter · ↑↓ select · Enter choose · Esc back"
+    } else if has_inline_confirm(app) {
+        if app.has_active_text_draft() {
+            "Ctrl-P commands · Esc interrupt · Ctrl-C exit"
+        } else {
+            "/ commands · Esc interrupt · Ctrl-C exit"
+        }
+    } else if app.shell_mode {
+        if show_esc_interrupt {
+            "Enter run · ! silent · Ctrl-J newline · Esc interrupt · Ctrl-C exit"
+        } else {
+            "Enter run · ! silent · Ctrl-J newline · Esc back · Ctrl-C exit"
+        }
+    } else if app.has_active_text_draft() {
+        if show_esc_interrupt {
+            "Enter send · Ctrl-J newline · Ctrl-P commands · Esc interrupt · Ctrl-C exit"
+        } else {
+            "Enter send · Ctrl-J newline · Ctrl-P commands · Ctrl-C exit"
+        }
+    } else if show_esc_interrupt {
+        "Enter send · Ctrl-J newline · / commands · Esc interrupt · Ctrl-C exit"
+    } else {
+        "Enter send · Ctrl-J newline · / commands · Ctrl-C exit"
+    };
+    let notice_strings = collect_notice_strings(app, entry);
+    let notice_rows = notice_strings.len().min(2) as u16;
+    let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
+    let (hint_area, status_area, notice_area) = if has_queue {
+        let sections = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(notice_rows),
+        ])
+        .split(area);
+        if let Some(e) = entry {
+            let count = e.queued_prompts.len();
+            let (prefix, suffix) = if e.queue_paused {
+                (
+                    format!("Queued ({count}, paused): "),
+                    " · /queue pop | /queue clear",
+                )
+            } else {
+                (format!("Queued ({count}): "), " · /queue")
+            };
+            let avail = usize::from(sections[0].width)
+                .saturating_sub(prefix.len() + suffix.len() + 1)
+                .clamp(8, 48);
+            let preview = e
+                .queued_prompts
+                .front()
+                .map(|front| format_queued_prompt_preview(front, avail))
+                .unwrap_or_default();
+            let queue_line = format!("{prefix}{preview}{suffix}");
+            frame.render_widget(
+                Paragraph::new(queue_line).style(Style::default().fg(if e.queue_paused {
+                    theme.warn
+                } else {
+                    theme.muted
+                })),
+                sections[0],
+            );
+        }
+        (sections[1], sections[2], sections[3])
+    } else {
+        let sections = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(notice_rows),
+        ])
+        .split(area);
+        (sections[0], sections[1], sections[2])
+    };
+    frame.render_widget(
+        Paragraph::new(message)
+            .wrap(Wrap { trim: false })
+            .style(Style::default().fg(if app.confirmation.is_some() {
+                theme.warn
+            } else {
+                theme.muted
+            })),
+        hint_area,
+    );
+    if let Some(e) = entry {
+        let spans = build_status_spans(e, usize::from(status_area.width), theme);
+        frame.render_widget(Paragraph::new(Line::from(spans)), status_area);
+    } else {
+        let summary = truncate_display_width(
+            &format!("{} saved sessions · Ctrl-P commands", app.entries.len()),
+            usize::from(status_area.width),
+        );
+        frame.render_widget(
+            Paragraph::new(summary).style(Style::default().fg(theme.muted)),
+            status_area,
+        );
+    }
+
+    if notice_area.height == 0 {
+        return;
+    }
+
+    let notice_lines: Vec<Line<'_>> = notice_strings
+        .into_iter()
         .map(|line| {
             let is_error = line.contains("failed")
                 || line.contains("Failed")
@@ -1766,15 +2258,16 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
                     || line.contains("paused")
                     || line.contains("retained")
                     || line.contains("waiting for confirmation")
+                    || line.contains("waiting for clarification")
                     || line.contains("Unknown command"));
             let color = if is_error {
-                ERR
+                theme.err
             } else if warning {
-                Color::Yellow
+                theme.warn
             } else {
-                MUTED
+                theme.muted
             };
-            Line::styled(line.to_owned(), Style::default().fg(color))
+            Line::styled(line, Style::default().fg(color))
         })
         .collect();
     frame.render_widget(
@@ -1785,8 +2278,8 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::theme;
-    use super::{MUTED, context_label, context_label_color};
+    use super::super::theme::Theme;
+    use super::{context_label, context_label_color};
     use tars_core::application::ContextUsage;
 
     #[test]
@@ -1816,33 +2309,37 @@ mod tests {
 
     #[test]
     fn context_label_color_uses_warn_and_err_thresholds() {
+        let dark = Theme::dark();
         let make = |estimate_tokens, context_window| ContextUsage {
             estimate_tokens,
             context_window,
             auto_compact: true,
             compact_threshold: 70,
         };
-        assert_eq!(context_label_color(None), MUTED);
-        assert_eq!(context_label_color(Some(make(50_000, None))), MUTED);
+        assert_eq!(context_label_color(None, &dark), dark.muted);
         assert_eq!(
-            context_label_color(Some(make(79_000, Some(100_000)))),
-            MUTED
+            context_label_color(Some(make(50_000, None)), &dark),
+            dark.muted
         );
         assert_eq!(
-            context_label_color(Some(make(80_000, Some(100_000)))),
-            theme::WARN
+            context_label_color(Some(make(79_000, Some(100_000))), &dark),
+            dark.muted
         );
         assert_eq!(
-            context_label_color(Some(make(94_000, Some(100_000)))),
-            theme::WARN
+            context_label_color(Some(make(80_000, Some(100_000))), &dark),
+            dark.warn
         );
         assert_eq!(
-            context_label_color(Some(make(95_000, Some(100_000)))),
-            theme::ERR
+            context_label_color(Some(make(94_000, Some(100_000))), &dark),
+            dark.warn
         );
         assert_eq!(
-            context_label_color(Some(make(120_000, Some(100_000)))),
-            theme::ERR
+            context_label_color(Some(make(95_000, Some(100_000))), &dark),
+            dark.err
+        );
+        assert_eq!(
+            context_label_color(Some(make(120_000, Some(100_000))), &dark),
+            dark.err
         );
     }
 }

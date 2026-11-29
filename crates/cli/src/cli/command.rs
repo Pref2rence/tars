@@ -7,8 +7,9 @@ const HELP: &str = "TARS — agent application
 Usage: tars [interactive options]
        tars -p [prompt] [options]
        tars run --provider <protocol> --model <id> (--input <text> | --stdin | --image <path>) [options]
-       tars session <create | run | list | show | compact | history | repair | rename | delete | fork | export-materials | export-markdown | import-legacy> [options]
+       tars session <create | run | list | show | compact | history | repair | rename | delete | fork | rewind | export-materials | export-markdown | import-legacy> [options]
        tars auth <set | list | remove | path> [options]
+       tars mcp <list | add | remove | test> [options]
        tars trust <list | revoke> [options]
        tars tools <status | install> [options]
        tars doctor [options]
@@ -46,6 +47,7 @@ Commands:
   run            Execute one work with a real model and explicitly selected workspace tools; see tars run --help
   session        Save and reopen sessions; see tars session --help
   auth           Manage isolated 0600 model credentials (credentials.toml); see tars auth --help
+  mcp            Manage and test MCP servers in mcp.json; see tars mcp --help
   trust          List or revoke trusted workspace folders; see tars trust --help
   tools          Check or install the external search tool; see tars tools --help
   doctor         Run read-only environment and configuration diagnostics; see tars doctor --help
@@ -192,6 +194,22 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             Err(error) => {
                 let hint = if error.is_argument() {
                     ". Use tars auth --help."
+                } else {
+                    ""
+                };
+                let _ = writeln!(io::stderr().lock(), "TARS: {}{hint}", error.message());
+                error.exit_code()
+            }
+        },
+        [one] if one == "mcp" => output(super::mcp::HELP),
+        [one, help] if one == "mcp" && (help == "--help" || help == "-h") => {
+            output(super::mcp::HELP)
+        }
+        [one, rest @ ..] if one == "mcp" => match super::mcp::McpCommand::parse(rest) {
+            Ok(command) => super::mcp::run(command),
+            Err(error) => {
+                let hint = if error.is_argument() {
+                    ". Use tars mcp --help."
                 } else {
                     ""
                 };
@@ -367,6 +385,7 @@ fn is_session_subcommand(command: Option<&str>) -> bool {
                 | "rename"
                 | "delete"
                 | "fork"
+                | "rewind"
                 | "export-materials"
                 | "export-markdown"
                 | "import-legacy"

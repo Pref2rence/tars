@@ -72,11 +72,17 @@ pub enum BuiltinTool {
     LoadSkill,
     /// Sandboxed read-only JavaScript orchestration (`run_code`).
     RunCode,
+    /// Bounded output and status reader for background shell commands (`read_command_output`).
+    ReadCommandOutput,
+    /// Termination control for active background shell commands (`stop_command`).
+    StopCommand,
+    /// Structured interactive clarification prompt (`ask_user`).
+    AskUser,
 }
 
 impl BuiltinTool {
     /// Every built-in tool, in canonical declaration order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Workspace(WorkspaceTool::ListDirectory),
         Self::Workspace(WorkspaceTool::ReadFile),
         Self::Workspace(WorkspaceTool::SearchText),
@@ -87,6 +93,9 @@ impl BuiltinTool {
         Self::Recall,
         Self::LoadSkill,
         Self::RunCode,
+        Self::ReadCommandOutput,
+        Self::StopCommand,
+        Self::AskUser,
     ];
 
     /// Stable model-facing tool name.
@@ -96,6 +105,9 @@ impl BuiltinTool {
             Self::Recall => "recall",
             Self::LoadSkill => "load_skill",
             Self::RunCode => "run_code",
+            Self::ReadCommandOutput => "read_command_output",
+            Self::StopCommand => "stop_command",
+            Self::AskUser => "ask_user",
         }
     }
 
@@ -108,6 +120,9 @@ impl BuiltinTool {
             "recall" => Some(Self::Recall),
             "load_skill" => Some(Self::LoadSkill),
             "run_code" => Some(Self::RunCode),
+            "read_command_output" => Some(Self::ReadCommandOutput),
+            "stop_command" => Some(Self::StopCommand),
+            "ask_user" => Some(Self::AskUser),
             _ => None,
         }
     }

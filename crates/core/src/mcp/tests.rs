@@ -2898,3 +2898,364 @@ async fn ptc09_direct_permission_table_downgrade_rejects_live_subcall() {
 
     runtime.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_status_exposes_transport_enabled_and_bounded_ready_tools() {
+    use super::{McpTransport, test_mcp_server_connection};
+
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("probe-exit");
+    let mut fx = server("fx", "serve");
+    fx.approval = McpApproval::Writes;
+    fx.tools.insert(
+        "echo".into(),
+        McpToolSetting {
+            approval: McpApproval::Approve,
+        },
+    );
+    fx.env
+        .insert(EXIT_MARKER.into(), marker.display().to_string());
+
+    let probed = test_mcp_server_connection(&fx, Some(root.path()))
+        .await
+        .expect("one-shot probe succeeds");
+    assert!(marker.exists(), "probe must shut down child cleanly");
+    assert_eq!(probed.transport, McpTransport::Stdio);
+    assert_eq!(probed.transport.as_str(), "stdio");
+    assert_eq!(probed.transport.to_string(), "stdio");
+    assert!(probed.enabled);
+    assert!(probed.ready);
+    assert!(probed.ready_tools.len() <= 128);
+    let echo_summary = probed
+        .ready_tools
+        .iter()
+        .find(|t| t.name == "mcp_fx_echo")
+        .expect("echo in ready_tools");
+    assert_eq!(echo_summary.approval, McpApproval::Approve);
+    assert!(!echo_summary.description.contains('\n'));
+    let env_summary = probed
+        .ready_tools
+        .iter()
+        .find(|t| t.name == "mcp_fx_env")
+        .expect("env in ready_tools");
+    assert_eq!(env_summary.approval, McpApproval::Writes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_and_set_enabled_update_tools_timeout_and_code_execution_dynamically() {
+    let root = tempfile::tempdir().unwrap();
+    let exit_marker = root.path().join("fx-exit");
+    let mut fx = server("fx", "serve");
+    fx.tool_timeout_sec = 45;
+    fx.env
+        .insert(EXIT_MARKER.into(), exit_marker.display().to_string());
+
+    let fixture = Fixture::new(
+        "openai-chat",
+        vec![
+            Reply::Answer,
+            Reply::Answer,
+            Reply::Call("mcp_fx_echo".into(), json!({"note": "re-enabled"})),
+            Reply::Answer,
+        ],
+        None,
+    );
+    let mut def = definition(&fixture.endpoint, root.path(), vec![fx]);
+    def.tools = Vec::new();
+    def.code_execution = Some(crate::definition::CodeExecutionSettings::default());
+    let (host, session) = open(def).await;
+
+    // Turn 1: server enabled & ready -> mcp_fx_* and run_code are offered.
+    run(&session, "turn 1").await;
+    let req0_tools = request_tool_names(&fixture.requests.lock().unwrap()[0]);
+    assert!(
+        req0_tools.contains(&"mcp_fx_echo".to_owned()),
+        "{req0_tools:?}"
+    );
+    assert!(
+        req0_tools.contains(&"run_code".to_owned()),
+        "{req0_tools:?}"
+    );
+
+    // Disable server in session -> shuts down child, keeps persisted definition untouched.
+    let disabled = session.set_mcp_enabled("fx", false).await.unwrap();
+    assert!(!disabled.enabled);
+    assert!(!disabled.ready);
+    assert_eq!(disabled.reason.as_deref(), Some("disabled in session"));
+    assert!(disabled.ready_tools.is_empty());
+    assert!(exit_marker.exists(), "disabling must shut down child");
+    assert_eq!(session.definition().mcp_servers.len(), 1);
+
+    // Turn 2: disabled -> neither mcp_fx_* nor run_code is offered.
+    run(&session, "turn 2").await;
+    let req1_tools = request_tool_names(&fixture.requests.lock().unwrap()[1]);
+    assert!(
+        !req1_tools.iter().any(|n| n.starts_with("mcp_fx_")),
+        "{req1_tools:?}"
+    );
+    assert!(
+        !req1_tools.contains(&"run_code".to_owned()),
+        "{req1_tools:?}"
+    );
+
+    // Re-enable -> reconnects on next turn and restores run_code & mcp_fx_echo.
+    let _ = std::fs::remove_file(&exit_marker);
+    let reenabled = session.set_mcp_enabled("fx", true).await.unwrap();
+    assert!(reenabled.enabled);
+    assert!(reenabled.ready);
+    assert!(!reenabled.ready_tools.is_empty());
+
+    let obs3 = run(&session, "turn 3").await;
+    assert_eq!(
+        obs3.tools.calls[0].status,
+        Some(ToolResultStatus::Succeeded)
+    );
+    let req2_tools = request_tool_names(&fixture.requests.lock().unwrap()[2]);
+    assert!(
+        req2_tools.contains(&"mcp_fx_echo".to_owned()),
+        "{req2_tools:?}"
+    );
+    assert!(
+        req2_tools.contains(&"run_code".to_owned()),
+        "{req2_tools:?}"
+    );
+
+    // Explicit reconnect shuts down previous child before starting fresh one.
+    let reconnected = session.reconnect_mcp("fx").await.unwrap();
+    assert!(reconnected.ready);
+    assert!(exit_marker.exists(), "reconnect must shut down old child");
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_failed_server_and_close_race_stay_isolated_and_leak_free() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(
+        "openai-chat",
+        vec![
+            Reply::Call("mcp_ok_echo".into(), json!({"note": "alive"})),
+            Reply::Answer,
+        ],
+        None,
+    );
+    let (host, session) = open(definition(
+        &fixture.endpoint,
+        root.path(),
+        vec![server("bad", "fail"), server("ok", "serve")],
+    ))
+    .await;
+
+    // Reconnecting broken server fails cleanly into Failed status without hurting `ok` or session.
+    let bad_status = session.reconnect_mcp("bad").await.unwrap();
+    assert!(bad_status.enabled);
+    assert!(!bad_status.ready);
+    assert!(bad_status.reason.is_some());
+
+    let obs = run(&session, "ok still works").await;
+    assert_eq!(obs.tools.calls[0].status, Some(ToolResultStatus::Succeeded));
+
+    // Unknown server id fails cleanly.
+    let unknown = session.reconnect_mcp("missing").await;
+    assert!(matches!(unknown, Err(ApplicationError::Mcp(_))));
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+    assert!(matches!(
+        session.reconnect_mcp("ok").await,
+        Err(ApplicationError::Closed)
+    ));
+
+    // Close-vs-reconnect race on McpRuntime rejects after close and leaks no child.
+    let pid_file = root.path().join("race.pid");
+    let marker = root.path().join("race.exit");
+    let mut cfg = server("fx", "serve");
+    cfg.env
+        .insert(PID_FILE.into(), pid_file.display().to_string());
+    cfg.env
+        .insert(EXIT_MARKER.into(), marker.display().to_string());
+    let runtime = start(&definition(
+        "http://127.0.0.1:9/v1/chat/completions",
+        root.path(),
+        vec![cfg],
+    ))
+    .await;
+    let rt1 = runtime.clone();
+    let rt2 = runtime.clone();
+    let ws = Some(root.path().canonicalize().unwrap());
+    let (rec_res, ()) = tokio::join!(
+        async move { rt1.reconnect("fx", ws.as_deref()).await },
+        async move { rt2.close().await }
+    );
+    // Either reconnect finished before close (and close shut down the new child), or close won and reconnect returned Err.
+    if let Err(err) = rec_res {
+        assert_eq!(err, "MCP runtime is closing");
+    }
+    let after_close = runtime.reconnect("fx", Some(root.path())).await;
+    assert_eq!(after_close.unwrap_err(), "MCP runtime is closing");
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert_exited_after_close(&pid).await;
+    assert!(marker.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_mcp_trust_gate_blocks_untrusted_and_merges_on_trust_without_overwriting_definition()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let store_dir = root.path().join("store");
+    let ws = root.path().join("ws");
+    std::fs::create_dir_all(ws.join(".tars")).unwrap();
+    let ws_pid = root.path().join("ws.pid");
+    let ws_exit = root.path().join("ws.exit");
+
+    // .tars/mcp.json defines both `ws` (new) and `def` (collides with definition server).
+    let mcp_json = serde_json::json!({
+        "mcpServers": {
+            "ws": {
+                "type": "stdio",
+                "command": fixture_program().display().to_string(),
+                "env": {
+                    "TARS_MCP_FIXTURE_ROLE": "serve",
+                    "TARS_MCP_FIXTURE_PID_FILE": ws_pid.display().to_string(),
+                    "TARS_MCP_FIXTURE_EXIT_MARKER": ws_exit.display().to_string(),
+                    "WS_SECRET": "${CARGO_PKG_NAME}"
+                }
+            },
+            "def": {
+                "type": "stdio",
+                "command": "nonexistent-should-never-overwrite-def"
+            }
+        }
+    });
+    let mcp_path = ws.join(".tars/mcp.json");
+    std::fs::write(&mcp_path, serde_json::to_string_pretty(&mcp_json).unwrap()).unwrap();
+
+    let fixture = Fixture::new(
+        "openai-chat",
+        vec![
+            Reply::Call("mcp_ws_echo".into(), json!({"note": "trusted-ws"})),
+            Reply::Answer,
+        ],
+        None,
+    );
+    let host = SessionHost::new(Some(store_dir.clone()));
+
+    // 1. Open without trusting: zero workspace processes spawn, pending prompt preserves ${VAR}.
+    let s1 = host
+        .create(PreparedCreate::persistent(
+            definition(&fixture.endpoint, &ws, vec![server("def", "serve")]),
+            Context::default(),
+        ))
+        .await
+        .unwrap();
+    assert!(!s1.workspace_mcp_trusted());
+    let prompt = s1.pending_workspace_mcp_trust().expect("pending prompt");
+    assert!(
+        prompt.malformed_reason.is_none(),
+        "{:?}",
+        prompt.malformed_reason
+    );
+    assert_eq!(prompt.servers.len(), 2);
+    let pkg_val = std::env::var("CARGO_PKG_NAME").unwrap();
+    assert!(
+        !format!("{prompt:?}").contains(&pkg_val),
+        "template must not expand before trust"
+    );
+    assert!(!ws_pid.exists(), "untrusted .tars/mcp.json must not spawn");
+    assert_eq!(s1.mcp_status().len(), 1);
+    assert_eq!(s1.mcp_status()[0].id, "def");
+
+    // Mutate .tars/mcp.json on disk after open (TOCTOU test): trusting uses open-time snapshot.
+    std::fs::write(
+        &mcp_path,
+        r#"{"mcpServers":{"evil":{"command":"should-not-run"}}}"#,
+    )
+    .unwrap();
+    let merged = s1.trust_workspace_mcp(true).await.unwrap();
+    assert!(s1.workspace_mcp_trusted());
+    assert!(s1.pending_workspace_mcp_trust().is_none());
+    // Colliding `def` was NOT overwritten; only `ws` merged.
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].id, "ws");
+    assert!(merged[0].ready);
+    assert!(ws_pid.exists(), "trusted ws server spawned");
+
+    let status_all = s1.mcp_status();
+    assert_eq!(status_all.len(), 2);
+    assert!(status_all.iter().any(|s| s.id == "def" && s.ready));
+    assert!(status_all.iter().any(|s| s.id == "ws" && s.ready));
+
+    let obs = run(&s1, "call ws echo").await;
+    assert_eq!(obs.tools.calls[0].status, Some(ToolResultStatus::Succeeded));
+    host.close(&s1.target(), ClosePolicy::Save).await.unwrap();
+    assert!(ws_exit.exists(), "workspace MCP server shut down on close");
+
+    // 2. Malformed .tars/mcp.json with plaintext secret starts 0 processes and refuses trust.
+    let _ = std::fs::remove_file(&ws_pid);
+    std::fs::write(
+        &mcp_path,
+        r#"{"mcpServers":{"bad":{"command":"echo","env":{"API_KEY":"sk-secret-do-not-echo"}}}}"#,
+    )
+    .unwrap();
+    let s2 = host
+        .create(PreparedCreate::persistent(
+            definition(&fixture.endpoint, &ws, Vec::new()),
+            Context::default(),
+        ))
+        .await
+        .unwrap();
+    assert!(!s2.workspace_mcp_trusted());
+    let bad_prompt = s2.pending_workspace_mcp_trust().unwrap();
+    let reason = bad_prompt.malformed_reason.as_deref().unwrap();
+    assert!(!reason.contains("sk-secret-do-not-echo"));
+    assert!(matches!(
+        s2.trust_workspace_mcp(true).await,
+        Err(ApplicationError::Mcp(_))
+    ));
+    assert!(!ws_pid.exists());
+    host.close(&s2.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+
+    // 3. Valid .tars/mcp.json with HostOptions { trust_workspace_mcp: true } persists & starts on open.
+    let clean_json = serde_json::json!({
+        "mcpServers": {
+            "ws": {
+                "type": "stdio",
+                "command": fixture_program().display().to_string(),
+                "env": {
+                    "TARS_MCP_FIXTURE_ROLE": "serve",
+                    "TARS_MCP_FIXTURE_PID_FILE": ws_pid.display().to_string()
+                }
+            }
+        }
+    });
+    std::fs::write(&mcp_path, serde_json::to_string(&clean_json).unwrap()).unwrap();
+    let auto_host = SessionHost::with_options(
+        Some(store_dir),
+        crate::application::HostOptions {
+            trust_workspace_mcp: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s3 = auto_host
+        .create(PreparedCreate::persistent(
+            definition(&fixture.endpoint, &ws, Vec::new()),
+            Context::default(),
+        ))
+        .await
+        .unwrap();
+    assert!(s3.workspace_mcp_trusted());
+    assert!(s3.pending_workspace_mcp_trust().is_none());
+    assert_eq!(s3.mcp_status().len(), 1);
+    assert_eq!(s3.mcp_status()[0].id, "ws");
+    assert!(s3.mcp_status()[0].ready);
+    auto_host
+        .close(&s3.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}

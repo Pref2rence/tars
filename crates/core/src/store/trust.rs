@@ -10,6 +10,10 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const TRUST_KIND_PERMISSIONS_TOML: &str = "permissions_toml";
 /// Trust kind for `.tars/agents/*.md`.
 pub(crate) const TRUST_KIND_WORKSPACE_AGENTS: &str = "workspace_agents";
+/// Trust kind for `.tars/mcp.json`.
+pub(crate) const TRUST_KIND_WORKSPACE_MCP: &str = "workspace_mcp";
+/// Maximum size of a `.tars/mcp.json` trust snapshot (1 MiB).
+const MAX_WORKSPACE_MCP_TRUST_BYTES: usize = 1024 * 1024;
 
 /// Persisted record of a user-trusted workspace directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +54,9 @@ impl SessionStore {
         let Some((stored_root, stored_sha256, content)) = row else {
             return Ok(None);
         };
-        if content.len() > MAX_RULES_FILE_BYTES {
-            return Err(StoreError::RecordTooLarge {
-                limit: MAX_RULES_FILE_BYTES,
-            });
+        let limit = max_bytes_for_kind(kind);
+        if content.len() > limit {
+            return Err(StoreError::RecordTooLarge { limit });
         }
         if Path::new(&stored_root) != canonical {
             return Ok(None);
@@ -72,10 +75,9 @@ impl SessionStore {
         content: &str,
     ) -> Result<(), StoreError> {
         validate_kind(kind)?;
-        if content.len() > MAX_RULES_FILE_BYTES {
-            return Err(StoreError::RecordTooLarge {
-                limit: MAX_RULES_FILE_BYTES,
-            });
+        let limit = max_bytes_for_kind(kind);
+        if content.len() > limit {
+            return Err(StoreError::RecordTooLarge { limit });
         }
         let canonical = std::fs::canonicalize(workspace_root)?;
         let canonical_str = canonical.to_str().ok_or_else(|| {
@@ -145,6 +147,23 @@ impl SessionStore {
         manifest_text: &str,
     ) -> Result<(), StoreError> {
         self.write_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_AGENTS, manifest_text)
+    }
+
+    /// Read the trusted `.tars/mcp.json` snapshot for `workspace_root`, if present.
+    pub(crate) fn read_workspace_mcp_trust(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<Option<String>, StoreError> {
+        self.read_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_MCP)
+    }
+
+    /// Atomically persist the trusted `.tars/mcp.json` snapshot for `workspace_root`.
+    pub(crate) fn write_workspace_mcp_trust(
+        &self,
+        workspace_root: &Path,
+        raw_text: &str,
+    ) -> Result<(), StoreError> {
+        self.write_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_MCP, raw_text)
     }
 
     /// Return whether `workspace_root` is currently recorded in `trusted_workspaces`.
@@ -281,7 +300,9 @@ impl SessionStore {
     }
 }
 
-fn resolve_workspace_path_for_revoke(workspace_root: &Path) -> Result<PathBuf, StoreError> {
+pub(super) fn resolve_workspace_path_for_revoke(
+    workspace_root: &Path,
+) -> Result<PathBuf, StoreError> {
     match std::fs::canonicalize(workspace_root) {
         Ok(canonical) => Ok(canonical),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -313,16 +334,25 @@ fn resolve_workspace_path_for_revoke(workspace_root: &Path) -> Result<PathBuf, S
     }
 }
 
+fn max_bytes_for_kind(kind: &str) -> usize {
+    match kind {
+        TRUST_KIND_WORKSPACE_MCP => MAX_WORKSPACE_MCP_TRUST_BYTES,
+        _ => MAX_RULES_FILE_BYTES,
+    }
+}
+
 fn validate_kind(kind: &str) -> Result<(), StoreError> {
     match kind {
-        TRUST_KIND_PERMISSIONS_TOML | TRUST_KIND_WORKSPACE_AGENTS => Ok(()),
+        TRUST_KIND_PERMISSIONS_TOML | TRUST_KIND_WORKSPACE_AGENTS | TRUST_KIND_WORKSPACE_MCP => {
+            Ok(())
+        }
         other => Err(StoreError::InvalidDatabase(format!(
             "unsupported workspace_trust kind: {other}"
         ))),
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hash_hex = String::with_capacity(digest.len() * 2);
     for byte in digest {

@@ -486,6 +486,160 @@ pub(crate) fn read_secret_from_tty(prompt: &str) -> io::Result<String> {
     result
 }
 
+/// Parse an OSC 11 terminal background color response (`\x1b]11;rgb:RRRR/GGGG/BBBB\x07`
+/// or `\x1b]11;rgb:RR/GG/BB\x1b\\`), returning `Some(true)` for dark backgrounds,
+/// `Some(false)` for light backgrounds, and `None` for invalid or incomplete sequences.
+pub(crate) fn parse_osc11_luminance(response: &[u8]) -> Option<bool> {
+    let prefix = b"\x1b]11;";
+    let start = response.windows(prefix.len()).position(|w| w == prefix)?;
+    let after = &response[start + prefix.len()..];
+    let bel_pos = after.iter().position(|&b| b == b'\x07');
+    let st_pos = after.windows(2).position(|w| w == b"\x1b\\");
+    let end = match (bel_pos, st_pos) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    let payload = std::str::from_utf8(&after[..end]).ok()?;
+    let rgb = payload
+        .strip_prefix("rgb:")
+        .or_else(|| payload.strip_prefix("RGB:"))?;
+    let mut parts = rgb.split('/');
+    let r = parse_osc11_component(parts.next()?)?;
+    let g = parse_osc11_component(parts.next()?)?;
+    let b = parse_osc11_component(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    Some(luminance < 0.5)
+}
+
+fn parse_osc11_component(hex: &str) -> Option<f64> {
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        2 => u8::from_str_radix(hex, 16)
+            .ok()
+            .map(|v| f64::from(v) / 255.0),
+        4 => u16::from_str_radix(hex, 16)
+            .ok()
+            .map(|v| f64::from(v) / 65535.0),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn append_probe_event_bytes(buf: &mut Vec<u8>, event: &crossterm::event::Event) {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+
+    let Event::Key(key) = event else {
+        return;
+    };
+    if key.kind == KeyEventKind::Release {
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => buf.push(b'\x1b'),
+        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::ALT) => {
+            buf.push(b'\x1b');
+            let mut tmp = [0u8; 4];
+            buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+        }
+        KeyCode::Char('g' | 'G') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            buf.push(b'\x07');
+        }
+        KeyCode::Char(c)
+            if !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            let mut tmp = [0u8; 4];
+            buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+        }
+        _ => {}
+    }
+}
+
+/// Probe the terminal background polarity via OSC 11 (`\x1b]11;?\x07`) with a
+/// bounded `timeout`, returning `Some(true)` for dark, `Some(false)` for light,
+/// or `None` on non-TTY, test environments, timeout, or I/O error.
+#[cfg_attr(test, allow(dead_code, unused_variables))]
+pub(crate) fn probe_terminal_dark(timeout: std::time::Duration) -> Option<bool> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::{IsTerminal, Write};
+        use std::time::{Duration, Instant};
+
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return None;
+        }
+        let _raw_guard = RawModeGuard::enter().ok()?;
+        {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(b"\x1b]11;?\x07").ok()?;
+            stdout.flush().ok()?;
+        }
+
+        let deadline = Instant::now() + timeout;
+        let mut buf = Vec::with_capacity(64);
+        let mut parsed = None;
+
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match crossterm::event::poll(remaining) {
+                Ok(true) => match crossterm::event::read() {
+                    Ok(event) => {
+                        append_probe_event_bytes(&mut buf, &event);
+                        if let Some(is_dark) = parse_osc11_luminance(&buf) {
+                            parsed = Some(is_dark);
+                            break;
+                        }
+                        if buf.len() >= 256 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                },
+                Ok(false) | Err(_) => break,
+            }
+        }
+
+        // Drain residual or late-arriving OSC bytes so EventStream never treats them as keys.
+        let drain_window = if parsed.is_some() {
+            Duration::from_millis(2)
+        } else {
+            Duration::from_millis(10)
+        };
+        let drain_deadline = Instant::now() + drain_window;
+        loop {
+            let rem = drain_deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match crossterm::event::poll(rem) {
+                Ok(true) => {
+                    if crossterm::event::read().is_err() {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        parsed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -786,5 +940,81 @@ mod tests {
         )
         .unwrap();
         assert_eq!(buf, b"\x07");
+    }
+
+    #[test]
+    fn parse_osc11_luminance_parses_dark_light_hex_and_terminators() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+
+        // 4-hex dark & light with BEL and ST terminators.
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07"),
+            Some(true)
+        );
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\"),
+            Some(false)
+        );
+        // 2-hex dark & light, plus prefix noise before OSC 11.
+        assert_eq!(
+            super::parse_osc11_luminance(b"noise\x1b]11;rgb:00/00/00\x07"),
+            Some(true)
+        );
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:f5/f0/e6\x1b\\"),
+            Some(false)
+        );
+        // Incomplete, wrong OSC, or malformed RGB.
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:1e1e/1e1e/2e2e"),
+            None
+        );
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]10;rgb:0000/0000/0000\x07"),
+            None
+        );
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:zzzz/0000/0000\x07"),
+            None
+        );
+        assert_eq!(
+            super::parse_osc11_luminance(b"\x1b]11;rgb:123/456/789\x07"),
+            None
+        );
+
+        // Reconstruct OSC 11 payload from crossterm key chunks (`Alt+]`, chars, `Ctrl+g`).
+        let mut reconstructed = Vec::new();
+        super::append_probe_event_bytes(
+            &mut reconstructed,
+            &Event::Key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT)),
+        );
+        for ch in "11;rgb:fa/fa/fa".chars() {
+            super::append_probe_event_bytes(
+                &mut reconstructed,
+                &Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            );
+        }
+        super::append_probe_event_bytes(
+            &mut reconstructed,
+            &Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+        );
+        assert_eq!(super::parse_osc11_luminance(&reconstructed), Some(false));
+
+        let mut st_reconstructed = Vec::new();
+        super::append_probe_event_bytes(
+            &mut st_reconstructed,
+            &Event::Key(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT)),
+        );
+        for ch in "11;rgb:1010/1212/1414".chars() {
+            super::append_probe_event_bytes(
+                &mut st_reconstructed,
+                &Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            );
+        }
+        super::append_probe_event_bytes(
+            &mut st_reconstructed,
+            &Event::Key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::ALT)),
+        );
+        assert_eq!(super::parse_osc11_luminance(&st_reconstructed), Some(true));
     }
 }

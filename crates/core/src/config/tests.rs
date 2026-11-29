@@ -2149,3 +2149,232 @@ context_window = 256000
     assert_eq!(explicit_override.max_tokens, Some(2_048));
     assert_eq!(explicit_override.context_window, Some(64_000));
 }
+
+#[test]
+fn tui_theme_parses_all_variants_defaults_to_auto_and_rejects_invalid_or_unknown_fields() {
+    use super::TuiTheme;
+
+    // Default / Disabled config defaults to Auto.
+    assert_eq!(
+        Config::load(ConfigSource::Disabled).unwrap().tui_theme(),
+        TuiTheme::Auto
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    // Absent [tui] section and empty [tui] section both default to Auto.
+    std::fs::write(&path, "version = 1\n").unwrap();
+    assert_eq!(
+        Config::load(ConfigSource::File(path.clone()))
+            .unwrap()
+            .tui_theme(),
+        TuiTheme::Auto
+    );
+    std::fs::write(&path, "version = 1\n[tui]\n").unwrap();
+    assert_eq!(
+        Config::load(ConfigSource::File(path.clone()))
+            .unwrap()
+            .tui_theme(),
+        TuiTheme::Auto
+    );
+
+    for (raw, expected) in [
+        ("auto", TuiTheme::Auto),
+        ("dark", TuiTheme::Dark),
+        ("light", TuiTheme::Light),
+        ("high-contrast", TuiTheme::HighContrast),
+    ] {
+        std::fs::write(&path, format!("version = 1\n[tui]\ntheme = \"{raw}\"\n")).unwrap();
+        let cfg = Config::load(ConfigSource::File(path.clone())).unwrap();
+        assert_eq!(cfg.tui_theme(), expected);
+        assert_eq!(expected.as_str(), raw);
+        assert_eq!(expected.to_string(), raw);
+    }
+
+    // TuiTheme::parse and FromStr support trimmed, case-insensitive inputs.
+    assert_eq!(TuiTheme::parse("  DARK "), Some(TuiTheme::Dark));
+    assert_eq!(
+        TuiTheme::parse("\tHigh-Contrast\n"),
+        Some(TuiTheme::HighContrast)
+    );
+    assert_eq!(TuiTheme::parse("light"), Some(TuiTheme::Light));
+    assert_eq!(TuiTheme::parse("auto"), Some(TuiTheme::Auto));
+    assert_eq!(TuiTheme::parse("sepia"), None);
+    assert_eq!("Light".parse::<TuiTheme>(), Ok(TuiTheme::Light));
+    assert!("sepia".parse::<TuiTheme>().is_err());
+
+    // Invalid theme string or unknown [tui] field is rejected.
+    for invalid in [
+        "version = 1\n[tui]\ntheme = \"sepia\"\n",
+        "version = 1\n[tui]\ntheme = \"dark\"\nunknown_key = true\n",
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        assert!(
+            Config::load(ConfigSource::File(path.clone())).is_err(),
+            "expected config to fail: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_from_config_load() {
+    use super::mcp_manage::{
+        list_configured_mcp_servers, list_mcp_servers, remove_mcp_server,
+        resolve_mcp_config_path_with_env, upsert_mcp_server,
+    };
+    use crate::definition::{McpApproval, McpServerConfig, McpToolSetting};
+    use std::collections::BTreeMap;
+    use std::ffi::OsStr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_dir = dir.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let toml_path = cfg_dir.join("config.toml");
+    let mcp_path = cfg_dir.join("mcp.json");
+    std::fs::write(
+        &toml_path,
+        "version = 1\ndefault_profile = \"dev\"\n[profiles.dev]\nprovider = \"openai-chat\"\nmodel = \"m\"\n",
+    )
+    .unwrap();
+
+    // Even if .tars/mcp.json exists in a sibling workspace dir, Config::load never loads it.
+    let ws_dot_tars = dir.path().join(".tars");
+    std::fs::create_dir_all(&ws_dot_tars).unwrap();
+    std::fs::write(
+        ws_dot_tars.join("mcp.json"),
+        r#"{"mcpServers":{"ws-only":{"command":"uvx"}}}"#,
+    )
+    .unwrap();
+
+    let empty_cfg = Config::load(ConfigSource::File(toml_path.clone())).unwrap();
+    assert!(empty_cfg.mcp_servers().is_empty());
+    assert_eq!(
+        resolve_mcp_config_path_with_env(&empty_cfg, None).unwrap(),
+        cfg_dir.canonicalize().unwrap().join("mcp.json")
+    );
+    let override_path = dir.path().join("custom-mcp.json");
+    assert_eq!(
+        resolve_mcp_config_path_with_env(&empty_cfg, Some(OsStr::new(&override_path))).unwrap(),
+        override_path
+    );
+
+    // Upsert stdio + http servers with ${VAR} placeholders.
+    let stdio_srv = McpServerConfig {
+        id: "docs".into(),
+        command: Some("uvx".into()),
+        args: vec!["mcp-docs".into()],
+        url: None,
+        env: BTreeMap::from([("DOCS_API_KEY".into(), "${DOCS_API_KEY}".into())]),
+        headers: BTreeMap::new(),
+        startup_timeout_sec: 15,
+        tool_timeout_sec: 45,
+        enabled_tools: Some(vec!["search".into()]),
+        disabled_tools: None,
+        approval: McpApproval::Writes,
+        tools: BTreeMap::from([(
+            "search".into(),
+            McpToolSetting {
+                approval: McpApproval::Approve,
+            },
+        )]),
+        required: false,
+    };
+    let parsed = upsert_mcp_server(&mcp_path, &stdio_srv).unwrap();
+    assert_eq!(parsed.len(), 1);
+
+    let http_srv = McpServerConfig {
+        id: "remote".into(),
+        command: None,
+        args: Vec::new(),
+        url: Some("https://mcp.example.com/v1".into()),
+        env: BTreeMap::new(),
+        headers: BTreeMap::from([("Authorization".into(), "Bearer ${REMOTE_TOKEN}".into())]),
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 60,
+        enabled_tools: None,
+        disabled_tools: None,
+        approval: McpApproval::Prompt,
+        tools: BTreeMap::new(),
+        required: false,
+    };
+    let parsed = upsert_mcp_server(&mcp_path, &http_srv).unwrap();
+    assert_eq!(parsed.len(), 2);
+
+    // Reject plaintext secrets in env and headers without touching the existing mcp.json.
+    let before_bytes = std::fs::read(&mcp_path).unwrap();
+    let bad_env = McpServerConfig {
+        id: "bad-env".into(),
+        command: Some("uvx".into()),
+        args: Vec::new(),
+        url: None,
+        env: BTreeMap::from([("API_KEY".into(), "sk-plaintext-secret-1234".into())]),
+        headers: BTreeMap::new(),
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 60,
+        enabled_tools: None,
+        disabled_tools: None,
+        approval: McpApproval::Prompt,
+        tools: BTreeMap::new(),
+        required: false,
+    };
+    let err = upsert_mcp_server(&mcp_path, &bad_env).unwrap_err();
+    assert!(matches!(err, super::ConfigError::InvalidMcpFile(_)));
+    assert!(!err.to_string().contains("sk-plaintext-secret-1234"));
+    assert_eq!(std::fs::read(&mcp_path).unwrap(), before_bytes);
+
+    let bad_hdr = McpServerConfig {
+        id: "bad-hdr".into(),
+        command: None,
+        args: Vec::new(),
+        url: Some("https://mcp.example.com/v2".into()),
+        env: BTreeMap::new(),
+        headers: BTreeMap::from([("Authorization".into(), "Bearer sk-plaintext-hdr".into())]),
+        startup_timeout_sec: 10,
+        tool_timeout_sec: 60,
+        enabled_tools: None,
+        disabled_tools: None,
+        approval: McpApproval::Prompt,
+        tools: BTreeMap::new(),
+        required: false,
+    };
+    let err = upsert_mcp_server(&mcp_path, &bad_hdr).unwrap_err();
+    assert!(matches!(err, super::ConfigError::InvalidMcpFile(_)));
+    assert!(!err.to_string().contains("sk-plaintext-hdr"));
+    assert_eq!(std::fs::read(&mcp_path).unwrap(), before_bytes);
+
+    // List from path & loaded Config with profile selection annotation.
+    std::fs::write(
+        &toml_path,
+        "version = 1\ndefault_profile = \"dev\"\n[profiles.dev]\nprovider = \"openai-chat\"\nmodel = \"m\"\nmcp = [\"docs\"]\n",
+    )
+    .unwrap();
+    let loaded = Config::load(ConfigSource::File(toml_path)).unwrap();
+    let from_cfg = list_mcp_servers(&loaded, None).unwrap();
+    assert_eq!(from_cfg.len(), 2);
+    assert!(
+        from_cfg
+            .iter()
+            .any(|e| e.config.id == "docs" && e.selected_by_profile)
+    );
+    assert!(
+        from_cfg
+            .iter()
+            .any(|e| e.config.id == "remote" && !e.selected_by_profile)
+    );
+
+    let from_path = list_configured_mcp_servers(&mcp_path, &["remote".into()]).unwrap();
+    assert_eq!(from_path.len(), 2);
+    assert!(
+        from_path
+            .iter()
+            .any(|e| e.config.id == "remote" && e.selected_by_profile)
+    );
+
+    // Remove server atomically.
+    assert!(remove_mcp_server(&mcp_path, "remote").unwrap());
+    assert!(!remove_mcp_server(&mcp_path, "remote").unwrap());
+    let remaining = list_configured_mcp_servers(&mcp_path, &[]).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].config.id, "docs");
+}

@@ -712,6 +712,27 @@ impl Writer {
         dropped_ids: &[i64],
         media_blobs: &[(String, Arc<[u8]>)],
     ) -> Result<SavedSessionRecord, StoreError> {
+        self.commit_with_consumed_events_media_and_checkpoints(
+            operation,
+            target_agent_id,
+            delivered_ids,
+            dropped_ids,
+            media_blobs,
+            &[],
+        )
+    }
+
+    /// Atomically commit `operation`, consumed inbox events, `media_blobs`, and
+    /// `checkpoints` inside the exact same `BEGIN IMMEDIATE` transaction.
+    pub(crate) fn commit_with_consumed_events_media_and_checkpoints(
+        &self,
+        operation: &PreparedCommit,
+        target_agent_id: &str,
+        delivered_ids: &[i64],
+        dropped_ids: &[i64],
+        media_blobs: &[(String, Arc<[u8]>)],
+        checkpoints: &[super::NewCheckpointCommit],
+    ) -> Result<SavedSessionRecord, StoreError> {
         operation.validate(&self.id)?;
         canonical_uuid(target_agent_id)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
@@ -809,6 +830,7 @@ impl Writer {
         }
         upsert_session_and_entry_agent(&conn, &operation.record, &serialized)?;
         persist_and_verify_media_in_tx(&conn, &self.id, &operation.record.context, media_blobs)?;
+        super::checkpoints::persist_checkpoints_in_tx(&conn, &self.id, &self.id, checkpoints)?;
         super::multi_agent::mark_events_consumed_in_tx(
             &conn,
             &self.id,

@@ -1,4 +1,4 @@
-//! SQLite v3 schema definition, PRAGMA setup, and connection helpers.
+//! SQLite v6 schema definition, PRAGMA setup, and connection helpers.
 
 use super::StoreError;
 use rusqlite::{Connection, OpenFlags};
@@ -6,13 +6,59 @@ use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 3;
+pub(crate) const SCHEMA_VERSION: u32 = 6;
 
 const TRUSTED_WORKSPACES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS trusted_workspaces (
     workspace_hash TEXT PRIMARY KEY,
     workspace_root TEXT NOT NULL,
     trusted_at_ms  INTEGER NOT NULL
+);";
+
+const PROMPT_HISTORY_DDL: &str = "
+CREATE TABLE IF NOT EXISTS prompt_history (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_hash TEXT,
+    prompt_text    TEXT NOT NULL,
+    created_at_ms  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_history_workspace_id
+    ON prompt_history(workspace_hash, id DESC);";
+
+const CHECKPOINTS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS checkpoints (
+    checkpoint_id          TEXT PRIMARY KEY,
+    session_id             TEXT NOT NULL,
+    agent_id               TEXT NOT NULL,
+    turn_seq               INTEGER NOT NULL,
+    work_id                TEXT,
+    prompt_preview         TEXT NOT NULL,
+    anchor_block_id        TEXT NOT NULL,
+    context_block_count    INTEGER NOT NULL,
+    history_record_count   INTEGER NOT NULL,
+    last_history_record_id TEXT,
+    created_at_ms          INTEGER NOT NULL,
+    FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn
+    ON checkpoints(session_id, agent_id, turn_seq DESC, created_at_ms DESC);
+CREATE TABLE IF NOT EXISTS checkpoint_files (
+    checkpoint_id TEXT NOT NULL REFERENCES checkpoints(checkpoint_id) ON DELETE CASCADE,
+    rel_path      TEXT NOT NULL,
+    existed       INTEGER NOT NULL,
+    file_mode     INTEGER,
+    pre_sha256    TEXT,
+    post_sha256   TEXT,
+    pre_blob_id   TEXT,
+    size_bytes    INTEGER NOT NULL,
+    PRIMARY KEY (checkpoint_id, rel_path)
+);
+CREATE TABLE IF NOT EXISTS checkpoint_blobs (
+    session_id TEXT NOT NULL,
+    agent_id   TEXT NOT NULL,
+    blob_id    TEXT PRIMARY KEY,
+    content    BLOB NOT NULL,
+    FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
 );";
 
 const SCHEMA_DDL: &str = r#"
@@ -130,7 +176,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE TABLE IF NOT EXISTS workspace_trust (
     workspace_hash TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents')),
+    kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
     workspace_root TEXT NOT NULL,
     content_sha256 TEXT NOT NULL,
     content        TEXT NOT NULL,
@@ -142,6 +188,54 @@ CREATE TABLE IF NOT EXISTS trusted_workspaces (
     workspace_hash TEXT PRIMARY KEY,
     workspace_root TEXT NOT NULL,
     trusted_at_ms  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prompt_history (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_hash TEXT,
+    prompt_text    TEXT NOT NULL,
+    created_at_ms  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_prompt_history_workspace_id
+    ON prompt_history(workspace_hash, id DESC);
+
+CREATE TABLE IF NOT EXISTS checkpoints (
+    checkpoint_id          TEXT PRIMARY KEY,
+    session_id             TEXT NOT NULL,
+    agent_id               TEXT NOT NULL,
+    turn_seq               INTEGER NOT NULL,
+    work_id                TEXT,
+    prompt_preview         TEXT NOT NULL,
+    anchor_block_id        TEXT NOT NULL,
+    context_block_count    INTEGER NOT NULL,
+    history_record_count   INTEGER NOT NULL,
+    last_history_record_id TEXT,
+    created_at_ms          INTEGER NOT NULL,
+    FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_checkpoints_session_turn
+    ON checkpoints(session_id, agent_id, turn_seq DESC, created_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS checkpoint_files (
+    checkpoint_id TEXT NOT NULL REFERENCES checkpoints(checkpoint_id) ON DELETE CASCADE,
+    rel_path      TEXT NOT NULL,
+    existed       INTEGER NOT NULL,
+    file_mode     INTEGER,
+    pre_sha256    TEXT,
+    post_sha256   TEXT,
+    pre_blob_id   TEXT,
+    size_bytes    INTEGER NOT NULL,
+    PRIMARY KEY (checkpoint_id, rel_path)
+);
+
+CREATE TABLE IF NOT EXISTS checkpoint_blobs (
+    session_id TEXT NOT NULL,
+    agent_id   TEXT NOT NULL,
+    blob_id    TEXT PRIMARY KEY,
+    content    BLOB NOT NULL,
+    FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
 );
 "#;
 
@@ -212,7 +306,7 @@ pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(version)
 }
 
-/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v3.
+/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v6.
 pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = db_path.parent()
         && !parent.as_os_str().is_empty()
@@ -268,7 +362,7 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
             supported: SCHEMA_VERSION,
         });
     }
-    if version == 1 || version == 2 {
+    if (1..SCHEMA_VERSION).contains(&version) {
         let tx = ImmediateTx::begin(&conn)?;
         let current = read_user_version(&conn)?;
         if current > SCHEMA_VERSION {
@@ -277,13 +371,22 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
                 supported: SCHEMA_VERSION,
             });
         }
-        if current == 1 {
-            conn.execute_batch(TRUSTED_WORKSPACES_DDL)?;
-            conn.execute_batch("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;")?;
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-            tx.commit()?;
-        } else if current == 2 {
-            conn.execute_batch("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;")?;
+        if (1..SCHEMA_VERSION).contains(&current) {
+            if current < 2 {
+                conn.execute_batch(TRUSTED_WORKSPACES_DDL)?;
+            }
+            if current < 3 {
+                conn.execute_batch("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;")?;
+            }
+            if current < 4 {
+                conn.execute_batch(PROMPT_HISTORY_DDL)?;
+            }
+            if current < 5 {
+                conn.execute_batch(CHECKPOINTS_DDL)?;
+            }
+            if current < 6 {
+                migrate_workspace_trust_v6(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
         } else {
@@ -291,6 +394,48 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
         }
     }
     Ok(conn)
+}
+
+fn migrate_workspace_trust_v6(conn: &Connection) -> Result<(), StoreError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspace_trust'",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_trust (
+                workspace_hash TEXT NOT NULL,
+                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+                workspace_root TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                content        TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL,
+                PRIMARY KEY (workspace_hash, kind)
+            );",
+        )?;
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE workspace_trust_new (
+            workspace_hash TEXT NOT NULL,
+            kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+            workspace_root TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            content        TEXT NOT NULL,
+            trusted_at_ms  INTEGER NOT NULL,
+            PRIMARY KEY (workspace_hash, kind)
+        );
+        INSERT INTO workspace_trust_new (
+            workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+        )
+        SELECT
+            workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+        FROM workspace_trust;
+        DROP TABLE workspace_trust;
+        ALTER TABLE workspace_trust_new RENAME TO workspace_trust;",
+    )?;
+    Ok(())
 }
 
 /// Open `<store_root>/tars.db` read-only if it already exists, never creating it.

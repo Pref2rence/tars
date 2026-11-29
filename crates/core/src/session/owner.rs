@@ -18,12 +18,12 @@ pub struct Session {
     standard_builtin_repair: bool,
     mcp: Option<Arc<crate::mcp::McpRuntime>>,
     command_status: Option<crate::sandbox::SandboxStatus>,
+    command_runtime: Option<Arc<crate::tools::CommandRuntime>>,
     skill_registry: Arc<RwLock<crate::skills::SkillRegistry>>,
     loaded_skills: Arc<crate::skills::LoadedSkillsState>,
     discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
     reasoning_effort_override: Arc<RwLock<Option<String>>>,
     approval_origin_slot: Option<Arc<Mutex<Option<crate::permission::ApprovalOrigin>>>>,
-    #[cfg(test)]
     pub(crate) workspace_tools: Option<Arc<crate::tools::WorkspaceTools>>,
     #[cfg(test)]
     pub(crate) test_before_processors:
@@ -41,6 +41,18 @@ impl Session {
     pub(crate) fn with_command_status(mut self, status: crate::sandbox::SandboxStatus) -> Self {
         self.command_status = Some(status);
         self
+    }
+
+    pub(crate) fn with_command_runtime(
+        mut self,
+        runtime: Arc<crate::tools::CommandRuntime>,
+    ) -> Self {
+        self.command_runtime = Some(runtime);
+        self
+    }
+
+    pub(crate) fn command_runtime(&self) -> Option<Arc<crate::tools::CommandRuntime>> {
+        self.command_runtime.clone()
     }
 
     pub(crate) fn with_skills(
@@ -98,6 +110,10 @@ impl Session {
     /// without holding the application lock.
     pub(crate) fn take_mcp(&mut self) -> Option<Arc<crate::mcp::McpRuntime>> {
         self.mcp.take()
+    }
+
+    pub(crate) fn mcp(&self) -> Option<Arc<crate::mcp::McpRuntime>> {
+        self.mcp.clone()
     }
 
     pub(crate) fn mcp_status(&self) -> Vec<crate::McpServerStatus> {
@@ -179,12 +195,12 @@ impl Session {
             standard_builtin_repair: false,
             mcp: None,
             command_status: None,
+            command_runtime: None,
             skill_registry: Arc::new(RwLock::new(crate::skills::SkillRegistry::new())),
             loaded_skills: Arc::new(crate::skills::LoadedSkillsState::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
             reasoning_effort_override: Arc::new(RwLock::new(None)),
             approval_origin_slot: None,
-            #[cfg(test)]
             workspace_tools: None,
             #[cfg(test)]
             test_before_processors: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -298,8 +314,6 @@ impl Session {
         self
     }
 
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn workspace_tools(&self) -> Option<Arc<crate::tools::WorkspaceTools>> {
         self.workspace_tools.clone()
     }

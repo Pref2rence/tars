@@ -154,6 +154,10 @@ pub(crate) struct SessionResources {
         Option<Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>>,
     /// Shared per-session runtime `reasoning_effort` override (`None` = use definition default).
     pub(crate) reasoning_effort_override: Option<Arc<std::sync::RwLock<Option<String>>>>,
+    /// Shared per-session background shell registry bound into `WorkspaceTools`.
+    pub(crate) background_shells: Option<Arc<crate::tools::BackgroundShellRegistry>>,
+    /// Whether the built-in `ask_user` interactive clarification tool is enabled.
+    pub(crate) ask_user_enabled: bool,
     /// Test-only command sandbox probe result injected into the real assembly
     /// path. Mirrors `CommandRuntime::bind_with_sandbox`: no production code
     /// can choose a backend or a probe result.
@@ -189,6 +193,8 @@ impl SessionResources {
             media_vault: None,
             discovered_instruction_dirs: None,
             reasoning_effort_override: None,
+            background_shells: None,
+            ask_user_enabled: false,
             #[cfg(test)]
             gateway_override: None,
             #[cfg(test)]
@@ -298,6 +304,21 @@ impl SessionResources {
         self
     }
 
+    /// Attach the shared session background shell registry.
+    pub(crate) fn with_background_shells(
+        mut self,
+        registry: Arc<crate::tools::BackgroundShellRegistry>,
+    ) -> Self {
+        self.background_shells = Some(registry);
+        self
+    }
+
+    /// Enable or disable the built-in `ask_user` interactive clarification tool.
+    pub(crate) fn with_ask_user_enabled(mut self, enabled: bool) -> Self {
+        self.ask_user_enabled = enabled;
+        self
+    }
+
     pub(crate) fn with_storage(mut self, storage: Option<std::path::PathBuf>) -> Self {
         self.storage = storage;
         self
@@ -398,6 +419,8 @@ pub(crate) fn assemble(
         media_vault,
         discovered_instruction_dirs,
         reasoning_effort_override,
+        background_shells,
+        ask_user_enabled,
         #[cfg(test)]
         gateway_override,
         #[cfg(test)]
@@ -407,6 +430,7 @@ pub(crate) fn assemble(
     } = resources;
     let storage_for_history = storage.clone();
     definition.validate()?;
+    let effective_agent_id = agent_id.unwrap_or_else(|| conversation_id.as_str().to_owned());
     let command_settings = definition.effective_command_settings();
     let mut command_status = None;
     let workspace_tools = if definition.tools.is_empty() {
@@ -480,7 +504,7 @@ pub(crate) fn assemble(
         let tool_limits = definition.tool_limits.clone();
         let write_limits = definition.write_limits.unwrap_or_default();
         let settings = command_settings.unwrap_or_default();
-        let workspace_tools = match (command, search) {
+        let mut workspace_tools = match (command, search) {
             (None, None) => {
                 WorkspaceTools::with_write_limits(workspace, tool_limits, write_limits, tools)
             }
@@ -503,8 +527,13 @@ pub(crate) fn assemble(
             ),
         }
         .with_storage(root, storage.as_deref());
+        if let Some(registry) = background_shells {
+            workspace_tools =
+                workspace_tools.with_background_shells(registry, effective_agent_id.clone());
+        }
         Some(workspace_tools)
     };
+    let command_runtime_for_session = workspace_tools.as_ref().and_then(|wt| wt.command_runtime());
     // Tests may substitute only the protocol gateway, so the retry and
     // counting layers still wrap the fixture.
     // Compaction summary gateway deliberately omits the MediaResolver so
@@ -565,7 +594,6 @@ pub(crate) fn assemble(
     // prompt is not the conversation's next request.
     let gateway: Arc<dyn ModelGateway> =
         Arc::new(UsageTrackingGateway::new(conversation_retry, usage.clone()));
-    let effective_agent_id = agent_id.unwrap_or_else(|| conversation_id.as_str().to_owned());
     let compaction = CompactionRuntime::new_strict_for_agent(
         definition,
         &conversation_id,
@@ -612,17 +640,18 @@ pub(crate) fn assemble(
         &readonly_workspace_tools,
         has_persistent_compaction,
     );
-    let code_execution = definition
-        .code_execution
-        .filter(|_| code_execution_bindings.any() || mcp.is_some());
+    let code_execution_settings = definition.code_execution;
     let call_timeout_secs = definition.tool_limits.call_timeout_secs;
     let has_extra_tools = !extra_tools.is_empty();
-    let builtin_timeout =
-        (!selected.is_empty() || has_persistent_compaction || skills_enabled || has_extra_tools)
-            .then(|| std::time::Duration::from_secs(call_timeout_secs));
+    let has_long_lived_builtin = has_extra_tools || ask_user_enabled;
+    let builtin_timeout = (!selected.is_empty()
+        || has_persistent_compaction
+        || skills_enabled
+        || has_long_lived_builtin)
+        .then(|| std::time::Duration::from_secs(call_timeout_secs));
     let builtin_timeout = match (
         builtin_timeout,
-        has_extra_tools.then(|| {
+        has_long_lived_builtin.then(|| {
             std::time::Duration::from_secs(
                 definition
                     .work_timeout_secs
@@ -631,31 +660,16 @@ pub(crate) fn assemble(
             )
         }),
     ) {
-        (Some(builtin), Some(extra)) => Some(builtin.max(extra)),
-        (builtin, extra) => builtin.or(extra),
+        (Some(builtin), Some(long_lived)) => Some(builtin.max(long_lived)),
+        (builtin, long_lived) => builtin.or(long_lived),
     };
-    let builtin_timeout = match (
+    let base_builtin_timeout = match (
         builtin_timeout,
         command_settings
             .map(|settings| std::time::Duration::from_secs(settings.max_timeout_secs + 5)),
     ) {
         (Some(builtin), Some(command)) => Some(builtin.max(command)),
         (builtin, command) => builtin.or(command),
-    };
-    let builtin_timeout = match (
-        builtin_timeout,
-        code_execution.map(|settings| std::time::Duration::from_secs(settings.timeout_secs + 5)),
-    ) {
-        (Some(builtin), Some(ce)) => Some(builtin.max(ce)),
-        (builtin, ce) => builtin.or(ce),
-    };
-    // The executor deadline applies to every call, built-in and MCP alike.
-    // Each tool narrows it to its own frozen deadline (built-in limits or the
-    // server's `tool_timeout_sec`), so the shared value is the largest.
-    let mcp_timeout = mcp.as_ref().and_then(|mcp| mcp.max_tool_timeout());
-    let call_timeout = match (builtin_timeout, mcp_timeout) {
-        (Some(builtin), Some(mcp)) => Some(builtin.max(mcp)),
-        (builtin, mcp) => builtin.or(mcp),
     };
     let permissions = Arc::new(match shared_approvals {
         Some(approvals) => crate::permission::PermissionHub::with_shared_approvals(
@@ -682,7 +696,6 @@ pub(crate) fn assemble(
         Arc::new(std::sync::Mutex::new(None::<Arc<dyn Fn() + Send + Sync>>));
     #[cfg(test)]
     let test_after_prepare_hook_capture = test_after_prepare_hook.clone();
-    #[cfg(test)]
     let tools_for_session = workspace_tools.clone();
 
     let compaction_for_work = compaction.clone();
@@ -740,9 +753,33 @@ pub(crate) fn assemble(
                 effective_effort,
                 &mut options.generation,
             );
+            let has_enabled_mcp = mcp_for_work
+                .as_ref()
+                .is_some_and(|mcp| mcp.has_enabled_servers());
+            let code_execution = code_execution_settings
+                .filter(|_| code_execution_bindings.any() || has_enabled_mcp);
+            let builtin_timeout = match (
+                base_builtin_timeout,
+                code_execution
+                    .map(|settings| std::time::Duration::from_secs(settings.timeout_secs + 5)),
+            ) {
+                (Some(builtin), Some(ce)) => Some(builtin.max(ce)),
+                (builtin, ce) => builtin.or(ce),
+            };
+            // The executor deadline applies to every call, built-in and MCP alike.
+            // Each tool narrows it to its own frozen deadline (built-in limits or the
+            // server's `tool_timeout_sec`), so the shared value is the largest.
+            let mcp_timeout = mcp_for_work.as_ref().and_then(|mcp| mcp.max_tool_timeout());
+            let call_timeout = match (builtin_timeout, mcp_timeout) {
+                (Some(builtin), Some(mcp)) => Some(builtin.max(mcp)),
+                (builtin, mcp) => builtin.or(mcp),
+            };
             let mut tools: Vec<Arc<dyn causa::kernel::Tool>> = Vec::new();
             if let Some(wt) = &workspace_tools {
                 tools.extend(wt.bind_work(&selected, reporter.clone()));
+                if selected.contains(&crate::definition::WorkspaceTool::RunCommand) {
+                    tools.extend(wt.bind_background_shell_tools(reporter.clone()));
+                }
             }
             tools.extend(extra_tools_for_work);
             let recall_tool = compact_for_work.as_ref().map(|runtime| {
@@ -784,6 +821,14 @@ pub(crate) fn assemble(
                     call_timeout_secs,
                 ));
                 tools.push(load_skill);
+            }
+            if ask_user_enabled {
+                tools.push(Arc::new(crate::tools::AskUserTool::new(
+                    work.clone(),
+                    approval_origin_for_work.clone(),
+                    permissions_for_work.approvals(),
+                    reporter.clone(),
+                )));
             }
             let mut before: Vec<Arc<dyn ToolBatchProcessor>> = Vec::new();
             let orchestrator = crate::permission::ToolPolicyProcessor::new(
@@ -901,6 +946,10 @@ pub(crate) fn assemble(
         Some(status) => session.with_command_status(status),
         None => session,
     };
+    let session = match command_runtime_for_session {
+        Some(runtime) => session.with_command_runtime(runtime),
+        None => session,
+    };
     let session = match compaction {
         Some(runtime) => session.with_compaction(runtime),
         None => match transient_trim {
@@ -910,14 +959,13 @@ pub(crate) fn assemble(
     };
     let session = session.with_usage(usage_hub);
 
+    let mut session = session;
+    session.workspace_tools = tools_for_session;
     #[cfg(test)]
-    let session = {
-        let mut session = session;
+    {
         session.test_before_processors = test_processors;
         session.test_after_prepare_hook = test_after_prepare_hook;
-        session.workspace_tools = tools_for_session;
-        session
-    };
+    }
 
     Ok(AssembledSession {
         session,

@@ -392,9 +392,10 @@ async fn mm07_attachment_bar_layout_height_and_render() {
 
     app.event(Event::Paste(format!("'{}'", shot.display())));
     assert_eq!(app.entries[0].pending_images.len(), 1);
+    // 1 row for the attachment bar + 1 notice row ("Attached ...").
     assert_eq!(
         render::conversation_height(24, 80, &app),
-        baseline_height - 1
+        baseline_height - 2
     );
 
     app.event(Event::Paste(format!("'{}'", second.display())));
@@ -420,10 +421,12 @@ async fn mm07_attachment_bar_layout_height_and_render() {
     assert!(narrow.contains("Images: [1:"), "{narrow}");
     assert!(narrow.contains("visible tail"), "{narrow}");
     assert!(narrow.contains("Enter send"), "{narrow}");
-    assert!(narrow.contains("Completed · Open"), "{narrow}");
+    assert!(narrow.contains("Completed · Saved"), "{narrow}");
 
-    // Clearing pending images restores original conversation height (once editor is reset to 1 line).
+    // Clearing pending images restores original conversation height (once editor is reset and notices cleared).
     command(&mut app, "image clear");
+    app.notice.clear();
+    app.entries[0].notice.clear();
     assert_eq!(
         render::conversation_height(24, 80, &app),
         baseline_height - 2

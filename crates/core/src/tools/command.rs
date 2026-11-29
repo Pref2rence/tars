@@ -1,25 +1,28 @@
+use super::background_shell::{
+    BackgroundShellRegistry, BackgroundShellStatus, DEFAULT_BACKGROUND_BUFFER_BYTES,
+    LiveOutputCapture,
+};
 use super::parameters::CommandParams;
 use crate::definition::{CommandNetwork, CommandSettings};
 use crate::sandbox::{
-    BackendId, Launch, NetworkAccess, ReadScope, Sandbox, SandboxPolicy, SandboxStatus,
-    SandboxUnavailable, exit_status_code,
+    BackendId, Launch, NetworkAccess, ProcessTree, ReadScope, Sandbox, SandboxPolicy,
+    SandboxStatus, SandboxUnavailable, exit_status_code,
 };
 use crate::workspace::Workspace;
-use causa::kernel::{CallControl, ToolResultStatus};
+use causa::kernel::{CallControl, CancellationToken, ToolResultStatus};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::task::JoinHandle;
 use tokio::time::Instant as TokioInstant;
 
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const READER_WAIT: Duration = Duration::from_secs(2);
 const CLEANUP_RESERVE: Duration = Duration::from_secs(4);
-const RESULT_RESERVE: usize = 4096;
 
 /// Keep the command's own timeout earlier than the session's work deadline so
 /// its TERM/KILL and reader cleanup finish before the executor drops it.
@@ -53,8 +56,30 @@ pub(crate) struct PreparedCommand {
     pub(crate) command: String,
     pub(crate) workdir: PathBuf,
     pub(crate) timeout_secs: u64,
+    pub(crate) explicit_timeout_secs: Option<u64>,
     pub(crate) policy: Option<SandboxPolicy>,
     pub(crate) outside_sandbox: bool,
+    pub(crate) background: bool,
+}
+
+/// Optional handoff target allowing an in-flight foreground command to be moved to background via `Ctrl-B`.
+#[derive(Clone)]
+pub(crate) struct CommandHandoffContext {
+    pub(crate) registry: Arc<BackgroundShellRegistry>,
+    pub(crate) owner_agent_id: String,
+    pub(crate) is_user_shell: bool,
+}
+
+struct ActiveForegroundCommand {
+    command: String,
+    workdir: PathBuf,
+    sandboxed: bool,
+    outside_sandbox: bool,
+    started_at_ms: u64,
+    capture: Arc<Mutex<LiveOutputCapture>>,
+    owner_agent_id: String,
+    is_user_shell: bool,
+    trigger: oneshot::Sender<(String, CancellationToken)>,
 }
 
 /// The result of one command attempt, including bounded output.
@@ -74,6 +99,7 @@ pub(crate) struct CommandRuntime {
     storage: Option<PathBuf>,
     _temp_dir: tempfile::TempDir,
     gate: Arc<Semaphore>,
+    active_foreground: Mutex<Option<ActiveForegroundCommand>>,
     #[cfg(test)]
     check_count: std::sync::atomic::AtomicUsize,
 }
@@ -118,6 +144,7 @@ impl CommandRuntime {
             storage,
             _temp_dir: temp_dir,
             gate: Arc::new(Semaphore::new(1)),
+            active_foreground: Mutex::new(None),
             #[cfg(test)]
             check_count: std::sync::atomic::AtomicUsize::new(0),
         }))
@@ -229,8 +256,10 @@ impl CommandRuntime {
             command: params.command.clone(),
             workdir,
             timeout_secs,
+            explicit_timeout_secs: params.timeout_secs,
             policy,
             outside_sandbox,
+            background: params.background == Some(true),
         })
     }
 
@@ -260,20 +289,66 @@ impl CommandRuntime {
         }
     }
 
-    pub(crate) async fn run(
+    pub(crate) fn trigger_background_handoff(
+        &self,
+        registry: &Arc<BackgroundShellRegistry>,
+    ) -> Result<Option<String>, String> {
+        let active = {
+            self.active_foreground
+                .lock()
+                .expect("active foreground command lock")
+                .take()
+        };
+        let Some(active) = active else {
+            return Ok(None);
+        };
+        let reserved = registry.reserve_slot(
+            active.command.clone(),
+            active.workdir.clone(),
+            active.sandboxed,
+            active.outside_sandbox,
+            active.started_at_ms,
+            active.capture.clone(),
+            active.owner_agent_id.clone(),
+            active.is_user_shell,
+        );
+        let (command_id, cancel_token) = match reserved {
+            Ok(pair) => pair,
+            Err(err) => {
+                // Restore the foreground slot so the running command remains eligible for later retry.
+                let mut slot = self
+                    .active_foreground
+                    .lock()
+                    .expect("active foreground command lock");
+                if slot.is_none() {
+                    *slot = Some(active);
+                }
+                return Err(err);
+            }
+        };
+        if active
+            .trigger
+            .send((command_id.clone(), cancel_token))
+            .is_err()
+        {
+            registry.rollback_reservation(&command_id);
+            return Ok(None);
+        }
+        Ok(Some(command_id))
+    }
+
+    fn spawn_process(
         &self,
         prepared: &PreparedCommand,
         grant: super::lifecycle::ExecutionGrant,
-        _permit: OwnedSemaphorePermit,
-        control: &CallControl,
-        max_output_bytes: usize,
-    ) -> CommandExecution {
+        capture: Arc<Mutex<LiveOutputCapture>>,
+    ) -> Result<(ProcessTree, JoinHandle<()>), CommandExecution> {
         if prepared.outside_sandbox && !grant.allow_outside_sandbox {
-            return rejected("outside-sandbox execution was not granted");
+            return Err(rejected("outside-sandbox execution was not granted"));
         }
         let sandbox = match &self.sandbox {
             Ok(sandbox) => sandbox,
-            Err(error) => return rejected(error.to_string()),
+            Err(error) => return Err(rejected(error.to_string())),
         };
         let mut launch = Launch::new("/bin/bash")
             .arg("-c")
@@ -292,50 +367,163 @@ impl CommandRuntime {
             sandbox.unconfined(launch)
         } else {
             let Some(policy) = &prepared.policy else {
-                return rejected("command sandbox policy is missing");
+                return Err(rejected("command sandbox policy is missing"));
             };
             sandbox.wrap(policy, launch)
         };
         let mut wrapped = match wrapped {
             Ok(command) => command,
-            Err(error) => return rejected(error.to_string()),
+            Err(error) => return Err(rejected(error.to_string())),
         };
         let (reader, writer) = match std::io::pipe() {
             Ok(pair) => pair,
-            Err(error) => return failed(format!("could not create command output pipe: {error}")),
+            Err(error) => {
+                return Err(failed(format!(
+                    "could not create command output pipe: {error}"
+                )));
+            }
         };
         let stderr = match writer.try_clone() {
             Ok(writer) => writer,
-            Err(error) => return failed(format!("could not clone command output pipe: {error}")),
+            Err(error) => {
+                return Err(failed(format!(
+                    "could not clone command output pipe: {error}"
+                )));
+            }
         };
         wrapped
             .stdin(Stdio::null())
             .stdout(Stdio::from(writer))
             .stderr(Stdio::from(stderr));
-        let mut tree = match wrapped.spawn() {
+        let tree = match wrapped.spawn() {
             Ok(tree) => tree,
-            Err(error) => return failed(format!("could not start command: {error}")),
+            Err(error) => return Err(failed(format!("could not start command: {error}"))),
         };
-        let capture = Arc::new(Mutex::new(OutputCapture::new(max_output_bytes)));
-        let reader_capture = capture.clone();
         let reader_task = tokio::task::spawn_blocking(move || {
             let mut reader = reader;
             let mut buffer = [0_u8; 8192];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
-                    Ok(count) => reader_capture.lock().unwrap().push(&buffer[..count]),
+                    Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
                     Err(_) => break,
                 }
             }
         });
+        Ok((tree, reader_task))
+    }
+
+    pub(crate) fn spawn_background(
+        &self,
+        prepared: &PreparedCommand,
+        grant: super::lifecycle::ExecutionGrant,
+        registry: &Arc<BackgroundShellRegistry>,
+        owner_agent_id: &str,
+    ) -> CommandExecution {
+        if prepared.outside_sandbox && !grant.allow_outside_sandbox {
+            return rejected("outside-sandbox execution was not granted");
+        }
+        if let Err(error) = &self.sandbox {
+            return rejected(error.to_string());
+        }
+        let capture = Arc::new(Mutex::new(LiveOutputCapture::new_background(
+            DEFAULT_BACKGROUND_BUFFER_BYTES,
+        )));
+        let started_at_ms = crate::time::current_time_ms();
+        let (command_id, cancel_token) = match registry.reserve_slot(
+            prepared.command.clone(),
+            prepared.workdir.clone(),
+            !prepared.outside_sandbox,
+            prepared.outside_sandbox,
+            started_at_ms,
+            capture.clone(),
+            owner_agent_id.to_owned(),
+            false,
+        ) {
+            Ok(pair) => pair,
+            Err(error) => return rejected(error),
+        };
+        let (tree, reader_task) = match self.spawn_process(prepared, grant, capture.clone()) {
+            Ok(pair) => pair,
+            Err(exec) => {
+                registry.rollback_reservation(&command_id);
+                return exec;
+            }
+        };
+        let timeout = prepared.explicit_timeout_secs.map(Duration::from_secs);
+        registry.start_watcher(
+            command_id.clone(),
+            tree,
+            reader_task,
+            capture,
+            timeout,
+            cancel_token,
+        );
+        let mut content = json!({
+            "command_id": command_id,
+            "status": "running",
+            "command": prepared.command,
+            "sandboxed": !prepared.outside_sandbox,
+        });
+        if prepared.outside_sandbox {
+            content["outside_sandbox"] = json!(true);
+        }
+        CommandExecution {
+            status: ToolResultStatus::Succeeded,
+            content,
+        }
+    }
+
+    pub(crate) async fn run(
+        &self,
+        prepared: &PreparedCommand,
+        grant: super::lifecycle::ExecutionGrant,
+        permit: OwnedSemaphorePermit,
+        control: &CallControl,
+        max_output_bytes: usize,
+        handoff: Option<CommandHandoffContext>,
+    ) -> CommandExecution {
+        let capture = Arc::new(Mutex::new(LiveOutputCapture::new_foreground(
+            max_output_bytes,
+        )));
+        let (mut tree, mut reader_task) = match self.spawn_process(prepared, grant, capture.clone())
+        {
+            Ok(pair) => pair,
+            Err(exec) => return exec,
+        };
         let started = Instant::now();
+        let started_at_ms = crate::time::current_time_ms();
+        let mut handoff_rx = handoff.as_ref().map(|ctx| {
+            let (tx, rx) = oneshot::channel();
+            *self
+                .active_foreground
+                .lock()
+                .expect("active foreground command lock") = Some(ActiveForegroundCommand {
+                command: prepared.command.clone(),
+                workdir: prepared.workdir.clone(),
+                sandboxed: !prepared.outside_sandbox,
+                outside_sandbox: prepared.outside_sandbox,
+                started_at_ms,
+                capture: capture.clone(),
+                owner_agent_id: ctx.owner_agent_id.clone(),
+                is_user_shell: ctx.is_user_shell,
+                trigger: tx,
+            });
+            rx
+        });
+        let _active_guard = ActiveForegroundGuard {
+            slot: &self.active_foreground,
+        };
         let deadline = control.deadline().map(TokioInstant::from);
         let mut stopped = None;
         let mut status = None;
         let mut wait_error = None;
+        let mut handoff_triggered: Option<(String, CancellationToken)> = None;
         tokio::select! {
             biased;
+            Ok(msg) = recv_handoff(&mut handoff_rx) => {
+                handoff_triggered = Some(msg);
+            }
             _ = control.cancellation_token().cancelled() => {
                 stopped = Some(if control.is_cancelled() {
                     CommandStop::Cancelled
@@ -357,18 +545,64 @@ impl CommandRuntime {
                 }
             }
         }
+        let slot_still_held = self
+            .active_foreground
+            .lock()
+            .expect("active foreground command lock")
+            .take()
+            .is_some();
+
+        if let Some((command_id, cancel_token)) = handoff_triggered
+            && let Some(ctx) = handoff
+        {
+            drop(permit);
+            let timeout = prepared.explicit_timeout_secs.map(Duration::from_secs);
+            ctx.registry.start_watcher(
+                command_id.clone(),
+                tree,
+                reader_task,
+                capture,
+                timeout,
+                cancel_token,
+            );
+            return backgrounded_execution(&command_id, prepared);
+        }
+
+        if !slot_still_held
+            && let Some(rx) = handoff_rx.as_mut()
+            && let Ok((command_id, _cancel_token)) = rx.try_recv()
+            && let Some(ctx) = handoff
+        {
+            drop(permit);
+            if stopped.is_some() {
+                status = tree.terminate(STOP_GRACE).await.ok();
+            }
+            let _ = tokio::time::timeout(READER_WAIT, reader_task).await;
+            let (exit_code, _) = status.map_or((None, None), exit_status_code);
+            let final_status = match stopped {
+                Some(CommandStop::TimedOut) => BackgroundShellStatus::TimedOut,
+                Some(CommandStop::Cancelled) => BackgroundShellStatus::Killed,
+                None => BackgroundShellStatus::Exited,
+            };
+            ctx.registry
+                .finalize_immediate(&command_id, final_status, exit_code)
+                .await;
+            return backgrounded_execution(&command_id, prepared);
+        }
+        drop(handoff_rx);
+
         if stopped.is_some() {
             status = tree.terminate(STOP_GRACE).await.ok();
         }
         // The pipe closes only when the direct child and its group exit; an
         // escaped descendant can hold it open. The capture stays bounded and
         // the detached reader is a documented residual.
-        let _ = tokio::time::timeout(READER_WAIT, reader_task).await;
+        let _ = tokio::time::timeout(READER_WAIT, &mut reader_task).await;
         if let Some(error) = wait_error {
             return failed(format!("command wait failed: {error}"));
         }
         let wall_time_ms = started.elapsed().as_millis() as u64;
-        let (output, truncated, omitted_bytes) = capture.lock().unwrap().finish();
+        let (output, truncated, omitted_bytes) = capture.lock().unwrap().finish_foreground();
         let (exit_code, signal) = status.map_or((None, None), exit_status_code);
         let mut content = json!({
             "exit_code": exit_code,
@@ -395,6 +629,44 @@ impl CommandRuntime {
         };
         fit_command_result(&mut content, max_output_bytes);
         CommandExecution { status, content }
+    }
+}
+
+struct ActiveForegroundGuard<'a> {
+    slot: &'a Mutex<Option<ActiveForegroundCommand>>,
+}
+
+impl Drop for ActiveForegroundGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            let _ = guard.take();
+        }
+    }
+}
+
+async fn recv_handoff(
+    rx: &mut Option<oneshot::Receiver<(String, CancellationToken)>>,
+) -> Result<(String, CancellationToken), oneshot::error::RecvError> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.await,
+        None => std::future::pending().await,
+    }
+}
+
+fn backgrounded_execution(command_id: &str, prepared: &PreparedCommand) -> CommandExecution {
+    let mut content = json!({
+        "command_id": command_id,
+        "status": "backgrounded",
+        "command": prepared.command,
+        "sandboxed": !prepared.outside_sandbox,
+        "note": "Command moved to background; use read_command_output or stop_command to inspect or stop it.",
+    });
+    if prepared.outside_sandbox {
+        content["outside_sandbox"] = json!(true);
+    }
+    CommandExecution {
+        status: ToolResultStatus::Succeeded,
+        content,
     }
 }
 
@@ -448,66 +720,6 @@ async fn sleep_until(deadline: Option<TokioInstant>) {
     }
 }
 
-struct OutputCapture {
-    head: Vec<u8>,
-    tail: VecDeque<u8>,
-    total: usize,
-    head_limit: usize,
-    tail_limit: usize,
-}
-
-impl OutputCapture {
-    fn new(max_output_bytes: usize) -> Self {
-        let budget = max_output_bytes.saturating_sub(RESULT_RESERVE).max(1024);
-        let head_limit = (16 * 1024).min(budget);
-        let tail_limit = budget - head_limit;
-        Self {
-            head: Vec::with_capacity(head_limit),
-            tail: VecDeque::with_capacity(tail_limit),
-            total: 0,
-            head_limit,
-            tail_limit,
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        self.total += bytes.len();
-        let mut rest = bytes;
-        if self.head.len() < self.head_limit {
-            let take = (self.head_limit - self.head.len()).min(rest.len());
-            self.head.extend_from_slice(&rest[..take]);
-            rest = &rest[take..];
-        }
-        if !rest.is_empty() && self.tail_limit > 0 {
-            self.tail.extend(rest);
-            while self.tail.len() > self.tail_limit {
-                self.tail.pop_front();
-            }
-        }
-    }
-
-    fn finish(&self) -> (String, bool, usize) {
-        let omitted = self.total.saturating_sub(self.head.len() + self.tail.len());
-        let mut bytes = self.head.clone();
-        bytes.extend(self.tail.iter().copied());
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
-        text.retain(|character| matches!(character, '\n' | '\t') || !character.is_control());
-        if text.is_empty() {
-            return ("(no output)".to_owned(), omitted > 0, omitted);
-        }
-        let budget = self.head_limit.saturating_add(self.tail_limit).max(1024);
-        if text.len() > budget {
-            let mut end = budget;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-            return (text, true, omitted);
-        }
-        (text, omitted > 0, omitted)
-    }
-}
-
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
@@ -529,6 +741,7 @@ mod tests {
             timeout_secs,
             outside_sandbox: None,
             justification: None,
+            background: None,
         }
     }
 
@@ -553,6 +766,7 @@ mod tests {
                 permit,
                 &command_control,
                 max_output_bytes,
+                None,
             )
             .await
     }

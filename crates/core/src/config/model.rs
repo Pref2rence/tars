@@ -164,7 +164,7 @@ pub(super) struct Profile {
     write_limits: Option<ProfileWriteLimits>,
     command: Option<ProfileCommand>,
     permission_mode: Option<PermissionMode>,
-    mcp: Option<Vec<String>>,
+    pub(super) mcp: Option<Vec<String>>,
     code_execution: Option<ProfileCodeExecution>,
     pub(super) system_prompt: Option<String>,
     pub(super) system_prompt_file: Option<PathBuf>,

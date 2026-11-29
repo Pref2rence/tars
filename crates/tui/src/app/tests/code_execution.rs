@@ -189,7 +189,11 @@ fn ptc07_tui_status_and_transcript_render_run_code_summary_and_progress() {
         ..CodeExecutionSettings::default()
     });
     entry.transcript = transcript.clone();
-    entry.rows = Some(crate::transcript::Rows::wrap(transcript, 90));
+    entry.rows = Some(crate::transcript::Rows::wrap(
+        transcript,
+        90,
+        &crate::render::theme::Theme::dark(),
+    ));
     let work = WorkRef {
         conversation_id: "ptc-tui-status".into(),
         turn_id: TurnId::new("w1"),

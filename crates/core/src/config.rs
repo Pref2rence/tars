@@ -9,6 +9,7 @@
 mod credentials;
 mod file;
 mod mcp;
+mod mcp_manage;
 mod model;
 mod model_discovery;
 mod onboarding;
@@ -19,8 +20,13 @@ pub use credentials::{
     CredentialsError, CredentialsFileStatus, CredentialsStore, MAX_CREDENTIALS_FILE_BYTES,
     credentials_path_for_config, default_credentials_path,
 };
-pub use file::{Config, ConfigError, ConfigSource, user_tars_dir};
+pub use file::{Config, ConfigError, ConfigSource, TuiTheme, user_tars_dir};
 pub(crate) use file::{process_home_dir, resolve_user_tars_dir};
+pub(crate) use mcp::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
+pub use mcp_manage::{
+    ConfiguredMcpServerEntry, list_configured_mcp_servers, list_mcp_servers, remove_mcp_server,
+    resolve_mcp_config_path, upsert_mcp_server,
+};
 pub use model::{
     DefinitionOverrides, DynamicCustomOverride, PreludeOverrides, StaticCustomOverride, parse_mcp,
     parse_tools,

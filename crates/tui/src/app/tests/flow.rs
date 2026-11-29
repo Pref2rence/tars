@@ -175,7 +175,7 @@ async fn save_failure_keeps_result_owner_and_original_retry_then_export_is_indep
 #[test]
 fn opened_notice_names_unavailable_mcp_servers_on_one_bounded_line() {
     use crate::app::jobs::opened_notice;
-    use tars_core::{McpServerStatus, McpSkippedTool};
+    use tars_core::{McpServerStatus, McpSkippedTool, McpTransport};
 
     assert_eq!(
         opened_notice(&[], false, None),
@@ -188,20 +188,29 @@ fn opened_notice_names_unavailable_mcp_servers_on_one_bounded_line() {
     let status = vec![
         McpServerStatus {
             id: "git".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
             ready: false,
             reason: Some("startup timed out after 1s".into()),
+            ready_tools: Vec::new(),
             skipped_tools: Vec::new(),
         },
         McpServerStatus {
             id: "docs".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
             ready: false,
             reason: Some("x".repeat(600)),
+            ready_tools: Vec::new(),
             skipped_tools: Vec::new(),
         },
         McpServerStatus {
             id: "ok".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
             ready: true,
             reason: None,
+            ready_tools: Vec::new(),
             skipped_tools: vec![skipped.clone(), skipped],
         },
     ];
@@ -212,8 +221,11 @@ fn opened_notice_names_unavailable_mcp_servers_on_one_bounded_line() {
     );
     let long = vec![McpServerStatus {
         id: "docs".into(),
+        transport: McpTransport::Stdio,
+        enabled: true,
         ready: false,
         reason: Some("漢".repeat(200)),
+        ready_tools: Vec::new(),
         skipped_tools: Vec::new(),
     }];
     let notice = opened_notice(&long, false, None);
@@ -568,7 +580,7 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         for x in 0..100 {
             let cell = &buf[(x, y)];
             line.push_str(cell.symbol());
-            if cell.fg == crate::render::theme::ERR {
+            if cell.fg == crate::render::theme::Theme::dark().err {
                 if y < 18 {
                     has_err_in_conversation = true;
                 } else {
@@ -601,11 +613,12 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         if line.contains("Saved provider commandcode") {
             info_line_is_muted = (0..120).any(|x| {
                 split_buf[(x, y)].symbol() == "S"
-                    && split_buf[(x, y)].fg == crate::render::theme::MUTED
+                    && split_buf[(x, y)].fg == crate::render::theme::Theme::dark().muted
             });
         }
         if line.contains("Model error: openai_responses error 400") {
-            err_line_is_red = (0..120).any(|x| split_buf[(x, y)].fg == crate::render::theme::ERR);
+            err_line_is_red =
+                (0..120).any(|x| split_buf[(x, y)].fg == crate::render::theme::Theme::dark().err);
         }
     }
     assert!(info_line_is_muted, "info line above error should use MUTED");

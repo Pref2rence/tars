@@ -168,7 +168,8 @@ impl Entry {
     }
     pub fn viewport(&self, height: usize) -> ConversationViewport {
         let total = self.conversation_len();
-        let committed = self.committed_rows() + self.error_line_count();
+        let committed =
+            self.committed_rows() + self.user_shell_line_count() + self.error_line_count();
         let base_end = total.saturating_sub(height);
         let headings = 1 + usize::from(self.preview.warning().is_some());
         let sticky_at =
@@ -206,9 +207,11 @@ impl Entry {
             self.committed_rows()
         } else {
             self.committed_rows()
+                + self.user_shell_line_count()
                 + self.error_line_count()
                 + self.preview.line_count()
                 + self.tools.line_count()
+                + self.child_progress_line_count()
         }
     }
 }

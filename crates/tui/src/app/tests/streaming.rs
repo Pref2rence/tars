@@ -44,7 +44,11 @@ fn entry(turn: &str, width: u16, capacity: usize) -> (Entry, Sender) {
         text: "❯ You\ncommitted history\n\n".into(),
         ..Transcript::default()
     });
-    entry.rows = Some(Rows::wrap(entry.transcript.clone(), width));
+    entry.rows = Some(Rows::wrap(
+        entry.transcript.clone(),
+        width,
+        &crate::render::theme::Theme::dark(),
+    ));
     let (sender, receiver) = broadcast::channel(capacity);
     entry.bind_progress(receiver);
     (entry, sender)
@@ -270,6 +274,7 @@ fn finished_or_closed_observation_clears_temporary_content_and_receiver() {
     app.entries[0].rows = Some(Rows::wrap(
         app.entries[0].transcript.clone(),
         app.view_width,
+        &crate::render::theme::Theme::dark(),
     ));
     assert!(screen(&app, 80, 24).contains("actual final response"));
     let (sender, receiver) = broadcast::channel(128);
@@ -347,6 +352,7 @@ fn incremental_wrap_matches_full_grapheme_layout_across_split_unicode() {
                 ..Transcript::default()
             }),
             6,
+            &crate::render::theme::Theme::dark(),
         );
         let visible = full.len()
             - usize::from(
@@ -436,7 +442,11 @@ async fn streaming_resource_probe() {
         text: "recorded history\n".repeat(1_048_576 / 17),
         ..Transcript::default()
     });
-    entry.rows = Some(Rows::wrap(entry.transcript.clone(), app.view_width));
+    entry.rows = Some(Rows::wrap(
+        entry.transcript.clone(),
+        app.view_width,
+        &crate::render::theme::Theme::dark(),
+    ));
     let history = entry.transcript.clone();
     app.entries.push(entry);
     let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
@@ -546,7 +556,7 @@ fn one_row_viewport_warns_about_loss_and_truncation_and_scrolls_earlier_text() {
         .unwrap();
     app.poll_progress();
     app.entries[0].preview.lost = 1;
-    app.entries[0].editor.insert_str("d1\nd2\nd3\nd4");
+    app.entries[0].editor.insert_str("d1\nd2\nd3\nd4\nd5");
     app.event(Event::Resize(30, 12));
     assert_eq!(render::conversation_height(12, 30, &app), 1);
     let rendered = screen(&app, 30, 12);

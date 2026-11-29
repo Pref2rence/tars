@@ -2,7 +2,7 @@
 
 use super::permissions::McpPermissionTable;
 use super::source::McpServerSource;
-use super::status::{McpServerStatus, bounded_reason};
+use super::status::{McpServerStatus, McpTransport, bounded_reason};
 use super::stderr::StderrCapture;
 use crate::definition::{
     McpServerConfig, SessionDefinition, expand_template_recording, redact_substitutions,
@@ -14,10 +14,14 @@ use causa::kernel::{
     BlockId, CallControl, DynamicToolSource, ToolCallContext, ToolCallPayload, ToolExecutionError,
     ToolResultPayload, ToolResultStatus,
 };
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+/// Maximum number of MCP servers allowed in one session (definition + workspace combined).
+pub(crate) const MAX_MCP_SERVERS: usize = 8;
 
 /// Bounded wait for the stderr reader to reach end of file after a failure.
 const STDERR_WAIT: Duration = Duration::from_secs(1);
@@ -53,20 +57,84 @@ impl std::fmt::Display for McpStartError {
 
 impl std::error::Error for McpStartError {}
 
-enum ServerSlot {
-    Ready(Arc<McpServerSource>),
-    Failed(McpServerStatus),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotOrigin {
+    Definition,
+    Workspace,
 }
 
-/// All MCP connections of one open session, in definition order.
+enum SlotState {
+    Ready(Arc<McpServerSource>),
+    Failed(McpServerStatus),
+    Disabled(McpServerStatus),
+}
+
+struct ServerSlot {
+    config: McpServerConfig,
+    origin: SlotOrigin,
+    state: SlotState,
+}
+
+impl ServerSlot {
+    fn status(&self) -> McpServerStatus {
+        match &self.state {
+            SlotState::Ready(source) => source.status(),
+            SlotState::Failed(status) | SlotState::Disabled(status) => status.clone(),
+        }
+    }
+}
+
+fn transport_of(config: &McpServerConfig) -> McpTransport {
+    if config.command.is_some() {
+        McpTransport::Stdio
+    } else {
+        McpTransport::Http
+    }
+}
+
+fn failed_status(config: &McpServerConfig, reason: String) -> McpServerStatus {
+    McpServerStatus {
+        id: config.id.clone(),
+        transport: transport_of(config),
+        enabled: true,
+        ready: false,
+        reason: Some(reason),
+        ready_tools: Vec::new(),
+        skipped_tools: Vec::new(),
+    }
+}
+
+fn disabled_status(config: &McpServerConfig) -> McpServerStatus {
+    McpServerStatus {
+        id: config.id.clone(),
+        transport: transport_of(config),
+        enabled: false,
+        ready: false,
+        reason: Some("disabled in session".to_owned()),
+        ready_tools: Vec::new(),
+        skipped_tools: Vec::new(),
+    }
+}
+
+/// All MCP connections of one open session, in definition + workspace order.
 pub(crate) struct McpRuntime {
-    servers: Vec<ServerSlot>,
-    max_tool_timeout: Option<Duration>,
+    servers: RwLock<Vec<ServerSlot>>,
+    lifecycle_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
     permission_table: Arc<McpPermissionTable>,
 }
 
 impl McpRuntime {
+    /// Create an empty runtime ready to accept dynamically trusted workspace servers.
+    pub(crate) fn empty() -> Self {
+        Self {
+            servers: RwLock::new(Vec::new()),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
+            closed: AtomicBool::new(false),
+            permission_table: Arc::new(McpPermissionTable::new()),
+        }
+    }
+
     /// Connect the servers named by a frozen definition.
     ///
     /// A non-required server that fails keeps its status and stays absent;
@@ -80,108 +148,66 @@ impl McpRuntime {
         }
         let permission_table = Arc::new(McpPermissionTable::new());
         let mut servers: Vec<ServerSlot> = Vec::with_capacity(definition.mcp_servers.len());
-        let mut max_tool_timeout: Option<Duration> = None;
         for config in &definition.mcp_servers {
-            let startup = Duration::from_secs(config.startup_timeout_sec);
-            let mut capture = None;
-            let mut substitutions = Vec::new();
-            let attempt = if let Some(program) = config.command.as_deref() {
-                match std::io::pipe() {
-                    Ok((reader, writer)) => {
-                        let sink = StderrCapture::start(reader);
-                        capture = Some(sink.clone());
-                        match stdio_command(
-                            program,
-                            config,
-                            definition.workspace_root.as_deref(),
-                            &mut substitutions,
-                        ) {
-                            Ok(command) => {
-                                match tokio::time::timeout(
-                                    startup,
-                                    connect_stdio(
-                                        config,
-                                        command,
-                                        writer,
-                                        sink,
-                                        substitutions.clone(),
-                                        permission_table.clone(),
-                                    ),
-                                )
-                                .await
-                                {
-                                    Ok(result) => result,
-                                    Err(_) => Err(format!(
-                                        "startup timed out after {}s",
-                                        config.startup_timeout_sec
-                                    )),
-                                }
-                            }
-                            Err(reason) => Err(reason),
-                        }
-                    }
-                    Err(error) => Err(format!("could not create a stderr pipe: {error}")),
-                }
-            } else {
-                match tokio::time::timeout(
-                    startup,
-                    connect_http(config, &mut substitutions, permission_table.clone()),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => Err(format!(
-                        "startup timed out after {}s",
-                        config.startup_timeout_sec
-                    )),
-                }
-            };
-            match attempt {
+            match connect_server(
+                config,
+                definition.workspace_root.as_deref(),
+                &permission_table,
+            )
+            .await
+            {
                 Ok(source) => {
-                    let timeout = Duration::from_secs(config.tool_timeout_sec);
-                    max_tool_timeout =
-                        Some(max_tool_timeout.map_or(timeout, |current| current.max(timeout)));
-                    servers.push(ServerSlot::Ready(Arc::new(source)));
+                    servers.push(ServerSlot {
+                        config: config.clone(),
+                        origin: SlotOrigin::Definition,
+                        state: SlotState::Ready(Arc::new(source)),
+                    });
                 }
                 Err(reason) => {
-                    let stderr = match &capture {
-                        Some(capture) => capture.text(STDERR_WAIT).await,
-                        None => None,
-                    };
-                    let reason = failure_reason(&reason, stderr.as_deref(), &substitutions);
                     if config.required {
-                        shutdown_all(&servers).await;
+                        let ready_sources = take_ready_sources(&mut servers);
+                        shutdown_sources(ready_sources).await;
                         return Err(McpStartError {
                             server_id: config.id.clone(),
                             reason,
                         });
                     }
-                    servers.push(ServerSlot::Failed(McpServerStatus {
-                        id: config.id.clone(),
-                        ready: false,
-                        reason: Some(reason),
-                        skipped_tools: Vec::new(),
-                    }));
+                    servers.push(ServerSlot {
+                        config: config.clone(),
+                        origin: SlotOrigin::Definition,
+                        state: SlotState::Failed(failed_status(config, reason)),
+                    });
                 }
             }
         }
         Ok(Some(Arc::new(Self {
-            servers,
-            max_tool_timeout,
+            servers: RwLock::new(servers),
+            lifecycle_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
             permission_table,
         })))
     }
 
-    /// Registered sources of the servers that started, in definition order.
+    /// Registered sources of the servers that started, in slot order.
     pub(crate) fn sources(&self) -> Vec<Arc<dyn DynamicToolSource>> {
         self.servers
+            .read()
+            .expect("MCP runtime servers lock")
             .iter()
-            .filter_map(|slot| match slot {
-                ServerSlot::Ready(source) => Some(source.clone() as Arc<dyn DynamicToolSource>),
-                ServerSlot::Failed(_) => None,
+            .filter_map(|slot| match &slot.state {
+                SlotState::Ready(source) => Some(source.clone() as Arc<dyn DynamicToolSource>),
+                SlotState::Failed(_) | SlotState::Disabled(_) => None,
             })
             .collect()
+    }
+
+    /// Whether at least one enabled, connected MCP server slot is active.
+    pub(crate) fn has_enabled_servers(&self) -> bool {
+        self.servers
+            .read()
+            .expect("MCP runtime servers lock")
+            .iter()
+            .any(|slot| matches!(slot.state, SlotState::Ready(_)))
     }
 
     /// Read-only handle to the shared MCP permission table.
@@ -191,45 +217,295 @@ impl McpRuntime {
         self.permission_table.clone()
     }
 
-    /// Largest per-call deadline among the servers that started.
+    /// Largest per-call deadline among currently enabled, connected servers.
     pub(crate) fn max_tool_timeout(&self) -> Option<Duration> {
-        self.max_tool_timeout
+        self.servers
+            .read()
+            .expect("MCP runtime servers lock")
+            .iter()
+            .filter_map(|slot| match &slot.state {
+                SlotState::Ready(_) => Some(Duration::from_secs(slot.config.tool_timeout_sec)),
+                SlotState::Failed(_) | SlotState::Disabled(_) => None,
+            })
+            .max()
     }
 
-    /// Snapshot of every configured server, started or failed, in definition order.
+    /// Snapshot of every configured server, started, failed, or disabled, in slot order.
     pub(crate) fn status(&self) -> Vec<McpServerStatus> {
         self.servers
+            .read()
+            .expect("MCP runtime servers lock")
             .iter()
-            .map(|slot| match slot {
-                ServerSlot::Ready(source) => source.status(),
-                ServerSlot::Failed(status) => status.clone(),
-            })
+            .map(ServerSlot::status)
             .collect()
+    }
+
+    /// Reconnect one configured server in place without mutating the saved definition.
+    pub(crate) async fn reconnect(
+        &self,
+        server_id: &str,
+        workspace_root: Option<&Path>,
+    ) -> Result<McpServerStatus, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("MCP runtime is closing".to_owned());
+        }
+        self.reconnect_locked(server_id, workspace_root).await
+    }
+
+    /// Enable or disable one server slot for the remainder of the open session.
+    pub(crate) async fn set_enabled(
+        &self,
+        server_id: &str,
+        enabled: bool,
+        workspace_root: Option<&Path>,
+    ) -> Result<McpServerStatus, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("MCP runtime is closing".to_owned());
+        }
+        if enabled {
+            return self.reconnect_locked(server_id, workspace_root).await;
+        }
+        let (old_source, status) = {
+            let mut guard = self.servers.write().expect("MCP runtime servers lock");
+            let Some(slot) = guard.iter_mut().find(|slot| slot.config.id == server_id) else {
+                return Err(format!("unknown MCP server '{server_id}'"));
+            };
+            let status = disabled_status(&slot.config);
+            let prev = std::mem::replace(&mut slot.state, SlotState::Disabled(status.clone()));
+            let old_source = match prev {
+                SlotState::Ready(source) => Some(source),
+                SlotState::Failed(_) | SlotState::Disabled(_) => None,
+            };
+            (old_source, status)
+        };
+        self.permission_table.remove_server(server_id);
+        if let Some(source) = old_source {
+            source.shutdown().await;
+        }
+        Ok(status)
+    }
+
+    /// Validate whether `servers` can be merged into this runtime without exceeding `MAX_MCP_SERVERS`.
+    pub(crate) fn preflight_merge_workspace_servers(
+        &self,
+        servers: &[McpServerConfig],
+    ) -> Result<(), String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("MCP runtime is closing".to_owned());
+        }
+        let mut seen = HashSet::new();
+        for server in servers {
+            if !seen.insert(server.id.as_str()) {
+                return Err(format!("duplicate workspace MCP server id '{}'", server.id));
+            }
+            server
+                .validate()
+                .map_err(|_| format!("invalid workspace MCP server '{}'", server.id))?;
+        }
+        let guard = self.servers.read().expect("MCP runtime servers lock");
+        let def_ids: HashSet<&str> = guard
+            .iter()
+            .filter(|slot| slot.origin == SlotOrigin::Definition)
+            .map(|slot| slot.config.id.as_str())
+            .collect();
+        let accepted_count = servers
+            .iter()
+            .filter(|server| !def_ids.contains(server.id.as_str()))
+            .count();
+        let total = def_ids.len() + accepted_count;
+        if total > MAX_MCP_SERVERS {
+            return Err(format!(
+                "cannot merge workspace MCP servers: total servers ({total}) exceeds limit of {MAX_MCP_SERVERS}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Merge newly trusted workspace `.tars/mcp.json` servers without overwriting definition servers.
+    pub(crate) async fn merge_trusted_workspace_servers(
+        &self,
+        servers: Vec<McpServerConfig>,
+        workspace_root: Option<&Path>,
+    ) -> Result<Vec<McpServerStatus>, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("MCP runtime is closing".to_owned());
+        }
+        self.preflight_merge_workspace_servers(&servers)?;
+        let (accepted, old_workspace_sources, old_workspace_ids) = {
+            let mut guard = self.servers.write().expect("MCP runtime servers lock");
+            let def_ids: HashSet<String> = guard
+                .iter()
+                .filter(|slot| slot.origin == SlotOrigin::Definition)
+                .map(|slot| slot.config.id.clone())
+                .collect();
+            let accepted: Vec<McpServerConfig> = servers
+                .into_iter()
+                .filter(|server| !def_ids.contains(&server.id))
+                .collect();
+            let mut retained = Vec::with_capacity(guard.len());
+            let mut old_sources = Vec::new();
+            let mut old_ids = Vec::new();
+            for slot in guard.drain(..) {
+                if slot.origin == SlotOrigin::Workspace {
+                    old_ids.push(slot.config.id.clone());
+                    if let SlotState::Ready(source) = slot.state {
+                        old_sources.push(source);
+                    }
+                } else {
+                    retained.push(slot);
+                }
+            }
+            *guard = retained;
+            (accepted, old_sources, old_ids)
+        };
+        for id in &old_workspace_ids {
+            self.permission_table.remove_server(id);
+        }
+        shutdown_sources(old_workspace_sources).await;
+
+        let mut new_slots = Vec::with_capacity(accepted.len());
+        let mut statuses = Vec::with_capacity(accepted.len());
+        for config in accepted {
+            let slot = match connect_server(&config, workspace_root, &self.permission_table).await {
+                Ok(source) => {
+                    let arc_source = Arc::new(source);
+                    statuses.push(arc_source.status());
+                    ServerSlot {
+                        config,
+                        origin: SlotOrigin::Workspace,
+                        state: SlotState::Ready(arc_source),
+                    }
+                }
+                Err(reason) => {
+                    let status = failed_status(&config, reason);
+                    statuses.push(status.clone());
+                    ServerSlot {
+                        config,
+                        origin: SlotOrigin::Workspace,
+                        state: SlotState::Failed(status),
+                    }
+                }
+            };
+            new_slots.push(slot);
+        }
+        self.servers
+            .write()
+            .expect("MCP runtime servers lock")
+            .extend(new_slots);
+        Ok(statuses)
+    }
+
+    async fn reconnect_locked(
+        &self,
+        server_id: &str,
+        workspace_root: Option<&Path>,
+    ) -> Result<McpServerStatus, String> {
+        let (config, old_source) = {
+            let mut guard = self.servers.write().expect("MCP runtime servers lock");
+            let Some(slot) = guard.iter_mut().find(|slot| slot.config.id == server_id) else {
+                return Err(format!("unknown MCP server '{server_id}'"));
+            };
+            let config = slot.config.clone();
+            let temp_status = failed_status(&config, "reconnecting".to_owned());
+            let prev = std::mem::replace(&mut slot.state, SlotState::Failed(temp_status));
+            let old_source = match prev {
+                SlotState::Ready(source) => Some(source),
+                SlotState::Failed(_) | SlotState::Disabled(_) => None,
+            };
+            (config, old_source)
+        };
+        if let Some(source) = old_source {
+            source.shutdown().await;
+        }
+        self.permission_table.remove_server(server_id);
+
+        let (next_state, status) =
+            match connect_server(&config, workspace_root, &self.permission_table).await {
+                Ok(source) => {
+                    let arc_source = Arc::new(source);
+                    let status = arc_source.status();
+                    (SlotState::Ready(arc_source), status)
+                }
+                Err(reason) => {
+                    self.permission_table.remove_server(server_id);
+                    let status = failed_status(&config, reason);
+                    (SlotState::Failed(status.clone()), status)
+                }
+            };
+
+        let mut guard = self.servers.write().expect("MCP runtime servers lock");
+        if let Some(slot) = guard.iter_mut().find(|slot| slot.config.id == server_id) {
+            slot.state = next_state;
+        }
+        Ok(status)
     }
 
     /// Close every connection, waiting for the child processes or HTTP sessions
     /// to end. Repeated calls are no-ops and individual failures are ignored.
     pub(crate) async fn close(self: &Arc<Self>) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        shutdown_all(&self.servers).await;
+        let sources = {
+            let guard = self.servers.read().expect("MCP runtime servers lock");
+            guard
+                .iter()
+                .filter_map(|slot| match &slot.state {
+                    SlotState::Ready(source) => Some(source.clone()),
+                    SlotState::Failed(_) | SlotState::Disabled(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        shutdown_sources(sources).await;
     }
 
     async fn refresh_if_stale(&self) {
-        for slot in &self.servers {
-            if let ServerSlot::Ready(source) = slot {
-                source.refresh_if_stale().await;
-            }
+        let sources: Vec<Arc<McpServerSource>> = {
+            self.servers
+                .read()
+                .expect("MCP runtime servers lock")
+                .iter()
+                .filter_map(|slot| match &slot.state {
+                    SlotState::Ready(source) => Some(source.clone()),
+                    SlotState::Failed(_) | SlotState::Disabled(_) => None,
+                })
+                .collect()
+        };
+        for source in sources {
+            source.refresh_if_stale().await;
         }
     }
 
     fn ready_source(&self, server_id: &str) -> Option<Arc<McpServerSource>> {
-        self.servers.iter().find_map(|slot| match slot {
-            ServerSlot::Ready(source) if source.id() == server_id => Some(source.clone()),
-            _ => None,
-        })
+        self.servers
+            .read()
+            .expect("MCP runtime servers lock")
+            .iter()
+            .find_map(|slot| match &slot.state {
+                SlotState::Ready(source) if source.id() == server_id => Some(source.clone()),
+                _ => None,
+            })
     }
+}
+
+/// Test a single MCP server configuration with an isolated one-shot connection,
+/// discovering its tools and cleanly shutting down before returning.
+pub async fn test_mcp_server_connection(
+    config: &McpServerConfig,
+    workspace_root: Option<&Path>,
+) -> Result<McpServerStatus, String> {
+    config
+        .validate()
+        .map_err(|_| "invalid MCP server configuration".to_owned())?;
+    let permission_table = Arc::new(McpPermissionTable::new());
+    let source = connect_server(config, workspace_root, &permission_table).await?;
+    let status = source.status();
+    source.shutdown().await;
+    Ok(status)
 }
 
 #[async_trait::async_trait]
@@ -352,17 +628,90 @@ fn map_mcp_execution_error(
     }
 }
 
+fn take_ready_sources(servers: &mut Vec<ServerSlot>) -> Vec<Arc<McpServerSource>> {
+    servers
+        .drain(..)
+        .filter_map(|slot| match slot.state {
+            SlotState::Ready(source) => Some(source),
+            SlotState::Failed(_) | SlotState::Disabled(_) => None,
+        })
+        .collect()
+}
+
 /// Shut every started server down at once, so one slow server does not
 /// stretch the others' waits; each shutdown is bounded on its own.
-async fn shutdown_all(servers: &[ServerSlot]) {
+async fn shutdown_sources(sources: Vec<Arc<McpServerSource>>) {
     let mut shutdowns = tokio::task::JoinSet::new();
-    for slot in servers {
-        if let ServerSlot::Ready(source) = slot {
-            let source = source.clone();
-            shutdowns.spawn(async move { source.shutdown().await });
-        }
+    for source in sources {
+        shutdowns.spawn(async move { source.shutdown().await });
     }
     while shutdowns.join_next().await.is_some() {}
+}
+
+async fn connect_server(
+    config: &McpServerConfig,
+    workspace_root: Option<&Path>,
+    permission_table: &Arc<McpPermissionTable>,
+) -> Result<McpServerSource, String> {
+    let startup = Duration::from_secs(config.startup_timeout_sec);
+    let mut capture = None;
+    let mut substitutions = Vec::new();
+    let attempt = if let Some(program) = config.command.as_deref() {
+        match std::io::pipe() {
+            Ok((reader, writer)) => {
+                let sink = StderrCapture::start(reader);
+                capture = Some(sink.clone());
+                match stdio_command(program, config, workspace_root, &mut substitutions) {
+                    Ok(command) => {
+                        match tokio::time::timeout(
+                            startup,
+                            connect_stdio(
+                                config,
+                                command,
+                                writer,
+                                sink,
+                                substitutions.clone(),
+                                permission_table.clone(),
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(_) => Err(format!(
+                                "startup timed out after {}s",
+                                config.startup_timeout_sec
+                            )),
+                        }
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+            Err(error) => Err(format!("could not create a stderr pipe: {error}")),
+        }
+    } else {
+        match tokio::time::timeout(
+            startup,
+            connect_http(config, &mut substitutions, permission_table.clone()),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(format!(
+                "startup timed out after {}s",
+                config.startup_timeout_sec
+            )),
+        }
+    };
+    match attempt {
+        Ok(source) => Ok(source),
+        Err(reason) => {
+            let stderr = match &capture {
+                Some(capture) => capture.text(STDERR_WAIT).await,
+                None => None,
+            };
+            Err(failure_reason(&reason, stderr.as_deref(), &substitutions))
+        }
+    }
 }
 
 async fn connect_stdio(
@@ -383,7 +732,10 @@ async fn connect_stdio(
         substitutions,
         permission_table,
     );
-    source.refresh().await?;
+    if let Err(err) = source.refresh().await {
+        source.shutdown().await;
+        return Err(err);
+    }
     Ok(source)
 }
 
@@ -427,7 +779,10 @@ async fn connect_http(
         substitutions.clone(),
         permission_table,
     );
-    source.refresh().await?;
+    if let Err(err) = source.refresh().await {
+        source.shutdown().await;
+        return Err(err);
+    }
     Ok(source)
 }
 

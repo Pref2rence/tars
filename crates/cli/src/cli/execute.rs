@@ -119,11 +119,13 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
     };
     let initial_diagnostics = prepared.prelude_diagnostics().to_vec();
     managed_execution::report_prelude_diagnostics(&initial_diagnostics);
+    let connect_approvals = super::approval::should_connect_stdio(request.used_stdin_input);
     let host = SessionHost::new(None)
         .with_external_tools(request.external_tools)
         .with_user_rules_path(request.user_rules_path)
         .with_credentials_path(request.credentials_path)
-        .with_model_profiles(request.model_profiles);
+        .with_model_profiles(request.model_profiles)
+        .with_ask_user_enabled(connect_approvals);
     let session = match host.create(prepared).await {
         Ok(session) => session,
         Err(error) => {
@@ -135,9 +137,9 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
     };
     managed_execution::report_workspace_rules_notice(&session);
     managed_execution::report_workspace_agents_notice(&session);
+    managed_execution::report_workspace_mcp_notice(&session);
     managed_execution::report_mcp_status(&session);
     managed_execution::report_command_brief(&session);
-    let connect_approvals = super::approval::should_connect_stdio(request.used_stdin_input);
     let report = match managed_execution::work(
         &session,
         request.input,

@@ -6,14 +6,16 @@ use crate::{
     transcript::{Rows, Transcript},
 };
 use ratatui_textarea::TextArea;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tars_core::application::{ManagedSession, MaterialVersion, PreparedCreate, SessionHost};
 use tars_core::permission::{
-    ApprovalDecision, ApprovalReceiver, ApprovalRequest, ApprovalSubject, PermissionMode,
+    ApprovalDecision, ApprovalOrigin, ApprovalReceiver, ApprovalRequest, ApprovalSubject,
+    ClarificationAnswer, ClarificationDecision, ClarificationQuestion, ClarificationReceiver,
+    ClarificationRequest, PermissionMode,
 };
 use tars_core::session::WorkRef;
 use tokio::task::JoinSet;
@@ -22,6 +24,8 @@ use tokio::task::JoinSet;
 pub(super) const MAX_JOBS: usize = 64;
 pub(super) const MAX_INPUT_HISTORY: usize = 100;
 pub(crate) const MAX_QUEUED_PROMPTS: usize = 8;
+pub(crate) const MAX_USER_SHELL_CARDS: usize = 128;
+pub(crate) const USER_SHELL_PREVIEW_LINES: usize = 12;
 
 /// How long keys are ignored after sensitive confirmation content appears or
 /// changes without a key press, so keys typed for something else do not decide it.
@@ -69,9 +73,22 @@ impl GuardWindow {
 }
 
 static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_PROMPT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn next_approval_id() -> u64 {
     NEXT_APPROVAL_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn next_prompt_seq() -> u64 {
+    NEXT_PROMPT_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) const MAX_CLARIFICATION_CUSTOM_CHARS: usize = 1_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PromptKind {
+    Approval,
+    Clarification,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -83,13 +100,15 @@ pub(super) struct Key {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct VisibleApproval {
     pub session_id: String,
+    pub kind: PromptKind,
     pub request_id: u64,
 }
 
 /// Approval request held by the TUI until the reviewer answers.
 pub(crate) struct PendingApproval {
     pub(crate) id: u64,
-    pub(crate) origin: tars_core::permission::ApprovalOrigin,
+    pub(crate) seq: u64,
+    pub(crate) origin: ApprovalOrigin,
     pub(crate) tool_name: String,
     pub(crate) mode: PermissionMode,
     pub(crate) subject: ApprovalSubject,
@@ -101,11 +120,8 @@ impl PendingApproval {
     pub(crate) fn from_request(request: ApprovalRequest) -> Self {
         Self {
             id: next_approval_id(),
-            origin: tars_core::permission::ApprovalOrigin::new(
-                request.agent_id,
-                request.agent_name,
-                request.operation_id,
-            ),
+            seq: next_prompt_seq(),
+            origin: ApprovalOrigin::new(request.agent_id, request.agent_name, request.operation_id),
             tool_name: request.tool_name,
             mode: request.mode,
             subject: request.subject,
@@ -130,7 +146,7 @@ impl PendingApproval {
             tool_name,
             mode,
             subject,
-            tars_core::permission::ApprovalOrigin::new("", "main", ""),
+            ApprovalOrigin::new("", "main", ""),
             on_reply,
         )
     }
@@ -140,7 +156,7 @@ impl PendingApproval {
         tool_name: String,
         mode: PermissionMode,
         subject: ApprovalSubject,
-        origin: tars_core::permission::ApprovalOrigin,
+        origin: ApprovalOrigin,
         on_reply: F,
     ) -> Self
     where
@@ -148,6 +164,7 @@ impl PendingApproval {
     {
         Self {
             id: next_approval_id(),
+            seq: next_prompt_seq(),
             origin,
             tool_name,
             mode,
@@ -158,6 +175,171 @@ impl PendingApproval {
     }
 
     pub(crate) fn respond(self, decision: ApprovalDecision) {
+        (self.reply)(decision);
+    }
+}
+
+/// Interactive `ask_user` clarification prompt held by the TUI until answered or cancelled.
+pub(crate) struct PendingClarification {
+    pub(crate) id: u64,
+    pub(crate) seq: u64,
+    pub(crate) origin: ApprovalOrigin,
+    pub(crate) request_work: WorkRef,
+    pub(crate) questions: Vec<ClarificationQuestion>,
+    pub(crate) current_question: usize,
+    pub(crate) cursor: usize,
+    pub(crate) single_selections: Vec<Option<usize>>,
+    pub(crate) multi_selections: Vec<Vec<bool>>,
+    pub(crate) custom_texts: Vec<Option<String>>,
+    pub(crate) custom_editing: bool,
+    pub(crate) custom_draft: String,
+    pub(crate) scroll: usize,
+    pub(crate) follow_cursor: bool,
+    reply: Box<dyn FnOnce(ClarificationDecision) + Send>,
+    pub(super) notified: bool,
+}
+
+impl PendingClarification {
+    pub(crate) fn from_request(request: ClarificationRequest) -> Self {
+        let count = request.questions.len();
+        let multi_selections = request
+            .questions
+            .iter()
+            .map(|q| vec![false; q.options.len()])
+            .collect();
+        Self {
+            id: next_approval_id(),
+            seq: next_prompt_seq(),
+            origin: ApprovalOrigin::new(request.agent_id, request.agent_name, request.operation_id),
+            request_work: request.work,
+            questions: request.questions,
+            current_question: 0,
+            cursor: 0,
+            single_selections: vec![None; count],
+            multi_selections,
+            custom_texts: vec![None; count],
+            custom_editing: false,
+            custom_draft: String::new(),
+            scroll: 0,
+            follow_cursor: true,
+            reply: Box::new(move |decision| {
+                let _ = request.reply.send(decision);
+            }),
+            notified: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mock_with_origin<F>(
+        questions: Vec<ClarificationQuestion>,
+        origin: ApprovalOrigin,
+        request_work: WorkRef,
+        on_reply: F,
+    ) -> Self
+    where
+        F: FnOnce(ClarificationDecision) + Send + 'static,
+    {
+        let count = questions.len();
+        let multi_selections = questions
+            .iter()
+            .map(|q| vec![false; q.options.len()])
+            .collect();
+        Self {
+            id: next_approval_id(),
+            seq: next_prompt_seq(),
+            origin,
+            request_work,
+            questions,
+            current_question: 0,
+            cursor: 0,
+            single_selections: vec![None; count],
+            multi_selections,
+            custom_texts: vec![None; count],
+            custom_editing: false,
+            custom_draft: String::new(),
+            scroll: 0,
+            follow_cursor: true,
+            reply: Box::new(on_reply),
+            notified: false,
+        }
+    }
+
+    pub(crate) fn current(&self) -> Option<&ClarificationQuestion> {
+        self.questions.get(self.current_question)
+    }
+
+    pub(crate) fn step_to(&mut self, next_idx: usize) {
+        if next_idx >= self.questions.len() {
+            return;
+        }
+        self.current_question = next_idx;
+        self.custom_editing = false;
+        self.custom_draft = self.custom_texts[next_idx].clone().unwrap_or_default();
+        self.scroll = 0;
+        self.follow_cursor = true;
+        let q = &self.questions[next_idx];
+        self.cursor = if !q.multi_select {
+            if let Some(idx) = self.single_selections[next_idx] {
+                idx.min(q.options.len().saturating_sub(1))
+            } else if self.custom_texts[next_idx].is_some() && q.allow_custom {
+                q.options.len()
+            } else {
+                0
+            }
+        } else if let Some(first_checked) = self.multi_selections[next_idx]
+            .iter()
+            .position(|checked| *checked)
+        {
+            first_checked
+        } else if self.custom_texts[next_idx].is_some() && q.allow_custom {
+            q.options.len()
+        } else {
+            0
+        };
+    }
+
+    pub(crate) fn build_answers(&self) -> Vec<ClarificationAnswer> {
+        self.questions
+            .iter()
+            .enumerate()
+            .map(|(q_idx, question)| {
+                let custom_text = self.custom_texts.get(q_idx).and_then(|c| c.clone());
+                let (selected_indices, selected_labels) = if question.multi_select {
+                    let flags = self.multi_selections.get(q_idx);
+                    let mut indices = Vec::new();
+                    let mut labels = Vec::new();
+                    for (opt_idx, opt) in question.options.iter().enumerate() {
+                        if flags.is_some_and(|f| f.get(opt_idx).copied().unwrap_or(false)) {
+                            indices.push(opt_idx);
+                            labels.push(opt.label.clone());
+                        }
+                    }
+                    (indices, labels)
+                } else if custom_text.is_some() {
+                    (Vec::new(), Vec::new())
+                } else if let Some(opt_idx) = self
+                    .single_selections
+                    .get(q_idx)
+                    .copied()
+                    .flatten()
+                    .filter(|&idx| idx < question.options.len())
+                {
+                    (vec![opt_idx], vec![question.options[opt_idx].label.clone()])
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                ClarificationAnswer {
+                    question_id: question.id.clone(),
+                    question_index: q_idx,
+                    selected_indices,
+                    selected_labels,
+                    custom_text,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn respond(self, decision: ClarificationDecision) {
         (self.reply)(decision);
     }
 }
@@ -303,10 +485,139 @@ impl WorkspaceAgentsTrustPrompt {
     }
 }
 
+/// Untrusted or malformed workspace `.tars/mcp.json` trust prompt shown on open.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceMcpTrustPrompt {
+    pub(crate) file_path: std::path::PathBuf,
+    pub(crate) malformed_reason: Option<String>,
+    pub(crate) body_lines: Vec<WorkspaceTrustLine>,
+    pub(crate) scroll: usize,
+}
+
+impl WorkspaceMcpTrustPrompt {
+    pub(crate) fn from_open(
+        report: &tars_core::WorkspaceMcpReport,
+        prompt: Option<&tars_core::WorkspaceMcpTrustPrompt>,
+    ) -> Option<Self> {
+        let prompt = prompt?;
+        if report.trusted {
+            return None;
+        }
+        if !report.can_trust && prompt.malformed_reason.is_none() {
+            return None;
+        }
+        let file_path = report
+            .file_path
+            .clone()
+            .unwrap_or_else(|| prompt.workspace_root.join(".tars").join("mcp.json"));
+        let mut body_lines = Vec::new();
+        if let Some(reason) = &prompt.malformed_reason {
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::RuleOutsideSandbox,
+                text: format!(
+                    "  error: {}",
+                    tars_core::permission::escape_untrusted_text(reason)
+                ),
+            });
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Plain,
+                text: "  Zero workspace MCP servers were started. Fix .tars/mcp.json and reopen, or press n / Esc.".into(),
+            });
+        }
+        for server in &prompt.servers {
+            let id = tars_core::permission::escape_untrusted_text(&server.id);
+            let (transport, target) = if let Some(cmd) = &server.command {
+                let cmd_esc = tars_core::permission::escape_untrusted_text(cmd);
+                let target = if server.args.is_empty() {
+                    cmd_esc
+                } else {
+                    let args: Vec<String> = server
+                        .args
+                        .iter()
+                        .map(|a| tars_core::permission::escape_untrusted_text(a))
+                        .collect();
+                    format!("{cmd_esc} {}", args.join(" "))
+                };
+                ("stdio", target)
+            } else if let Some(url) = &server.url {
+                ("http", tars_core::permission::escape_untrusted_text(url))
+            } else {
+                ("unknown", String::new())
+            };
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Rule,
+                text: format!("  server: {id} ({transport}) -> {target}"),
+            });
+            let approval = match server.approval {
+                tars_core::definition::McpApproval::Prompt => "prompt",
+                tars_core::definition::McpApproval::Writes => "writes",
+                tars_core::definition::McpApproval::Approve => "approve",
+            };
+            let mut details = vec![format!("approval={approval}")];
+            if !server.env.is_empty() {
+                let keys: Vec<String> = server
+                    .env
+                    .keys()
+                    .map(|k| tars_core::permission::escape_untrusted_text(k))
+                    .collect();
+                details.push(format!("env=[{}]", keys.join(", ")));
+            }
+            if !server.headers.is_empty() {
+                let keys: Vec<String> = server
+                    .headers
+                    .keys()
+                    .map(|k| tars_core::permission::escape_untrusted_text(k))
+                    .collect();
+                details.push(format!("headers=[{}]", keys.join(", ")));
+            }
+            if server.required {
+                details.push("required".into());
+            }
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Plain,
+                text: format!("    {}", details.join(" · ")),
+            });
+        }
+        if let Some(diff) = &prompt.diff {
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Plain,
+                text: String::new(),
+            });
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Heading,
+                text: "Changes since last trusted version:".into(),
+            });
+            for line in diff.lines() {
+                let escaped = tars_core::permission::escape_untrusted_text(line);
+                let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
+                    WorkspaceTrustLineKind::DiffAdd
+                } else if escaped.starts_with('-') && !escaped.starts_with("---") {
+                    WorkspaceTrustLineKind::DiffRemove
+                } else if escaped.starts_with("@@") {
+                    WorkspaceTrustLineKind::DiffHunk
+                } else {
+                    WorkspaceTrustLineKind::Plain
+                };
+                body_lines.push(WorkspaceTrustLine {
+                    kind,
+                    text: escaped,
+                });
+            }
+        }
+        Some(Self {
+            file_path,
+            malformed_reason: prompt.malformed_reason.clone(),
+            body_lines,
+            scroll: 0,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum VisibleWorkspaceTrustKind {
     Rules,
     Agents,
+    Mcp,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -319,6 +630,231 @@ pub(super) struct VisibleWorkspaceTrust {
 pub(super) struct ScrollAnchor {
     pub(super) index: usize,
     pub(super) rows: Vec<String>,
+}
+
+/// Live inline progress summary for one active child agent in the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChildAgentLiveState {
+    pub(crate) agent_id: String,
+    pub(crate) name: String,
+    pub(crate) operation_id: String,
+    pub(crate) status_label: String,
+    pub(crate) started_at: Instant,
+}
+
+/// Lightweight conversation card for one completed or backgrounded `!` / `!!` user shell run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserShellCard {
+    pub(crate) command: String,
+    pub(crate) silent: bool,
+    pub(crate) sandboxed: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) signal: Option<i32>,
+    pub(crate) output: String,
+    pub(crate) truncated: bool,
+    pub(crate) cancelled: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) background_command_id: Option<String>,
+    pub(crate) wall_time_ms: u64,
+    pub(crate) escaped_lines: Vec<String>,
+    pub(crate) styled_lines: Vec<ratatui::text::Line<'static>>,
+}
+
+impl UserShellCard {
+    pub(crate) fn from_result(
+        result: &tars_core::application::UserShellResult,
+        silent: bool,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) -> Self {
+        let escaped_lines = result
+            .output
+            .lines()
+            .map(tars_core::permission::escape_untrusted_text)
+            .collect();
+        let mut card = Self {
+            command: result.command.clone(),
+            silent,
+            sandboxed: result.sandboxed,
+            exit_code: result.exit_code,
+            signal: result.signal,
+            output: result.output.clone(),
+            truncated: result.truncated,
+            cancelled: result.cancelled,
+            timed_out: result.timed_out,
+            background_command_id: result.background_command_id.clone(),
+            wall_time_ms: result.wall_time_ms,
+            escaped_lines,
+            styled_lines: Vec::new(),
+        };
+        card.rebuild_lines(view_width, theme);
+        card
+    }
+
+    pub(crate) fn from_error(
+        command: String,
+        silent: bool,
+        error: String,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) -> Self {
+        let escaped_lines = error
+            .lines()
+            .map(tars_core::permission::escape_untrusted_text)
+            .collect();
+        let mut card = Self {
+            command,
+            silent,
+            sandboxed: false,
+            exit_code: None,
+            signal: None,
+            output: error,
+            truncated: false,
+            cancelled: false,
+            timed_out: false,
+            background_command_id: None,
+            wall_time_ms: 0,
+            escaped_lines,
+            styled_lines: Vec::new(),
+        };
+        card.rebuild_lines(view_width, theme);
+        card
+    }
+
+    pub(crate) fn rebuild_lines(&mut self, view_width: u16, theme: &crate::render::theme::Theme) {
+        use crate::render::theme as ui_theme;
+        use ratatui::{
+            style::{Modifier, Style},
+            text::{Line, Span},
+        };
+
+        let target_width = usize::from(view_width.max(24));
+        let cmd = crate::transcript::display_single_line(&self.command);
+        let (glyph, tone_color, status_text) = if let Some(bg_id) = &self.background_command_id {
+            let escaped_id = tars_core::permission::escape_untrusted_text(bg_id);
+            (
+                ui_theme::TOOL_OK_GLYPH,
+                theme.warn,
+                format!("moved to background: {escaped_id}"),
+            )
+        } else if self.cancelled {
+            (ui_theme::TOOL_ERR_GLYPH, theme.warn, "cancelled".to_owned())
+        } else if self.timed_out {
+            (ui_theme::TOOL_ERR_GLYPH, theme.warn, "timed out".to_owned())
+        } else if let Some(sig) = self.signal {
+            (ui_theme::TOOL_ERR_GLYPH, theme.err, format!("signal {sig}"))
+        } else if let Some(code) = self.exit_code {
+            let timing = if self.wall_time_ms >= 1000 {
+                format!("{:.1}s", self.wall_time_ms as f64 / 1000.0)
+            } else {
+                format!("{}ms", self.wall_time_ms)
+            };
+            if code == 0 {
+                (
+                    ui_theme::TOOL_OK_GLYPH,
+                    theme.ok,
+                    format!("exit 0 · {timing}"),
+                )
+            } else {
+                (
+                    ui_theme::TOOL_ERR_GLYPH,
+                    theme.err,
+                    format!("exit {code} · {timing}"),
+                )
+            }
+        } else {
+            (ui_theme::TOOL_ERR_GLYPH, theme.err, "failed".to_owned())
+        };
+
+        let rail_span = Span::styled(ui_theme::RAIL_PREFIX, Style::default().fg(theme.muted));
+        let rail_indent = [rail_span.clone()];
+        let mut lines = Vec::new();
+
+        let header = Line::from(vec![
+            Span::styled(format!("{glyph} "), Style::default().fg(tone_color)),
+            Span::styled(
+                format!("! {cmd}"),
+                Style::default()
+                    .fg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" · {status_text}"), Style::default().fg(tone_color)),
+        ]);
+        lines.extend(crate::markdown::wrap_styled_line(
+            header,
+            target_width,
+            &rail_indent,
+        ));
+
+        let context_note = if self.background_command_id.is_some() {
+            "user shell · backgrounded"
+        } else if self.silent {
+            "user shell · local only"
+        } else if self.exit_code.is_none()
+            && self.signal.is_none()
+            && !self.cancelled
+            && !self.timed_out
+        {
+            "user shell · not executed"
+        } else {
+            "user shell · attached to next turn"
+        };
+        let meta_text = if self.sandboxed
+            || self.background_command_id.is_some()
+            || (self.exit_code.is_none() && self.signal.is_none())
+        {
+            context_note.to_owned()
+        } else {
+            format!("{context_note} · unsandboxed")
+        };
+        lines.extend(crate::markdown::wrap_styled_line(
+            Line::from(vec![
+                rail_span.clone(),
+                Span::styled(meta_text, Style::default().fg(theme.muted)),
+            ]),
+            target_width,
+            &rail_indent,
+        ));
+
+        let preview_color = if tone_color == theme.err {
+            theme.err
+        } else {
+            theme.primary
+        };
+        let shown_count = self.escaped_lines.len().min(USER_SHELL_PREVIEW_LINES);
+        for line_text in &self.escaped_lines[..shown_count] {
+            let line = Line::from(vec![
+                rail_span.clone(),
+                Span::styled(line_text.clone(), Style::default().fg(preview_color)),
+            ]);
+            lines.extend(crate::markdown::wrap_styled_line(
+                line,
+                target_width,
+                &rail_indent,
+            ));
+        }
+        let extra_lines = self
+            .escaped_lines
+            .len()
+            .saturating_sub(USER_SHELL_PREVIEW_LINES);
+        if extra_lines > 0 || self.truncated {
+            let note = if extra_lines > 0 {
+                format!("… ({extra_lines} more line(s) omitted)")
+            } else {
+                "… (output truncated)".to_owned()
+            };
+            lines.extend(crate::markdown::wrap_styled_line(
+                Line::from(vec![
+                    rail_span,
+                    Span::styled(note, Style::default().fg(theme.muted)),
+                ]),
+                target_width,
+                &rail_indent,
+            ));
+        }
+        lines.push(Line::default());
+        self.styled_lines = lines;
+    }
 }
 
 /// A prompt queued for automatic submission once the active turn completes.
@@ -387,6 +923,7 @@ pub(crate) struct Entry {
     pub(crate) last_turn_error: Option<String>,
     pub(crate) last_turn_error_lines: Vec<ratatui::text::Line<'static>>,
     last_turn_error_width: u16,
+    last_turn_error_theme: Option<crate::render::theme::Theme>,
     pub editor: TextArea<'static>,
     pub(crate) paste_store: input::PasteStore,
     pub(crate) input_history: Vec<String>,
@@ -424,14 +961,26 @@ pub(crate) struct Entry {
     pub(crate) approval_queue: VecDeque<PendingApproval>,
     pub(crate) approval_reason: Option<String>,
     pub(crate) approval_scroll: usize,
+    pub(crate) clarifications_rx: Option<ClarificationReceiver>,
+    pub(crate) clarification_queue: VecDeque<PendingClarification>,
     pub(crate) workspace_rules_trust: Option<WorkspaceRulesTrustPrompt>,
     pub(crate) workspace_agents_trust: Option<WorkspaceAgentsTrustPrompt>,
+    pub(crate) workspace_mcp_trust: Option<WorkspaceMcpTrustPrompt>,
+    pub(crate) mcp_servers: Vec<tars_core::McpServerStatus>,
     pub(super) session_events_rx:
         Option<tokio::sync::broadcast::Receiver<Arc<tars_core::events::SessionEvent>>>,
     pub(crate) active_bg_count: usize,
+    pub(crate) child_progress: Vec<ChildAgentLiveState>,
+    pub(crate) known_agent_names: HashMap<String, String>,
     pub(crate) viewed_agent_id: Option<String>,
     pub(crate) viewed_agent_label: Option<String>,
     pub(super) viewed_agent_dirty: bool,
+    pub(crate) user_shell_running: Option<(String, Instant)>,
+    pub(crate) user_shell_cancel: Option<causa::kernel::CancellationToken>,
+    pub(crate) user_shell_cards: Vec<UserShellCard>,
+    user_shell_width: u16,
+    user_shell_theme: Option<crate::render::theme::Theme>,
+    pub(crate) pending_shell_context: Vec<String>,
     /// `App::provider_config_generation` active when this entry was created or opened.
     pub(crate) config_generation: u64,
 }
@@ -463,6 +1012,7 @@ impl Entry {
             last_turn_error: None,
             last_turn_error_lines: Vec::new(),
             last_turn_error_width: 0,
+            last_turn_error_theme: None,
             editor: input::editor(),
             paste_store: input::PasteStore::default(),
             input_history: Vec::new(),
@@ -497,16 +1047,76 @@ impl Entry {
             approval_queue: VecDeque::new(),
             approval_reason: None,
             approval_scroll: 0,
+            clarifications_rx: None,
+            clarification_queue: VecDeque::new(),
             workspace_rules_trust: None,
             workspace_agents_trust: None,
+            workspace_mcp_trust: None,
+            mcp_servers: Vec::new(),
             session_events_rx: None,
             active_bg_count: 0,
+            child_progress: Vec::new(),
+            known_agent_names: HashMap::new(),
             viewed_agent_id: None,
             viewed_agent_label: None,
             viewed_agent_dirty: false,
+            user_shell_running: None,
+            user_shell_cancel: None,
+            user_shell_cards: Vec::new(),
+            user_shell_width: 0,
+            user_shell_theme: None,
+            pending_shell_context: Vec::new(),
             config_generation: 0,
         }
     }
+    pub(crate) fn front_prompt_kind(&self) -> Option<PromptKind> {
+        match (
+            self.approval_queue.front(),
+            self.clarification_queue.front(),
+        ) {
+            (Some(a), Some(c)) => {
+                if a.seq <= c.seq {
+                    Some(PromptKind::Approval)
+                } else {
+                    Some(PromptKind::Clarification)
+                }
+            }
+            (Some(_), None) => Some(PromptKind::Approval),
+            (None, Some(_)) => Some(PromptKind::Clarification),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn has_pending_prompt(&self) -> bool {
+        !self.approval_queue.is_empty() || !self.clarification_queue.is_empty()
+    }
+
+    pub(crate) fn pending_prompt_count(&self) -> usize {
+        self.approval_queue.len() + self.clarification_queue.len()
+    }
+
+    pub(crate) fn clear_clarifications(&mut self, reason: Option<&str>) {
+        while let Some(req) = self.clarification_queue.pop_front() {
+            req.respond(ClarificationDecision::Cancelled {
+                reason: reason.map(str::to_owned),
+            });
+        }
+    }
+
+    pub(crate) fn clear_clarifications_for_work(&mut self, work: &WorkRef, reason: Option<&str>) {
+        let mut retained = VecDeque::with_capacity(self.clarification_queue.len());
+        while let Some(req) = self.clarification_queue.pop_front() {
+            if &req.request_work == work {
+                req.respond(ClarificationDecision::Cancelled {
+                    reason: reason.map(str::to_owned),
+                });
+            } else {
+                retained.push_back(req);
+            }
+        }
+        self.clarification_queue = retained;
+    }
+
     pub fn id(&self) -> &str {
         &self.key.id
     }
@@ -554,22 +1164,39 @@ impl Entry {
         self.last_turn_error_lines.len()
     }
 
-    pub(crate) fn set_turn_error(&mut self, error: Option<String>, view_width: u16) {
+    pub(crate) fn set_turn_error(
+        &mut self,
+        error: Option<String>,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
         self.last_turn_error = error;
-        self.rebuild_turn_error_lines(view_width);
+        self.rebuild_turn_error_lines(view_width, theme);
     }
 
-    pub(crate) fn refresh_turn_error_lines(&mut self, view_width: u16) {
+    pub(crate) fn refresh_turn_error_lines(
+        &mut self,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
         let target_width = view_width.max(24);
-        if self.last_turn_error.is_some() && self.last_turn_error_width != target_width {
-            self.rebuild_turn_error_lines(target_width);
+        if self.last_turn_error.is_some()
+            && (self.last_turn_error_width != target_width
+                || self.last_turn_error_theme != Some(*theme))
+        {
+            self.rebuild_turn_error_lines(target_width, theme);
         }
     }
 
-    fn rebuild_turn_error_lines(&mut self, view_width: u16) {
+    pub(crate) fn rebuild_turn_error_lines(
+        &mut self,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
         let Some(error) = &self.last_turn_error else {
             self.last_turn_error_lines.clear();
             self.last_turn_error_width = 0;
+            self.last_turn_error_theme = None;
             return;
         };
         let target_width = view_width.max(24);
@@ -585,7 +1212,7 @@ impl Entry {
             let wrapped = crate::markdown::wrap_styled_line(
                 ratatui::text::Line::from(vec![ratatui::text::Span::styled(
                     text,
-                    ratatui::style::Style::default().fg(crate::render::theme::ERR),
+                    ratatui::style::Style::default().fg(theme.err),
                 )]),
                 usize::from(target_width),
                 &indent,
@@ -597,6 +1224,7 @@ impl Entry {
         }
         self.last_turn_error_lines = lines;
         self.last_turn_error_width = target_width;
+        self.last_turn_error_theme = Some(*theme);
     }
 
     pub(crate) fn set_busy(&mut self, label: &'static str, now: Instant) {
@@ -628,11 +1256,80 @@ impl Entry {
                     .is_some_and(|s| s.status().active_work.is_some()))
     }
 
+    pub(crate) fn user_shell_line_count(&self) -> usize {
+        if self.viewed_agent_id.is_some() {
+            0
+        } else {
+            self.user_shell_cards
+                .iter()
+                .map(|card| card.styled_lines.len())
+                .sum()
+        }
+    }
+
+    pub(crate) fn push_user_shell_card(
+        &mut self,
+        card: UserShellCard,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
+        if self.user_shell_cards.len() >= MAX_USER_SHELL_CARDS {
+            let drop_count = self.user_shell_cards.len() + 1 - MAX_USER_SHELL_CARDS;
+            self.user_shell_cards.drain(..drop_count);
+        }
+        self.user_shell_cards.push(card);
+        self.user_shell_width = view_width.max(24);
+        self.user_shell_theme = Some(*theme);
+    }
+
+    pub(crate) fn refresh_user_shell_lines(
+        &mut self,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
+        let target_width = view_width.max(24);
+        if !self.user_shell_cards.is_empty()
+            && (self.user_shell_width != target_width || self.user_shell_theme != Some(*theme))
+        {
+            self.rebuild_user_shell_lines(target_width, theme);
+        }
+    }
+
+    pub(crate) fn rebuild_user_shell_lines(
+        &mut self,
+        view_width: u16,
+        theme: &crate::render::theme::Theme,
+    ) {
+        if self.user_shell_cards.is_empty() {
+            self.user_shell_width = 0;
+            self.user_shell_theme = None;
+            return;
+        }
+        let target_width = view_width.max(24);
+        for card in &mut self.user_shell_cards {
+            card.rebuild_lines(target_width, theme);
+        }
+        self.user_shell_width = target_width;
+        self.user_shell_theme = Some(*theme);
+    }
+
+    pub(crate) fn child_progress_line_count(&self) -> usize {
+        self.child_progress.len().min(3)
+    }
+
+    pub(crate) fn is_turn_or_shell_active(&self) -> bool {
+        self.is_turn_running()
+            || self.user_shell_running.is_some()
+            || self.user_shell_cancel.is_some()
+    }
+
     pub(crate) fn is_animating(&self) -> bool {
         self.is_turn_running()
+            || self.user_shell_running.is_some()
             || self.preview.is_active()
             || self.busy.is_some()
             || self.active_bg_count > 0
+            || !self.child_progress.is_empty()
             || self.tools.has_active_calls()
             || self.execution == "Running (background wakeup)"
     }
@@ -726,6 +1423,16 @@ pub(crate) struct FindState {
     pub(crate) current: usize,
 }
 
+/// Incremental reverse prompt history search (`Ctrl-R`) bar state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HistorySearchState {
+    pub(crate) query: String,
+    pub(crate) selected: usize,
+    pub(crate) current_workspace_only: bool,
+    pub(crate) saved_draft: String,
+    pub(crate) saved_cursor: (usize, usize),
+}
+
 pub(super) struct PendingExternalEdit {
     pub(super) key: Key,
     pub(super) initial: String,
@@ -817,6 +1524,16 @@ pub(crate) struct App {
     pub(crate) at_popup: Option<AtPopupState>,
     /// In-conversation search bar state (`/find` / `Ctrl+F`).
     pub(crate) find: Option<FindState>,
+    /// Cached cross-session persistent prompt history (newest-first).
+    pub(crate) history_cache: Vec<tars_core::application::PromptHistoryItem>,
+    /// Workspace root used when loading `history_cache`.
+    pub(crate) history_cache_workspace: Option<PathBuf>,
+    /// Monotonic sequence guarding out-of-order `PromptHistoryLoaded` replies.
+    pub(crate) history_loading_seq: u64,
+    /// Incremental reverse prompt history search (`Ctrl-R`) bar state.
+    pub(crate) history_search: Option<HistorySearchState>,
+    /// Whether the composer is currently in `!` / `!!` user shell mode.
+    pub(crate) shell_mode: bool,
     /// Whether streaming reasoning preview stays expanded during body text and >6 rows.
     pub(crate) show_thinking: bool,
     /// Terminal desktop notification mode (`/notify`).
@@ -829,6 +1546,10 @@ pub(crate) struct App {
     pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
     /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
     pub(crate) provider_config_generation: u64,
+    /// Configured or runtime-selected TUI theme mode (`auto`, `dark`, `light`, `high-contrast`).
+    pub(crate) theme_mode: crate::render::theme::ThemeMode,
+    /// Terminal background polarity detected at startup (`true` = dark, `false` = light).
+    pub(crate) detected_terminal_dark: bool,
 }
 impl App {
     pub fn new(options: Options) -> Self {
@@ -837,10 +1558,12 @@ impl App {
             .config_dir()
             .map(|dir| dir.join("permissions.toml"));
         let credentials_path = options.credentials_path.clone();
+        let theme_mode = crate::render::theme::ThemeMode::from_config(options.config.tui_theme());
         let host = SessionHost::new(Some(options.store.clone()))
             .with_user_rules_path(user_rules_path.clone())
             .with_credentials_path(credentials_path.clone())
-            .with_model_profiles(options.config.model_profiles());
+            .with_model_profiles(options.config.model_profiles())
+            .with_ask_user_enabled(true);
         let startup_backend: Arc<dyn super::startup::StartupBackend> =
             Arc::new(super::startup::ProcessBackend::new(options.config.clone()));
         let notice = if let Some(warning) = options.config.warnings().first() {
@@ -911,22 +1634,78 @@ impl App {
             ctrl_c_exit_armed: false,
             at_popup: None,
             find: None,
+            history_cache: Vec::new(),
+            history_cache_workspace: None,
+            history_loading_seq: 0,
+            history_search: None,
+            shell_mode: false,
             show_thinking: false,
             notification_mode: crate::terminal::NotificationMode::from_env(),
             notification_sink: None,
             notified_workspace_trust: HashSet::new(),
             custom_commands: tars_core::commands::CommandDiscovery::default(),
             provider_config_generation: 0,
+            theme_mode,
+            detected_terminal_dark: true,
         };
         app.refresh_custom_commands();
         app
     }
 
-    /// Clear transient session-scoped UI overlays (`at_popup` and `find`) on view/session switch.
+    /// Resolve the active [`Theme`](crate::render::theme::Theme) from `theme_mode` and
+    /// `detected_terminal_dark`.
+    pub(crate) fn theme(&self) -> crate::render::theme::Theme {
+        crate::render::theme::Theme::for_mode(self.theme_mode, self.detected_terminal_dark)
+    }
+
+    /// Update the detected terminal background polarity and invalidate cached styled rows.
+    pub(crate) fn set_detected_terminal_dark(&mut self, detected_dark: bool) {
+        self.detected_terminal_dark = detected_dark;
+        self.refresh_theme_caches();
+    }
+
+    /// Invalidate or immediately re-wrap cached styled transcript rows and turn-error lines
+    /// so runtime `/theme` switches recolor existing messages without waiting for new turns.
+    pub(crate) fn refresh_theme_caches(&mut self) {
+        let theme = self.theme();
+        let width = self.view_width;
+        for entry in &mut self.entries {
+            if entry.rows.is_some() {
+                if entry.transcript.text.len() <= 64 * 1024 && width > 0 {
+                    entry.rows = Some(Rows::wrap(entry.transcript.clone(), width, &theme));
+                } else {
+                    entry.rows = None;
+                }
+            }
+            if entry.history_rows.is_some() {
+                if let Some(history) = entry.history.display() {
+                    if history.text.len() <= 64 * 1024 && width > 0 {
+                        entry.history_rows = Some(Rows::wrap(history, width, &theme));
+                    } else {
+                        entry.history_rows = None;
+                    }
+                } else {
+                    entry.history_rows = None;
+                }
+            }
+            if entry.last_turn_error.is_some() {
+                entry.rebuild_turn_error_lines(width, &theme);
+            }
+            if !entry.user_shell_cards.is_empty() {
+                entry.rebuild_user_shell_lines(width, &theme);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Clear transient session-scoped UI overlays (`at_popup`, `find`, `history_search`, and `shell_mode`)
+    /// on view/session switch.
     pub(crate) fn clear_session_overlays(&mut self) {
         self.at_popup = None;
+        self.shell_mode = false;
         let had_find = self.find.take().is_some();
-        if had_find {
+        let had_history_search = self.history_search.take().is_some();
+        if had_find || had_history_search {
             self.refresh_viewport_height();
         }
     }
@@ -1006,13 +1785,16 @@ impl App {
     /// that size its decisions are not offered at all.
     pub(super) fn refresh_size_flags(&mut self) {
         let width = self.view_width.saturating_add(4);
+        let theme = self.theme();
         for entry in &mut self.entries {
-            entry.refresh_turn_error_lines(self.view_width);
+            entry.refresh_turn_error_lines(self.view_width, &theme);
+            entry.refresh_user_shell_lines(self.view_width, &theme);
         }
         let pending = self.entries.get(self.selected).is_some_and(|entry| {
             entry.workspace_rules_trust.is_some()
                 || entry.workspace_agents_trust.is_some()
-                || !entry.approval_queue.is_empty()
+                || entry.workspace_mcp_trust.is_some()
+                || entry.has_pending_prompt()
         });
         let approval_visible = pending
             && self.panel.is_none()
@@ -1051,32 +1833,62 @@ impl App {
             return None;
         }
         let entry = self.entries.get(self.selected)?;
-        if entry.workspace_rules_trust.is_some() || entry.workspace_agents_trust.is_some() {
+        if entry.workspace_rules_trust.is_some()
+            || entry.workspace_agents_trust.is_some()
+            || entry.workspace_mcp_trust.is_some()
+        {
             return None;
         }
-        let front = entry.approval_queue.front()?;
-        Some(VisibleApproval {
-            session_id: entry.id().to_string(),
-            request_id: front.id,
-        })
+        match entry.front_prompt_kind()? {
+            PromptKind::Approval => {
+                let front = entry.approval_queue.front()?;
+                Some(VisibleApproval {
+                    session_id: entry.id().to_string(),
+                    kind: PromptKind::Approval,
+                    request_id: front.id,
+                })
+            }
+            PromptKind::Clarification => {
+                let front = entry.clarification_queue.front()?;
+                Some(VisibleApproval {
+                    session_id: entry.id().to_string(),
+                    kind: PromptKind::Clarification,
+                    request_id: front.id,
+                })
+            }
+        }
     }
-    /// Re-arm the 500 ms window whenever the visible approval changes, and mark
-    /// the UI dirty when it starts or expires so the hint is redrawn.
+    /// Re-arm the 500 ms window whenever the visible approval or clarification
+    /// changes, and mark the UI dirty when it starts or expires so the hint is redrawn.
     pub(crate) fn update_approval_guard(&mut self) {
         let current = self.current_visible_approval();
         if current != self.last_visible_approval {
             self.last_visible_approval = current;
-            if self.last_visible_approval.is_some() {
+            if let Some(visible) = &self.last_visible_approval {
                 self.approval_guard
                     .arm(self.clock.now(), CONFIRM_GUARD_WINDOW);
                 self.dirty = true;
-                let should_notify = self
-                    .entries
-                    .get_mut(self.selected)
-                    .and_then(|entry| entry.approval_queue.front_mut())
-                    .is_some_and(|front| !std::mem::replace(&mut front.notified, true));
-                if should_notify {
-                    self.emit_notification("TARS", "Approval needed");
+                match visible.kind {
+                    PromptKind::Approval => {
+                        let should_notify = self
+                            .entries
+                            .get_mut(self.selected)
+                            .and_then(|entry| entry.approval_queue.front_mut())
+                            .is_some_and(|front| !std::mem::replace(&mut front.notified, true));
+                        if should_notify {
+                            self.emit_notification("TARS", "Approval needed");
+                        }
+                    }
+                    PromptKind::Clarification => {
+                        let should_notify = self
+                            .entries
+                            .get_mut(self.selected)
+                            .and_then(|entry| entry.clarification_queue.front_mut())
+                            .is_some_and(|front| !std::mem::replace(&mut front.notified, true));
+                        if should_notify {
+                            self.emit_notification("TARS", "Clarification needed");
+                        }
+                    }
                 }
             } else {
                 self.approval_guard.disarm();
@@ -1117,6 +1929,11 @@ impl App {
             Some(VisibleWorkspaceTrust {
                 key: entry.key.clone(),
                 kind: VisibleWorkspaceTrustKind::Agents,
+            })
+        } else if entry.workspace_mcp_trust.is_some() {
+            Some(VisibleWorkspaceTrust {
+                key: entry.key.clone(),
+                kind: VisibleWorkspaceTrustKind::Mcp,
             })
         } else {
             None
@@ -1210,7 +2027,7 @@ impl App {
     pub(crate) fn entry_has_active_work(&self) -> bool {
         self.entries.get(self.selected).is_some_and(|entry| {
             entry.busy == Some("submitting")
-                || entry.is_turn_running()
+                || entry.is_turn_or_shell_active()
                 || entry.session.as_ref().is_some_and(|session| {
                     session.has_active_execution() || session.active_finite_background_tasks() > 0
                 })

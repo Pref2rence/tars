@@ -45,16 +45,18 @@ fn unicode_paste_newlines_editing_and_release_keys_do_not_submit() {
 #[test]
 fn grapheme_wrapping_never_splits_combining_marks_or_zwj_sequences() {
     let text = "中e\u{301}👩‍💻文\nabc";
+    let dark = crate::render::theme::Theme::dark();
     let rows = Rows::wrap(
         Arc::new(Transcript {
             text: text.into(),
             ..Transcript::default()
         }),
         3,
+        &dark,
     );
     let values: Vec<_> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
     assert_eq!(values, ["中e\u{301}", "👩‍💻", "文", "abc"]);
-    let rows = Rows::wrap(rows.transcript.clone(), 1);
+    let rows = Rows::wrap(rows.transcript.clone(), 1, &dark);
     assert!((0..rows.len()).any(|i| rows.row_text(i).as_deref() == Some("👩‍💻")));
 }
 #[test]

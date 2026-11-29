@@ -1,0 +1,748 @@
+use super::support::*;
+use crate::application::{BackgroundShellStatus, ClosePolicy, PreparedCreate, SessionHost};
+use crate::definition::WorkspaceTool;
+use crate::events::{EventSourceKind, SessionEvent, render_task_notifications};
+use crate::permission::{ApprovalDecision, PermissionMode};
+use crate::sandbox::Sandbox;
+use causa::kernel::{
+    CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem, ModelOutput,
+    ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus, current_tools,
+};
+use serde_json::json;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
+
+struct Step {
+    entered: Option<Arc<Notify>>,
+    release: Option<Arc<Notify>>,
+    tool_calls: Vec<ToolCallDraft>,
+    text: Option<String>,
+}
+
+impl Step {
+    fn tool(name: &str, args: serde_json::Value) -> Self {
+        Self {
+            entered: None,
+            release: None,
+            tool_calls: vec![ToolCallDraft::new(name, args)],
+            text: None,
+        }
+    }
+
+    fn text(text: &str) -> Self {
+        Self {
+            entered: None,
+            release: None,
+            tool_calls: Vec::new(),
+            text: Some(text.to_owned()),
+        }
+    }
+}
+
+struct SequenceGateway {
+    steps: Mutex<VecDeque<Step>>,
+    requests: Arc<Mutex<Vec<Vec<String>>>>,
+    tool_results: Arc<Mutex<Vec<(String, ToolResultStatus, serde_json::Value)>>>,
+}
+
+impl SequenceGateway {
+    fn new(steps: Vec<Step>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            tool_results: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelGateway for SequenceGateway {
+    async fn invoke(
+        &self,
+        request: &ModelRequest,
+        control: &CallControl,
+    ) -> Result<ModelOutput, ModelInvokeError> {
+        let names: Vec<String> = current_tools(&request.frame.blocks)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        self.requests.lock().unwrap().push(names);
+
+        let mut call_names = std::collections::HashMap::new();
+        let mut results = Vec::new();
+        for block in &request.frame.blocks {
+            match block.content() {
+                BlockContent::ToolCall(call) => {
+                    call_names.insert(block.id(), call.tool_name.clone());
+                }
+                BlockContent::ToolResult(result) => {
+                    let name = call_names
+                        .get(&result.call_block_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    results.push((name, result.status.clone(), result.output.content.clone()));
+                }
+                _ => {}
+            }
+        }
+        *self.tool_results.lock().unwrap() = results;
+
+        let step = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Step::text("done"));
+        if let Some(entered) = &step.entered {
+            entered.notify_one();
+        }
+        if let Some(release) = &step.release {
+            tokio::select! {
+                _ = release.notified() => {}
+                _ = control.cancellation_token().cancelled() => {
+                    return Err(ModelInvokeError::new(
+                        ModelInvokeErrorKind::Cancelled,
+                        "cancelled",
+                    ));
+                }
+            }
+        }
+        if !step.tool_calls.is_empty() {
+            return Ok(ModelOutput::new(
+                ModelResponse {
+                    items: step
+                        .tool_calls
+                        .into_iter()
+                        .map(ModelItem::tool_call)
+                        .collect(),
+                },
+                ModelStopReason::ToolUse,
+            ));
+        }
+        Ok(ModelOutput::new(
+            ModelResponse {
+                items: vec![ModelItem::text(step.text.unwrap_or_else(|| "done".into()))],
+            },
+            ModelStopReason::EndTurn,
+        ))
+    }
+}
+
+fn command_definition(
+    workspace_root: Option<PathBuf>,
+    tools: Vec<WorkspaceTool>,
+) -> SessionDefinition {
+    let mut def = definition();
+    def.workspace_root = workspace_root;
+    def.tools = tools;
+    def.max_model_rounds = 16;
+    def.max_tool_calls = 32;
+    def.permission_mode = Some(PermissionMode::AcceptEdits);
+    def
+}
+
+#[tokio::test]
+async fn run_user_shell_fails_closed_when_workspace_root_missing() {
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(SequenceGateway::new(vec![])));
+    let def = command_definition(None, Vec::new());
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+
+    let err = session
+        .run_user_shell("echo should-not-run".into(), None, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ApplicationError::CommandUnavailable(_)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("workspace_root"), "{err}");
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn run_user_shell_fails_closed_when_sandbox_probe_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let backend = tars_sandbox::test_support::RecordingBackend::unavailable();
+    let launches = backend.calls();
+    let unavail = Sandbox::open_with(Box::new(backend)).unwrap_err();
+
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(SequenceGateway::new(vec![])));
+    host.set_test_command_sandbox(Some(Err(unavail)));
+    let def = command_definition(Some(root), Vec::new());
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+
+    let err = session
+        .run_user_shell("echo never".into(), None, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ApplicationError::CommandUnavailable(_)),
+        "{err:?}"
+    );
+    assert!(
+        launches.lock().unwrap().is_empty(),
+        "failed sandbox probe must never start a process"
+    );
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sessions_without_run_command_do_not_bind_read_command_output_or_stop_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gateway = SequenceGateway::new(vec![Step::text("ok")]);
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(gateway.clone()));
+
+    let mut def = command_definition(Some(root), vec![WorkspaceTool::ReadFile]);
+    def.prelude.agents_enabled = false;
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+    let receipt = session.submit(request("turn-1")).unwrap();
+    let obs = session
+        .wait(&receipt.work, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(matches!(obs.state, WorkState::Finished(ref r) if matches!(&**r, WorkResult::Run(_))));
+
+    {
+        let reqs = gateway.requests.lock().unwrap();
+        assert_eq!(reqs[0], vec!["read_file".to_owned()]);
+    }
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(path)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pid file {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_process_alive(pid: i32) -> bool {
+    let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+        return false;
+    };
+    !matches!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !cond() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for condition: {desc}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn run_command_background_does_not_starve_gate_reads_output_stops_and_notifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let pid_path = root.join("bg.pid");
+    let bg_cmd = format!(
+        "echo $$ > '{}'; echo hello-bg-1; echo hello-bg-2 >&2; sleep 60",
+        pid_path.display()
+    );
+
+    let gateway = SequenceGateway::new(vec![
+        Step::tool(
+            "run_command",
+            json!({ "command": bg_cmd, "background": true }),
+        ),
+        Step::tool("run_command", json!({ "command": "echo fg-ok" })),
+        Step::text("both started"),
+    ]);
+
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(gateway.clone()));
+    let def = command_definition(Some(root.clone()), vec![WorkspaceTool::RunCommand]);
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+    let mut bus_rx = session.subscribe_events();
+
+    let receipt = session.submit(request("turn-bg")).unwrap();
+    let obs = session
+        .wait(&receipt.work, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(
+        matches!(obs.state, WorkState::Finished(ref r) if matches!(&**r, WorkResult::Run(_))),
+        "{:?}",
+        obs.state
+    );
+    session.wait_settled().await.unwrap();
+
+    // Offered tools include run_command, read_command_output, stop_command.
+    {
+        let reqs = gateway.requests.lock().unwrap();
+        assert!(reqs[0].contains(&"run_command".to_owned()));
+        assert!(reqs[0].contains(&"read_command_output".to_owned()));
+        assert!(reqs[0].contains(&"stop_command".to_owned()));
+    }
+
+    // Foreground command ran without starving on CommandRuntime.gate!
+    let results = gateway.tool_results.lock().unwrap().clone();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].0, "run_command");
+    assert_eq!(results[0].1, ToolResultStatus::Succeeded);
+    assert_eq!(results[0].2["status"], "running");
+    let cmd_id = results[0].2["command_id"].as_str().unwrap().to_owned();
+    assert_eq!(results[1].0, "run_command");
+    assert_eq!(results[1].1, ToolResultStatus::Succeeded);
+    assert!(results[1].2["output"].as_str().unwrap().contains("fg-ok"));
+
+    // Daemon shell counts in active_background_tasks() but NOT active_finite_background_tasks()!
+    assert_eq!(session.active_finite_background_tasks(), 0);
+    assert_eq!(session.active_background_tasks(), 1);
+    let pid = wait_for_pid_file(&pid_path).await;
+    assert!(is_process_alive(pid));
+
+    // Wait for initial output to hit the capture buffer, then read via read_command_output & stop via stop_command.
+    wait_until("background output captured", || {
+        session
+            .list_background_shells()
+            .unwrap()
+            .first()
+            .is_some_and(|info| info.bytes_captured >= 20)
+    })
+    .await;
+
+    let gateway2 = SequenceGateway::new(vec![
+        Step::tool("read_command_output", json!({ "command_id": cmd_id })),
+        Step::tool("stop_command", json!({ "command_id": cmd_id })),
+        Step::text("stopped"),
+    ]);
+    host.set_test_gateway(Some(gateway2.clone()));
+
+    // Verify ReadCommandOutput + StopCommand work even if session switches to ReadOnly,
+    // while new run_command(background: true) is rejected under ReadOnly!
+    session
+        .set_permission_mode(PermissionMode::ReadOnly)
+        .unwrap();
+    let gw_ro = SequenceGateway::new(vec![
+        Step::tool(
+            "run_command",
+            json!({ "command": "echo blocked", "background": true }),
+        ),
+        Step::tool("read_command_output", json!({})),
+        Step::tool("read_command_output", json!({ "command_id": cmd_id })),
+        Step::tool("stop_command", json!({ "command_id": cmd_id })),
+        Step::text("done-ro"),
+    ]);
+    // Re-open or submit directly on the open session? Note gateway was bound at assembly,
+    // so let's verify ReadOnly via tool execution on a ReadOnly-opened session or permission mode!
+    // Wait: `SequenceGateway` is bound per-session at assembly, so let's check our first gateway's
+    // tools via a dedicated ReadOnly test below, and here stop via `stop_background_shell`!
+    drop(gw_ro);
+    drop(gateway2);
+
+    let stopped = session.stop_background_shell(&cmd_id).await.unwrap();
+    assert_eq!(stopped.status, BackgroundShellStatus::Killed);
+    assert_eq!(session.active_background_tasks(), 0);
+    wait_until("pid dead after stop_background_shell", || {
+        !is_process_alive(pid)
+    })
+    .await;
+
+    // Verify BackgroundTaskChanged + InboxEventChanged were published on SessionBus,
+    // and that the Coordinator's entry inbox received a rendered BackgroundCommand notification.
+    let mut saw_bg_running = false;
+    let mut saw_bg_cancelled = false;
+    while let Ok(ev) = bus_rx.try_recv() {
+        if let SessionEvent::BackgroundTaskChanged {
+            task_id, status, ..
+        } = &*ev
+            && task_id == &cmd_id
+        {
+            match status {
+                crate::events::OperationStatus::Running => saw_bg_running = true,
+                crate::events::OperationStatus::Cancelled => saw_bg_cancelled = true,
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_bg_running);
+    assert!(saw_bg_cancelled);
+
+    let coord = session.entry.coordinator.get().unwrap();
+    let drained = coord.entry_inbox().drain_notification().unwrap();
+    assert!(
+        drained.contains("source=\"background_command\""),
+        "{drained}"
+    );
+    assert!(
+        drained.contains(&format!("command_id=\"{cmd_id}\"")),
+        "{drained}"
+    );
+    assert!(drained.contains("status=\"killed\""), "{drained}");
+
+    // Also verify render_task_notifications handles BackgroundCommand directly.
+    let raw = render_task_notifications(
+        &[crate::events::InboxEvent {
+            event_id: 1,
+            session_id: "s".into(),
+            target_agent_id: "main".into(),
+            priority: crate::events::EventPriority::Normal,
+            source_kind: EventSourceKind::BackgroundCommand,
+            source_id: cmd_id.clone(),
+            coalesce_key: None,
+            wake_policy: crate::events::WakePolicy::DeliverOnNextTurn,
+            payload_json: serde_json::to_string(
+                &crate::events::BackgroundCommandNotificationPayload {
+                    command_id: cmd_id.clone(),
+                    command: "echo hi".into(),
+                    status: "exited".into(),
+                    exit_code: Some(0),
+                    summary_text: "hi".into(),
+                    total_bytes: 2,
+                    truncated: false,
+                },
+            )
+            .unwrap(),
+            state: crate::events::EventDeliveryState::Pending,
+            claimed_op_id: None,
+            created_at_ms: 1,
+            delivered_at_ms: None,
+        }],
+        1024,
+    );
+    assert!(raw.contains("exit_code=\"0\""), "{raw}");
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn read_only_mode_rejects_background_run_command_while_read_and_stop_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let pid_path = root.join("ro.pid");
+    let bg_cmd = format!(
+        "echo $$ > '{}'; echo ro-output; sleep 60",
+        pid_path.display()
+    );
+
+    let started_bg = Arc::new(Notify::new());
+    let release_after_switch = Arc::new(Notify::new());
+
+    let gateway = SequenceGateway::new(vec![
+        Step::tool(
+            "run_command",
+            json!({ "command": bg_cmd, "background": true }),
+        ),
+        Step {
+            entered: Some(started_bg.clone()),
+            release: Some(release_after_switch.clone()),
+            tool_calls: vec![
+                ToolCallDraft::new(
+                    "run_command",
+                    json!({ "command": "echo should-reject", "background": true }),
+                ),
+                ToolCallDraft::new("read_command_output", json!({ "command_id": "cmd-1" })),
+                ToolCallDraft::new("stop_command", json!({ "command_id": "cmd-1" })),
+            ],
+            text: None,
+        },
+        Step::text("finished"),
+    ]);
+
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(gateway.clone()));
+    let def = command_definition(Some(root), vec![WorkspaceTool::RunCommand]);
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+
+    let receipt = session.submit(request("turn-ro")).unwrap();
+    started_bg.notified().await;
+    let pid = wait_for_pid_file(&pid_path).await;
+    wait_until("output captured before read_only", || {
+        session
+            .list_background_shells()
+            .unwrap()
+            .first()
+            .is_some_and(|i| i.bytes_captured >= 9)
+    })
+    .await;
+
+    // Switch live permission mode to ReadOnly before the second round's tool calls!
+    session
+        .set_permission_mode(PermissionMode::ReadOnly)
+        .unwrap();
+    release_after_switch.notify_one();
+
+    let obs = session
+        .wait(&receipt.work, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(matches!(obs.state, WorkState::Finished(ref r) if matches!(&**r, WorkResult::Run(_))));
+
+    let results = gateway.tool_results.lock().unwrap().clone();
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0].0, "run_command");
+    assert_eq!(results[0].1, ToolResultStatus::Succeeded);
+    // 2nd run_command(background: true) was rejected under ReadOnly:
+    assert_eq!(results[1].0, "run_command");
+    assert_eq!(results[1].1, ToolResultStatus::Rejected);
+    // read_command_output & stop_command both succeeded under ReadOnly:
+    assert_eq!(results[2].0, "read_command_output");
+    assert_eq!(results[2].1, ToolResultStatus::Succeeded);
+    assert!(
+        results[2].2["output"]
+            .as_str()
+            .unwrap()
+            .contains("ro-output")
+    );
+    assert_eq!(results[3].0, "stop_command");
+    assert_eq!(results[3].1, ToolResultStatus::Succeeded);
+    assert_eq!(results[3].2["status"], "killed");
+
+    wait_until("pid dead after stop_command", || !is_process_alive(pid)).await;
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn ask_mode_prompts_for_background_run_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let gateway = SequenceGateway::new(vec![
+        Step::tool(
+            "run_command",
+            json!({ "command": "echo asked-bg", "background": true }),
+        ),
+        Step::text("done"),
+    ]);
+
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(gateway.clone()));
+    let mut def = command_definition(Some(root), vec![WorkspaceTool::RunCommand]);
+    def.permission_mode = Some(PermissionMode::Ask);
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+    let mut approvals = session.connect_approvals();
+
+    let receipt = session.submit(request("turn-ask")).unwrap();
+    let req = approvals
+        .recv()
+        .await
+        .expect("approval request for background run_command");
+    let _ = req.reply.send(ApprovalDecision::Deny {
+        reason: Some("no bg".into()),
+    });
+
+    let obs = session
+        .wait(&receipt.work, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(matches!(obs.state, WorkState::Finished(ref r) if matches!(&**r, WorkResult::Run(_))));
+    let results = gateway.tool_results.lock().unwrap().clone();
+    assert_eq!(results[0].1, ToolResultStatus::Rejected);
+    assert!(session.list_background_shells().unwrap().is_empty());
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn ctrl_b_handoff_frees_gate_and_session_close_terminates_process_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let pid_path = root.join("ctrlb.pid");
+    let fg_cmd = format!(
+        "echo $$ > '{}'; echo before-ctrl-b; sleep 60",
+        pid_path.display()
+    );
+
+    let gateway = SequenceGateway::new(vec![
+        Step::tool("run_command", json!({ "command": fg_cmd })),
+        Step::tool("run_command", json!({ "command": "echo gate-free" })),
+        Step::text("done"),
+    ]);
+
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(gateway.clone()));
+    let def = command_definition(Some(root), vec![WorkspaceTool::RunCommand]);
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+
+    // No foreground command running yet -> returns Ok(None).
+    assert_eq!(session.background_active_command().unwrap(), None);
+
+    let receipt = session.submit(request("turn-ctrl-b")).unwrap();
+    let pid = wait_for_pid_file(&pid_path).await;
+    assert!(is_process_alive(pid));
+
+    // Trigger Ctrl-B handoff mid-flight!
+    let bg_id = session
+        .background_active_command()
+        .unwrap()
+        .expect("active foreground command should be backgrounded");
+    assert_eq!(session.active_background_tasks(), 1);
+    assert_eq!(session.active_finite_background_tasks(), 0);
+
+    let obs = session
+        .wait(&receipt.work, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(matches!(obs.state, WorkState::Finished(ref r) if matches!(&**r, WorkResult::Run(_))));
+
+    let results = gateway.tool_results.lock().unwrap().clone();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].1, ToolResultStatus::Succeeded);
+    assert_eq!(results[0].2["status"], "backgrounded");
+    assert_eq!(results[0].2["command_id"], bg_id);
+    assert_eq!(results[1].1, ToolResultStatus::Succeeded);
+    assert!(
+        results[1].2["output"]
+            .as_str()
+            .unwrap()
+            .contains("gate-free")
+    );
+    assert!(
+        is_process_alive(pid),
+        "backgrounded process must stay alive across turn"
+    );
+
+    // Closing the session must terminate and await the daemon background process tree!
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+    assert!(
+        !is_process_alive(pid),
+        "session close must leave zero lingering child processes"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn run_user_shell_works_without_run_command_tool_and_supports_cancel_and_ctrl_b() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let host = SessionHost::new(None);
+    host.set_test_gateway(Some(SequenceGateway::new(vec![])));
+
+    // Session intentionally omits RunCommand from definition.tools.
+    let def = command_definition(Some(root.clone()), Vec::new());
+    let session = host
+        .create(PreparedCreate::transient(def, Context::new()))
+        .await
+        .unwrap();
+
+    // 1. Simple synchronous user shell command succeeds inside sandbox.
+    let ok_res = session
+        .run_user_shell("echo user-ok".into(), Some(5), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(ok_res.exit_code, Some(0));
+    assert!(ok_res.sandboxed);
+    assert!(ok_res.output.contains("user-ok"));
+    assert!(!ok_res.cancelled);
+    assert!(ok_res.background_command_id.is_none());
+
+    // 2. Cooperative cancellation kills process group cleanly.
+    let cancel_pid_path = root.join("user-cancel.pid");
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    let s_clone = session.clone();
+    let cancel_cmd = format!("echo $$ > '{}'; sleep 60", cancel_pid_path.display());
+    let task =
+        tokio::spawn(async move { s_clone.run_user_shell(cancel_cmd, None, cancel_clone).await });
+    let cancel_pid = wait_for_pid_file(&cancel_pid_path).await;
+    cancel.cancel();
+    let cancel_res = task.await.unwrap().unwrap();
+    assert!(cancel_res.cancelled);
+    wait_until("cancelled user shell dead", || {
+        !is_process_alive(cancel_pid)
+    })
+    .await;
+
+    // 3. Ctrl-B handoff moves user shell to background and stop_background_shell stops it.
+    let bg_pid_path = root.join("user-bg.pid");
+    let s_clone = session.clone();
+    let bg_cmd = format!(
+        "echo $$ > '{}'; echo user-bg-out; sleep 60",
+        bg_pid_path.display()
+    );
+    let bg_task = tokio::spawn(async move {
+        s_clone
+            .run_user_shell(bg_cmd, None, CancellationToken::new())
+            .await
+    });
+    let bg_pid = wait_for_pid_file(&bg_pid_path).await;
+    let bg_id = session
+        .background_active_command()
+        .unwrap()
+        .expect("user shell should hand off on Ctrl-B");
+    let bg_res = bg_task.await.unwrap().unwrap();
+    assert_eq!(
+        bg_res.background_command_id.as_deref(),
+        Some(bg_id.as_str())
+    );
+    assert!(is_process_alive(bg_pid));
+    assert_eq!(session.active_background_tasks(), 1);
+    assert_eq!(session.list_background_shells().unwrap().len(), 1);
+
+    let stopped = session.stop_background_shell(&bg_id).await.unwrap();
+    assert_eq!(stopped.status, BackgroundShellStatus::Killed);
+    assert!(!is_process_alive(bg_pid));
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}

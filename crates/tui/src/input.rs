@@ -7,12 +7,12 @@ mod graphemes;
 pub(crate) mod image;
 mod onboarding;
 pub(crate) mod paste;
+#[cfg(test)]
+pub(crate) use complete::complete_theme_arg;
 pub(crate) use complete::{
-    CompleteResult, ModelArgCompletion, SlashCommandCandidate, char_col_to_byte, complete_copy_arg,
-    complete_editor, complete_effort_arg, complete_model_arg, complete_notify_arg,
-    complete_thinking_arg, replace_range_in_editor, set_editor_text, slash_command_takes_args,
-    strip_copy_command_prefix, strip_effort_command_prefix, strip_model_command_prefix,
-    strip_notify_command_prefix, strip_thinking_command_prefix,
+    CompleteResult, CompletionContext, ModelArgCompletion, SlashCommandCandidate, char_col_to_byte,
+    complete_editor, complete_slash_arg, replace_range_in_editor, set_editor_text,
+    set_editor_text_and_cursor, slash_command_takes_args,
 };
 pub(crate) use graphemes::edit;
 pub(crate) use onboarding::FolderTrustWizard;

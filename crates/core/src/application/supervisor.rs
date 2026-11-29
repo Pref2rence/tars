@@ -99,16 +99,26 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                 let mut state = entry.lock();
                 let captured = result.map_err(ApplicationError::from).and_then(|_| {
                     let owner = state.owner.as_mut().expect("active owner");
+                    let staged_files = owner
+                        .workspace_tools()
+                        .map(|wt| wt.take_staged_checkpoint_files())
+                        .unwrap_or_default();
                     let history = owner.history_entries();
                     let usage = owner.session_usage();
                     // Even transient instances verify actual material return.
                     let context = owner
                         .with_context(|ctx| ctx.clone())
                         .map_err(ApplicationError::from)?;
-                    Ok((context, history, usage))
+                    Ok((context, history, usage, staged_files))
                 });
                 match captured {
-                    Ok((context, history, usage)) => {
+                    Ok((context, history, usage, staged_files)) => {
+                        super::checkpoints::finalize_turn_checkpoint(
+                            entry,
+                            &mut state,
+                            &work,
+                            staged_files,
+                        );
                         state.generation = state
                             .generation
                             .checked_add(1)

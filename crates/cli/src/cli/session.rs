@@ -4,6 +4,7 @@ mod compaction;
 mod execute;
 mod options;
 mod repair;
+mod rewind;
 mod show;
 
 pub(super) use execute::{run, run_saved_with_format};
@@ -21,6 +22,7 @@ pub(super) fn subcommand_help(command: &str) -> &'static str {
         "rename" => RENAME_HELP,
         "delete" => DELETE_HELP,
         "fork" => FORK_HELP,
+        "rewind" => REWIND_HELP,
         "export-materials" => EXPORT_MATERIALS_HELP,
         "export-markdown" => EXPORT_MARKDOWN_HELP,
         "import-legacy" => IMPORT_LEGACY_HELP,
@@ -67,6 +69,7 @@ Options:
   --load              Initial Context material file; creates a new conversation
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
+  --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on initial save failure
   --store             Local store directory (or configured store)
   --config            Shared TOML configuration file
@@ -86,6 +89,7 @@ Options:
   --permission-mode   read-only | ask | accept-edits | full-access
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
+  --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on save failure
   --store             Local store directory (or configured store)
   --config            Shared TOML configuration file
@@ -204,6 +208,23 @@ Options:
   -h, --help          Show this help
 ";
 
+const REWIND_HELP: &str = "List turn checkpoints or rewind conversation and/or files
+
+Usage: tars session rewind <conversation-id> [options]
+
+Options:
+  --list              List recorded turn checkpoints newest-first (conflicts with --checkpoint/--turn/--mode/--force)
+  --checkpoint <id>   Rewind to before this checkpoint ID or unique prefix (conflicts with --turn/--list)
+  --turn <n>          Rewind to before 1-based turn sequence number <n> (conflicts with --checkpoint/--list)
+  --mode <mode>       conversation | files | both (default: both)
+  --force             Overwrite workspace files modified externally after the checkpoint
+  --store             Local store directory (or configured store)
+  --config            Shared TOML configuration file
+  --no-config         Ignore global configuration; conflicts with --config
+  --json              Structured output
+  -h, --help          Show this help
+";
+
 const EXPORT_MATERIALS_HELP: &str = "Export validated Context materials from a session or legacy record
 
 Usage: tars session export-materials <conversation-id> --store <directory> (--output <new-file> | <new-file>) [--json]
@@ -259,6 +280,7 @@ Usage: tars session create --store <directory> --provider <protocol> --model <id
        tars session rename <conversation-id> --store <directory> (--title <text> | --clear) [--json]
        tars session delete <conversation-id> --store <directory> [--json]
        tars session fork <conversation-id> --store <directory> [--title <text>] [--json]
+       tars session rewind <conversation-id> [options]
        tars session export-materials <conversation-id> --store <directory> (--output <new-file> | <new-file>) [--json]
        tars session export-materials --record <file> --output <new-file> [--json]
        tars session export-markdown <conversation-id> --store <directory> [--agent <id-or-name>] [--last N] [--output <new-file>] [--json]
@@ -307,6 +329,8 @@ Create options:
                       Trust and activate allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents
                       Trust and activate workspace agent presets in <workspace>/.tars/agents/
+  --trust-workspace-mcp
+                      Trust and activate workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on initial save failure
                       (default: configured recovery_dir, else current directory)
 
@@ -325,6 +349,8 @@ Run options:
                       Trust and activate allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents
                       Trust and activate workspace agent presets in <workspace>/.tars/agents/
+  --trust-workspace-mcp
+                      Trust and activate workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on save failure
                       (default: configured recovery_dir, else current directory)
 
@@ -351,6 +377,13 @@ Rename options:
 
 Fork options:
   --title             Optional title for the forked session (default: \"<source> (fork)\")
+
+Rewind options:
+  --list              List recorded turn checkpoints newest-first (conflicts with --checkpoint/--turn/--mode/--force)
+  --checkpoint <id>   Rewind to before this checkpoint ID or unique prefix (conflicts with --turn/--list)
+  --turn <n>          Rewind to before 1-based turn sequence number <n> (conflicts with --checkpoint/--list)
+  --mode <mode>       conversation | files | both (default: both)
+  --force             Overwrite workspace files modified externally after the checkpoint
 
 Common options:
   --store             Local store directory (or configured store)

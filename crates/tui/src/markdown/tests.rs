@@ -1,11 +1,24 @@
-use super::{
-    MAX_HIGHLIGHT_BYTES, highlight_code, highlight_diff_line, render_markdown, wrap_styled_line,
-};
-use crate::render::theme::{ACCENT, MUTED};
+use super::{MAX_HIGHLIGHT_BYTES, wrap_styled_line};
+use crate::render::theme::Theme;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+
+const ACCENT: Color = Theme::dark().accent;
+const MUTED: Color = Theme::dark().muted;
+
+fn render_markdown(input: &str, width: u16) -> Vec<Line<'static>> {
+    super::render_markdown(input, width, &Theme::dark())
+}
+
+fn highlight_code(lang: &str, code: &str) -> Vec<Line<'static>> {
+    super::highlight_code(lang, code, &Theme::dark())
+}
+
+fn highlight_diff_line(line: &str) -> Line<'static> {
+    super::highlight_diff_line(line, &Theme::dark())
+}
 
 fn plain_lines(lines: &[Line<'_>]) -> Vec<String> {
     lines

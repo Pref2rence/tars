@@ -460,7 +460,10 @@ pub(super) fn is_builtin_tool(tool_name: &str) -> bool {
             )
             | BuiltinTool::Recall
             | BuiltinTool::LoadSkill
-            | BuiltinTool::RunCode,
+            | BuiltinTool::RunCode
+            | BuiltinTool::ReadCommandOutput
+            | BuiltinTool::StopCommand
+            | BuiltinTool::AskUser,
         ) => true,
         None => false,
     }
@@ -498,7 +501,10 @@ pub(super) fn warning_kind(tool_name: &str) -> Option<RepairWarningKind> {
             )
             | BuiltinTool::Recall
             | BuiltinTool::LoadSkill
-            | BuiltinTool::RunCode,
+            | BuiltinTool::RunCode
+            | BuiltinTool::ReadCommandOutput
+            | BuiltinTool::StopCommand
+            | BuiltinTool::AskUser,
         ) => None,
         None => Some(RepairWarningKind::External),
     }
@@ -632,6 +638,7 @@ mod command_tests {
         for name in [
             BuiltinTool::Recall.name(),
             BuiltinTool::LoadSkill.name(),
+            BuiltinTool::AskUser.name(),
             WorkspaceTool::ListDirectory.name(),
             WorkspaceTool::ReadFile.name(),
             WorkspaceTool::SearchText.name(),

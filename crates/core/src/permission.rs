@@ -12,7 +12,9 @@ pub use crate::policy::{
 pub(crate) use approval::ApprovalsHub;
 pub use approval::{
     ApprovalDecision, ApprovalOrigin, ApprovalReceiver, ApprovalReply, ApprovalRequest,
-    ApprovalSubject, CommandTarget, command_body,
+    ApprovalSubject, ClarificationAnswer, ClarificationDecision, ClarificationOption,
+    ClarificationQuestion, ClarificationReceiver, ClarificationReply, ClarificationRequest,
+    CommandTarget, command_body,
 };
 pub use rules::{
     CommandRule, CommandRuleSet, RuleDecision, RuleMatch, parse_command, suggest_command_prefixes,
@@ -22,7 +24,7 @@ pub use view::PermissionView;
 #[cfg(test)]
 #[cfg_attr(not(unix), allow(unused_imports))]
 use crate::policy::{PermissionVerdict, decide};
-pub(crate) use orchestrator::ToolPolicyProcessor;
+pub(crate) use orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
 pub(crate) use view::{PermissionHub, WorkspaceRulesBackend};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

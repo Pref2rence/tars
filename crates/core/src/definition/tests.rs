@@ -922,6 +922,7 @@ fn workspace_and_builtin_tool_names_roundtrip_exhaustively() {
     }
     assert_eq!(WorkspaceTool::from_name("recall"), None);
     assert_eq!(WorkspaceTool::from_name("load_skill"), None);
+    assert_eq!(WorkspaceTool::from_name("ask_user"), None);
     assert_eq!(WorkspaceTool::from_name("mcp_fx_echo"), None);
 
     let mut builtin_names = HashSet::new();
@@ -931,7 +932,7 @@ fn workspace_and_builtin_tool_names_roundtrip_exhaustively() {
         assert_eq!(BuiltinTool::from_name(name), Some(tool));
         assert!(BuiltinTool::is_builtin_name(name));
     }
-    assert_eq!(builtin_names.len(), 10);
+    assert_eq!(builtin_names.len(), 13);
     assert!(!BuiltinTool::is_builtin_name("mcp_fx_echo"));
     assert!(!BuiltinTool::is_builtin_name(""));
 }

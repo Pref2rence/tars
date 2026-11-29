@@ -8,6 +8,7 @@ mod configuration;
 mod doctor;
 mod execute;
 mod managed_execution;
+mod mcp;
 mod options;
 mod output_format;
 mod print;

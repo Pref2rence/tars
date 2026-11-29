@@ -18,6 +18,7 @@ use crate::session::{
     SessionError, SubmitRequest, WorkObservation, WorkProgress, WorkReceipt, WorkRef,
 };
 use crate::store::{PreparedCommit, SavedSessionRecord};
+use crate::tools::{BackgroundShellInfo, CommandRuntime, ExecutionGrant};
 use crate::usage::{SessionUsage, WorkUsage};
 use causa::kernel::{CallControl, CancellationToken, Context, ContextBlock};
 use std::sync::Arc;
@@ -48,6 +49,65 @@ impl ManagedSession {
             .owner
             .as_ref()
             .map_or_else(Vec::new, |owner| owner.mcp_status())
+    }
+
+    /// Reconnect one configured or trusted workspace MCP server in this open session
+    /// without mutating the persisted [`SessionDefinition`].
+    pub async fn reconnect_mcp(
+        &self,
+        server_id: &str,
+    ) -> Result<crate::McpServerStatus, ApplicationError> {
+        let (mcp, workspace_root) = {
+            let state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing {
+                return Err(ApplicationError::Closing);
+            }
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let mcp = owner.mcp().ok_or_else(|| {
+                ApplicationError::Mcp("MCP runtime is not available for this session".into())
+            })?;
+            let workspace_root = state
+                .definition
+                .as_ref()
+                .and_then(|def| def.workspace_root.clone());
+            (mcp, workspace_root)
+        };
+        mcp.reconnect(server_id, workspace_root.as_deref())
+            .await
+            .map_err(ApplicationError::Mcp)
+    }
+
+    /// Enable or disable one MCP server for the remainder of this open session
+    /// without mutating the persisted [`SessionDefinition`].
+    pub async fn set_mcp_enabled(
+        &self,
+        server_id: &str,
+        enabled: bool,
+    ) -> Result<crate::McpServerStatus, ApplicationError> {
+        let (mcp, workspace_root) = {
+            let state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing {
+                return Err(ApplicationError::Closing);
+            }
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let mcp = owner.mcp().ok_or_else(|| {
+                ApplicationError::Mcp("MCP runtime is not available for this session".into())
+            })?;
+            let workspace_root = state
+                .definition
+                .as_ref()
+                .and_then(|def| def.workspace_root.clone());
+            (mcp, workspace_root)
+        };
+        mcp.set_enabled(server_id, enabled, workspace_root.as_deref())
+            .await
+            .map_err(ApplicationError::Mcp)
     }
 
     /// The probed command sandbox for this instance, captured when it opened.
@@ -128,8 +188,23 @@ impl ManagedSession {
         )
     }
 
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// Connect the instance's clarification channel receiver for `ask_user` prompts.
+    ///
+    /// At most one receiver is connected at any time; calling this again replaces
+    /// any previously connected receiver. For instances assembled without permission
+    /// state (such as test fixtures), this returns an immediately closed receiver.
+    pub fn connect_clarifications(&self) -> crate::permission::ClarificationReceiver {
+        let state = self.entry.lock();
+        state.permissions.as_ref().map_or_else(
+            || {
+                let (_, rx) = tokio::sync::mpsc::channel(1);
+                rx
+            },
+            |p| p.connect_clarifications(),
+        )
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn workspace_tools(&self) -> Option<Arc<crate::tools::WorkspaceTools>> {
         let state = self.entry.lock();
         state
@@ -283,6 +358,17 @@ impl ManagedSession {
     /// when no workspace or no workspace agent files are present).
     pub fn workspace_agents_trusted(&self) -> bool {
         self.entry.lock().open_report.workspace_agents.trusted
+    }
+
+    /// Whether workspace `<workspace_root>/.tars/mcp.json` is trusted (also `true`
+    /// when no workspace or no `.tars/mcp.json` is present).
+    pub fn workspace_mcp_trusted(&self) -> bool {
+        self.entry.lock().open_report.workspace_mcp.trusted
+    }
+
+    /// Pending workspace `.tars/mcp.json` trust prompt captured when this session opened, if any.
+    pub fn pending_workspace_mcp_trust(&self) -> Option<crate::WorkspaceMcpTrustPrompt> {
+        self.entry.lock().pending_workspace_mcp_prompt.clone()
     }
 
     /// Point-in-time snapshot of the currently active trusted [`crate::agents::AgentRegistry`].
@@ -508,6 +594,87 @@ impl ManagedSession {
         state.open_report.workspace_agents.trusted = true;
         state.workspace_agents_snapshot = None;
         Ok(activated)
+    }
+
+    /// Accept (`accept = true`) or decline (`accept = false`) the workspace
+    /// `<workspace_root>/.tars/mcp.json` snapshot captured when this session opened.
+    ///
+    /// On `accept = true`, persists trust in SQLite `workspace_trust` (`workspace_mcp`)
+    /// and merges/starts the workspace MCP servers in the live session MCP runtime.
+    /// Never re-reads `.tars/mcp.json` from disk, avoiding TOCTOU races.
+    pub async fn trust_workspace_mcp(
+        &self,
+        accept: bool,
+    ) -> Result<Vec<crate::McpServerStatus>, ApplicationError> {
+        let (store, io, snapshot, mcp) = {
+            let mut state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing {
+                return Err(ApplicationError::Closing);
+            }
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            if !accept {
+                state.pending_workspace_mcp_prompt = None;
+                state.workspace_mcp_snapshot = None;
+                return Ok(Vec::new());
+            }
+            let store = self
+                .entry
+                .store
+                .clone()
+                .ok_or(ApplicationError::StoreUnavailable)?;
+            if state.open_report.workspace_mcp.trusted {
+                state.pending_workspace_mcp_prompt = None;
+                state.workspace_mcp_snapshot = None;
+                return Ok(Vec::new());
+            }
+            let snapshot = state.workspace_mcp_snapshot.clone();
+            let mcp = owner.mcp();
+            (store, self.entry.io.clone(), snapshot, mcp)
+        };
+        let Some(snapshot) = snapshot else {
+            return Ok(Vec::new());
+        };
+        if let Some(reason) = snapshot.malformed_reason {
+            return Err(ApplicationError::Mcp(reason));
+        }
+        if let Some(mcp_rt) = &mcp {
+            mcp_rt
+                .preflight_merge_workspace_servers(&snapshot.servers)
+                .map_err(ApplicationError::Mcp)?;
+        }
+        let workspace_root = snapshot.workspace_root.clone();
+        let raw_text = snapshot.raw_text.clone();
+        saving::io_semaphore(&io, move || {
+            store.write_workspace_mcp_trust(&workspace_root, &raw_text)
+        })
+        .await?;
+        let statuses = match mcp {
+            Some(mcp_rt) => mcp_rt
+                .merge_trusted_workspace_servers(
+                    snapshot.servers,
+                    Some(snapshot.workspace_root.as_path()),
+                )
+                .await
+                .map_err(ApplicationError::Mcp)?,
+            None => Vec::new(),
+        };
+        let mut state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if state.lifecycle == Lifecycle::Closing {
+            return Err(ApplicationError::Closing);
+        }
+        if state.owner.is_none() {
+            return Err(ApplicationError::InstanceGone);
+        }
+        state.open_report.workspace_mcp.trusted = true;
+        state.pending_workspace_mcp_prompt = None;
+        state.workspace_mcp_snapshot = None;
+        Ok(statuses)
     }
     /// Non-fatal prelude diagnostics recorded during preparation or the most recent submit.
     pub fn prelude_diagnostics(&self) -> Vec<crate::prelude::PreludeDiagnostic> {
@@ -741,6 +908,22 @@ impl ManagedSession {
                 .write()
                 .expect("agent registry lock") = next_agent_registry;
         }
+        let owner = state.owner.as_mut().expect("published owner");
+        if let Some(wt) = owner.workspace_tools() {
+            let _ = wt.take_staged_checkpoint_files();
+        }
+        let pre_turn_block_count = match owner.with_context(|context| context.blocks().len()) {
+            Ok(count) => count,
+            Err(error) => {
+                return Err(ManagedSubmitRejection {
+                    reason: error.into(),
+                    request,
+                });
+            }
+        };
+        let pre_turn_history = owner.history_entries();
+        let pre_turn_anchor_blocks = request.blocks.clone();
+        let pre_turn_prelude_updates = prelude_updates.clone();
         let receipt = match handle.submit_with_prelude_updates(request, prelude_updates) {
             Ok(receipt) => receipt,
             Err(failure) => {
@@ -751,6 +934,21 @@ impl ManagedSession {
                 });
             }
         };
+        let turn_seq = state
+            .checkpoints
+            .iter()
+            .map(|cp| cp.turn_seq)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        state.pending_turn_anchor = Some(super::checkpoints::build_pending_anchor(
+            receipt.work.clone(),
+            turn_seq,
+            &pre_turn_anchor_blocks,
+            &pre_turn_prelude_updates,
+            pre_turn_block_count,
+            &pre_turn_history,
+        ));
         state.prelude_diagnostics = update_diagnostics;
         // The supervisor already exists. This synchronous registration holds the
         // application gate until it captures and confirms this work's materials.
@@ -1824,6 +2022,336 @@ impl ManagedSession {
             .coordinator
             .get()
             .map_or(0, |coord| coord.active_finite_background_tasks())
+    }
+
+    /// Number of currently active background tasks (`Finite` and `Daemon`) in this session.
+    pub fn active_background_tasks(&self) -> usize {
+        self.entry
+            .coordinator
+            .get()
+            .map_or(0, |coord| coord.active_background_tasks())
+    }
+
+    /// Execute one explicit user shell command (`!`) inside the session's workspace sandbox.
+    ///
+    /// Never falls back to unsandboxed execution: fails closed with
+    /// [`ApplicationError::CommandUnavailable`] if the session has no `workspace_root`
+    /// or the platform sandbox backend is unavailable. Supports cooperative
+    /// cancellation (`cancel`) and `Ctrl-B` background handoff via
+    /// [`Self::background_active_command`].
+    pub async fn run_user_shell(
+        &self,
+        command: String,
+        timeout_secs: Option<u64>,
+        cancel: CancellationToken,
+    ) -> Result<UserShellResult, ApplicationError> {
+        let (definition, existing_runtime, storage, background_shells, entry_agent_id) = {
+            let state = self.entry.lock();
+            match state.lifecycle {
+                Lifecycle::Closed => return Err(ApplicationError::Closed),
+                Lifecycle::Closing => return Err(ApplicationError::Closing),
+                Lifecycle::Faulted => {
+                    return Err(state
+                        .fault
+                        .clone()
+                        .or_else(|| state.error.clone())
+                        .unwrap_or_else(|| {
+                            ApplicationError::Faulted("session is faulted".into())
+                        }));
+                }
+                Lifecycle::Failed => {
+                    return Err(state
+                        .error
+                        .clone()
+                        .unwrap_or(ApplicationError::InstanceGone));
+                }
+                Lifecycle::Opening | Lifecycle::InitializationBlocked => {
+                    return Err(ApplicationError::Saving);
+                }
+                Lifecycle::Open => {}
+            }
+            if state.closing.is_some() {
+                return Err(ApplicationError::Closing);
+            }
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let definition = state
+                .definition
+                .clone()
+                .ok_or(ApplicationError::InstanceGone)?;
+            let existing = owner.command_runtime().or_else(|| {
+                self.entry
+                    .on_demand_command_runtime
+                    .lock()
+                    .expect("on-demand command runtime lock")
+                    .clone()
+            });
+            let storage = self
+                .entry
+                .store
+                .as_ref()
+                .map(|store| store.root().to_path_buf());
+            (
+                definition,
+                existing,
+                storage,
+                self.entry.background_shells.clone(),
+                self.entry.target.conversation_id.as_str().to_owned(),
+            )
+        };
+
+        if command.is_empty() || command.len() > 16 * 1024 || command.contains('\0') {
+            return Err(ApplicationError::CommandUnavailable(
+                "command must be nonempty, at most 16 KiB and contain no NUL".into(),
+            ));
+        }
+
+        let command_settings = definition.effective_command_settings().unwrap_or_default();
+        if let Some(secs) = timeout_secs
+            && (secs == 0 || secs > command_settings.max_timeout_secs)
+        {
+            return Err(ApplicationError::CommandUnavailable(format!(
+                "timeout_secs must be between 1 and {}",
+                command_settings.max_timeout_secs
+            )));
+        }
+
+        let Some(workspace_root) = definition.workspace_root.as_deref() else {
+            return Err(ApplicationError::CommandUnavailable(
+                "user shell execution requires a workspace_root".into(),
+            ));
+        };
+
+        let runtime = match existing_runtime {
+            Some(rt) => rt,
+            None => {
+                #[cfg(test)]
+                let injected_sandbox = self.entry.coordinator.get().and_then(|coord| {
+                    coord
+                        .host
+                        .command_sandbox
+                        .lock()
+                        .expect("test command sandbox")
+                        .take()
+                });
+                #[cfg(test)]
+                let bound = match injected_sandbox {
+                    Some(sandbox) => CommandRuntime::bind_with_sandbox(
+                        workspace_root,
+                        command_settings,
+                        sandbox,
+                        storage,
+                    ),
+                    None => CommandRuntime::bind(workspace_root, command_settings, storage),
+                };
+                #[cfg(not(test))]
+                let bound = CommandRuntime::bind(workspace_root, command_settings, storage);
+                let bound =
+                    bound.map_err(|err| ApplicationError::CommandUnavailable(err.to_string()))?;
+                if let Some(reason) = bound.unavailable_platform() {
+                    return Err(ApplicationError::CommandUnavailable(reason));
+                }
+                if !bound.sandbox_status().is_available() {
+                    return Err(ApplicationError::CommandUnavailable(
+                        bound.sandbox_status().to_string(),
+                    ));
+                }
+                let mut slot = self
+                    .entry
+                    .on_demand_command_runtime
+                    .lock()
+                    .expect("on-demand command runtime lock");
+                slot.get_or_insert_with(|| bound).clone()
+            }
+        };
+
+        let params = crate::tools::parameters::CommandParams {
+            command: command.clone(),
+            workdir: None,
+            timeout_secs,
+            outside_sandbox: None,
+            justification: None,
+            background: None,
+        };
+        let prepared = runtime
+            .check(&params)
+            .map_err(ApplicationError::CommandUnavailable)?;
+
+        let deadline =
+            timeout_secs.map(|secs| std::time::Instant::now() + Duration::from_secs(secs));
+        let control = CallControl::new(cancel, deadline);
+        let Some(permit) = runtime.acquire(&control).await else {
+            let cancelled = control.is_cancelled();
+            return Ok(UserShellResult {
+                command,
+                exit_code: None,
+                signal: None,
+                output: String::new(),
+                truncated: false,
+                omitted_bytes: 0,
+                wall_time_ms: 0,
+                sandboxed: !prepared.outside_sandbox,
+                cancelled,
+                timed_out: !cancelled,
+                background_command_id: None,
+            });
+        };
+
+        let handoff = crate::tools::CommandHandoffContext {
+            registry: background_shells,
+            owner_agent_id: entry_agent_id,
+            is_user_shell: true,
+        };
+        let exec = runtime
+            .run(
+                &prepared,
+                ExecutionGrant::default(),
+                permit,
+                &control,
+                definition.tool_limits.max_output_bytes,
+                Some(handoff),
+            )
+            .await;
+
+        match exec.status {
+            causa::kernel::ToolResultStatus::Rejected | causa::kernel::ToolResultStatus::Failed => {
+                let err = exec.content["error"]
+                    .as_str()
+                    .unwrap_or("command execution failed")
+                    .to_owned();
+                Err(ApplicationError::CommandUnavailable(err))
+            }
+            causa::kernel::ToolResultStatus::Succeeded
+            | causa::kernel::ToolResultStatus::Cancelled
+            | causa::kernel::ToolResultStatus::TimedOut => {
+                if exec.content.get("status").and_then(|v| v.as_str()) == Some("backgrounded") {
+                    return Ok(UserShellResult {
+                        command,
+                        exit_code: None,
+                        signal: None,
+                        output: String::new(),
+                        truncated: false,
+                        omitted_bytes: 0,
+                        wall_time_ms: 0,
+                        sandboxed: exec.content["sandboxed"]
+                            .as_bool()
+                            .unwrap_or(!prepared.outside_sandbox),
+                        cancelled: false,
+                        timed_out: false,
+                        background_command_id: exec.content["command_id"]
+                            .as_str()
+                            .map(str::to_owned),
+                    });
+                }
+                let exit_code = exec.content["exit_code"]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok());
+                let signal = exec.content["signal"]
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok());
+                let output = exec.content["output"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let truncated = exec.content["truncated"].as_bool().unwrap_or(false);
+                let omitted_bytes = exec.content["omitted_bytes"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(0);
+                let wall_time_ms = exec.content["wall_time_ms"].as_u64().unwrap_or(0);
+                Ok(UserShellResult {
+                    command,
+                    exit_code,
+                    signal,
+                    output,
+                    truncated,
+                    omitted_bytes,
+                    wall_time_ms,
+                    sandboxed: !prepared.outside_sandbox,
+                    cancelled: exec.status == causa::kernel::ToolResultStatus::Cancelled,
+                    timed_out: exec.status == causa::kernel::ToolResultStatus::TimedOut,
+                    background_command_id: None,
+                })
+            }
+            _ => Err(ApplicationError::CommandUnavailable(
+                "unexpected command execution status".into(),
+            )),
+        }
+    }
+
+    /// Move the currently active foreground `run_command` or `!` shell command to the background (`Ctrl-B`).
+    ///
+    /// Returns `Ok(Some(command_id))` when an active foreground command was handed off,
+    /// or `Ok(None)` when no foreground command is currently running.
+    pub fn background_active_command(&self) -> Result<Option<String>, ApplicationError> {
+        let (runtime, registry) = {
+            let state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing || state.closing.is_some() {
+                return Err(ApplicationError::Closing);
+            }
+            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let runtime = owner.command_runtime().or_else(|| {
+                self.entry
+                    .on_demand_command_runtime
+                    .lock()
+                    .expect("on-demand command runtime lock")
+                    .clone()
+            });
+            (runtime, self.entry.background_shells.clone())
+        };
+        let Some(runtime) = runtime else {
+            return Ok(None);
+        };
+        runtime
+            .trigger_background_handoff(&registry)
+            .map_err(ApplicationError::BackgroundCommand)
+    }
+
+    /// Snapshot all tracked background shell commands in this session.
+    pub fn list_background_shells(&self) -> Result<Vec<BackgroundShellInfo>, ApplicationError> {
+        let state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if state.owner.is_none() {
+            return Err(ApplicationError::InstanceGone);
+        }
+        Ok(self.entry.background_shells.list())
+    }
+
+    /// Terminate one running background shell command and return its final status.
+    pub async fn stop_background_shell(
+        &self,
+        command_id: &str,
+    ) -> Result<BackgroundShellInfo, ApplicationError> {
+        let registry = {
+            let state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing || state.closing.is_some() {
+                return Err(ApplicationError::Closing);
+            }
+            if state.owner.is_none() {
+                return Err(ApplicationError::InstanceGone);
+            }
+            self.entry.background_shells.clone()
+        };
+        registry
+            .stop(command_id, None)
+            .await
+            .map_err(|err| match err {
+                crate::tools::background_shell::StopShellError::Unknown(id) => {
+                    ApplicationError::UnknownBackgroundCommand(id)
+                }
+                crate::tools::background_shell::StopShellError::StoppedBeforeCompletion(..) => {
+                    ApplicationError::BackgroundCommand(
+                        "stop interrupted before command termination completed".into(),
+                    )
+                }
+            })
     }
 
     /// Return a deterministic snapshot of all registered background tasks in this session.

@@ -81,6 +81,8 @@ pub(crate) struct CommandParams {
     pub outside_sandbox: Option<bool>,
     #[serde(default)]
     pub justification: Option<String>,
+    #[serde(default)]
+    pub background: Option<bool>,
 }
 
 /// Whether a call asks for execution outside the sandbox.
@@ -159,6 +161,7 @@ impl Params {
                 "timeout_secs",
                 "outside_sandbox",
                 "justification",
+                "background",
             ],
         };
         if object.len() > allowed.len() || object.keys().any(|key| !allowed.contains(&key.as_str()))
@@ -187,6 +190,9 @@ impl Params {
                 }
                 "outside_sandbox" if !matches!(value, serde_json::Value::Bool(_)) => {
                     return Err(Cow::Borrowed("outside_sandbox must be a boolean"));
+                }
+                "background" if !matches!(value, serde_json::Value::Bool(_)) => {
+                    return Err(Cow::Borrowed("background must be a boolean"));
                 }
                 "regex" | "ignore_case" | "include_ignored"
                     if !matches!(value, serde_json::Value::Bool(_)) =>
@@ -220,8 +226,8 @@ impl Params {
                     return Err(Cow::Borrowed("edits must be an array"));
                 }
                 "path" | "query" | "content" | "edits" | "command" | "workdir"
-                | "justification" | "outside_sandbox" | "regex" | "ignore_case" | "glob"
-                | "pattern" | "include_ignored" => {}
+                | "justification" | "outside_sandbox" | "background" | "regex" | "ignore_case"
+                | "glob" | "pattern" | "include_ignored" => {}
                 _ if value.as_u64().is_none() => {
                     return Err(Cow::Borrowed("limits must be positive integers"));
                 }

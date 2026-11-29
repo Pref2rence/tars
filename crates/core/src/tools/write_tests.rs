@@ -1805,3 +1805,139 @@ async fn wh05_consecutive_edits_reuse_new_identity_and_external_replace_requires
     );
     assert!(!has_temporary_files(dir.path()));
 }
+
+#[tokio::test]
+async fn staged_checkpoints_skip_failed_writes_and_deduplicate_within_turn() {
+    let (dir, shared) = tools(WorkspaceToolLimits::default(), WriteToolLimits::default());
+    std::fs::write(dir.path().join("existing.txt"), "old\n").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("existing.txt"),
+        std::fs::Permissions::from_mode(0o750),
+    )
+    .unwrap();
+
+    // 1. Rejected write (without prior read_file) produces ZERO staged checkpoints.
+    let rejected = invoke(
+        &shared,
+        WorkspaceTool::WriteFile,
+        json!({"path": "existing.txt", "content": "nope\n"}),
+    )
+    .await;
+    assert_eq!(rejected.status, ToolResultStatus::Rejected);
+    assert!(shared.take_staged_checkpoint_files().is_empty());
+
+    // 2. TargetChanged write (modified between prepare and execute) produces ZERO staged checkpoints.
+    let read_res = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "existing.txt"}),
+    )
+    .await;
+    assert_eq!(read_res.status, ToolResultStatus::Succeeded);
+    let prep_call = call(
+        "write_file",
+        json!({"path": "existing.txt", "content": "race\n"}),
+    );
+    let rep = reporter(std::slice::from_ref(&prep_call));
+    let (tool, managed) = shared
+        .bind_managed_for_test(&[WorkspaceTool::WriteFile], rep)
+        .pop()
+        .unwrap();
+    let mut batch = ToolBatch::new(vec![prep_call.clone()]).unwrap();
+    let mut batch_state = BatchPrepareState::new();
+    let prepared = managed
+        .prepare(&prep_call, &mut batch_state, &control())
+        .await
+        .unwrap();
+    managed.attach_prepared(
+        batch.calls_mut()[0].attachments_mut().unwrap(),
+        prepared,
+        ExecutionGrant::default(),
+    );
+    // Mutate file externally before execute.
+    std::fs::write(dir.path().join("existing.txt"), "external change\n").unwrap();
+    let exec_res = tool
+        .execute(batch.calls()[0].call(), &control(), None)
+        .await;
+    assert_eq!(exec_res.status, ToolResultStatus::Failed);
+    assert!(shared.take_staged_checkpoint_files().is_empty());
+
+    // Restore original content + mode and re-read.
+    std::fs::write(dir.path().join("existing.txt"), "old\n").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("existing.txt"),
+        std::fs::Permissions::from_mode(0o750),
+    )
+    .unwrap();
+    let reread = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "existing.txt"}),
+    )
+    .await;
+    assert_eq!(reread.status, ToolResultStatus::Succeeded);
+
+    // 3. Multi-write turn:
+    //    - Create "sub/new.txt" ("v1\n"), then overwrite "./sub/new.txt" ("v2\n")
+    //    - Write "existing.txt" ("mid\n"), then edit "existing.txt" ("final\n")
+    let c1 = invoke(
+        &shared,
+        WorkspaceTool::WriteFile,
+        json!({"path": "sub/new.txt", "content": "v1\n"}),
+    )
+    .await;
+    assert_eq!(c1.status, ToolResultStatus::Succeeded);
+    let c2 = invoke(
+        &shared,
+        WorkspaceTool::WriteFile,
+        json!({"path": "./sub/new.txt", "content": "v2\n"}),
+    )
+    .await;
+    assert_eq!(c2.status, ToolResultStatus::Succeeded);
+
+    let w1 = invoke(
+        &shared,
+        WorkspaceTool::WriteFile,
+        json!({"path": "existing.txt", "content": "mid\n"}),
+    )
+    .await;
+    assert_eq!(w1.status, ToolResultStatus::Succeeded);
+    let e1 = invoke(
+        &shared,
+        WorkspaceTool::EditFile,
+        json!({
+            "path": "existing.txt",
+            "edits": [{"old_text": "mid\n", "new_text": "final\n"}]
+        }),
+    )
+    .await;
+    assert_eq!(e1.status, ToolResultStatus::Succeeded);
+
+    let staged = shared.take_staged_checkpoint_files();
+    assert_eq!(staged.len(), 2);
+
+    let new_entry = staged.iter().find(|f| f.rel_path == "sub/new.txt").unwrap();
+    assert!(!new_entry.existed);
+    assert_eq!(new_entry.file_mode, None);
+    assert_eq!(new_entry.pre_sha256, None);
+    assert_eq!(new_entry.original_bytes, None);
+    assert_eq!(new_entry.size_bytes, 3);
+
+    let existing_entry = staged
+        .iter()
+        .find(|f| f.rel_path == "existing.txt")
+        .unwrap();
+    assert!(existing_entry.existed);
+    assert_eq!(existing_entry.file_mode, Some(0o750));
+    assert_eq!(
+        existing_entry.original_bytes.as_deref(),
+        Some(b"old\n".as_slice())
+    );
+    assert!(existing_entry.pre_sha256.is_some());
+    assert_ne!(
+        existing_entry.pre_sha256.as_deref(),
+        Some(existing_entry.post_sha256.as_str())
+    );
+    assert_eq!(existing_entry.size_bytes, 6);
+    assert!(shared.take_staged_checkpoint_files().is_empty());
+}

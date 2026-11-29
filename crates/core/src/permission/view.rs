@@ -1,6 +1,6 @@
 //! Shared instance permission state, views, and control handles.
 
-use super::approval::{ApprovalReceiver, ApprovalsHub};
+use super::approval::{ApprovalReceiver, ApprovalsHub, ClarificationReceiver};
 use super::rules::{
     CommandRule, CommandRuleSet, RuleDecision, WorkspaceAppendError, append_workspace_rules_file,
 };
@@ -223,5 +223,9 @@ impl PermissionHub {
 
     pub(crate) fn connect_approvals(&self) -> ApprovalReceiver {
         self.approvals.connect()
+    }
+
+    pub(crate) fn connect_clarifications(&self) -> ClarificationReceiver {
+        self.approvals.connect_clarifications()
     }
 }

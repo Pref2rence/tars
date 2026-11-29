@@ -330,3 +330,56 @@ fn search_workspace_paths_ranks_matches_skips_symlinks_vcs_and_enforces_budgets(
     let bulk_res = super::search_workspace_paths(&bulk, "", 5_000);
     assert_eq!(bulk_res.len(), 2_000);
 }
+
+#[test]
+fn unlink_relative_file_rejects_symlinks_directories_and_escapes() {
+    let (_root, path) = root();
+    std::fs::create_dir(path.join("sub")).unwrap();
+    std::fs::write(path.join("sub/target.txt"), "hello").unwrap();
+    std::fs::write(path.join("real.txt"), "keep").unwrap();
+    symlink("real.txt", path.join("link_file")).unwrap();
+    symlink("sub", path.join("link_dir")).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(path.join("fifo"))
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let workspace = Workspace::open(&path).unwrap();
+
+    // Rejects unsafe paths, directories, symlinks, and FIFOs without deleting them.
+    for bad in [
+        "/etc/passwd",
+        "../outside",
+        "sub/../sub/target.txt",
+        "",
+        "a\\b",
+    ] {
+        assert!(
+            matches!(
+                workspace.unlink_relative_file(bad),
+                Err(WorkspaceError::InvalidPath)
+            ),
+            "{bad} must fail with InvalidPath"
+        );
+    }
+    for forbidden in [".", "sub", "link_file", "link_dir/target.txt", "fifo"] {
+        assert!(
+            matches!(
+                workspace.unlink_relative_file(forbidden),
+                Err(WorkspaceError::Forbidden)
+            ),
+            "{forbidden} must fail with Forbidden"
+        );
+    }
+    assert!(path.join("real.txt").exists());
+    assert!(path.join("link_file").symlink_metadata().is_ok());
+    assert!(path.join("sub/target.txt").exists());
+
+    // Unlinks a regular file cleanly.
+    workspace.unlink_relative_file("sub/target.txt").unwrap();
+    assert!(!path.join("sub/target.txt").exists());
+    assert!(path.join("sub").is_dir());
+}

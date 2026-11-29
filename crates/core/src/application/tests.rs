@@ -1,3 +1,7 @@
+mod ask_user;
+mod background_shell;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod checkpoints;
 mod claims;
 mod command_status;
 mod compaction;
@@ -7,6 +11,7 @@ mod media;
 mod multi_agent;
 mod opening;
 mod progress;
+mod prompt_history;
 mod reasoning_effort;
 mod release;
 mod repair;

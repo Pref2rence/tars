@@ -280,4 +280,87 @@ impl Workspace {
         drop(file);
         Ok(version)
     }
+
+    /// Read a workspace-relative regular file's bytes (up to `max_bytes`), Unix mode,
+    /// and [`FileVersion`] without following symbolic links.
+    ///
+    /// Returns `Ok(None)` when the file or any parent component does not exist.
+    pub(crate) fn read_file_bytes_and_mode(
+        &self,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, u32, FileVersion)>, WorkspaceError> {
+        use std::io::Read;
+        let components = Self::components(rel_path)?;
+        let Some((file_name, parent_components)) = components.split_last() else {
+            return Err(WorkspaceError::Forbidden);
+        };
+        let parent_dir = match self.parent_directory(parent_components) {
+            Ok(dir) => dir,
+            Err(WorkspaceError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        let file = match self.child_file(&parent_dir, file_name) {
+            Ok(file) => file,
+            Err(WorkspaceError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        let stat = rustix::fs::fstat(&file).map_err(super::map_errno)?;
+        let mut bytes = Vec::new();
+        file.take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(WorkspaceError::Io)?;
+        if bytes.len() > max_bytes {
+            return Err(WorkspaceError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("file '{rel_path}' exceeds {max_bytes}-byte limit"),
+            )));
+        }
+        let mode = (stat.st_mode & 0o7777) as u32;
+        let version = FileVersion::from_stat_and_content(&stat, &bytes);
+        Ok(Some((bytes, mode, version)))
+    }
+
+    /// Unlink a workspace-relative regular file using component-by-component `NOFOLLOW`
+    /// traversal to its parent directory and `unlinkat(..., AtFlags::empty())`.
+    ///
+    /// Never follows symbolic links, crosses devices, or deletes directories or special files.
+    pub(crate) fn unlink_relative_file(&self, rel_path: &str) -> Result<(), WorkspaceError> {
+        use rustix::fs::{AtFlags, FileType, statat, unlinkat};
+        let components = Self::components(rel_path)?;
+        let Some((file_name, parent_components)) = components.split_last() else {
+            return Err(WorkspaceError::Forbidden);
+        };
+        let parent_dir = self.parent_directory(parent_components)?;
+        let target_stat =
+            statat(&parent_dir, file_name, AtFlags::SYMLINK_NOFOLLOW).map_err(super::map_errno)?;
+        if target_stat.st_dev != self.device {
+            return Err(WorkspaceError::Forbidden);
+        }
+        if FileType::from_raw_mode(target_stat.st_mode) != FileType::RegularFile {
+            return Err(WorkspaceError::Forbidden);
+        }
+        unlinkat(&parent_dir, file_name, AtFlags::empty()).map_err(super::map_errno)?;
+        let _ = rustix::fs::fsync(&parent_dir);
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+impl Workspace {
+    pub(crate) fn read_file_bytes_and_mode(
+        &self,
+        _rel_path: &str,
+        _max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, u32, FileVersion)>, WorkspaceError> {
+        Err(WorkspaceError::UnsupportedPlatform)
+    }
+
+    pub(crate) fn unlink_relative_file(&self, _rel_path: &str) -> Result<(), WorkspaceError> {
+        Err(WorkspaceError::UnsupportedPlatform)
+    }
 }

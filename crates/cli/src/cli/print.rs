@@ -35,6 +35,7 @@ Resume options:
   --store DIR         Session store directory (defaults to configured or $TARS_HOME/data)
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust workspace agent presets in <workspace>/.tars/agents/
+  --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir DIR  Material recovery directory if saving fails
 
 Output format options:
@@ -168,6 +169,7 @@ pub(super) struct ResumePrintOptions {
     pub credentials_path: Option<PathBuf>,
     pub trust_workspace_rules: bool,
     pub trust_workspace_agents: bool,
+    pub trust_workspace_mcp: bool,
     pub positional: Option<String>,
     pub input: Option<String>,
     pub stdin: bool,
@@ -198,6 +200,7 @@ impl PrintCommand {
         let mut no_config = false;
         let mut trust_workspace_rules = false;
         let mut trust_workspace_agents = false;
+        let mut trust_workspace_mcp = false;
         let mut format_builder = OutputFormatBuilder::default();
 
         let mut transient_only_flags: Vec<&'static str> = Vec::new();
@@ -291,6 +294,15 @@ impl PrintCommand {
                     }
                     trust_workspace_agents = true;
                     resume_only_flags.push("--trust-workspace-agents");
+                }
+                "--trust-workspace-mcp" => {
+                    if trust_workspace_mcp {
+                        return Err(CliError::argument(
+                            "duplicate option: --trust-workspace-mcp",
+                        ));
+                    }
+                    trust_workspace_mcp = true;
+                    resume_only_flags.push("--trust-workspace-mcp");
                 }
                 "--no-skills" => {
                     if no_skills {
@@ -476,6 +488,7 @@ impl PrintCommand {
                 credentials_path,
                 trust_workspace_rules,
                 trust_workspace_agents,
+                trust_workspace_mcp,
                 positional: positional_prompt,
                 input,
                 stdin,
@@ -824,6 +837,7 @@ fn run_resume(opts: ResumePrintOptions) -> ExitCode {
             opts.credentials_path,
             opts.trust_workspace_rules,
             opts.trust_workspace_agents,
+            opts.trust_workspace_mcp,
             prepared_input.input,
             prepared_input.used_stdin_input,
             prepared_images,

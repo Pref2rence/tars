@@ -14,4 +14,3 @@ pub(crate) use surface::{
     conversation_height, draw, format_queued_prompt_preview, format_workspace_label,
     transcript_width,
 };
-pub(crate) use theme::{ACCENT, MUTED};

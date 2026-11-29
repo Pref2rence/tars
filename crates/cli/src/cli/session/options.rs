@@ -3,6 +3,7 @@ use crate::cli::output_format::{OutputFormat, OutputFormatBuilder};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use tars_core::application::RewindMode;
 use tars_core::definition::SessionDefinition;
 use tars_core::external_tools::ExternalTools;
 use tars_core::permission::escape_untrusted_text;
@@ -42,6 +43,7 @@ pub(crate) enum SessionCommand {
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,
         trust_workspace_agents: bool,
+        trust_workspace_mcp: bool,
         load: Option<PathBuf>,
         recovery_dir: PathBuf,
         json: bool,
@@ -56,6 +58,7 @@ pub(crate) enum SessionCommand {
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,
         trust_workspace_agents: bool,
+        trust_workspace_mcp: bool,
         input: Option<String>,
         stdin: bool,
         images: Vec<PathBuf>,
@@ -113,6 +116,17 @@ pub(crate) enum SessionCommand {
         title: Option<String>,
         json: bool,
     },
+    Rewind {
+        store: PathBuf,
+        id: String,
+        credentials_path: Option<PathBuf>,
+        list: bool,
+        checkpoint: Option<String>,
+        turn: Option<u64>,
+        mode: RewindMode,
+        force: bool,
+        json: bool,
+    },
 }
 
 fn is_known_session_option(flag: &str) -> bool {
@@ -126,6 +140,7 @@ fn is_known_session_option(flag: &str) -> bool {
             | "--clear"
             | "--trust-workspace-rules"
             | "--trust-workspace-agents"
+            | "--trust-workspace-mcp"
             | "--no-skills"
             | "--code-execution"
             | "--no-code-execution"
@@ -172,6 +187,11 @@ fn is_known_session_option(flag: &str) -> bool {
             | "--record"
             | "--recovery-dir"
             | "--output"
+            | "--list"
+            | "--checkpoint"
+            | "--turn"
+            | "--mode"
+            | "--force"
     )
 }
 
@@ -192,6 +212,7 @@ impl SessionCommand {
                 | "rename"
                 | "delete"
                 | "fork"
+                | "rewind"
                 | "export-markdown"
         ) {
             let (id, rest) = args.split_first().ok_or("conversation ID is required")?;
@@ -216,6 +237,7 @@ impl SessionCommand {
                 | "rename"
                 | "delete"
                 | "fork"
+                | "rewind"
                 | "export-markdown"
                 | "import-legacy"
         ) {
@@ -236,9 +258,12 @@ impl SessionCommand {
         let mut no_config = false;
         let mut trust_workspace_rules = false;
         let mut trust_workspace_agents = false;
+        let mut trust_workspace_mcp = false;
         let mut apply = false;
         let mut dry_run = false;
         let mut clear = false;
+        let mut list = false;
+        let mut force = false;
         let mut args = args.iter();
         while let Some(flag) = args.next() {
             let flag = flag.to_str().ok_or("option must be UTF-8")?;
@@ -283,6 +308,14 @@ impl SessionCommand {
                     }
                     trust_workspace_agents = true;
                 }
+                "--trust-workspace-mcp" if matches!(command, "create" | "run") => {
+                    if trust_workspace_mcp {
+                        return Err(CliError::argument(
+                            "duplicate option: --trust-workspace-mcp",
+                        ));
+                    }
+                    trust_workspace_mcp = true;
+                }
                 "--no-skills" if command == "create" => {
                     if no_skills {
                         return Err(CliError::argument("duplicate option: --no-skills"));
@@ -318,6 +351,18 @@ impl SessionCommand {
                         return Err(CliError::argument("duplicate option: --dry-run"));
                     }
                     dry_run = true;
+                }
+                "--list" if command == "rewind" => {
+                    if list {
+                        return Err(CliError::argument("duplicate option: --list"));
+                    }
+                    list = true;
+                }
+                "--force" if command == "rewind" => {
+                    if force {
+                        return Err(CliError::argument("duplicate option: --force"));
+                    }
+                    force = true;
                 }
                 "--store" | "--config" => {
                     insert(&mut values, flag, &mut args)?;
@@ -396,6 +441,9 @@ impl SessionCommand {
                     insert(&mut values, flag, &mut args)?;
                 }
                 "--recovery-dir" if matches!(command, "create" | "run" | "repair" | "compact") => {
+                    insert(&mut values, flag, &mut args)?;
+                }
+                "--checkpoint" | "--turn" | "--mode" if command == "rewind" => {
                     insert(&mut values, flag, &mut args)?;
                 }
                 other if is_known_session_option(other) => {
@@ -486,6 +534,7 @@ impl SessionCommand {
                     credentials_path,
                     trust_workspace_rules,
                     trust_workspace_agents,
+                    trust_workspace_mcp,
                     load: values.get("--load").map(PathBuf::from),
                     recovery_dir: values
                         .get("--recovery-dir")
@@ -518,6 +567,7 @@ impl SessionCommand {
                     credentials_path,
                     trust_workspace_rules,
                     trust_workspace_agents,
+                    trust_workspace_mcp,
                     input,
                     stdin,
                     images,
@@ -607,6 +657,52 @@ impl SessionCommand {
                 title: string("--title")?,
                 json,
             }),
+            "rewind" => {
+                let checkpoint = string("--checkpoint")?;
+                let turn_raw = string("--turn")?;
+                let mode_raw = string("--mode")?;
+                if list
+                    && (checkpoint.is_some() || turn_raw.is_some() || mode_raw.is_some() || force)
+                {
+                    return Err(
+                        "--list conflicts with --checkpoint, --turn, --mode, and --force".into(),
+                    );
+                }
+                if checkpoint.is_some() && turn_raw.is_some() {
+                    return Err("--checkpoint conflicts with --turn".into());
+                }
+                if !list && checkpoint.is_none() && turn_raw.is_none() {
+                    return Err("choose one of --list, --checkpoint <id>, or --turn <n>".into());
+                }
+                let turn = turn_raw
+                    .map(|value| {
+                        value
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("--turn must be a positive integer")
+                    })
+                    .transpose()?;
+                let mode = match mode_raw.as_deref() {
+                    None | Some("both") => RewindMode::Both,
+                    Some("conversation") => RewindMode::ConversationOnly,
+                    Some("files") => RewindMode::FilesOnly,
+                    Some(_) => {
+                        return Err("--mode must be conversation, files, or both".into());
+                    }
+                };
+                Ok(Self::Rewind {
+                    store,
+                    id: id.expect("rewind ID parsed"),
+                    credentials_path,
+                    list,
+                    checkpoint,
+                    turn,
+                    mode,
+                    force,
+                    json,
+                })
+            }
             "import-legacy" => Ok(Self::ImportLegacy {
                 record: values
                     .get("--record")

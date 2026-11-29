@@ -5,6 +5,128 @@ use crate::definition::{
     validate_template,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+use std::path::Path;
+
+/// Maximum allowed size of an `mcp.json` file (1 MiB).
+pub(crate) const MAX_MCP_FILE_BYTES: usize = 1024 * 1024;
+
+/// Safely read a regular, non-symlink `mcp.json` file up to `max_bytes`.
+///
+/// Returns `Ok(None)` when `path` does not exist. Rejects symlinks (including
+/// dangling symlinks via `symlink_metadata` + `O_NOFOLLOW` on Unix), non-regular
+/// files, identity changes between `lstat` and `fstat`, and oversized files.
+pub(crate) fn read_mcp_file_nofollow(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Option<String>, ConfigError> {
+    let lstat_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                kind: error.kind(),
+            });
+        }
+    };
+    if lstat_meta.file_type().is_symlink() {
+        return Err(ConfigError::SymlinkNotAllowed(path.to_path_buf()));
+    }
+    if !lstat_meta.file_type().is_file() {
+        return Err(ConfigError::InvalidMcpFile(format!(
+            "MCP config {:?} must be a regular file",
+            path
+        )));
+    }
+
+    let file = open_regular_mcp_nofollow(path, &lstat_meta, max_bytes)?;
+    let mut bytes = Vec::new();
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ConfigError::Io {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(ConfigError::TooLarge);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| ConfigError::Io {
+            path: path.to_path_buf(),
+            kind: io::ErrorKind::InvalidData,
+        })
+}
+
+#[cfg(unix)]
+fn open_regular_mcp_nofollow(
+    path: &Path,
+    lstat_meta: &std::fs::Metadata,
+    max_bytes: usize,
+) -> Result<std::fs::File, ConfigError> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::MetadataExt;
+
+    let fd = open(path, OFlags::RDONLY | OFlags::NOFOLLOW, Mode::empty()).map_err(|errno| {
+        if errno == rustix::io::Errno::LOOP {
+            ConfigError::SymlinkNotAllowed(path.to_path_buf())
+        } else {
+            let io_err = io::Error::from_raw_os_error(errno.raw_os_error());
+            ConfigError::Io {
+                path: path.to_path_buf(),
+                kind: io_err.kind(),
+            }
+        }
+    })?;
+    let file = std::fs::File::from(fd);
+    let fstat_meta = file.metadata().map_err(|error| ConfigError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    if !fstat_meta.file_type().is_file() {
+        return Err(ConfigError::InvalidMcpFile(format!(
+            "MCP config {:?} must be a regular file",
+            path
+        )));
+    }
+    if fstat_meta.dev() != lstat_meta.dev() || fstat_meta.ino() != lstat_meta.ino() {
+        return Err(ConfigError::Io {
+            path: path.to_path_buf(),
+            kind: io::ErrorKind::Other,
+        });
+    }
+    if fstat_meta.len() > max_bytes as u64 {
+        return Err(ConfigError::TooLarge);
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_mcp_nofollow(
+    path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+    max_bytes: usize,
+) -> Result<std::fs::File, ConfigError> {
+    let file = std::fs::File::open(path).map_err(|error| ConfigError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    let meta = file.metadata().map_err(|error| ConfigError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(ConfigError::InvalidMcpFile(format!(
+            "MCP config {:?} must be a regular file",
+            path
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(ConfigError::TooLarge);
+    }
+    Ok(file)
+}
 
 const SECRET_WORDS: &[&str] = &[
     "token",
@@ -56,7 +178,7 @@ fn is_exact_var_without_default(val: &str) -> bool {
 ///
 /// Returns the servers and the warnings for ignored foreign fields. Errors omit
 /// all argument, header, environment, and URL values.
-pub(super) fn parse_mcp_json(
+pub(crate) fn parse_mcp_json(
     text: &str,
 ) -> Result<(BTreeMap<String, McpServerConfig>, Vec<String>), ConfigError> {
     let root: serde_json::Value =

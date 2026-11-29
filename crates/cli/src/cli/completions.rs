@@ -87,10 +87,11 @@ _tars_completions() {
         prev="${COMP_WORDS[COMP_CWORD-1]}"
     fi
 
-    local top_commands="run session auth trust tools doctor completions"
-    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-tokens --reasoning-effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --load --save --trust-workspace-rules --trust-workspace-agents -h --help -V --version"
-    local session_commands="create run list show compact history repair rename delete fork export-materials export-markdown import-legacy"
+    local top_commands="run session auth mcp trust tools doctor completions"
+    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-tokens --reasoning-effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
+    local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
+    local mcp_commands="list add remove test"
     local trust_commands="list revoke"
     local tools_commands="status install"
     local shells="bash zsh fish"
@@ -112,6 +113,14 @@ _tars_completions() {
             COMPREPLY=( $(compgen -W "none open" -- "$cur") )
             return 0
             ;;
+        --mode)
+            COMPREPLY=( $(compgen -W "conversation files both" -- "$cur") )
+            return 0
+            ;;
+        --approval)
+            COMPREPLY=( $(compgen -W "prompt writes approve" -- "$cur") )
+            return 0
+            ;;
     esac
 
     local cmd=""
@@ -120,7 +129,7 @@ _tars_completions() {
     while [[ $i -lt $COMP_CWORD ]]; do
         local word="${COMP_WORDS[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 i=$((i + 2))
                 continue
                 ;;
@@ -145,7 +154,7 @@ _tars_completions() {
                 COMPREPLY=( $(compgen -W "$session_commands" -- "$cur") )
                 return 0
             fi
-            local session_flags="--store --config --no-config --json --agent --last --output --record --recovery-dir --input --stdin --image --stream --stream-json --output-format --permission-mode --trust-workspace-rules --trust-workspace-agents --title --clear --dry-run --apply --expected-revision --provider --model --profile --credential --api-key-env --workspace --tools --code-execution --no-code-execution -h --help"
+            local session_flags="--store --config --no-config --json --agent --last --output --record --recovery-dir --input --stdin --image --stream --stream-json --output-format --permission-mode --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --title --clear --dry-run --apply --expected-revision --list --checkpoint --turn --mode --force --provider --model --profile --credential --api-key-env --workspace --tools --code-execution --no-code-execution -h --help"
             COMPREPLY=( $(compgen -W "$session_flags" -- "$cur") )
             return 0
             ;;
@@ -163,6 +172,30 @@ _tars_completions() {
                     ;;
                 remove|path)
                     COMPREPLY=( $(compgen -W "--config -h --help" -- "$cur") )
+                    ;;
+                *)
+                    COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+                    ;;
+            esac
+            return 0
+            ;;
+        mcp)
+            if [[ -z "$subcmd" && "$cur" != -* ]]; then
+                COMPREPLY=( $(compgen -W "$mcp_commands" -- "$cur") )
+                return 0
+            fi
+            case "$subcmd" in
+                list)
+                    COMPREPLY=( $(compgen -W "--config --no-config --json -h --help" -- "$cur") )
+                    ;;
+                add)
+                    COMPREPLY=( $(compgen -W "--command --arg --env --url --header --approval --enabled-tool --disabled-tool --startup-timeout --tool-timeout --required --config --json -h --help" -- "$cur") )
+                    ;;
+                remove)
+                    COMPREPLY=( $(compgen -W "--config --json -h --help" -- "$cur") )
+                    ;;
+                test)
+                    COMPREPLY=( $(compgen -W "--workspace --config --json -h --help" -- "$cur") )
                     ;;
                 *)
                     COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
@@ -227,11 +260,12 @@ complete -F _tars_completions tars
 const ZSH_SCRIPT: &str = r#"#compdef tars
 
 _tars() {
-    local -a top_commands session_commands auth_commands trust_commands tools_commands shells
+    local -a top_commands session_commands auth_commands mcp_commands trust_commands tools_commands shells
     top_commands=(
         'run:Execute one transient work with a model'
         'session:Manage and run persistent sessions'
         'auth:Manage isolated 0600 model credentials'
+        'mcp:Manage and test MCP servers in mcp.json'
         'trust:List or revoke trusted workspace folders'
         'tools:Check or install external tools'
         'doctor:Run read-only environment and configuration diagnostics'
@@ -248,6 +282,7 @@ _tars() {
         'rename:Update or clear a session title'
         'delete:Remove an unlocked session from the store'
         'fork:Fork a session into an isolated copy'
+        'rewind:Rewind conversation and/or workspace files to a checkpoint'
         'export-materials:Export validated Context materials'
         'export-markdown:Export conversation as GitHub-Flavored Markdown'
         'import-legacy:Import a tars-session-v2.4 JSON record'
@@ -261,6 +296,12 @@ _tars() {
         'list:List stored credential names'
         'remove:Remove a stored credential'
         'path:Print the active credentials.toml path'
+    )
+    mcp_commands=(
+        'list:List configured MCP servers from mcp.json'
+        'add:Add or update an MCP server in mcp.json'
+        'remove:Remove an MCP server from mcp.json'
+        'test:Probe one configured MCP server'
     )
     tools_commands=(
         'status:Show external tool and sandbox status'
@@ -297,6 +338,9 @@ _tars() {
         '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
         '--code-execution[Enable sandboxed run_code]'
         '--no-code-execution[Disable run_code]'
+        '--trust-workspace-rules[Trust workspace permissions.toml]'
+        '--trust-workspace-agents[Trust workspace agents]'
+        '--trust-workspace-mcp[Trust workspace .tars/mcp.json]'
         '-h[Show help]'
         '--help[Show help]'
         '-V[Show version]'
@@ -309,7 +353,7 @@ _tars() {
     while (( i < CURRENT )); do
         local word="${words[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 (( i += 2 ))
                 continue
                 ;;
@@ -353,11 +397,17 @@ _tars() {
                 '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)' \
                 '--trust-workspace-rules[Trust workspace permissions.toml]' \
                 '--trust-workspace-agents[Trust workspace agents]' \
+                '--trust-workspace-mcp[Trust workspace .tars/mcp.json]' \
                 '--title[Session title]:title:' \
                 '--clear[Clear session title]' \
                 '--dry-run[Preview repair]' \
                 '--apply[Apply repair]' \
                 '--expected-revision[Expected revision]:rev:' \
+                '--list[List recorded turn checkpoints]' \
+                '--checkpoint[Checkpoint ID or prefix]:id:' \
+                '--turn[1-based turn sequence number]:turn:' \
+                '--mode[Rewind scope]:mode:(conversation files both)' \
+                '--force[Overwrite manually modified files]' \
                 '--credential[Credential store entry name]:name:' \
                 '--api-key-env[Credential environment variable]:var:' \
                 '-h[Show help]' \
@@ -386,6 +436,58 @@ _tars() {
                 remove|path)
                     _arguments -s \
                         '--config[Shared TOML configuration file]:file:_files' \
+                        '-h[Show help]' \
+                        '--help[Show help]'
+                    ;;
+                *)
+                    _arguments -s '-h[Show help]' '--help[Show help]'
+                    ;;
+            esac
+            ;;
+        mcp)
+            if [[ -z "$subcmd" && "${words[CURRENT]}" != -* ]]; then
+                _describe -t mcp-commands 'mcp subcommands' mcp_commands
+                return
+            fi
+            case "$subcmd" in
+                list)
+                    _arguments -s \
+                        '--config[Shared TOML configuration file]:file:_files' \
+                        '--no-config[Ignore global configuration]' \
+                        '--json[Structured JSON output]' \
+                        '-h[Show help]' \
+                        '--help[Show help]'
+                    ;;
+                add)
+                    _arguments -s \
+                        '--command[Stdio server executable]:command:' \
+                        '*--arg[Stdio command argument]:arg:' \
+                        '*--env[Environment variable KEY=VAL]:env:' \
+                        '--url[HTTP server URL]:url:' \
+                        '*--header[HTTP header KEY=VAL]:header:' \
+                        '--approval[Approval mode]:mode:(prompt writes approve)' \
+                        '*--enabled-tool[Enabled tool name]:tool:' \
+                        '*--disabled-tool[Disabled tool name]:tool:' \
+                        '--startup-timeout[Startup timeout seconds]:secs:' \
+                        '--tool-timeout[Tool call timeout seconds]:secs:' \
+                        '--required[Fail opening if server fails]' \
+                        '--config[Shared TOML configuration file]:file:_files' \
+                        '--json[Structured JSON output]' \
+                        '-h[Show help]' \
+                        '--help[Show help]'
+                    ;;
+                remove)
+                    _arguments -s \
+                        '--config[Shared TOML configuration file]:file:_files' \
+                        '--json[Structured JSON output]' \
+                        '-h[Show help]' \
+                        '--help[Show help]'
+                    ;;
+                test)
+                    _arguments -s \
+                        '--workspace[Workspace root directory]:dir:_files -/' \
+                        '--config[Shared TOML configuration file]:file:_files' \
+                        '--json[Structured JSON output]' \
                         '-h[Show help]' \
                         '--help[Show help]'
                     ;;
@@ -471,9 +573,10 @@ compdef _tars tars
 
 const FISH_SCRIPT: &str = r#"# fish completion for tars
 
-set -l top_cmds run session auth trust tools doctor completions
-set -l session_cmds create run list show compact history repair rename delete fork export-materials export-markdown import-legacy
+set -l top_cmds run session auth mcp trust tools doctor completions
+set -l session_cmds create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy
 set -l auth_cmds set list remove path
+set -l mcp_cmds list add remove test
 set -l trust_cmds list revoke
 set -l tools_cmds status install
 
@@ -482,6 +585,7 @@ complete -c tars -f
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a run -d "Execute one transient work with a model"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a session -d "Save and reopen persistent sessions"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a auth -d "Manage isolated 0600 model credentials"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a mcp -d "Manage and test MCP servers"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a trust -d "List or revoke trusted workspace folders"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a tools -d "Check or install external tools"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a doctor -d "Run read-only diagnostics"
@@ -507,6 +611,9 @@ complete -c tars -l tools -r -d "Comma-separated workspace tools"
 complete -c tars -l permission-mode -r -a "read-only ask accept-edits full-access" -d "Permission mode"
 complete -c tars -l code-execution -d "Enable sandboxed run_code"
 complete -c tars -l no-code-execution -d "Disable run_code"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-rules -d "Trust workspace permissions.toml"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-agents -d "Trust workspace agents"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-mcp -d "Trust workspace .tars/mcp.json"
 complete -c tars -s h -l help -d "Show help"
 complete -c tars -s V -l version -d "Show version"
 
@@ -520,6 +627,7 @@ complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_su
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a rename -d "Update or clear session title"
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a delete -d "Delete an unlocked session"
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a fork -d "Fork a session into an isolated copy"
+complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a rewind -d "Rewind conversation and/or files to a checkpoint"
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a export-materials -d "Export validated Context materials"
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a export-markdown -d "Export conversation as Markdown"
 complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_subcommand_from $session_cmds" -a import-legacy -d "Import a tars-session-v2.4 JSON record"
@@ -527,12 +635,33 @@ complete -c tars -n "__fish_seen_subcommand_from session; and not __fish_seen_su
 complete -c tars -n "__fish_seen_subcommand_from session" -l agent -r -d "Agent UUID or unique name"
 complete -c tars -n "__fish_seen_subcommand_from session" -l last -r -d "Newest N blocks"
 complete -c tars -n "__fish_seen_subcommand_from session" -l output -r -F -d "New output file path"
+complete -c tars -n "__fish_seen_subcommand_from session" -l list -d "List recorded turn checkpoints"
+complete -c tars -n "__fish_seen_subcommand_from session" -l checkpoint -r -d "Checkpoint ID or prefix"
+complete -c tars -n "__fish_seen_subcommand_from session" -l turn -r -d "1-based turn sequence number"
+complete -c tars -n "__fish_seen_subcommand_from session" -l mode -r -a "conversation files both" -d "Rewind scope"
+complete -c tars -n "__fish_seen_subcommand_from session" -l force -d "Overwrite manually modified files"
 
 complete -c tars -n "__fish_seen_subcommand_from auth; and not __fish_seen_subcommand_from $auth_cmds" -a set -d "Store or update a named API key"
 complete -c tars -n "__fish_seen_subcommand_from auth; and not __fish_seen_subcommand_from $auth_cmds" -a list -d "List stored credential names"
 complete -c tars -n "__fish_seen_subcommand_from auth; and not __fish_seen_subcommand_from $auth_cmds" -a remove -d "Remove a stored credential"
 complete -c tars -n "__fish_seen_subcommand_from auth; and not __fish_seen_subcommand_from $auth_cmds" -a path -d "Print the active credentials.toml path"
 complete -c tars -n "__fish_seen_subcommand_from auth; and __fish_seen_subcommand_from set" -l stdin -d "Read secret from standard input"
+
+complete -c tars -n "__fish_seen_subcommand_from mcp; and not __fish_seen_subcommand_from $mcp_cmds" -a list -d "List configured MCP servers"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and not __fish_seen_subcommand_from $mcp_cmds" -a add -d "Add or update an MCP server"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and not __fish_seen_subcommand_from $mcp_cmds" -a remove -d "Remove an MCP server"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and not __fish_seen_subcommand_from $mcp_cmds" -a test -d "Probe one configured MCP server"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l command -r -d "Stdio server executable"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l arg -r -d "Stdio command argument"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l env -r -d "Environment variable KEY=VAL"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l url -r -d "HTTP server URL"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l header -r -d "HTTP header KEY=VAL"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l approval -r -a "prompt writes approve" -d "Approval mode"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l enabled-tool -r -d "Enabled tool name"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l disabled-tool -r -d "Disabled tool name"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l startup-timeout -r -d "Startup timeout seconds"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l tool-timeout -r -d "Tool timeout seconds"
+complete -c tars -n "__fish_seen_subcommand_from mcp; and __fish_seen_subcommand_from add" -l required -d "Fail opening if server fails"
 
 complete -c tars -n "__fish_seen_subcommand_from trust; and not __fish_seen_subcommand_from $trust_cmds" -a list -d "List trusted workspace folders"
 complete -c tars -n "__fish_seen_subcommand_from trust; and not __fish_seen_subcommand_from $trust_cmds" -a revoke -d "Revoke trust for a workspace folder"

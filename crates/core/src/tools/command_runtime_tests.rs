@@ -64,6 +64,7 @@ fn params(command: &str, timeout_secs: Option<u64>) -> CommandParams {
         timeout_secs,
         outside_sandbox: None,
         justification: None,
+        background: None,
     }
 }
 
@@ -173,6 +174,7 @@ fn an_outside_request_needs_a_justification_before_execution() {
         timeout_secs: None,
         outside_sandbox: Some(true),
         justification: None,
+        background: None,
     };
     let error = runtime.check(&without).unwrap_err();
     assert!(error.contains("justification"), "{error}");
@@ -204,6 +206,7 @@ fn workdir_parent_escapes_are_rejected_before_execution() {
             timeout_secs: None,
             outside_sandbox: None,
             justification: None,
+            background: None,
         })
         .unwrap_err();
     assert!(error.contains("bounded relative path"), "{error}");

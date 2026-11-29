@@ -1,24 +1,71 @@
 //! Bounded, display-safe runtime state for MCP servers.
 
+use crate::definition::McpApproval;
 use crate::policy::escape_untrusted_text;
 
 /// Longest failure reason retained for display, in bytes.
 pub(crate) const MAX_REASON_BYTES: usize = 512;
-/// Longest skipped tool name retained for display, in bytes.
+/// Longest ready tool description retained for display, in bytes.
+pub(crate) const MAX_DESCRIPTION_BYTES: usize = 512;
+/// Longest skipped or ready tool name retained for display, in bytes.
 pub(crate) const MAX_NAME_BYTES: usize = 512;
+/// Most ready tools retained per server.
+pub(crate) const MAX_READY_TOOLS: usize = 128;
 /// Most skipped tools retained per server.
 pub(crate) const MAX_SKIPPED_TOOLS: usize = 128;
+
+/// Transport used by one MCP server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpTransport {
+    /// Local child process communicating over standard input/output.
+    Stdio,
+    /// Remote HTTP(S) endpoint.
+    Http,
+}
+
+impl McpTransport {
+    /// Canonical lowercase transport label (`"stdio"` or `"http"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::Http => "http",
+        }
+    }
+}
+
+impl std::fmt::Display for McpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Summary of one model-visible MCP tool offered by a connected server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpReadyToolSummary {
+    /// Model-facing tool name (`mcp_<server>_<tool>`), bounded and escaped for display.
+    pub name: String,
+    /// Tool description advertised by the server, bounded, redacted, and escaped onto one line.
+    pub description: String,
+    /// Resolved approval policy for this tool (`Prompt`, `Writes`, or `Approve`).
+    pub approval: McpApproval,
+}
 
 /// Runtime state of one MCP server attached to an open session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerStatus {
-    /// Server id from the frozen session definition.
+    /// Server id from the frozen session definition or trusted workspace MCP config.
     pub id: String,
+    /// Transport used by this server (`stdio` or `http`).
+    pub transport: McpTransport,
+    /// Whether this server is currently enabled in the session.
+    pub enabled: bool,
     /// Whether the connection is established and its filtered tool list is usable.
     pub ready: bool,
     /// Why the server is unusable, bounded to 512 bytes on a
     /// UTF-8 boundary with control characters escaped; `None` while ready.
     pub reason: Option<String>,
+    /// Model-visible ready tools offered by this server, at most 128 entries.
+    pub ready_tools: Vec<McpReadyToolSummary>,
     /// Tools excluded from the model-visible list, at most 128 entries.
     pub skipped_tools: Vec<McpSkippedTool>,
 }
@@ -56,6 +103,11 @@ pub(crate) fn truncate_utf8(mut text: String, limit: usize) -> String {
 /// Bound a failure reason for display.
 pub(crate) fn bounded_reason(text: &str) -> String {
     truncate_utf8(single_line(text), MAX_REASON_BYTES)
+}
+
+/// Bound a tool description for display.
+pub(crate) fn bounded_description(text: &str) -> String {
+    truncate_utf8(single_line(text), MAX_DESCRIPTION_BYTES)
 }
 
 /// Bound a tool name for display.

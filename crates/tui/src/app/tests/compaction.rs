@@ -49,6 +49,7 @@ fn settings(app: &crate::app::App) -> tars_core::application::CompactionSettings
 async fn auto_compact_command_reports_changes_and_rejects_invalid_arguments() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
     let initial = settings(&app);
@@ -91,6 +92,7 @@ async fn auto_compact_command_reports_changes_and_rejects_invalid_arguments() {
 async fn status_bar_reports_the_window_and_auto_off_and_status_lists_work_capacity() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     create_in_view(
         &mut app,
         history_definition(Some(200_000)),
@@ -128,6 +130,7 @@ async fn status_bar_reports_the_window_and_auto_off_and_status_lists_work_capaci
 async fn compact_job_keeps_the_replaced_conversation_and_summary_panel() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     app.viewport_height = 60;
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
@@ -271,6 +274,7 @@ fn compact_command_is_offered_before_auto_compact_for_the_same_word() {
 async fn automatic_compaction_inside_a_work_keeps_the_old_conversation_visible() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     // A 2,000-token trigger line, above twice the `recall` declaration every
     // persistent session carries. The earlier conversation (about 1,000
@@ -345,6 +349,7 @@ async fn automatic_compaction_inside_a_work_keeps_the_old_conversation_visible()
 async fn stale_materials_view_after_successful_compacted_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
     app.event(Event::Paste("recorded before compaction ".repeat(200)));
@@ -420,6 +425,7 @@ async fn stale_materials_view_after_successful_compacted_is_dropped() {
 async fn materials_view_delivered_while_compacting_is_ignored_and_failed_compaction_reloads() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
 
@@ -509,6 +515,7 @@ async fn manual_compact_keeping_tail_displays_all_blocks_once_with_no_reads_and_
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
 
     // Window 4,000 and threshold 50% give line 2,000 and tail budget 500 tokens.
@@ -617,6 +624,7 @@ async fn automatic_compaction_inside_work_with_tool_round_protects_u_with_no_rea
  {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let query_arg = format!("MARKER_TOOL_QUERY: {}", "arg ".repeat(150));
     let delta = serde_json::json!({
         "role": "assistant",
@@ -737,6 +745,7 @@ async fn compaction_summarizing_and_merging_displays_all_blocks_once_with_no_rea
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::with_summary(format!(
         "fixture summary: continue the task. {}",
         "detail ".repeat(85)
@@ -853,6 +862,7 @@ async fn summary_command_shows_all_briefs_in_chain_oldest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
 
     // Create session whose context directly has a chain of two briefs.
     let b0 = ContextBlock::new(
@@ -886,6 +896,7 @@ async fn summary_command_shows_all_briefs_in_chain_oldest_first() {
 async fn automatic_compaction_during_work_preserves_scroll_position_on_live_rebuild() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
 
     // Window 4,000 and threshold 50% gives line 2,000.
@@ -964,6 +975,7 @@ async fn automatic_compaction_during_work_preserves_scroll_position_on_live_rebu
 async fn material_view_with_same_index_does_not_drop_in_flight_history_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let id = write_history_session(
         &dir.path().join("store"),
         &text_context(&"current line\n".repeat(40)),
@@ -1046,6 +1058,7 @@ async fn material_view_with_same_index_does_not_drop_in_flight_history_anchor() 
 async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     let mut def = history_definition(None);
     def.endpoint = Some(server.endpoint.clone());
@@ -1067,7 +1080,11 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
 
     // Simulate a rebuild updating the entry's transcript to a new version with prepended rows.
     let old_transcript = app.entries[0].transcript.clone();
-    let old_rows = crate::transcript::Rows::wrap(old_transcript, app.view_width);
+    let old_rows = crate::transcript::Rows::wrap(
+        old_transcript,
+        app.view_width,
+        &crate::render::theme::Theme::dark(),
+    );
     let new_transcript = std::sync::Arc::new(crate::transcript::Transcript::from_materials(
         &text_context(
             &("prefix\n".repeat(5)
@@ -1091,7 +1108,11 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
     assert!(app.entries[0].scroll_anchor.is_some());
 
     // Now the matching wrap arrives.
-    let matching_rows = crate::transcript::Rows::wrap(new_transcript, app.view_width);
+    let matching_rows = crate::transcript::Rows::wrap(
+        new_transcript,
+        app.view_width,
+        &crate::render::theme::Theme::dark(),
+    );
     app.complete(crate::app::jobs::Message::Wrapped(
         key.clone(),
         matching_rows,
@@ -1109,6 +1130,7 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
 async fn manual_scroll_clears_pending_scroll_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     let mut def = history_definition(None);
     def.endpoint = Some(server.endpoint.clone());
@@ -1128,13 +1150,13 @@ async fn manual_scroll_clears_pending_scroll_anchor() {
     assert!(app.entries[0].scroll.unwrap() < 50);
 
     // Test PageDown clears scroll_anchor
-    app.entries[0].scroll = Some(20);
+    app.entries[0].scroll = Some(10);
     app.entries[0].capture_scroll_anchor();
     assert!(app.entries[0].scroll_anchor.is_some());
 
     app.event(key(KeyCode::PageDown));
     assert!(app.entries[0].scroll_anchor.is_none());
-    assert!(app.entries[0].scroll.unwrap() > 20);
+    assert!(app.entries[0].scroll.unwrap() > 10);
 }
 
 #[test]
@@ -1144,6 +1166,7 @@ fn compaction_progress_trimmed_updates_entry_notice_and_survives_finish() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
     let turn_id = causa::kernel::TurnId::new("work-trim");
     let work = WorkRef {
         conversation_id: "session-trim".into(),
@@ -1266,7 +1289,11 @@ async fn test_mc07_tui_micro_compact_zero_reads_on_open_tools_on_demand_and_scro
             .expect("anchor row in initial transcript")
     };
     let pre_transcript = app1.entries[0].transcript.clone();
-    let pre_rows = crate::transcript::Rows::wrap(pre_transcript.clone(), app1.view_width);
+    let pre_rows = crate::transcript::Rows::wrap(
+        pre_transcript.clone(),
+        app1.view_width,
+        &crate::render::theme::Theme::dark(),
+    );
     let pre_version = app1.entries[0].material_version.clone();
 
     // Submit a message -> triggers hot-cache Path A micro-compaction without an LLM summary call.
@@ -1481,6 +1508,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
+    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
 
     // 1. Unknown context_window -> /context reports unknown window & inactive auto-compaction
     let server = Server::new().await;
@@ -1564,7 +1592,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
         .buffer()
         .content()
         .iter()
-        .filter(|c| c.fg == crate::render::theme::WARN)
+        .filter(|c| c.fg == crate::render::theme::Theme::dark().warn)
         .collect();
     assert!(
         !warn_cells.is_empty(),
@@ -1589,7 +1617,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
         .buffer()
         .content()
         .iter()
-        .filter(|c| c.fg == crate::render::theme::ERR)
+        .filter(|c| c.fg == crate::render::theme::Theme::dark().err)
         .collect();
     assert!(
         !err_cells.is_empty(),

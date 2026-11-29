@@ -108,7 +108,16 @@ pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), Applicatio
 
 pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
     let _writer_guard = entry.writer_gate.lock().await;
-    let (writer, pending, consumed, attempted, history_store, entry_agent_id, media_vault) = {
+    let (
+        writer,
+        pending,
+        consumed,
+        pending_checkpoints,
+        attempted,
+        history_store,
+        entry_agent_id,
+        media_vault,
+    ) = {
         let mut state = entry.lock();
         state.save_requested = false;
         state.save_in_flight = true;
@@ -124,6 +133,7 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             }
         }
         let consumed = state.pending_consumed.clone();
+        let pending_checkpoints = state.pending_checkpoints.clone();
         if entry
             .coordinator
             .get()
@@ -146,12 +156,17 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             state.writer.clone().expect("persistent writer"),
             pending,
             consumed,
+            pending_checkpoints,
             attempted,
             history_store,
             entry.target.conversation_id.as_str().to_owned(),
             entry.media_vault.clone(),
         )
     };
+    let committed_checkpoint_ids: Vec<String> = pending_checkpoints
+        .iter()
+        .map(|cp| cp.checkpoint.checkpoint_id.clone())
+        .collect();
     // Both the supervisor and blocking closure own the writer. Dropping a wait
     // cannot release the OS lock while serialization/replacement may still run.
     let result = io(host, move || {
@@ -178,12 +193,13 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     },
                 ))
             })?;
-        writer.commit_with_consumed_events_and_media(
+        writer.commit_with_consumed_events_media_and_checkpoints(
             &pending,
             &entry_agent_id,
             &consumed.delivered_ids,
             &consumed.dropped_ids,
             &media_blobs,
+            &pending_checkpoints,
         )
     })
     .await;
@@ -218,6 +234,11 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     state.saved_reasoning_effort = Some(effort);
                 }
                 state.pending = None;
+                if !committed_checkpoint_ids.is_empty() {
+                    state.pending_checkpoints.retain(|cp| {
+                        !committed_checkpoint_ids.contains(&cp.checkpoint.checkpoint_id)
+                    });
+                }
                 let committed_consumed = std::mem::take(&mut state.pending_consumed);
                 state.save_requested = false;
                 let coord_blocked = entry.coordinator.get().and_then(|c| c.save_blocked_error());

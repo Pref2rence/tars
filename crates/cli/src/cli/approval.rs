@@ -4,8 +4,9 @@ use std::io::{BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tars_core::permission::{
-    ApprovalDecision, ApprovalSubject, CommandTarget, PermissionMode, WriteAction, command_body,
-    escape_untrusted_text,
+    ApprovalDecision, ApprovalRequest, ApprovalSubject, ClarificationAnswer, ClarificationDecision,
+    ClarificationQuestion, ClarificationRequest, CommandTarget, PermissionMode, WriteAction,
+    command_body, escape_untrusted_text,
 };
 
 pub(crate) fn should_connect_approvals(
@@ -251,7 +252,259 @@ pub(crate) fn ask_approval_with_agent<R: BufRead, W: Write>(
     }
 }
 
-/// Handle to the background thread that reads approval answers.
+pub(crate) fn ask_clarification_with_agent<R: BufRead, W: Write>(
+    questions: &[ClarificationQuestion],
+    agent_label: Option<&str>,
+    reader: &mut R,
+    writer: &mut W,
+    prompt_open: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> std::io::Result<ClarificationDecision> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(ClarificationDecision::Cancelled {
+            reason: Some("cancelled".into()),
+        });
+    }
+    let agent_prefix = agent_label
+        .map(|name| format!("[agent: {}] ", escape_untrusted_text(name)))
+        .unwrap_or_default();
+
+    writeln!(
+        writer,
+        "TARS: {agent_prefix}clarification needed ({} question(s)):",
+        questions.len()
+    )?;
+
+    let mut answers = Vec::with_capacity(questions.len());
+    for (q_idx, question) in questions.iter().enumerate() {
+        if cancelled.load(Ordering::SeqCst) {
+            return Ok(ClarificationDecision::Cancelled {
+                reason: Some("cancelled".into()),
+            });
+        }
+        if questions.len() > 1 {
+            writeln!(
+                writer,
+                "\n[{}/{}] {}",
+                q_idx + 1,
+                questions.len(),
+                escape_untrusted_text(&question.question)
+            )?;
+        } else {
+            writeln!(writer, "{}", escape_untrusted_text(&question.question))?;
+        }
+        for (opt_idx, opt) in question.options.iter().enumerate() {
+            if let Some(desc) = &opt.description {
+                writeln!(
+                    writer,
+                    "  [{}] {} — {}",
+                    opt_idx + 1,
+                    escape_untrusted_text(&opt.label),
+                    escape_untrusted_text(desc)
+                )?;
+            } else {
+                writeln!(
+                    writer,
+                    "  [{}] {}",
+                    opt_idx + 1,
+                    escape_untrusted_text(&opt.label)
+                )?;
+            }
+        }
+        if question.allow_custom {
+            writeln!(writer, "  [c] Custom text")?;
+        }
+        writeln!(writer, "  [q] Cancel")?;
+        writer.flush()?;
+
+        let prompt_text = if question.multi_select {
+            if question.allow_custom {
+                "Select option(s) (comma-separated, e.g. 1,2), [c] custom, or [q] cancel: "
+                    .to_owned()
+            } else {
+                "Select option(s) (comma-separated, e.g. 1,2) or [q] cancel: ".to_owned()
+            }
+        } else if question.allow_custom {
+            format!(
+                "Select option [1-{}], [c] custom, or [q] cancel: ",
+                question.options.len()
+            )
+        } else {
+            format!(
+                "Select option [1-{}] or [q] cancel: ",
+                question.options.len()
+            )
+        };
+
+        let answer = loop {
+            if cancelled.load(Ordering::SeqCst) {
+                return Ok(ClarificationDecision::Cancelled {
+                    reason: Some("cancelled".into()),
+                });
+            }
+            write!(writer, "{prompt_text}")?;
+            writer.flush()?;
+            prompt_open.store(true, Ordering::SeqCst);
+
+            let mut line = String::new();
+            let bytes = reader.read_line(&mut line)?;
+            prompt_open.store(false, Ordering::SeqCst);
+
+            if cancelled.load(Ordering::SeqCst) {
+                return Ok(ClarificationDecision::Cancelled {
+                    reason: Some("cancelled".into()),
+                });
+            }
+            if bytes == 0 {
+                let _ = writeln!(writer);
+                return Ok(ClarificationDecision::Cancelled {
+                    reason: Some("cancelled".into()),
+                });
+            }
+
+            let trimmed = line.trim();
+            if trimmed.eq_ignore_ascii_case("q") || trimmed.eq_ignore_ascii_case("cancel") {
+                return Ok(ClarificationDecision::Cancelled {
+                    reason: Some("cancelled by user".into()),
+                });
+            }
+
+            if question.multi_select {
+                let mut valid = !trimmed.is_empty();
+                let mut selected_indices = Vec::new();
+                let mut wants_custom = false;
+                for raw_token in trimmed.split(',') {
+                    let token = raw_token.trim();
+                    if token.is_empty() {
+                        valid = false;
+                        break;
+                    }
+                    if question.allow_custom
+                        && (token.eq_ignore_ascii_case("c") || token.eq_ignore_ascii_case("custom"))
+                    {
+                        wants_custom = true;
+                    } else if let Ok(num) = token.parse::<usize>()
+                        && (1..=question.options.len()).contains(&num)
+                    {
+                        let idx = num - 1;
+                        if !selected_indices.contains(&idx) {
+                            selected_indices.push(idx);
+                        }
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !valid {
+                    writeln!(writer, "Invalid selection; please try again.")?;
+                    continue;
+                }
+                let custom_text = if wants_custom {
+                    let Some(text) =
+                        read_custom_clarification_text(reader, writer, prompt_open, cancelled)?
+                    else {
+                        if cancelled.load(Ordering::SeqCst) {
+                            return Ok(ClarificationDecision::Cancelled {
+                                reason: Some("cancelled".into()),
+                            });
+                        }
+                        continue;
+                    };
+                    Some(text)
+                } else {
+                    None
+                };
+                if selected_indices.is_empty() && custom_text.is_none() {
+                    writeln!(writer, "Select at least one option or enter custom text.")?;
+                    continue;
+                }
+                let selected_labels = selected_indices
+                    .iter()
+                    .map(|&idx| question.options[idx].label.clone())
+                    .collect();
+                break ClarificationAnswer {
+                    question_id: question.id.clone(),
+                    question_index: q_idx,
+                    selected_indices,
+                    selected_labels,
+                    custom_text,
+                };
+            }
+
+            if question.allow_custom
+                && (trimmed.eq_ignore_ascii_case("c") || trimmed.eq_ignore_ascii_case("custom"))
+            {
+                let Some(text) =
+                    read_custom_clarification_text(reader, writer, prompt_open, cancelled)?
+                else {
+                    if cancelled.load(Ordering::SeqCst) {
+                        return Ok(ClarificationDecision::Cancelled {
+                            reason: Some("cancelled".into()),
+                        });
+                    }
+                    continue;
+                };
+                break ClarificationAnswer {
+                    question_id: question.id.clone(),
+                    question_index: q_idx,
+                    selected_indices: Vec::new(),
+                    selected_labels: Vec::new(),
+                    custom_text: Some(text),
+                };
+            }
+
+            if let Ok(num) = trimmed.parse::<usize>()
+                && (1..=question.options.len()).contains(&num)
+            {
+                let idx = num - 1;
+                break ClarificationAnswer {
+                    question_id: question.id.clone(),
+                    question_index: q_idx,
+                    selected_indices: vec![idx],
+                    selected_labels: vec![question.options[idx].label.clone()],
+                    custom_text: None,
+                };
+            }
+            writeln!(writer, "Invalid selection; please try again.")?;
+        };
+        answers.push(answer);
+    }
+
+    Ok(ClarificationDecision::Answered { answers })
+}
+
+fn read_custom_clarification_text<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    prompt_open: &AtomicBool,
+    cancelled: &AtomicBool,
+) -> std::io::Result<Option<String>> {
+    write!(writer, "Enter custom response (empty to go back): ")?;
+    writer.flush()?;
+    prompt_open.store(true, Ordering::SeqCst);
+    let mut custom_line = String::new();
+    let bytes = reader.read_line(&mut custom_line)?;
+    prompt_open.store(false, Ordering::SeqCst);
+    if cancelled.load(Ordering::SeqCst) || bytes == 0 {
+        if bytes == 0 {
+            let _ = writeln!(writer);
+        }
+        return Ok(None);
+    }
+    let trimmed = custom_line.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_owned()))
+    }
+}
+
+enum PromptRequest {
+    Approval(ApprovalRequest),
+    Clarification(ClarificationRequest),
+}
+
+/// Handle to the background thread that reads approval and clarification answers.
 pub(crate) struct ApproverHandle {
     prompt_open: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
@@ -272,7 +525,34 @@ impl ApproverHandle {
 }
 
 pub(crate) fn spawn_approver(session: &tars_core::application::ManagedSession) -> ApproverHandle {
-    let mut rx = session.connect_approvals();
+    let mut approvals_rx = session.connect_approvals();
+    let mut clarifications_rx = session.connect_clarifications();
+    let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::channel::<PromptRequest>(32);
+    tokio::runtime::Handle::current().spawn(async move {
+        let mut approvals_open = true;
+        let mut clarifications_open = true;
+        while approvals_open || clarifications_open {
+            tokio::select! {
+                res = approvals_rx.recv(), if approvals_open => match res {
+                    Some(req) => {
+                        if prompt_tx.send(PromptRequest::Approval(req)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => approvals_open = false,
+                },
+                res = clarifications_rx.recv(), if clarifications_open => match res {
+                    Some(req) => {
+                        if prompt_tx.send(PromptRequest::Clarification(req)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => clarifications_open = false,
+                },
+            }
+        }
+    });
+
     let prompt_open = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::new(AtomicBool::new(false));
     let prompt_open_thread = prompt_open.clone();
@@ -284,34 +564,73 @@ pub(crate) fn spawn_approver(session: &tars_core::application::ManagedSession) -
             let stdin = std::io::stdin();
             let mut reader = stdin.lock();
             let mut writer = std::io::stderr();
-            while let Some(request) = rx.blocking_recv() {
-                if cancelled_thread.load(Ordering::SeqCst) {
-                    let _ = request.reply.send(ApprovalDecision::Deny { reason: None });
-                    continue;
-                }
-                let agent_label = if request.agent_id != request.work.conversation_id.as_str()
-                    || request.agent_name != "main"
-                {
-                    Some(request.agent_name.as_str())
-                } else {
-                    None
-                };
-                match ask_approval_with_agent(
-                    &request.tool_name,
-                    request.mode,
-                    &request.subject,
-                    agent_label,
-                    &mut reader,
-                    &mut writer,
-                    &prompt_open_thread,
-                    &cancelled_thread,
-                ) {
-                    Ok(decision) => {
-                        let _ = request.reply.send(decision);
+            while let Some(item) = prompt_rx.blocking_recv() {
+                match item {
+                    PromptRequest::Approval(request) => {
+                        if cancelled_thread.load(Ordering::SeqCst) {
+                            let _ = request.reply.send(ApprovalDecision::Deny { reason: None });
+                            continue;
+                        }
+                        let agent_label = if request.agent_id
+                            != request.work.conversation_id.as_str()
+                            || request.agent_name != "main"
+                        {
+                            Some(request.agent_name.as_str())
+                        } else {
+                            None
+                        };
+                        match ask_approval_with_agent(
+                            &request.tool_name,
+                            request.mode,
+                            &request.subject,
+                            agent_label,
+                            &mut reader,
+                            &mut writer,
+                            &prompt_open_thread,
+                            &cancelled_thread,
+                        ) {
+                            Ok(decision) => {
+                                let _ = request.reply.send(decision);
+                            }
+                            Err(_) => {
+                                let _ = request.reply.send(ApprovalDecision::Deny { reason: None });
+                                break;
+                            }
+                        }
                     }
-                    Err(_) => {
-                        let _ = request.reply.send(ApprovalDecision::Deny { reason: None });
-                        break;
+                    PromptRequest::Clarification(request) => {
+                        if cancelled_thread.load(Ordering::SeqCst) {
+                            let _ = request.reply.send(ClarificationDecision::Cancelled {
+                                reason: Some("cancelled".into()),
+                            });
+                            continue;
+                        }
+                        let agent_label = if request.agent_id
+                            != request.work.conversation_id.as_str()
+                            || request.agent_name != "main"
+                        {
+                            Some(request.agent_name.as_str())
+                        } else {
+                            None
+                        };
+                        match ask_clarification_with_agent(
+                            &request.questions,
+                            agent_label,
+                            &mut reader,
+                            &mut writer,
+                            &prompt_open_thread,
+                            &cancelled_thread,
+                        ) {
+                            Ok(decision) => {
+                                let _ = request.reply.send(decision);
+                            }
+                            Err(_) => {
+                                let _ = request.reply.send(ClarificationDecision::Cancelled {
+                                    reason: Some("input closed".into()),
+                                });
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -1080,6 +1399,277 @@ mod tests {
         assert!(
             rendered.starts_with("TARS: [agent: worker] write_file wants to update notes.txt"),
             "{rendered}"
+        );
+    }
+
+    fn sample_clarification_questions() -> Vec<ClarificationQuestion> {
+        use tars_core::permission::ClarificationOption;
+        vec![
+            ClarificationQuestion {
+                id: "q_db".into(),
+                question: "Pick database?".into(),
+                multi_select: false,
+                allow_custom: true,
+                options: vec![
+                    ClarificationOption {
+                        label: "SQLite".into(),
+                        description: Some("Local file".into()),
+                    },
+                    ClarificationOption {
+                        label: "Postgres".into(),
+                        description: None,
+                    },
+                ],
+            },
+            ClarificationQuestion {
+                id: "q_mods".into(),
+                question: "Pick modules?".into(),
+                multi_select: true,
+                allow_custom: true,
+                options: vec![
+                    ClarificationOption {
+                        label: "Auth".into(),
+                        description: None,
+                    },
+                    ClarificationOption {
+                        label: "Cache".into(),
+                        description: None,
+                    },
+                    ClarificationOption {
+                        label: "Metrics".into(),
+                        description: None,
+                    },
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn clarification_single_multi_custom_and_agent_prefix() {
+        let questions = sample_clarification_questions();
+        let prompt_open = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(false);
+
+        // Single-select invalid retry -> '2', then multi-select "1,3,c" -> custom text.
+        let mut reader = Cursor::new(b"9\n2\n1,3,c\nAudit trail\n".as_slice());
+        let mut writer = Vec::new();
+        let decision = ask_clarification_with_agent(
+            &questions,
+            Some("scout\x1b[31m"),
+            &mut reader,
+            &mut writer,
+            &prompt_open,
+            &cancelled,
+        )
+        .unwrap();
+        let out = String::from_utf8(writer).unwrap();
+        assert!(out.contains("TARS: [agent: scout"), "{out}");
+        assert!(!out.contains('\x1b'), "ANSI must be escaped: {out}");
+        assert!(out.contains("[1/2] Pick database?"), "{out}");
+        assert!(out.contains("[1] SQLite — Local file"), "{out}");
+        assert!(
+            out.contains("Invalid selection; please try again."),
+            "{out}"
+        );
+        assert_eq!(
+            decision,
+            ClarificationDecision::Answered {
+                answers: vec![
+                    ClarificationAnswer {
+                        question_id: "q_db".into(),
+                        question_index: 0,
+                        selected_indices: vec![1],
+                        selected_labels: vec!["Postgres".into()],
+                        custom_text: None,
+                    },
+                    ClarificationAnswer {
+                        question_id: "q_mods".into(),
+                        question_index: 1,
+                        selected_indices: vec![0, 2],
+                        selected_labels: vec!["Auth".into(), "Metrics".into()],
+                        custom_text: Some("Audit trail".into()),
+                    },
+                ]
+            }
+        );
+
+        // Single-select custom input directly ('c' -> custom text), second question 'q' cancels.
+        let mut reader = Cursor::new(b"c\nDuckDB\nq\n".as_slice());
+        let mut writer = Vec::new();
+        let cancelled_decision = ask_clarification_with_agent(
+            &questions,
+            None,
+            &mut reader,
+            &mut writer,
+            &prompt_open,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(
+            cancelled_decision,
+            ClarificationDecision::Cancelled {
+                reason: Some("cancelled by user".into())
+            }
+        );
+
+        // Single-select custom input on 1-question prompt succeeds cleanly.
+        let mut reader = Cursor::new(b"c\nDuckDB\n".as_slice());
+        let mut writer = Vec::new();
+        let custom_only = ask_clarification_with_agent(
+            &questions[..1],
+            None,
+            &mut reader,
+            &mut writer,
+            &prompt_open,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(
+            custom_only,
+            ClarificationDecision::Answered {
+                answers: vec![ClarificationAnswer {
+                    question_id: "q_db".into(),
+                    question_index: 0,
+                    selected_indices: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("DuckDB".into()),
+                }]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn clarification_session_fails_closed_when_not_connected() {
+        use std::sync::Mutex;
+        use tars_core::application::{PreparedCreate, SessionHost, text_input};
+        use tars_core::config::{Config, DefinitionOverrides};
+        use tars_core::definition::Provider;
+        use tars_core::session::{SubmitRequest, WorkState};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://{addr}/v1/chat/completions");
+        let recorded_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded_clone = recorded_requests.clone();
+
+        tokio::spawn(async move {
+            let ask_args = serde_json::json!({
+                "questions": [{
+                    "question": "Pick one?",
+                    "options": [{"label": "A"}, {"label": "B"}]
+                }]
+            })
+            .to_string();
+            let sse1 = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                serde_json::json!({
+                    "id": "chat1",
+                    "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_ask_1", "type": "function", "function": {"name": "ask_user", "arguments": ask_args}}]}, "finish_reason": null}]
+                }),
+                serde_json::json!({
+                    "id": "chat1",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+                }),
+            );
+            let sse2 = format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                serde_json::json!({
+                    "id": "chat1",
+                    "choices": [{"index": 0, "delta": {"content": "handled fail-closed"}, "finish_reason": null}]
+                }),
+                serde_json::json!({
+                    "id": "chat1",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+                }),
+            );
+            for body in [sse1, sse2] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let (header_end, content_len) = loop {
+                    let mut chunk = [0u8; 4096];
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    if count == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&chunk[..count]);
+                    if let Some(end) = data.windows(4).position(|b| b == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&data[..end]);
+                        let len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        break (end + 4, len);
+                    }
+                };
+                while data.len() < header_end + content_len {
+                    let mut chunk = [0u8; 4096];
+                    let count = socket.read(&mut chunk).await.unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&chunk[..count]);
+                }
+                recorded_clone
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&data).into_owned());
+                let payload = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(payload.as_bytes()).await.unwrap();
+            }
+        });
+
+        let store = tempfile::tempdir().unwrap();
+        let host = SessionHost::new(Some(store.path().to_path_buf())).with_ask_user_enabled(true);
+        let def = Config::default()
+            .definition(
+                None,
+                DefinitionOverrides {
+                    provider: Some(Provider::OpenAiChat),
+                    model: Some("fixture-model".into()),
+                    endpoint: Some(endpoint),
+                    api_key_env: Some("PATH".into()),
+                    permission_mode: Some(PermissionMode::Ask),
+                    code_execution_enabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let prepared = PreparedCreate::prepare_transient(def, None).unwrap();
+        let session = host.create(prepared).await.unwrap();
+        // Deliberately do NOT call `session.connect_clarifications()`.
+        let receipt = session
+            .submit(SubmitRequest {
+                request_key: "ask-fail-closed".into(),
+                blocks: vec![text_input("ask")],
+            })
+            .unwrap();
+        loop {
+            let obs = session
+                .wait(&receipt.work, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+            if matches!(obs.state, WorkState::Finished(_)) {
+                break;
+            }
+        }
+        let saw_rejected = recorded_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|req| req.contains("NO_CLARIFICATION_ROUTE"));
+        assert!(
+            saw_rejected,
+            "expected NO_CLARIFICATION_ROUTE rejection in model request"
         );
     }
 }

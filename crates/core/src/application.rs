@@ -4,6 +4,7 @@ mod execution;
 
 pub use execution::{multimodal_input, text_input};
 
+mod checkpoints;
 mod closing;
 mod coordinator;
 mod entry;
@@ -17,11 +18,13 @@ mod supervisor;
 mod types;
 
 pub use crate::assembly::{AssemblyError, CredentialUnavailableReason};
-pub use crate::mcp::McpStartError;
+pub use crate::mcp::{McpStartError, WorkspaceMcpReport, WorkspaceMcpTrustPrompt};
 pub use crate::store::{
-    CommitStage, LegacyImportSummary, MAX_SESSION_TITLE_CHARS, StoreError, TrustedWorkspaceFolder,
+    CommitStage, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES,
+    MAX_SESSION_TITLE_CHARS, PromptHistoryItem, StoreError, TrustedWorkspaceFolder,
     validate_session_title,
 };
+pub use crate::tools::{BackgroundShellInfo, BackgroundShellStatus};
 pub use crate::usage::{
     CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsageFigures, UsagePurpose,
     UsageTotals, WorkUsage, session_usage_lines,
@@ -42,10 +45,12 @@ pub use repair::{
 pub use types::{
     ApplicationError, CloseOutcome, ClosePolicy, CommitDisposition, CompactionSettings,
     ContextUsage, HostOptions, Lifecycle, ManagedSubmitRejection, MaterialSnapshot,
-    MaterialVersion, OpenReport, PreparedCreate, SaveStatus, SavedAgentInspection,
-    SavedAgentSummary, SavedOperationSummary, SavedSessionInspection, SavedSessionSummary,
-    SessionCandidate, SessionListing, SessionSelectorError, SessionStatus, SessionTarget,
-    WorkspaceRulesReport, resolve_session_selector_from_listings,
+    MaterialVersion, OpenReport, PreparedCreate, RewindMode, RewindOutcome, RewindPoint,
+    SaveStatus, SavedAgentInspection, SavedAgentSummary, SavedOperationSummary,
+    SavedSessionInspection, SavedSessionSummary, SessionCandidate, SessionListing,
+    SessionSelectorError, SessionStatus, SessionTarget, UserShellResult, WorkspaceDiffFile,
+    WorkspaceDiffReport, WorkspaceDiffSource, WorkspaceDiffStatus, WorkspaceRulesReport,
+    resolve_session_selector_from_listings,
 };
 
 #[cfg(test)]

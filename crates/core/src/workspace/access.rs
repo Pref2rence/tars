@@ -8,7 +8,7 @@ pub struct Workspace {
     #[cfg(unix)]
     pub(crate) root: rustix::fd::OwnedFd,
     #[cfg(unix)]
-    device: rustix::fs::Dev,
+    pub(super) device: rustix::fs::Dev,
 }
 
 /// Classification of a directory entry without following symbolic links.

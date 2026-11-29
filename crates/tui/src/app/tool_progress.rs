@@ -1,5 +1,5 @@
 //! Bounded transient tool state; complete content comes from material cache.
-use crate::render::theme;
+use crate::render::theme::{self, Theme};
 use causa::kernel::ToolResultStatus;
 use ratatui::{
     style::{Modifier, Style},
@@ -102,7 +102,12 @@ impl ToolView {
         usize::from(self.lost > 0 || self.truncated) + self.calls.len()
     }
 
-    pub fn styled_lines(&self, now: Instant, spinner_frame: usize) -> Vec<Line<'static>> {
+    pub fn styled_lines(
+        &self,
+        now: Instant,
+        spinner_frame: usize,
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
         let mut lines = Vec::with_capacity(self.line_count());
         if self.lost > 0 || self.truncated {
             lines.push(Line::styled(
@@ -120,7 +125,7 @@ impl ToolView {
                         ""
                     }
                 ),
-                Style::default().fg(theme::WARN),
+                Style::default().fg(theme.warn),
             ));
         }
         let spinner = theme::SPINNER_FRAMES[spinner_frame % theme::SPINNER_FRAMES.len()];
@@ -145,46 +150,46 @@ impl ToolView {
             );
 
             let (glyph, glyph_color, phase_label, is_active) = match call.phase {
-                ToolPhase::Waiting => (spinner, theme::ACCENT, "Waiting", true),
-                ToolPhase::Running => (spinner, theme::ACCENT, "Running", true),
+                ToolPhase::Waiting => (spinner, theme.accent, "Waiting", true),
+                ToolPhase::Running => (spinner, theme.accent, "Running", true),
                 ToolPhase::Returned if call.operation_not_started => (
                     theme::TOOL_WARN_GLYPH,
-                    theme::WARN,
+                    theme.warn,
                     "Not executed · Pending material commit",
                     false,
                 ),
                 ToolPhase::Returned if call.status == Some(ToolResultStatus::UnknownOutcome) => (
                     theme::TOOL_WARN_GLYPH,
-                    theme::WARN,
+                    theme.warn,
                     "Execution result unknown · Pending material commit",
                     false,
                 ),
                 ToolPhase::Returned => {
-                    let (g, c) = terminal_status_glyph(&call.status);
+                    let (g, c) = terminal_status_glyph(&call.status, theme);
                     (g, c, "Returned · Pending material commit", false)
                 }
                 ToolPhase::Committed if call.operation_not_started => (
                     theme::TOOL_WARN_GLYPH,
-                    theme::WARN,
+                    theme.warn,
                     "Committed · Not executed",
                     false,
                 ),
                 ToolPhase::Committed if call.status == Some(ToolResultStatus::UnknownOutcome) => (
                     theme::TOOL_WARN_GLYPH,
-                    theme::WARN,
+                    theme.warn,
                     "Committed · Execution result unknown",
                     false,
                 ),
                 ToolPhase::Committed => {
-                    let (g, c) = terminal_status_glyph(&call.status);
+                    let (g, c) = terminal_status_glyph(&call.status, theme);
                     (g, c, "Committed", false)
                 }
                 ToolPhase::NotStarted => {
-                    (theme::TOOL_WARN_GLYPH, theme::WARN, "Not executed", false)
+                    (theme::TOOL_WARN_GLYPH, theme.warn, "Not executed", false)
                 }
                 ToolPhase::Unknown => (
                     theme::TOOL_WARN_GLYPH,
-                    theme::WARN,
+                    theme.warn,
                     "Execution result unknown",
                     false,
                 ),
@@ -217,19 +222,19 @@ impl ToolView {
             if is_active {
                 spans.push(Span::styled(
                     format!(" · {phase_label}"),
-                    Style::default().fg(theme::ACCENT),
+                    Style::default().fg(theme.accent),
                 ));
                 spans.push(Span::styled(
                     format!(" · {elapsed_str}{provenance}"),
-                    Style::default().fg(theme::MUTED),
+                    Style::default().fg(theme.muted),
                 ));
             } else {
-                let meta_color = if glyph_color == theme::ERR {
-                    theme::ERR
-                } else if glyph_color == theme::WARN {
-                    theme::WARN
+                let meta_color = if glyph_color == theme.err {
+                    theme.err
+                } else if glyph_color == theme.warn {
+                    theme.warn
                 } else {
-                    theme::MUTED
+                    theme.muted
                 };
                 spans.push(Span::styled(
                     format!(" · {phase_label}{status} · {elapsed_str}{provenance}"),
@@ -249,7 +254,7 @@ impl ToolView {
             .filter_map(|t| t.finished_at.or(Some(t.started_at)))
             .max()
             .unwrap_or_else(Instant::now);
-        self.styled_lines(now, 0)
+        self.styled_lines(now, 0, &Theme::dark())
             .into_iter()
             .map(|line| {
                 line.spans
@@ -263,6 +268,7 @@ impl ToolView {
 
 fn terminal_status_glyph(
     status: &Option<ToolResultStatus>,
+    theme: &Theme,
 ) -> (&'static str, ratatui::style::Color) {
     match status {
         Some(
@@ -270,8 +276,8 @@ fn terminal_status_glyph(
             | ToolResultStatus::Rejected
             | ToolResultStatus::Cancelled
             | ToolResultStatus::TimedOut,
-        ) => (theme::TOOL_ERR_GLYPH, theme::ERR),
-        Some(ToolResultStatus::UnknownOutcome) => (theme::TOOL_WARN_GLYPH, theme::WARN),
-        _ => (theme::TOOL_DONE_GLYPH, theme::OK),
+        ) => (theme::TOOL_ERR_GLYPH, theme.err),
+        Some(ToolResultStatus::UnknownOutcome) => (theme::TOOL_WARN_GLYPH, theme.warn),
+        _ => (theme::TOOL_DONE_GLYPH, theme.ok),
     }
 }

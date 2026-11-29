@@ -720,3 +720,47 @@ fn cli_run_uses_sibling_credentials_store_and_refuses_global_env_or_no_config() 
         "{no_cfg_err}"
     );
 }
+
+#[test]
+fn non_tty_print_mode_does_not_enable_ask_user_or_hang() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoint, requests) = server(200, chat(), Duration::ZERO);
+    let output = Command::new(env!("CARGO_BIN_EXE_tars"))
+        .env_remove("TARS_CONFIG")
+        .env("TARS_HOME", dir.path())
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .args([
+            "--no-config",
+            "--provider",
+            "openai-chat",
+            "--model",
+            "fixture-model",
+            "--endpoint",
+            &endpoint,
+            "--api-key-env",
+            "PATH",
+            "-p",
+            "hello",
+            "--json",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let tool_names: Vec<&str> = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| {
+            tool["name"]
+                .as_str()
+                .or_else(|| tool["function"]["name"].as_str())
+        })
+        .collect();
+    assert!(
+        !tool_names.contains(&"ask_user"),
+        "non-TTY -p must not declare ask_user: {tool_names:?}"
+    );
+}

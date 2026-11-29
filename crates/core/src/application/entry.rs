@@ -17,6 +17,43 @@ pub(crate) struct WorkspaceRulesSnapshot {
     pub rules: Vec<crate::permission::CommandRule>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingTurnAnchor {
+    pub work: WorkRef,
+    pub turn_seq: u64,
+    pub prompt_preview: String,
+    pub anchor_block_id: String,
+    pub context_block_count: usize,
+    pub history_record_count: usize,
+    pub last_history_record_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckpointFileRecord {
+    pub rel_path: String,
+    pub existed: bool,
+    pub file_mode: Option<u32>,
+    pub pre_sha256: Option<String>,
+    pub post_sha256: Option<String>,
+    pub pre_blob_id: Option<String>,
+    pub pre_bytes: Option<Vec<u8>>,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckpointRecord {
+    pub checkpoint_id: String,
+    pub turn_seq: u64,
+    pub work_id: Option<String>,
+    pub prompt_preview: String,
+    pub anchor_block_id: String,
+    pub context_block_count: usize,
+    pub history_record_count: usize,
+    pub last_history_record_id: Option<String>,
+    pub created_at_ms: u64,
+    pub files: Vec<CheckpointFileRecord>,
+}
+
 pub(crate) struct Entry {
     pub target: SessionTarget,
     pub state: Mutex<State>,
@@ -30,6 +67,8 @@ pub(crate) struct Entry {
     pub model_profiles: Arc<BTreeMap<String, ModelProfile>>,
     pub media_vault: Arc<crate::media::MediaVault>,
     pub discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
+    pub background_shells: Arc<crate::tools::BackgroundShellRegistry>,
+    pub on_demand_command_runtime: Mutex<Option<Arc<crate::tools::CommandRuntime>>>,
     #[cfg(test)]
     pub panic_owner: Notify,
     #[cfg(test)]
@@ -57,10 +96,15 @@ pub(crate) struct State {
     pub last_root_work: Option<WorkRef>,
     /// A manual compaction is between its material snapshot and its edit.
     pub compacting: bool,
+    /// A rewind operation is currently checking/applying file and Context changes.
+    pub rewinding: bool,
     /// Number of active in-flight `SessionHost::fork` operations reading this open session.
     pub forking: usize,
     pub pending: Option<Arc<PreparedCommit>>,
     pub pending_consumed: ConsumedInboxEvents,
+    pub pending_turn_anchor: Option<PendingTurnAnchor>,
+    pub checkpoints: Vec<CheckpointRecord>,
+    pub pending_checkpoints: Vec<crate::store::NewCheckpointCommit>,
     pub save_requested: bool,
     pub save_in_flight: bool,
     pub pending_attempted: bool,
@@ -72,6 +116,8 @@ pub(crate) struct State {
     pub workspace_rules_snapshot: Option<WorkspaceRulesSnapshot>,
     pub workspace_agents_snapshot: Option<WorkspaceAgentsSnapshot>,
     pub trusted_workspace_agents: Vec<AgentPreset>,
+    pub pending_workspace_mcp_prompt: Option<crate::mcp::WorkspaceMcpTrustPrompt>,
+    pub workspace_mcp_snapshot: Option<crate::mcp::WorkspaceMcpSnapshot>,
     /// Title and last-activity time of the last stored record.
     pub saved: crate::store::RecordMetadata,
     /// Explicit live title override set by `ManagedSession::rename` (`None` = preserve auto-derive).
@@ -114,6 +160,8 @@ impl Entry {
             model_profiles: Arc::new(model_profiles),
             media_vault: Arc::new(crate::media::MediaVault::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
+            background_shells: Arc::new(crate::tools::BackgroundShellRegistry::new()),
+            on_demand_command_runtime: Mutex::new(None),
             snapshot_clones,
             state: Mutex::new(State {
                 definition: prepared.as_ref().map(|p| p.definition.clone()),
@@ -140,9 +188,13 @@ impl Entry {
                 root_work_seq: 0,
                 last_root_work: None,
                 compacting: false,
+                rewinding: false,
                 forking: 0,
                 pending: None,
                 pending_consumed: ConsumedInboxEvents::default(),
+                pending_turn_anchor: None,
+                checkpoints: Vec::new(),
+                pending_checkpoints: Vec::new(),
                 save_requested: false,
                 save_in_flight: false,
                 pending_attempted: false,
@@ -154,6 +206,8 @@ impl Entry {
                 workspace_rules_snapshot: None,
                 workspace_agents_snapshot: None,
                 trusted_workspace_agents: Vec::new(),
+                pending_workspace_mcp_prompt: None,
+                workspace_mcp_snapshot: None,
                 saved,
                 desired_title: None,
                 saved_effective_mode: None,
@@ -243,6 +297,11 @@ impl Entry {
         }
         if state.compacting {
             return Err(ApplicationError::Compacting);
+        }
+        if state.rewinding {
+            return Err(ApplicationError::RewindBlocked(
+                "session materials are being rewound".into(),
+            ));
         }
         if state.forking > 0 {
             return Err(ApplicationError::ForkNotReady(

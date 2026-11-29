@@ -124,6 +124,11 @@ impl RunOptions {
                     }
                     no_code_execution = true;
                 }
+                "--trust-workspace-mcp" => {
+                    return Err(CliError::argument(
+                        "--trust-workspace-mcp cannot be used with transient tars run; use a persistent session or tars -p --resume",
+                    ));
+                }
                 "--skill-dir" => {
                     let value = args
                         .next()

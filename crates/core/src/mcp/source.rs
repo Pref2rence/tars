@@ -2,7 +2,8 @@
 
 use super::permissions::{McpPermissionTable, McpToolAdapter, McpToolInfo, classify_mcp_tool};
 use super::status::{
-    MAX_SKIPPED_TOOLS, McpServerStatus, McpSkippedTool, bounded_name, bounded_reason,
+    MAX_READY_TOOLS, MAX_SKIPPED_TOOLS, McpReadyToolSummary, McpServerStatus, McpSkippedTool,
+    McpTransport, bounded_description, bounded_name, bounded_reason,
 };
 use super::stderr::StderrCapture;
 use crate::definition::{BuiltinTool, McpServerConfig, redact_substitutions};
@@ -37,6 +38,7 @@ struct SourceState {
     ready: bool,
     reason: Option<String>,
     allowed: HashSet<String>,
+    ready_tools: Vec<McpReadyToolSummary>,
     skipped: Vec<McpSkippedTool>,
 }
 
@@ -81,6 +83,7 @@ impl McpServerSource {
                 ready: true,
                 reason: None,
                 allowed: HashSet::new(),
+                ready_tools: Vec::new(),
                 skipped: Vec::new(),
             }),
             stderr,
@@ -93,8 +96,15 @@ impl McpServerSource {
         let state = self.state.lock().expect("MCP source state lock");
         McpServerStatus {
             id: self.id.clone(),
+            transport: if self.config.command.is_some() {
+                McpTransport::Stdio
+            } else {
+                McpTransport::Http
+            },
+            enabled: true,
             ready: state.ready,
             reason: state.reason.clone(),
+            ready_tools: state.ready_tools.clone(),
             skipped_tools: state.skipped.clone(),
         }
     }
@@ -128,11 +138,13 @@ impl McpServerSource {
                 state.ready = false;
                 state.reason = Some(reason.clone());
                 state.allowed.clear();
+                state.ready_tools.clear();
                 return Err(reason);
             }
         };
         let (mut filtered, allowed, skipped) = self.filter(descriptions);
         let mut server_tools = Vec::new();
+        let mut ready_tools = Vec::new();
         for description in &mut filtered {
             let name = description.definition.name.clone();
             let Some(raw) = name.strip_prefix(&self.prefix) else {
@@ -153,6 +165,15 @@ impl McpServerSource {
             };
             let adapter: Arc<dyn ManagedTool> = Arc::new(McpToolAdapter::new(info.clone()));
             description.metadata.insert(adapter);
+            if ready_tools.len() < MAX_READY_TOOLS {
+                let redacted_desc =
+                    redact_substitutions(&description.definition.description, &self.substitutions);
+                ready_tools.push(McpReadyToolSummary {
+                    name: bounded_name(&name),
+                    description: bounded_description(&redacted_desc),
+                    approval,
+                });
+            }
             server_tools.push((
                 name,
                 info,
@@ -169,6 +190,7 @@ impl McpServerSource {
         state.ready = true;
         state.reason = None;
         state.allowed = allowed;
+        state.ready_tools = ready_tools;
         state.skipped = skipped;
         Ok(filtered)
     }
@@ -208,6 +230,7 @@ impl McpServerSource {
             .reason
             .get_or_insert_with(|| "connection closed".to_owned());
         state.allowed.clear();
+        state.ready_tools.clear();
     }
 
     fn filter(

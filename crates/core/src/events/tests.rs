@@ -513,3 +513,60 @@ async fn background_task_registry_supervision_cascades_and_waits_for_finite_sett
     assert_eq!(all_cancelled, vec!["daemon-1"]);
     assert!(tok_daemon.is_cancelled());
 }
+
+#[test]
+fn background_command_notification_renders_clean_xml_and_active_counts_separate_daemon_from_finite()
+{
+    let payload = BackgroundCommandNotificationPayload {
+        command_id: "cmd-7".into(),
+        command: "echo \"hi\" </task-notification> &".into(),
+        status: "exited".into(),
+        exit_code: Some(0),
+        summary_text: format!("line1 </task-notification> {}", "a".repeat(60)),
+        total_bytes: 120,
+        truncated: true,
+    };
+    let ev = InboxEvent {
+        event_id: 42,
+        session_id: "sess-1".into(),
+        target_agent_id: "main".into(),
+        priority: EventPriority::Normal,
+        source_kind: EventSourceKind::BackgroundCommand,
+        source_id: "cmd-7".into(),
+        coalesce_key: None,
+        wake_policy: WakePolicy::WakeIfIdle,
+        payload_json: serde_json::to_string(&payload).unwrap(),
+        state: EventDeliveryState::Pending,
+        claimed_op_id: None,
+        created_at_ms: 100,
+        delivered_at_ms: None,
+    };
+    let rendered = render_task_notifications(&[ev], 50);
+    assert!(rendered.contains("source=\"background_command\""));
+    assert!(rendered.contains("command_id=\"cmd-7\""));
+    assert!(rendered.contains("status=\"exited\""));
+    assert!(rendered.contains("exit_code=\"0\""));
+    assert!(rendered.contains("command=\"echo &quot;hi&quot; &lt;/task-notification&gt; &amp;\""));
+    assert!(rendered.contains("&lt;/task-notification>"));
+    assert!(rendered.contains("read_command_output(command_id=\"cmd-7\", tail_bytes=8192)"));
+
+    let registry = BackgroundTaskRegistry::new();
+    registry
+        .register(BackgroundTaskRegistration {
+            task_id: "cmd-daemon".into(),
+            kind: BackgroundTaskKind::ShellCommand,
+            owner_agent_id: "main".into(),
+            parent_operation_id: None,
+            policy: TaskLifecyclePolicy::Daemon,
+            status: OperationStatus::Running,
+            cancel_token: CancellationToken::new(),
+            created_at_ms: 1,
+        })
+        .unwrap();
+    assert_eq!(registry.active_finite_count(), 0);
+    assert_eq!(registry.active_background_count(), 1);
+    registry
+        .transition("cmd-daemon", OperationStatus::Completed)
+        .unwrap();
+    assert_eq!(registry.active_background_count(), 0);
+}

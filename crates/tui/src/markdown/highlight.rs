@@ -1,8 +1,9 @@
 //! Pure-Rust, zero-unsafe, single-pass `O(n)` lexical syntax highlighter and
 //! unified diff line highlighter.
 
+use crate::render::theme::Theme;
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 
@@ -11,8 +12,6 @@ use ratatui::{
 /// Larger inputs fall back immediately to plain unhighlighted lines in `O(n)`
 /// time so oversized blocks never stall the background cache or UI.
 pub(crate) const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
-
-use crate::render::theme::MUTED;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Language {
@@ -102,7 +101,7 @@ fn split_code_lines(code: &str) -> Vec<&str> {
 ///
 /// Unknown/empty languages and inputs larger than [`MAX_HIGHLIGHT_BYTES`] fall
 /// back immediately to plain `Style::default()` lines with zero lines dropped.
-pub(crate) fn highlight_code(lang: &str, code: &str) -> Vec<Line<'static>> {
+pub(crate) fn highlight_code(lang: &str, code: &str, theme: &Theme) -> Vec<Line<'static>> {
     let sanitized = sanitize_text(code);
     let lines = split_code_lines(&sanitized);
     if code.len() > MAX_HIGHLIGHT_BYTES || sanitized.len() > MAX_HIGHLIGHT_BYTES {
@@ -120,23 +119,23 @@ pub(crate) fn highlight_code(lang: &str, code: &str) -> Vec<Line<'static>> {
     if language == Language::Diff {
         return lines
             .into_iter()
-            .map(highlight_diff_line_sanitized)
+            .map(|line| highlight_diff_line_sanitized(line, theme))
             .collect();
     }
     let mut state = LexerState::default();
     lines
         .into_iter()
-        .map(|line| Line::from(highlight_line(language, line, &mut state)))
+        .map(|line| Line::from(highlight_line(language, line, &mut state, theme)))
         .collect()
 }
 
-/// Highlight a single unified diff line (`+` green, `-` red, `@@` cyan, headers muted/bold).
-pub(crate) fn highlight_diff_line(line: &str) -> Line<'static> {
+/// Highlight a single unified diff line (`+` add, `-` del, `@@` hunk, headers muted/bold).
+pub(crate) fn highlight_diff_line(line: &str, theme: &Theme) -> Line<'static> {
     let clean = sanitize_single_line(line);
-    highlight_diff_line_sanitized(&clean)
+    highlight_diff_line_sanitized(&clean, theme)
 }
 
-fn highlight_diff_line_sanitized(line: &str) -> Line<'static> {
+fn highlight_diff_line_sanitized(line: &str, theme: &Theme) -> Line<'static> {
     let style = if line.starts_with("diff --git ")
         || line.starts_with("index ")
         || line.starts_with("+++")
@@ -147,37 +146,41 @@ fn highlight_diff_line_sanitized(line: &str) -> Line<'static> {
         || line.starts_with("rename from ")
         || line.starts_with("rename to ")
     {
-        Style::default().fg(MUTED).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(theme.muted)
+            .add_modifier(Modifier::BOLD)
     } else if line.starts_with("@@") {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(theme.diff_hunk)
     } else if line.starts_with('+') {
-        Style::default().fg(Color::Green)
+        Style::default().fg(theme.diff_add)
     } else if line.starts_with('-') {
-        Style::default().fg(Color::Red)
+        Style::default().fg(theme.diff_del)
     } else {
         Style::default()
     };
     Line::from(vec![Span::styled(line.to_owned(), style)])
 }
 
-fn comment_style() -> Style {
-    Style::default().fg(MUTED).add_modifier(Modifier::ITALIC)
+fn comment_style(theme: &Theme) -> Style {
+    Style::default()
+        .fg(theme.muted)
+        .add_modifier(Modifier::ITALIC)
 }
 
-fn string_style() -> Style {
-    Style::default().fg(Color::Green)
+fn string_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.syntax_string)
 }
 
-fn keyword_style() -> Style {
-    Style::default().fg(Color::Magenta)
+fn keyword_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.syntax_keyword)
 }
 
-fn type_style() -> Style {
-    Style::default().fg(Color::Cyan)
+fn type_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.syntax_type)
 }
 
-fn number_style() -> Style {
-    Style::default().fg(Color::Yellow)
+fn number_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.syntax_number)
 }
 
 fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
@@ -219,7 +222,12 @@ fn supports_hash_comments(lang: Language) -> bool {
     )
 }
 
-fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Span<'static>> {
+fn highlight_line(
+    lang: Language,
+    line: &str,
+    state: &mut LexerState,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -235,14 +243,14 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                 push_span(
                     &mut spans,
                     &line[trimmed_start..abs],
-                    type_style().add_modifier(Modifier::BOLD),
+                    type_style(theme).add_modifier(Modifier::BOLD),
                 );
-                push_span(&mut spans, &line[abs..], comment_style());
+                push_span(&mut spans, &line[abs..], comment_style(theme));
             } else {
                 push_span(
                     &mut spans,
                     &line[trimmed_start..],
-                    type_style().add_modifier(Modifier::BOLD),
+                    type_style(theme).add_modifier(Modifier::BOLD),
                 );
             }
             return spans;
@@ -271,7 +279,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                     i += char_len_at(line, i);
                 }
             }
-            push_span(&mut spans, &line[start..i], comment_style());
+            push_span(&mut spans, &line[start..i], comment_style(theme));
             continue;
         }
 
@@ -282,7 +290,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             if closed {
                 state.multiline_quote = None;
             }
-            push_span(&mut spans, &line[start..i], string_style());
+            push_span(&mut spans, &line[start..i], string_style(theme));
             continue;
         }
 
@@ -300,7 +308,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
 
         // Line / block comments
         if supports_slash_comments(lang) && i + 1 < len && b == b'/' && bytes[i + 1] == b'/' {
-            push_span(&mut spans, &line[i..], comment_style());
+            push_span(&mut spans, &line[i..], comment_style(theme));
             break;
         }
         if supports_block_comments(lang) && i + 1 < len && b == b'/' && bytes[i + 1] == b'*' {
@@ -322,18 +330,18 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                     i += char_len_at(line, i);
                 }
             }
-            push_span(&mut spans, &line[start..i], comment_style());
+            push_span(&mut spans, &line[start..i], comment_style(theme));
             continue;
         }
         if supports_hash_comments(lang)
             && b == b'#'
             && (lang != Language::Yaml || i == 0 || bytes[i - 1] == b' ')
         {
-            push_span(&mut spans, &line[i..], comment_style());
+            push_span(&mut spans, &line[i..], comment_style(theme));
             break;
         }
         if lang == Language::Sql && i + 1 < len && b == b'-' && bytes[i + 1] == b'-' {
-            push_span(&mut spans, &line[i..], comment_style());
+            push_span(&mut spans, &line[i..], comment_style(theme));
             break;
         }
 
@@ -344,7 +352,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            push_span(&mut spans, &line[start..i], keyword_style());
+            push_span(&mut spans, &line[start..i], keyword_style(theme));
             continue;
         }
 
@@ -366,7 +374,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             && b != b'\''
             && let Some(colon_end) = scan_yaml_key(line, i)
         {
-            push_span(&mut spans, &line[i..colon_end], type_style());
+            push_span(&mut spans, &line[i..colon_end], type_style(theme));
             push_span(&mut spans, ":", Style::default());
             i = colon_end + 1;
             line_key_eligible = false;
@@ -379,7 +387,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             && (b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             && let Some(key_end) = scan_toml_key(line, i)
         {
-            push_span(&mut spans, &line[i..key_end], type_style());
+            push_span(&mut spans, &line[i..key_end], type_style(theme));
             i = key_end;
             line_key_eligible = false;
             continue;
@@ -400,7 +408,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             if !scan_multiline_quote(lang, line, &mut i, mq) {
                 state.multiline_quote = Some(mq);
             }
-            push_span(&mut spans, &line[start..i], string_style());
+            push_span(&mut spans, &line[start..i], string_style(theme));
             continue;
         }
 
@@ -420,7 +428,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             if !scan_multiline_quote(lang, line, &mut i, mq) {
                 state.multiline_quote = Some(mq);
             }
-            push_span(&mut spans, &line[start..i], string_style());
+            push_span(&mut spans, &line[start..i], string_style(theme));
             continue;
         }
 
@@ -431,7 +439,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             if !scan_multiline_quote(lang, line, &mut i, MultiLineQuote::Backtick) {
                 state.multiline_quote = Some(MultiLineQuote::Backtick);
             }
-            push_span(&mut spans, &line[start..i], string_style());
+            push_span(&mut spans, &line[start..i], string_style(theme));
             continue;
         }
 
@@ -450,9 +458,9 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                 }
             }
             let style = if is_quoted_key(lang, line, i) {
-                type_style()
+                type_style(theme)
             } else {
-                string_style()
+                string_style(theme)
             };
             push_span(&mut spans, &line[start..i], style);
             continue;
@@ -462,10 +470,10 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
         if b == b'\'' {
             if lang == Language::Rust {
                 if let Some(end) = scan_rust_char_literal(line, i) {
-                    push_span(&mut spans, &line[i..end], string_style());
+                    push_span(&mut spans, &line[i..end], string_style(theme));
                     i = end;
                 } else if let Some(end) = scan_rust_lifetime(line, i) {
-                    push_span(&mut spans, &line[i..end], type_style());
+                    push_span(&mut spans, &line[i..end], type_style(theme));
                     i = end;
                 } else {
                     push_span(&mut spans, "'", Style::default());
@@ -504,9 +512,9 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                     }
                 }
                 let style = if is_quoted_key(lang, line, i) {
-                    type_style()
+                    type_style(theme)
                 } else {
-                    string_style()
+                    string_style(theme)
                 };
                 push_span(&mut spans, &line[start..i], style);
                 continue;
@@ -531,7 +539,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
                 }
             }
             let style = if i > start + 1 {
-                type_style()
+                type_style(theme)
             } else {
                 Style::default()
             };
@@ -543,7 +551,7 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
         if b.is_ascii_digit() {
             let start = i;
             i = scan_number(bytes, i);
-            push_span(&mut spans, &line[start..i], number_style());
+            push_span(&mut spans, &line[start..i], number_style(theme));
             continue;
         }
 
@@ -557,8 +565,8 @@ fn highlight_line(lang: Language, line: &str, state: &mut LexerState) -> Vec<Spa
             let word = &line[start..i];
             if lang == Language::Rust && bytes.get(i) == Some(&b'!') {
                 i += 1;
-                push_span(&mut spans, &line[start..i], type_style());
-            } else if let Some(style) = classify_word(lang, word) {
+                push_span(&mut spans, &line[start..i], type_style(theme));
+            } else if let Some(style) = classify_word(lang, word, theme) {
                 push_span(&mut spans, word, style);
             } else {
                 push_span(&mut spans, word, Style::default());
@@ -824,18 +832,18 @@ fn scan_number(bytes: &[u8], start: usize) -> usize {
     i
 }
 
-fn classify_word(lang: Language, word: &str) -> Option<Style> {
+fn classify_word(lang: Language, word: &str, theme: &Theme) -> Option<Style> {
     if is_literal_word(lang, word) {
-        return Some(number_style());
+        return Some(number_style(theme));
     }
     if is_keyword(lang, word) {
-        return Some(keyword_style());
+        return Some(keyword_style(theme));
     }
     if is_builtin_type(lang, word) {
-        return Some(type_style());
+        return Some(type_style(theme));
     }
     if lang != Language::Sql && word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
-        return Some(type_style());
+        return Some(type_style(theme));
     }
     None
 }

@@ -295,6 +295,15 @@ impl BackgroundTaskRegistry {
         count_active_finite(&records)
     }
 
+    /// Count all currently active background tasks (`Finite` and `Daemon`) in this registry.
+    pub fn active_background_count(&self) -> usize {
+        let records = self.records.lock().expect("background registry lock");
+        records
+            .values()
+            .filter(|record| record.status.is_active())
+            .count()
+    }
+
     /// Suspend until [`Self::active_finite_count`] drops to zero.
     pub async fn wait_all_finite_settled(&self) {
         loop {

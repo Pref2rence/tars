@@ -3,14 +3,14 @@
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::highlight::{highlight_code, sanitize_single_line, sanitize_text};
-use crate::render::theme::{ACCENT, MUTED};
+use crate::render::theme::Theme;
 
 #[derive(Clone)]
 enum PrefixFrame {
@@ -45,8 +45,9 @@ struct TableState {
     in_cell: bool,
 }
 
-struct Renderer {
+struct Renderer<'a> {
     width: usize,
+    theme: &'a Theme,
     out: Vec<Line<'static>>,
     inline_spans: Vec<Span<'static>>,
     style_stack: Vec<Style>,
@@ -62,10 +63,11 @@ struct Renderer {
     need_blank_line: bool,
 }
 
-impl Renderer {
-    fn new(width: u16) -> Self {
+impl<'a> Renderer<'a> {
+    fn new(width: u16, theme: &'a Theme) -> Self {
         Self {
             width: usize::from(width.max(1)),
+            theme,
             out: Vec::new(),
             inline_spans: Vec::new(),
             style_stack: vec![Style::default()],
@@ -110,7 +112,7 @@ impl Renderer {
         for frame in &self.prefix_stack {
             match frame {
                 PrefixFrame::BlockQuote => {
-                    prefix.push(Span::styled("│ ", Style::default().fg(MUTED)));
+                    prefix.push(Span::styled("│ ", Style::default().fg(self.theme.muted)));
                 }
                 PrefixFrame::ListItem { indent_spaces, .. } => {
                     if *indent_spaces > 0 {
@@ -142,7 +144,7 @@ impl Renderer {
         for frame in &mut self.prefix_stack {
             match frame {
                 PrefixFrame::BlockQuote => {
-                    let bar = Span::styled("│ ", Style::default().fg(MUTED));
+                    let bar = Span::styled("│ ", Style::default().fg(self.theme.muted));
                     first.push(bar.clone());
                     cont.push(bar);
                 }
@@ -218,7 +220,7 @@ impl Renderer {
                 if self.image_dest.is_some() {
                     self.image_alt.push_str(&clean);
                 } else {
-                    let style = self.current_style().fg(Color::Cyan);
+                    let style = self.current_style().fg(self.theme.accent);
                     self.push_span(&clean, style);
                 }
             }
@@ -230,7 +232,7 @@ impl Renderer {
                     let trimmed = html.strip_suffix('\n').unwrap_or(&html);
                     let clean = sanitize_text(trimmed);
                     for line in clean.split('\n') {
-                        self.push_span(line, Style::default().fg(MUTED));
+                        self.push_span(line, Style::default().fg(self.theme.muted));
                         self.flush_inline();
                     }
                     self.need_blank_line = true;
@@ -241,7 +243,7 @@ impl Renderer {
                 if self.image_dest.is_some() {
                     self.image_alt.push_str(&clean);
                 } else {
-                    self.push_span(&clean, Style::default().fg(MUTED));
+                    self.push_span(&clean, Style::default().fg(self.theme.muted));
                 }
             }
             Event::SoftBreak => {
@@ -285,16 +287,16 @@ impl Renderer {
                 let mut spans = prefix;
                 spans.push(Span::styled(
                     "─".repeat(rule_len),
-                    Style::default().fg(MUTED),
+                    Style::default().fg(self.theme.muted),
                 ));
                 self.out.push(Line::from(spans));
                 self.need_blank_line = true;
             }
             Event::TaskListMarker(checked) => {
                 let (label, color) = if checked {
-                    ("[x] ", Color::Green)
+                    ("[x] ", self.theme.ok)
                 } else {
-                    ("[ ] ", MUTED)
+                    ("[ ] ", self.theme.muted)
                 };
                 if let Some(PrefixFrame::ListItem {
                     is_ordered,
@@ -316,11 +318,14 @@ impl Renderer {
             }
             Event::FootnoteReference(name) => {
                 let clean = sanitize_single_line(&name);
-                self.push_span(&format!("[^{clean}]"), Style::default().fg(MUTED));
+                self.push_span(
+                    &format!("[^{clean}]"),
+                    Style::default().fg(self.theme.muted),
+                );
             }
             Event::InlineMath(math) | Event::DisplayMath(math) => {
                 let clean = sanitize_single_line(&math);
-                self.push_span(&clean, Style::default().fg(Color::Cyan));
+                self.push_span(&clean, Style::default().fg(self.theme.accent));
             }
         }
     }
@@ -334,7 +339,7 @@ impl Renderer {
             Tag::Heading { level, .. } => {
                 self.flush_inline();
                 self.emit_blank_separator_if_needed();
-                self.style_stack.push(heading_style(level));
+                self.style_stack.push(heading_style(level, self.theme));
             }
             Tag::BlockQuote(_) => {
                 self.flush_inline();
@@ -377,26 +382,26 @@ impl Renderer {
                             let w = label.width();
                             (
                                 true,
-                                vec![Span::styled(label, Style::default().fg(ACCENT))],
+                                vec![Span::styled(label, Style::default().fg(self.theme.accent))],
                                 w,
                             )
                         } else if ctx.depth == 0 {
                             (
                                 false,
-                                vec![Span::styled("• ", Style::default().fg(ACCENT))],
+                                vec![Span::styled("• ", Style::default().fg(self.theme.accent))],
                                 2,
                             )
                         } else {
                             (
                                 false,
-                                vec![Span::styled("◦ ", Style::default().fg(MUTED))],
+                                vec![Span::styled("◦ ", Style::default().fg(self.theme.muted))],
                                 2,
                             )
                         }
                     } else {
                         (
                             false,
-                            vec![Span::styled("• ", Style::default().fg(ACCENT))],
+                            vec![Span::styled("• ", Style::default().fg(self.theme.accent))],
                             2,
                         )
                     };
@@ -452,7 +457,7 @@ impl Renderer {
             Tag::Link { dest_url, .. } => {
                 let s = self
                     .current_style()
-                    .fg(Color::Cyan)
+                    .fg(self.theme.accent)
                     .add_modifier(Modifier::UNDERLINED);
                 self.style_stack.push(s);
                 self.link = Some(LinkState {
@@ -469,7 +474,10 @@ impl Renderer {
                 self.flush_inline();
                 self.emit_blank_separator_if_needed();
                 let clean = sanitize_single_line(&name);
-                self.push_span(&format!("[^{clean}]: "), Style::default().fg(MUTED));
+                self.push_span(
+                    &format!("[^{clean}]: "),
+                    Style::default().fg(self.theme.muted),
+                );
             }
             Tag::HtmlBlock
             | Tag::MetadataBlock(_)
@@ -570,7 +578,7 @@ impl Renderer {
                         self.push_span(&span.content, span.style);
                     }
                     if !url.is_empty() && label != url {
-                        self.push_span(&format!(" ({url})"), Style::default().fg(MUTED));
+                        self.push_span(&format!(" ({url})"), Style::default().fg(self.theme.muted));
                     }
                 }
             }
@@ -583,7 +591,7 @@ impl Renderer {
                     (true, false) => format!("[img: {url}]"),
                     (true, true) => "[img]".to_owned(),
                 };
-                self.push_span(&formatted, Style::default().fg(MUTED));
+                self.push_span(&formatted, Style::default().fg(self.theme.muted));
             }
             TagEnd::FootnoteDefinition => {
                 self.flush_inline();
@@ -629,13 +637,16 @@ impl Renderer {
             } else {
                 lang_label.to_owned()
             };
-            header_spans.push(Span::styled(header_text, Style::default().fg(MUTED)));
+            header_spans.push(Span::styled(
+                header_text,
+                Style::default().fg(self.theme.muted),
+            ));
             let wrapped =
                 wrap_styled_line_impl(Line::from(header_spans), self.width, &cont_prefix, false);
             self.out.extend(wrapped);
         }
 
-        let highlighted = highlight_code(&lang, &code);
+        let highlighted = highlight_code(&lang, &code, self.theme);
         for code_line in highlighted {
             let line_prefix = if !used_first_prefix {
                 used_first_prefix = true;
@@ -646,7 +657,7 @@ impl Renderer {
             let mut full_prefix = line_prefix;
             let mut wrap_cont = cont_prefix.clone();
             if use_guide {
-                let guide = Span::styled("│ ", Style::default().fg(MUTED));
+                let guide = Span::styled("│ ", Style::default().fg(self.theme.muted));
                 full_prefix.push(guide.clone());
                 wrap_cont.push(guide);
             }
@@ -670,7 +681,10 @@ impl Renderer {
                 cont_prefix
             };
             let footer_text = if avail >= 3 { "╰──" } else { "╰─" };
-            footer_spans.push(Span::styled(footer_text, Style::default().fg(MUTED)));
+            footer_spans.push(Span::styled(
+                footer_text,
+                Style::default().fg(self.theme.muted),
+            ));
             self.out.push(Line::from(footer_spans));
         }
     }
@@ -771,6 +785,7 @@ impl Renderer {
             '┬',
             '┐',
             &col_widths,
+            self.theme,
         ));
 
         // Header row
@@ -807,6 +822,7 @@ impl Renderer {
                     '┼',
                     '┤',
                     &col_widths,
+                    self.theme,
                 ));
             }
         }
@@ -823,6 +839,7 @@ impl Renderer {
             '┴',
             '┘',
             &col_widths,
+            self.theme,
         ));
     }
 
@@ -848,7 +865,7 @@ impl Renderer {
             })
             .collect();
         let row_height = wrapped_cols.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let border_style = Style::default().fg(MUTED);
+        let border_style = Style::default().fg(self.theme.muted);
 
         for line_idx in 0..row_height {
             let mut spans = next_prefix();
@@ -939,7 +956,7 @@ impl Renderer {
                 };
                 div.push(Span::styled(
                     "─".repeat(div_len),
-                    Style::default().fg(MUTED),
+                    Style::default().fg(self.theme.muted),
                 ));
                 self.out.push(Line::from(div));
             }
@@ -952,10 +969,10 @@ impl Renderer {
                         push_merged_span(
                             &mut line_spans,
                             &s.content,
-                            s.style.fg(MUTED).add_modifier(Modifier::BOLD),
+                            s.style.fg(self.theme.muted).add_modifier(Modifier::BOLD),
                         );
                     }
-                    push_merged_span(&mut line_spans, ": ", Style::default().fg(MUTED));
+                    push_merged_span(&mut line_spans, ": ", Style::default().fg(self.theme.muted));
                 }
                 if let Some(cell) = row.get(c) {
                     for s in cell {
@@ -988,6 +1005,7 @@ fn table_border_line(
     mid: char,
     right: char,
     col_widths: &[usize],
+    theme: &Theme,
 ) -> Line<'static> {
     let mut border = String::new();
     border.push(left);
@@ -1001,23 +1019,25 @@ fn table_border_line(
     }
     border.push(right);
     let mut spans = prefix.to_vec();
-    spans.push(Span::styled(border, Style::default().fg(MUTED)));
+    spans.push(Span::styled(border, Style::default().fg(theme.muted)));
     Line::from(spans)
 }
 
-fn heading_style(level: HeadingLevel) -> Style {
+fn heading_style(level: HeadingLevel, theme: &Theme) -> Style {
     match level {
         HeadingLevel::H1 => Style::default()
-            .fg(ACCENT)
+            .fg(theme.accent)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-        HeadingLevel::H2 => Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        HeadingLevel::H2 => Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
         HeadingLevel::H3 => Style::default()
-            .fg(Color::Cyan)
+            .fg(theme.syntax_type)
             .add_modifier(Modifier::BOLD),
         HeadingLevel::H4 => Style::default().add_modifier(Modifier::BOLD),
-        HeadingLevel::H5 | HeadingLevel::H6 => {
-            Style::default().fg(MUTED).add_modifier(Modifier::BOLD)
-        }
+        HeadingLevel::H5 | HeadingLevel::H6 => Style::default()
+            .fg(theme.muted)
+            .add_modifier(Modifier::BOLD),
     }
 }
 
@@ -1035,12 +1055,12 @@ fn push_merged_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
 }
 
 /// Render GFM Markdown into wrapped [`Line<'static>`] values bounded by `width`
-/// display columns.
+/// display columns using `theme`.
 ///
 /// Untrusted input is sanitized before parsing and every derived fragment is
 /// re-sanitized so raw escape sequences, control characters, BiDi overrides, and
 /// Unicode line/paragraph separators never enter any [`Span`].
-pub(crate) fn render_markdown(input: &str, width: u16) -> Vec<Line<'static>> {
+pub(crate) fn render_markdown(input: &str, width: u16, theme: &Theme) -> Vec<Line<'static>> {
     if input.trim().is_empty() {
         return Vec::new();
     }
@@ -1048,7 +1068,7 @@ pub(crate) fn render_markdown(input: &str, width: u16) -> Vec<Line<'static>> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(&sanitized, options);
-    let mut renderer = Renderer::new(width);
+    let mut renderer = Renderer::new(width, theme);
     for event in parser {
         renderer.handle_event(event);
     }

@@ -152,6 +152,15 @@ impl SessionHost {
             .model_profiles = profiles;
         self
     }
+    /// Enable or disable the built-in `ask_user` interactive clarification tool for sessions on this host.
+    #[must_use]
+    pub fn with_ask_user_enabled(mut self, enabled: bool) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("ask_user_enabled is configured before the host is cloned")
+            .options
+            .ask_user_enabled = enabled;
+        self
+    }
     /// Update the runtime credentials path, user rules path, and child-agent
     /// model profiles in place without replacing the host's open session table.
     pub fn update_runtime_config(
@@ -854,6 +863,48 @@ impl SessionHost {
         .await
     }
 
+    /// Record a submitted user prompt in persistent prompt history.
+    ///
+    /// No-ops and returns `Ok(())` when this host has no persistent store
+    /// (`store = None`) or when `prompt_text` is empty/whitespace-only.
+    pub async fn record_prompt_history(
+        &self,
+        workspace_root: Option<PathBuf>,
+        prompt_text: String,
+    ) -> Result<(), ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(());
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .record_prompt_history(workspace_root.as_deref(), &prompt_text)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
+    /// List recorded user prompt history newest-first.
+    ///
+    /// Returns an empty list when this host has no persistent store
+    /// (`store = None`), when `<store_root>/tars.db` does not exist yet, or when
+    /// the database is on schema v1–v3.
+    pub async fn list_prompt_history(
+        &self,
+        workspace_root: Option<PathBuf>,
+        current_workspace_only: bool,
+        limit: usize,
+    ) -> Result<Vec<super::PromptHistoryItem>, ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(Vec::new());
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .list_prompt_history(workspace_root.as_deref(), current_workspace_only, limit)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
     /// Fork a cleanly idle, saved session into a physically isolated new session (`WF03`).
     ///
     /// When `source_id` is open in this host, refuses if it is busy, compacting,
@@ -1238,6 +1289,11 @@ fn verify_fork_ready(
     if state.compacting {
         return Err(ApplicationError::ForkNotReady(
             "session is currently compacting".into(),
+        ));
+    }
+    if state.rewinding {
+        return Err(ApplicationError::ForkNotReady(
+            "session is currently rewinding".into(),
         ));
     }
     if state.forking > 0 {

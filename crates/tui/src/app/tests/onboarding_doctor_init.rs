@@ -554,13 +554,13 @@ async fn ft10_welcome_card_trust_badge_f4_switching_and_slash_trust() {
         .expect("green checkmark cell");
     assert_eq!(trusted_cell.fg, Color::Green);
 
-    // 2. Configured welcome card (before opening) shows `/new · /sessions · /commands`.
+    // 2. Configured welcome card (before opening) shows `/new · /sessions · /model · /help`.
     let cfg_path = write_preset_config(dir.path(), &dir.path().join("store"), Some(&ws_other));
     let configured_only = configured_trust_app(dir.path(), &cfg_path, Some(ws_other.clone()));
     let cfg_view = screen(&configured_only);
     assert!(cfg_view.contains("Welcome to TARS"), "{cfg_view}");
     assert!(
-        cfg_view.contains("/new · /sessions · /commands"),
+        cfg_view.contains("/new · /sessions · /model · /help"),
         "{cfg_view}"
     );
     assert!(!cfg_view.contains("✓ Trusted"), "{cfg_view}");
@@ -594,7 +594,7 @@ async fn ft10_welcome_card_trust_badge_f4_switching_and_slash_trust() {
     let trusted_screen = screen(&multi);
     assert!(trusted_screen.contains("✓ Trusted"), "{trusted_screen}");
     assert!(
-        trusted_screen.contains("Type below, then press Enter to send."),
+        trusted_screen.contains("/model · /sessions · /provider · /help"),
         "{trusted_screen}"
     );
 

@@ -103,6 +103,36 @@ pub(super) fn report_workspace_agents_notice(session: &ManagedSession) {
     }
 }
 
+/// Warn on `stderr` when untrusted or malformed workspace `.tars/mcp.json` was ignored on open.
+pub(super) fn report_workspace_mcp_notice(session: &ManagedSession) {
+    let report = session.open_report();
+    if report.workspace_mcp.trusted {
+        return;
+    }
+    if let Some(reason) = &report.workspace_mcp.malformed_reason {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace .tars/mcp.json is malformed and was ignored: {}",
+            escape_untrusted_text(reason)
+        );
+        return;
+    }
+    let count = session
+        .pending_workspace_mcp_trust()
+        .map_or(0, |prompt| prompt.servers.len());
+    if report.workspace_mcp.can_trust {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace MCP config is untrusted; ignored {count} server(s) (use --trust-workspace-mcp to trust)"
+        );
+    } else {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace MCP config is untrusted; ignored {count} server(s) (transient tars run cannot trust workspace MCP servers; use a persistent session with --trust-workspace-mcp)"
+        );
+    }
+}
+
 /// A host for commands that save or repair a session and run no work: it
 /// opens sessions without starting their MCP servers.
 pub(super) fn definition_host(store: PathBuf) -> SessionHost {
@@ -1131,21 +1161,27 @@ pub(super) fn recovery(
 #[cfg(test)]
 mod tests {
     use super::mcp_notices;
-    use tars_core::{McpServerStatus, McpSkippedTool};
+    use tars_core::{McpServerStatus, McpSkippedTool, McpTransport};
 
     #[test]
     fn notices_name_unavailable_servers_and_skipped_tools() {
         let status = [
             McpServerStatus {
                 id: "git".into(),
+                transport: McpTransport::Stdio,
+                enabled: true,
                 ready: false,
                 reason: Some("startup timed out after 1s".into()),
+                ready_tools: Vec::new(),
                 skipped_tools: Vec::new(),
             },
             McpServerStatus {
                 id: "docs".into(),
+                transport: McpTransport::Stdio,
+                enabled: true,
                 ready: true,
                 reason: None,
+                ready_tools: Vec::new(),
                 skipped_tools: vec![McpSkippedTool {
                     name: "mcp_docs_bad.name".into(),
                     reason: "invalid name".into(),

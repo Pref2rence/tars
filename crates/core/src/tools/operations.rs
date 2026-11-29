@@ -1,7 +1,7 @@
 // Workspace tools run only on Unix; elsewhere this code is compiled but unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
 use super::compute_diff;
-use super::execute::PreparedWrite;
+use super::execute::{PreparedWrite, StagedCheckpointFile};
 use super::lifecycle::WriteTargetKey;
 use super::parameters::{EditParams, EditSegment, ListParams, Params, ReadParams, WriteParams};
 use super::resources::Counters;
@@ -10,10 +10,21 @@ use crate::policy::WriteAction;
 use crate::workspace::{FileIdentity, FileVersion, Workspace, WorkspaceError};
 use causa::kernel::{CallControl, ControlError, ToolResultStatus};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 use tokio_util::sync::CancellationToken;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
 
 #[cfg(test)]
 use super::execute::TestGate;
@@ -415,106 +426,134 @@ pub(super) fn precheck_write(
         None => None,
     };
 
-    let (target_key, original_text, final_content, action, existing_mode, expected_version) =
-        if let Some((_parent_dir, mut target_file)) = existing_target {
-            let stat = rustix::fs::fstat(&target_file).map_err(crate::workspace::map_errno)?;
-            let identity = FileIdentity::from_stat(&stat);
-            let target_key = WriteTargetKey::Existing(identity);
-            if seen_write_targets.contains(&target_key) {
-                return Err(OperationError::Rejected(
-                    "the same file can only be modified once in a single batch".into(),
-                ));
-            }
-            let recorded_version = {
-                let obs = observations.lock().unwrap();
-                obs.get(&identity).copied()
-            };
-            let Some(recorded_version) = recorded_version else {
-                return Err(OperationError::Rejected(format!(
-                    "file '{}' already exists and must be read with read_file before overwriting",
-                    p.path
-                )));
-            };
-
-            if (stat.st_size as usize) > limits.max_file_scan_bytes {
-                return Err(OperationError::Rejected(format!(
-                    "file '{}' size ({} bytes) exceeds maximum readable size of {} bytes and cannot be edited",
-                    p.path, stat.st_size, limits.max_file_scan_bytes
-                )));
-            }
-            if (stat.st_size as usize) > write_limits.max_edit_file_bytes {
-                return Err(OperationError::Rejected(format!(
-                    "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
-                    p.path, stat.st_size, write_limits.max_edit_file_bytes
-                )));
-            }
-
-            let mut original_bytes = Vec::new();
-            target_file
-                .read_to_end(&mut original_bytes)
-                .map_err(WorkspaceError::Io)?;
-            let original_text = String::from_utf8(original_bytes).map_err(|_| {
-                OperationError::Rejected("file content is binary or invalid UTF-8".into())
-            })?;
-            let current_version =
-                FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
-            if current_version != recorded_version {
-                return Err(OperationError::Rejected(format!(
-                    "file '{}' has changed since it was read; read it again before overwriting",
-                    p.path
-                )));
-            }
-
-            let final_content = if is_crlf(&original_text) {
-                normalize_lone_lf_to_crlf(&p.content)
-            } else {
-                p.content.clone()
-            };
-
-            if final_content.len() > write_limits.max_write_bytes {
-                return Err(OperationError::Rejected(format!(
-                    "content size ({} bytes) exceeds maximum write size of {} bytes",
-                    final_content.len(),
-                    write_limits.max_write_bytes
-                )));
-            }
-
-            (
-                target_key,
-                original_text,
-                final_content,
-                WriteAction::Updated,
-                Some((stat.st_mode & 0o7777) as u32),
-                Some(current_version),
-            )
-        } else {
-            let target_key = WriteTargetKey::New {
-                parent_components: parent_components.clone(),
-                file_name: file_name.clone(),
-            };
-            if seen_write_targets.contains(&target_key) {
-                return Err(OperationError::Rejected(
-                    "the same file can only be modified once in a single batch".into(),
-                ));
-            }
-            (
-                target_key,
-                String::new(),
-                p.content.clone(),
-                WriteAction::Created,
-                None,
-                None,
-            )
+    let (
+        target_key,
+        original_text,
+        original_bytes,
+        pre_sha256,
+        final_content,
+        action,
+        existing_mode,
+        expected_version,
+    ) = if let Some((_parent_dir, target_file)) = existing_target {
+        let stat = rustix::fs::fstat(&target_file).map_err(crate::workspace::map_errno)?;
+        let identity = FileIdentity::from_stat(&stat);
+        let target_key = WriteTargetKey::Existing(identity);
+        if seen_write_targets.contains(&target_key) {
+            return Err(OperationError::Rejected(
+                "the same file can only be modified once in a single batch".into(),
+            ));
+        }
+        let recorded_version = {
+            let obs = observations.lock().unwrap();
+            obs.get(&identity).copied()
         };
+        let Some(recorded_version) = recorded_version else {
+            return Err(OperationError::Rejected(format!(
+                "file '{}' already exists and must be read with read_file before overwriting",
+                p.path
+            )));
+        };
+
+        if (stat.st_size as usize) > limits.max_file_scan_bytes {
+            return Err(OperationError::Rejected(format!(
+                "file '{}' size ({} bytes) exceeds maximum readable size of {} bytes and cannot be edited",
+                p.path, stat.st_size, limits.max_file_scan_bytes
+            )));
+        }
+        if (stat.st_size as usize) > write_limits.max_edit_file_bytes {
+            return Err(OperationError::Rejected(format!(
+                "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
+                p.path, stat.st_size, write_limits.max_edit_file_bytes
+            )));
+        }
+
+        let mut original_bytes = Vec::new();
+        target_file
+            .take(write_limits.max_edit_file_bytes as u64 + 1)
+            .read_to_end(&mut original_bytes)
+            .map_err(WorkspaceError::Io)?;
+        if original_bytes.len() > write_limits.max_edit_file_bytes {
+            return Err(OperationError::Rejected(format!(
+                "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
+                p.path,
+                original_bytes.len(),
+                write_limits.max_edit_file_bytes
+            )));
+        }
+        let original_text = String::from_utf8(original_bytes).map_err(|_| {
+            OperationError::Rejected("file content is binary or invalid UTF-8".into())
+        })?;
+        let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
+        if current_version != recorded_version {
+            return Err(OperationError::Rejected(format!(
+                "file '{}' has changed since it was read; read it again before overwriting",
+                p.path
+            )));
+        }
+
+        let final_content = if is_crlf(&original_text) {
+            normalize_lone_lf_to_crlf(&p.content)
+        } else {
+            p.content.clone()
+        };
+
+        if final_content.len() > write_limits.max_write_bytes {
+            return Err(OperationError::Rejected(format!(
+                "content size ({} bytes) exceeds maximum write size of {} bytes",
+                final_content.len(),
+                write_limits.max_write_bytes
+            )));
+        }
+
+        let pre_sha256 = sha256_hex(original_text.as_bytes());
+        let raw_original = original_text.as_bytes().to_vec();
+        (
+            target_key,
+            original_text,
+            Some(raw_original),
+            Some(pre_sha256),
+            final_content,
+            WriteAction::Updated,
+            Some((stat.st_mode & 0o7777) as u32),
+            Some(current_version),
+        )
+    } else {
+        let target_key = WriteTargetKey::New {
+            parent_components: parent_components.clone(),
+            file_name: file_name.clone(),
+        };
+        if seen_write_targets.contains(&target_key) {
+            return Err(OperationError::Rejected(
+                "the same file can only be modified once in a single batch".into(),
+            ));
+        }
+        (
+            target_key,
+            String::new(),
+            None,
+            None,
+            p.content.clone(),
+            WriteAction::Created,
+            None,
+            None,
+        )
+    };
 
     let diff_summary = compute_diff(&p.path, &original_text, &final_content);
     let bytes_written = final_content.len();
+    let post_sha256 = sha256_hex(final_content.as_bytes());
+    let rel_path = components.join("/");
 
     Ok(PreparedWrite {
         path: p.path.clone(),
+        rel_path,
         target_key,
         expected_version,
         existing_mode,
+        original_bytes,
+        pre_sha256,
+        post_sha256,
         final_content,
         diff: diff_summary.diff.clone(),
         diff_summary,
@@ -577,7 +616,7 @@ pub(super) fn precheck_edit(
         Err(err) => return Err(OperationError::Access(err)),
     };
 
-    let mut target_file = match workspace.child_file(&parent_dir, &file_name) {
+    let target_file = match workspace.child_file(&parent_dir, &file_name) {
         Ok(file) => file,
         Err(WorkspaceError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(OperationError::Rejected(format!(
@@ -623,8 +662,17 @@ pub(super) fn precheck_edit(
 
     let mut original_bytes = Vec::new();
     target_file
+        .take(write_limits.max_edit_file_bytes as u64 + 1)
         .read_to_end(&mut original_bytes)
         .map_err(WorkspaceError::Io)?;
+    if original_bytes.len() > write_limits.max_edit_file_bytes {
+        return Err(OperationError::Rejected(format!(
+            "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
+            p.path,
+            original_bytes.len(),
+            write_limits.max_edit_file_bytes
+        )));
+    }
     let original_text = String::from_utf8(original_bytes)
         .map_err(|_| OperationError::Rejected("file content is binary or invalid UTF-8".into()))?;
     let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
@@ -734,12 +782,20 @@ pub(super) fn precheck_edit(
 
     let diff_summary = compute_diff(&p.path, &original_text, &new_content);
     let bytes_written = new_content.len();
+    let pre_sha256 = sha256_hex(original_text.as_bytes());
+    let post_sha256 = sha256_hex(new_content.as_bytes());
+    let raw_original = original_text.into_bytes();
+    let rel_path = components.join("/");
 
     Ok(PreparedWrite {
         path: p.path.clone(),
+        rel_path,
         target_key,
         expected_version: Some(current_version),
         existing_mode: Some((stat.st_mode & 0o7777) as u32),
+        original_bytes: Some(raw_original),
+        pre_sha256: Some(pre_sha256),
+        post_sha256,
         final_content: new_content,
         diff: diff_summary.diff.clone(),
         diff_summary,
@@ -756,6 +812,7 @@ pub(super) fn execute_prepared_write(
     prepared: &PreparedWrite,
     write_limits: &WriteToolLimits,
     observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
+    staged_checkpoints: Option<&Mutex<Vec<StagedCheckpointFile>>>,
     control: &OperationControl,
     #[cfg(test)] write_gate: &Mutex<Option<Arc<TestGate>>>,
 ) -> Result<Value, OperationError> {
@@ -859,6 +916,19 @@ pub(super) fn execute_prepared_write(
         obs.insert(new_id, new_version);
     }
 
+    if let Some(staging) = staged_checkpoints {
+        let staged = StagedCheckpointFile {
+            rel_path: prepared.rel_path.clone(),
+            existed: prepared.action == WriteAction::Updated,
+            file_mode: prepared.existing_mode,
+            pre_sha256: prepared.pre_sha256.clone(),
+            post_sha256: prepared.post_sha256.clone(),
+            original_bytes: prepared.original_bytes.clone(),
+            size_bytes: prepared.bytes_written,
+        };
+        super::execute::stage_checkpoint_file(staging, staged);
+    }
+
     #[cfg(test)]
     if let Some(gate) = write_gate.lock().expect("write gate lock").clone() {
         gate.pause(true);
@@ -909,6 +979,7 @@ pub(super) fn execute_prepared_write(
     _prepared: &PreparedWrite,
     _write_limits: &WriteToolLimits,
     _observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
+    _staged_checkpoints: Option<&Mutex<Vec<StagedCheckpointFile>>>,
     _control: &OperationControl,
     #[cfg(test)] _write_gate: &Mutex<Option<Arc<TestGate>>>,
 ) -> Result<Value, OperationError> {
@@ -941,6 +1012,7 @@ fn write_operation(
         &prepared,
         write_limits,
         observations,
+        None,
         control,
         #[cfg(test)]
         write_gate,
@@ -973,6 +1045,7 @@ fn edit_operation(
         &prepared,
         write_limits,
         observations,
+        None,
         control,
         #[cfg(test)]
         write_gate,

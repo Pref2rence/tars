@@ -6,14 +6,17 @@
 //! entry point exposes a writer. Local process interruption is covered, whereas
 //! power-loss directory durability and network filesystems are outside scope.
 
+mod checkpoints;
 mod error;
 mod legacy;
 mod multi_agent;
+mod prompt_history;
 mod record;
 pub(crate) mod schema;
 mod sqlite;
 mod trust;
 
+pub(crate) use checkpoints::{NewCheckpointCommit, StoredCheckpoint, StoredCheckpointFile};
 pub use error::{CommitStage, StoreError};
 pub use legacy::LegacyImportSummary;
 #[allow(unused_imports)]
@@ -22,12 +25,14 @@ pub(crate) use multi_agent::{
     OperationTerminalUpdate, OutboxCommitRequest, OutboxCommitResult, ReadAgentPage,
     ReopenReconcileSummary, StoredAgentRow, StoredOperationRow,
 };
+pub use prompt_history::{MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES, PromptHistoryItem};
 pub use record::{MAX_SESSION_TITLE_CHARS, validate_session_title};
 pub(crate) use record::{PreparedCommit, RecordMetadata, SavedSessionRecord, WireSessionUsage};
 pub(crate) use sqlite::{
     CommitResolution, MAX_RECORD_BYTES, PendingWriterKind, SessionStore, Writer,
 };
 pub use trust::TrustedWorkspaceFolder;
+pub(crate) use trust::sha256_hex;
 
 #[cfg(test)]
 pub(crate) use sqlite::{FaultAction, FaultHook};

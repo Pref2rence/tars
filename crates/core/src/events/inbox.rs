@@ -294,6 +294,27 @@ pub struct AgentNotificationPayload {
     pub error: Option<String>,
 }
 
+/// Structured payload carried by [`EventSourceKind::BackgroundCommand`] inbox events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackgroundCommandNotificationPayload {
+    /// Identifier of the background shell command (`command_id`).
+    pub command_id: String,
+    /// Shell command string that was executed.
+    pub command: String,
+    /// Terminal background shell status (`exited`, `killed`, or `timed_out`).
+    pub status: String,
+    /// Process exit code, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Bounded output summary text.
+    pub summary_text: String,
+    /// Total bytes captured across the background shell lifetime.
+    pub total_bytes: usize,
+    /// Whether `summary_text` was truncated or older bytes were evicted from the buffer.
+    pub truncated: bool,
+}
+
 /// Result of coalescing queued [`InboxEvent`] items by `coalesce_key`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoalescedInbox {
@@ -526,6 +547,36 @@ fn render_single_notification(event: &InboxEvent, inline_max_bytes: usize) -> St
             escape_xml_attr(&payload.agent_id),
             escape_xml_attr(&payload.agent_name),
             payload.status.as_str(),
+            event.priority.as_str(),
+            body,
+        );
+    }
+
+    if event.source_kind == EventSourceKind::BackgroundCommand
+        && let Ok(payload) =
+            serde_json::from_str::<BackgroundCommandNotificationPayload>(&event.payload_json)
+    {
+        let (summary_prefix, inline_summary_truncated) =
+            truncate_utf8_boundary(&payload.summary_text, inline_max_bytes);
+        let mut body = neutralize_closing_tag(summary_prefix);
+        if inline_summary_truncated || payload.truncated {
+            body.push_str(&format!(
+                "\n[output truncated; call read_command_output(command_id=\"{}\", tail_bytes=8192) to read recent output]",
+                escape_xml_attr(&payload.command_id),
+            ));
+        }
+        let exit_attr = payload
+            .exit_code
+            .map(|code| format!(" exit_code=\"{code}\""))
+            .unwrap_or_default();
+        return format!(
+            "<task-notification source=\"{}\" id=\"{}\" command_id=\"{}\" status=\"{}\"{} command=\"{}\" priority=\"{}\">\n{}\n</task-notification>",
+            event.source_kind.as_str(),
+            event.event_id,
+            escape_xml_attr(&payload.command_id),
+            escape_xml_attr(&payload.status),
+            exit_attr,
+            escape_xml_attr(&payload.command),
             event.priority.as_str(),
             body,
         );

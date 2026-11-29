@@ -25,6 +25,63 @@ pub enum ConfigSource {
     Disabled,
 }
 
+/// Preferred TUI color theme configured under `[tui]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TuiTheme {
+    /// Follow terminal defaults or auto-detected theme.
+    #[default]
+    Auto,
+    /// Built-in dark color palette.
+    Dark,
+    /// Built-in light color palette.
+    Light,
+    /// Built-in high-contrast color palette.
+    HighContrast,
+}
+
+impl TuiTheme {
+    /// Parse a TUI theme identifier (`"auto"`, `"dark"`, `"light"`, or `"high-contrast"`),
+    /// ignoring leading/trailing whitespace and ASCII case.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            "high-contrast" => Some(Self::HighContrast),
+            _ => None,
+        }
+    }
+
+    /// Return the canonical kebab-case identifier for this theme.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dark => "dark",
+            Self::Light => "light",
+            Self::HighContrast => "high-contrast",
+        }
+    }
+}
+
+impl std::fmt::Display for TuiTheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TuiTheme {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| {
+            format!(
+                "unknown tui theme: '{s}' (expected 'auto', 'dark', 'light', or 'high-contrast')"
+            )
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
@@ -37,10 +94,18 @@ struct FileConfig {
     #[serde(default)]
     mcp_servers: Option<toml::Value>,
     external_tools: Option<FileExternalTools>,
+    tui: Option<FileTui>,
     prelude: Option<FilePrelude>,
     skills: Option<FileSkills>,
     agents: Option<FileAgents>,
     code_execution: Option<ProfileCodeExecution>,
+}
+
+/// The `[tui]` table of the shared configuration.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileTui {
+    theme: Option<TuiTheme>,
 }
 
 /// The `[prelude]` table of the shared configuration.
@@ -89,6 +154,7 @@ pub struct Config {
     profiles: BTreeMap<String, Profile>,
     mcp_servers: BTreeMap<String, McpServerConfig>,
     ripgrep: ToolSource,
+    tui_theme: TuiTheme,
     prelude_defaults: ResolvedPreludeDefaults,
     code_execution_defaults: Option<ProfileCodeExecution>,
     warnings: Vec<String>,
@@ -285,6 +351,7 @@ impl Config {
             }
             None => ToolSource::Auto,
         };
+        let tui_theme = raw.tui.and_then(|tui| tui.theme).unwrap_or_default();
         let mut prelude_defaults = ResolvedPreludeDefaults {
             config_dir: Some(canonical_base),
             ..Default::default()
@@ -399,6 +466,7 @@ impl Config {
             profiles,
             mcp_servers: BTreeMap::new(),
             ripgrep,
+            tui_theme,
             prelude_defaults,
             code_execution_defaults: raw.code_execution,
             warnings: Vec::new(),
@@ -483,10 +551,23 @@ impl Config {
         &self.mcp_servers
     }
 
+    /// MCP server ids selected by `profile` (or `default_profile` when `None`).
+    pub fn selected_mcp_ids(&self, profile: Option<&str>) -> Result<Vec<String>, ConfigError> {
+        Ok(self
+            .selected(profile)?
+            .and_then(|(_, p)| p.mcp.clone())
+            .unwrap_or_default())
+    }
+
     /// Configured source of the `rg` executable; defaults to `auto`
     /// (`ToolSource::Auto`: verified managed copy, else `rg >= 14` on `PATH`).
     pub fn ripgrep_source(&self) -> &ToolSource {
         &self.ripgrep
+    }
+
+    /// Configured TUI theme preference; defaults to [`TuiTheme::Auto`].
+    pub fn tui_theme(&self) -> TuiTheme {
+        self.tui_theme
     }
 
     /// Credential-free view of all configured named model profiles for child agent delegation.

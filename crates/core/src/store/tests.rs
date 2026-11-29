@@ -879,7 +879,7 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
     let user_version: u32 = conn
         .query_row("PRAGMA user_version;", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(user_version, 3);
+    assert_eq!(user_version, schema::SCHEMA_VERSION);
 
     let tables: Vec<String> = {
         let mut stmt = conn
@@ -900,15 +900,19 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
             "agent_events",
             "agents",
             "artifacts",
+            "checkpoint_blobs",
+            "checkpoint_files",
+            "checkpoints",
             "history_records",
             "operations",
+            "prompt_history",
             "sessions",
             "trusted_workspaces",
             "workspace_trust",
         ]
     );
 
-    // Future schema version (> 3) must fail closed on both read and write opens.
+    // Future schema version (> supported) must fail closed on both read and write opens.
     drop(writer);
     conn.execute_batch("PRAGMA user_version = 99;").unwrap();
     drop(conn);
@@ -917,21 +921,21 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
         store.list(),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 3
+            supported: schema::SCHEMA_VERSION
         })
     ));
     assert!(matches!(
         store.read_saved(&fresh_id),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 3
+            supported: schema::SCHEMA_VERSION
         })
     ));
     assert!(matches!(
         store.acquire_writer(&fresh_id),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
-            supported: 3
+            supported: schema::SCHEMA_VERSION
         })
     ));
 }
@@ -2241,12 +2245,18 @@ fn schema_v1_migrates_in_place_to_v2_preserving_sessions_and_workspace_trust() {
         assert_eq!(has_table, 0);
     }
 
-    // First read-write open migrates v1 -> v3 idempotently while preserving existing data.
+    // First read-write open migrates v1 -> current schema idempotently while preserving existing data.
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn).unwrap(), 3);
+    assert_eq!(
+        schema::read_user_version(&conn).unwrap(),
+        schema::SCHEMA_VERSION
+    );
     drop(conn);
     let conn2 = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn2).unwrap(), 3);
+    assert_eq!(
+        schema::read_user_version(&conn2).unwrap(),
+        schema::SCHEMA_VERSION
+    );
     drop(conn2);
 
     assert!(store.read_saved(&session_id).unwrap().is_some());
@@ -2276,53 +2286,55 @@ fn folder_trust_missing_db_and_version_bounds_fail_closed() {
     assert!(!store.revoke_workspace_folder_trust(&workspace).unwrap());
     assert!(!store.db_path().exists());
 
-    // Initialize v3 DB, then bump user_version to 4 (> supported 3).
+    // Initialize current DB, then bump user_version to SCHEMA_VERSION + 1.
     store.trust_workspace_folder(&workspace).unwrap();
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+    let future_version = schema::SCHEMA_VERSION + 1;
+    conn.execute_batch(&format!("PRAGMA user_version = {future_version};"))
+        .unwrap();
     drop(conn);
 
     assert!(matches!(
         schema::open_read_only(store.db_path()),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
     assert!(matches!(
         schema::open_read_write(store.db_path()),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
     assert!(matches!(
         store.is_workspace_folder_trusted(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
     assert!(matches!(
         store.trust_workspace_folder(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
     assert!(matches!(
         store.list_trusted_workspace_folders(),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
     assert!(matches!(
         store.revoke_workspace_folder_trust(&workspace),
         Err(StoreError::UnsupportedSchemaVersion {
-            found: 4,
-            supported: 3
-        })
+            found,
+            supported: schema::SCHEMA_VERSION
+        }) if found == future_version
     ));
 }
 
@@ -2725,12 +2737,18 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
         assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 2);
     }
 
-    // Read-write open migrates v2 -> v3 idempotently and preserves data.
+    // Read-write open migrates v2 -> current schema idempotently and preserves data.
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn).unwrap(), 3);
+    assert_eq!(
+        schema::read_user_version(&conn).unwrap(),
+        schema::SCHEMA_VERSION
+    );
     drop(conn);
     let conn2 = schema::open_read_write(store.db_path()).unwrap();
-    assert_eq!(schema::read_user_version(&conn2).unwrap(), 3);
+    assert_eq!(
+        schema::read_user_version(&conn2).unwrap(),
+        schema::SCHEMA_VERSION
+    );
     drop(conn2);
 
     // Persisting reasoning_effort override and forking preserves reasoning_effort.
@@ -2782,5 +2800,568 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
             .reasoning_effort
             .as_deref(),
         Some("xhigh")
+    );
+}
+
+#[test]
+fn schema_v4_migrates_v1_v2_v3_and_read_only_accepts_unmigrated_v3() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+
+    // 1. Seed a genuine v3 database (lacking prompt_history).
+    let v3_store = SessionStore::new(dir.path().join("v3-store"));
+    fs::create_dir_all(v3_store.root()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(v3_store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL CHECK (revision >= 0),
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                reasoning_effort  TEXT,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE trusted_workspaces (
+                workspace_hash TEXT PRIMARY KEY,
+                workspace_root TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL
+            );
+            PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+
+    // Read-only prompt history listing on unmigrated v3 DB must return Ok([]) without migrating.
+    assert!(
+        v3_store
+            .list_prompt_history(Some(&workspace), false, 50)
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let ro_conn = schema::open_read_only(v3_store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 3);
+    }
+
+    // Writing prompt history upgrades v3 -> current schema cleanly and persists the prompt.
+    v3_store
+        .record_prompt_history(Some(&workspace), "migrated from v3")
+        .unwrap();
+    {
+        let ro_conn = schema::open_read_only(v3_store.db_path()).unwrap().unwrap();
+        assert_eq!(
+            schema::read_user_version(&ro_conn).unwrap(),
+            schema::SCHEMA_VERSION
+        );
+    }
+    let items = v3_store
+        .list_prompt_history(Some(&workspace), true, 10)
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].prompt_text, "migrated from v3");
+
+    // 2. Seed v1 and v2 databases and verify clean migration to v4 with all columns & tables.
+    for version in [1_u32, 2_u32] {
+        let legacy_store = SessionStore::new(dir.path().join(format!("v{version}-store")));
+        fs::create_dir_all(legacy_store.root()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(legacy_store.db_path()).unwrap();
+            let extra = if version == 2 {
+                "CREATE TABLE trusted_workspaces (
+                    workspace_hash TEXT PRIMARY KEY,
+                    workspace_root TEXT NOT NULL,
+                    trusted_at_ms  INTEGER NOT NULL
+                );"
+            } else {
+                ""
+            };
+            conn.execute_batch(&format!(
+                "CREATE TABLE sessions (
+                    session_id        TEXT PRIMARY KEY,
+                    revision          INTEGER NOT NULL CHECK (revision >= 0),
+                    last_commit_id    TEXT NOT NULL,
+                    policy_json       TEXT NOT NULL,
+                    entry_agent_id    TEXT NOT NULL,
+                    title             TEXT,
+                    permission_mode   TEXT,
+                    auto_compact      INTEGER,
+                    compact_threshold INTEGER,
+                    usage_json        TEXT,
+                    created_at_ms     INTEGER NOT NULL,
+                    updated_at_ms     INTEGER NOT NULL
+                );
+                {extra}
+                PRAGMA user_version = {version};"
+            ))
+            .unwrap();
+        }
+
+        // Unmigrated v1/v2 read-only prompt history listing must return Ok([]).
+        assert!(
+            legacy_store
+                .list_prompt_history(Some(&workspace), true, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        let conn = schema::open_read_write(legacy_store.db_path()).unwrap();
+        assert_eq!(
+            schema::read_user_version(&conn).unwrap(),
+            schema::SCHEMA_VERSION
+        );
+        // Verify trusted_workspaces, sessions.reasoning_effort, prompt_history, and checkpoint tables exist.
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN (
+                     'trusted_workspaces', 'prompt_history',
+                     'checkpoints', 'checkpoint_files', 'checkpoint_blobs'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 5);
+        let has_reasoning_effort: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name = 'reasoning_effort'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_reasoning_effort, 1);
+    }
+}
+
+#[test]
+fn schema_v5_migrates_v4_and_read_only_guards_unmigrated_dbs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("v4-store"));
+    fs::create_dir_all(store.root()).unwrap();
+    let session_id = Uuid::now_v7().to_string();
+    let blob_id = Uuid::now_v7().to_string();
+
+    {
+        let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL CHECK (revision >= 0),
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                reasoning_effort  TEXT,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE agents (
+                session_id         TEXT NOT NULL,
+                agent_id           TEXT NOT NULL,
+                name               TEXT NOT NULL,
+                preset_name        TEXT,
+                interaction        TEXT NOT NULL,
+                definition_json    TEXT NOT NULL,
+                material_revision  INTEGER NOT NULL,
+                context_json       TEXT NOT NULL,
+                history_index_json TEXT NOT NULL DEFAULT '[]',
+                usage_json         TEXT,
+                created_at_ms      INTEGER NOT NULL,
+                updated_at_ms      INTEGER NOT NULL,
+                PRIMARY KEY (session_id, agent_id)
+            );
+            CREATE TABLE prompt_history (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_hash TEXT,
+                prompt_text    TEXT NOT NULL,
+                created_at_ms  INTEGER NOT NULL
+            );
+            PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    }
+
+    // Unmigrated v4 database: read-only checkpoint queries return Ok([]) without migrating.
+    assert!(
+        store
+            .list_checkpoints(&session_id, &session_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .read_checkpoint_blobs(&session_id, &session_id, &[blob_id])
+            .unwrap()
+            .is_empty()
+    );
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 4);
+    }
+
+    // Read-write open migrates v4 -> v5 idempotently and creates all 3 checkpoint tables + index.
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    assert_eq!(
+        schema::read_user_version(&conn).unwrap(),
+        schema::SCHEMA_VERSION
+    );
+    let cp_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'table' AND name IN ('checkpoints', 'checkpoint_files', 'checkpoint_blobs')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cp_tables, 3);
+    let cp_index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_checkpoints_session_turn'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(cp_index, 1);
+    drop(conn);
+
+    let conn2 = schema::open_read_write(store.db_path()).unwrap();
+    assert_eq!(
+        schema::read_user_version(&conn2).unwrap(),
+        schema::SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn checkpoints_persist_fork_excludes_delete_cascades_and_prune_cleans_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+    let sid_a = Uuid::now_v7().to_string();
+    let sid_b = Uuid::now_v7().to_string();
+
+    let writer_a = store.acquire_writer(&sid_a).unwrap();
+    let commit_a = op(&sid_a, None, "session A");
+    let cp1_id = Uuid::now_v7().to_string();
+    let cp2_id = Uuid::now_v7().to_string();
+    let blob1_id = Uuid::now_v7().to_string();
+    let blob2_id = Uuid::now_v7().to_string();
+
+    let cp1 = super::NewCheckpointCommit {
+        checkpoint: super::StoredCheckpoint {
+            checkpoint_id: cp1_id.clone(),
+            session_id: sid_a.clone(),
+            agent_id: sid_a.clone(),
+            turn_seq: 1,
+            work_id: Some("w1".into()),
+            prompt_preview: "first prompt".into(),
+            anchor_block_id: Uuid::now_v7().to_string(),
+            context_block_count: 1,
+            history_record_count: 0,
+            last_history_record_id: None,
+            created_at_ms: 1_000,
+            files: vec![super::StoredCheckpointFile {
+                rel_path: "a.txt".into(),
+                existed: true,
+                file_mode: Some(0o644),
+                pre_sha256: Some("pre1".into()),
+                post_sha256: Some("post1".into()),
+                pre_blob_id: Some(blob1_id.clone()),
+                size_bytes: 5,
+            }],
+        },
+        blobs: vec![(blob1_id.clone(), b"hello".to_vec())],
+    };
+    let cp2 = super::NewCheckpointCommit {
+        checkpoint: super::StoredCheckpoint {
+            checkpoint_id: cp2_id.clone(),
+            session_id: sid_a.clone(),
+            agent_id: sid_a.clone(),
+            turn_seq: 2,
+            work_id: Some("w2".into()),
+            prompt_preview: "second prompt".into(),
+            anchor_block_id: Uuid::now_v7().to_string(),
+            context_block_count: 3,
+            history_record_count: 0,
+            last_history_record_id: None,
+            created_at_ms: 2_000,
+            files: vec![
+                super::StoredCheckpointFile {
+                    rel_path: "b.txt".into(),
+                    existed: true,
+                    file_mode: Some(0o755),
+                    pre_sha256: Some("pre2".into()),
+                    post_sha256: Some("post2".into()),
+                    pre_blob_id: Some(blob2_id.clone()),
+                    size_bytes: 7,
+                },
+                super::StoredCheckpointFile {
+                    rel_path: "created.txt".into(),
+                    existed: false,
+                    file_mode: None,
+                    pre_sha256: None,
+                    post_sha256: Some("post3".into()),
+                    pre_blob_id: None,
+                    size_bytes: 3,
+                },
+            ],
+        },
+        blobs: vec![(blob2_id.clone(), b"world!".to_vec())],
+    };
+
+    writer_a
+        .commit_with_consumed_events_media_and_checkpoints(
+            &commit_a,
+            &sid_a,
+            &[],
+            &[],
+            &[],
+            &[cp1, cp2],
+        )
+        .unwrap();
+    drop(writer_a);
+
+    // Seed session B with its own checkpoint + blob to verify delete(A) does not touch B.
+    let writer_b = store.acquire_writer(&sid_b).unwrap();
+    let commit_b = op(&sid_b, None, "session B");
+    let blob_b_id = Uuid::now_v7().to_string();
+    let cp_b = super::NewCheckpointCommit {
+        checkpoint: super::StoredCheckpoint {
+            checkpoint_id: Uuid::now_v7().to_string(),
+            session_id: sid_b.clone(),
+            agent_id: sid_b.clone(),
+            turn_seq: 1,
+            work_id: Some("wb".into()),
+            prompt_preview: "b prompt".into(),
+            anchor_block_id: Uuid::now_v7().to_string(),
+            context_block_count: 1,
+            history_record_count: 0,
+            last_history_record_id: None,
+            created_at_ms: 3_000,
+            files: vec![super::StoredCheckpointFile {
+                rel_path: "keep.txt".into(),
+                existed: true,
+                file_mode: Some(0o644),
+                pre_sha256: Some("preb".into()),
+                post_sha256: Some("postb".into()),
+                pre_blob_id: Some(blob_b_id.clone()),
+                size_bytes: 4,
+            }],
+        },
+        blobs: vec![(blob_b_id.clone(), b"keep".to_vec())],
+    };
+    writer_b
+        .commit_with_consumed_events_media_and_checkpoints(
+            &commit_b,
+            &sid_b,
+            &[],
+            &[],
+            &[],
+            &[cp_b],
+        )
+        .unwrap();
+    drop(writer_b);
+
+    // List checkpoints newest-first and read blobs.
+    let listed_a = store.list_checkpoints(&sid_a, &sid_a).unwrap();
+    assert_eq!(listed_a.len(), 2);
+    assert_eq!(listed_a[0].checkpoint_id, cp2_id);
+    assert_eq!(listed_a[1].checkpoint_id, cp1_id);
+    let blobs_a = store
+        .read_checkpoint_blobs(&sid_a, &sid_a, &[blob1_id.clone(), blob2_id.clone()])
+        .unwrap();
+    assert_eq!(blobs_a.len(), 2);
+
+    // Forking A must NOT copy checkpoints or checkpoint_blobs.
+    let forked_id = Uuid::now_v7().to_string();
+    store
+        .fork_session_with_lock_check(&sid_a, &forked_id, None, true)
+        .unwrap();
+    assert!(
+        store
+            .list_checkpoints(&forked_id, &forked_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .read_checkpoint_blobs(
+                &forked_id,
+                &forked_id,
+                &[blob1_id.clone(), blob2_id.clone()]
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // Prune turn >= 2 on A cleans cp2 and blob2 while keeping cp1 and blob1.
+    let writer_a = store.acquire_writer(&sid_a).unwrap();
+    writer_a.prune_checkpoints_from_turn(&sid_a, 2).unwrap();
+    drop(writer_a);
+    let after_prune = store.list_checkpoints(&sid_a, &sid_a).unwrap();
+    assert_eq!(after_prune.len(), 1);
+    assert_eq!(after_prune[0].checkpoint_id, cp1_id);
+    let blobs_after_prune = store
+        .read_checkpoint_blobs(&sid_a, &sid_a, &[blob1_id.clone(), blob2_id.clone()])
+        .unwrap();
+    assert_eq!(blobs_after_prune, vec![(blob1_id, b"hello".to_vec())]);
+
+    // Deleting A cascades checkpoints, checkpoint_files, and checkpoint_blobs for A only.
+    store.delete_session(&sid_a).unwrap();
+    assert!(store.list_checkpoints(&sid_a, &sid_a).unwrap().is_empty());
+    let conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+    let a_blobs: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checkpoint_blobs WHERE session_id = ?1",
+            params![&sid_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(a_blobs, 0);
+    let a_files: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM checkpoint_files WHERE checkpoint_id IN (?1, ?2)",
+            params![&cp1_id, &cp2_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(a_files, 0);
+
+    // Session B remains completely intact.
+    assert_eq!(store.list_checkpoints(&sid_b, &sid_b).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .read_checkpoint_blobs(&sid_b, &sid_b, std::slice::from_ref(&blob_b_id))
+            .unwrap(),
+        vec![(blob_b_id, b"keep".to_vec())]
+    );
+}
+
+#[test]
+fn schema_v6_migrates_v5_workspace_trust_check_preserving_prior_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("v5-store"));
+    fs::create_dir_all(store.root()).unwrap();
+    let ws = dir.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+    let canonical_ws = fs::canonicalize(&ws).unwrap();
+    let ws_hash = super::sha256_hex(canonical_ws.as_os_str().as_encoded_bytes());
+    let rules_text = "version = 1\n";
+    let rules_sha = super::sha256_hex(rules_text.as_bytes());
+    let agents_manifest = "explore.md=deadbeef\n";
+    let agents_sha = super::sha256_hex(agents_manifest.as_bytes());
+
+    {
+        let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL CHECK (revision >= 0),
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                reasoning_effort  TEXT,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE workspace_trust (
+                workspace_hash TEXT NOT NULL,
+                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents')),
+                workspace_root TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                content        TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL,
+                PRIMARY KEY (workspace_hash, kind)
+            );
+            PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workspace_trust (
+                workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+             ) VALUES (?1, 'permissions_toml', ?2, ?3, ?4, 1000)",
+            params![
+                &ws_hash,
+                canonical_ws.to_str().unwrap(),
+                &rules_sha,
+                rules_text
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workspace_trust (
+                workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+             ) VALUES (?1, 'workspace_agents', ?2, ?3, ?4, 2000)",
+            params![
+                &ws_hash,
+                canonical_ws.to_str().unwrap(),
+                &agents_sha,
+                agents_manifest
+            ],
+        )
+        .unwrap();
+    }
+
+    // Read-only lookup on unmigrated v5 DB returns Ok(None) without upgrading.
+    assert_eq!(store.read_workspace_mcp_trust(&ws).unwrap(), None);
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 5);
+    }
+
+    // Writing workspace_mcp trust migrates v5 -> v6, preserves prior rows, and accepts workspace_mcp.
+    let mcp_json = r#"{"mcpServers":{"git":{"command":"uvx"}}}"#;
+    store.write_workspace_mcp_trust(&ws, mcp_json).unwrap();
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(
+            schema::read_user_version(&ro_conn).unwrap(),
+            schema::SCHEMA_VERSION
+        );
+        // Unknown kind must still fail the expanded CHECK constraint.
+        let invalid = ro_conn.execute(
+            "INSERT INTO workspace_trust (
+                workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+             ) VALUES (?1, 'unknown_kind', ?2, 'abc', 'x', 3000)",
+            params![&ws_hash, canonical_ws.to_str().unwrap()],
+        );
+        assert!(invalid.is_err());
+    }
+
+    assert_eq!(
+        store.read_workspace_rules_trust(&ws).unwrap().as_deref(),
+        Some(rules_text)
+    );
+    assert_eq!(
+        store.read_workspace_agents_trust(&ws).unwrap().as_deref(),
+        Some(agents_manifest)
+    );
+    assert_eq!(
+        store.read_workspace_mcp_trust(&ws).unwrap().as_deref(),
+        Some(mcp_json)
+    );
+
+    // Reopening read-write again is idempotent.
+    let conn2 = schema::open_read_write(store.db_path()).unwrap();
+    assert_eq!(
+        schema::read_user_version(&conn2).unwrap(),
+        schema::SCHEMA_VERSION
     );
 }

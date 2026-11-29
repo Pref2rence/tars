@@ -1,4 +1,5 @@
 use ratatui_textarea::{CursorMove, TextArea};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tars_core::permission::escape_untrusted_text;
 use tars_core::workspace::{WorkspacePathCandidate, complete_workspace_paths};
@@ -11,6 +12,16 @@ const MAX_NOTICE_CANDIDATES: usize = 6;
 pub(crate) struct SlashCommandCandidate<'a> {
     pub(crate) name: &'a str,
     pub(crate) takes_args: bool,
+}
+
+/// Dynamic context passed to editor and command-palette `Tab` completion.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CompletionContext<'a> {
+    pub(crate) workspace_root: Option<&'a Path>,
+    pub(crate) profile_names: &'a [String],
+    pub(crate) slash_commands: &'a [SlashCommandCandidate<'a>],
+    pub(crate) agent_candidates: &'a [String],
+    pub(crate) resume_ids: &'a [String],
 }
 
 pub(crate) enum CompleteResult {
@@ -38,11 +49,29 @@ pub(crate) fn set_editor_text(
     *editor = next;
 }
 
+pub(crate) fn set_editor_text_and_cursor(
+    editor: &mut TextArea<'static>,
+    text: &str,
+    cursor: (usize, usize),
+) {
+    let mut next = super::editor();
+    if !text.is_empty() {
+        next.insert_str(text);
+    }
+    next.move_cursor(CursorMove::Top);
+    for _ in 0..cursor.0 {
+        next.move_cursor(CursorMove::Down);
+    }
+    next.move_cursor(CursorMove::Head);
+    for _ in 0..cursor.1 {
+        next.move_cursor(CursorMove::Forward);
+    }
+    *editor = next;
+}
+
 pub(crate) fn complete_editor(
     editor: &mut TextArea<'static>,
-    workspace_root: Option<&Path>,
-    profile_names: &[String],
-    slash_commands: &[SlashCommandCandidate<'_>],
+    ctx: &CompletionContext<'_>,
 ) -> CompleteResult {
     let cursor = editor.cursor();
     let (line_count, line) = {
@@ -59,49 +88,21 @@ pub(crate) fn complete_editor(
         && before_cursor.starts_with('/')
         && !before_cursor.chars().any(char::is_whitespace)
     {
-        return complete_slash_command(editor, &line, cursor_byte, slash_commands);
+        return complete_slash_command(editor, &line, cursor_byte, ctx.slash_commands);
     }
 
     if line_count == 1
         && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = super::image::strip_image_command_prefix(before_cursor)
+        && let Some((_, arg_prefix, completion)) = complete_slash_arg(before_cursor, ctx)
     {
-        return complete_image_in_editor(editor, &line, cursor_byte, arg_prefix, workspace_root);
-    }
-
-    if line_count == 1
-        && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = strip_model_command_prefix(before_cursor)
-    {
-        return complete_model_in_editor(editor, &line, cursor_byte, arg_prefix, profile_names);
-    }
-
-    if line_count == 1
-        && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = strip_copy_command_prefix(before_cursor)
-    {
-        return complete_copy_in_editor(editor, &line, cursor_byte, arg_prefix);
-    }
-
-    if line_count == 1
-        && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = strip_effort_command_prefix(before_cursor)
-    {
-        return complete_effort_in_editor(editor, &line, cursor_byte, arg_prefix);
-    }
-
-    if line_count == 1
-        && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = strip_thinking_command_prefix(before_cursor)
-    {
-        return complete_thinking_in_editor(editor, &line, cursor_byte, arg_prefix);
-    }
-
-    if line_count == 1
-        && before_cursor.starts_with('/')
-        && let Some(arg_prefix) = strip_notify_command_prefix(before_cursor)
-    {
-        return complete_notify_in_editor(editor, &line, cursor_byte, arg_prefix);
+        return match completion {
+            ModelArgCompletion::None => CompleteResult::None,
+            ModelArgCompletion::Modified {
+                replacement,
+                notice,
+            } => apply_arg_completion(editor, &line, cursor_byte, arg_prefix, replacement, notice),
+            ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
+        };
     }
 
     let token_start = before_cursor
@@ -118,7 +119,7 @@ pub(crate) fn complete_editor(
             token_start,
             cursor_byte,
             raw_prefix,
-            workspace_root,
+            ctx.workspace_root,
         );
     }
 
@@ -135,6 +136,7 @@ pub(crate) fn slash_command_takes_args(cmd: &str) -> bool {
             | "effort"
             | "thinking"
             | "notify"
+            | "theme"
             | "find"
             | "auto_compact"
             | "agents"
@@ -147,6 +149,7 @@ pub(crate) fn slash_command_takes_args(cmd: &str) -> bool {
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ModelArgCompletion {
     None,
     Modified {
@@ -156,20 +159,151 @@ pub(crate) enum ModelArgCompletion {
     Notice(String),
 }
 
-pub(crate) fn strip_model_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/model")
-        .or_else(|| input.strip_prefix("model"))?;
-    let first = rest.chars().next()?;
-    first.is_whitespace().then(|| rest.trim_start())
+pub(crate) fn complete_slash_arg<'a>(
+    input: &'a str,
+    ctx: &CompletionContext<'_>,
+) -> Option<(&'static str, &'a str, ModelArgCompletion)> {
+    let clean = input.strip_prefix('/').unwrap_or(input);
+    let (cmd, rest) = clean.split_once(char::is_whitespace)?;
+    let arg_prefix = rest.trim_start();
+    let (canonical, result) = match cmd {
+        "image" => (
+            "image",
+            from_path_completion(super::image::complete_image_arg(
+                arg_prefix,
+                ctx.workspace_root,
+            )),
+        ),
+        "export-md" => (
+            "export-md",
+            complete_export_md_arg(arg_prefix, ctx.workspace_root),
+        ),
+        "model" => ("model", complete_model_arg(arg_prefix, ctx.profile_names)),
+        "copy" => ("copy", complete_copy_arg(arg_prefix)),
+        "effort" => ("effort", complete_effort_arg(arg_prefix)),
+        "thinking" => ("thinking", complete_thinking_arg(arg_prefix)),
+        "notify" => ("notify", complete_notify_arg(arg_prefix)),
+        "theme" => ("theme", complete_theme_arg(arg_prefix)),
+        "mode" => ("mode", complete_mode_arg(arg_prefix)),
+        "auto_compact" => ("auto_compact", complete_auto_compact_arg(arg_prefix)),
+        "rules" => ("rules", complete_rules_arg(arg_prefix)),
+        "agents" => (
+            "agents",
+            complete_agent_arg(arg_prefix, ctx.agent_candidates),
+        ),
+        "resume" => ("resume", complete_resume_arg(arg_prefix, ctx.resume_ids)),
+        _ => return None,
+    };
+    Some((canonical, arg_prefix, result))
+}
+
+fn from_path_completion(completion: super::image::ImageArgCompletion) -> ModelArgCompletion {
+    match completion {
+        super::image::ImageArgCompletion::None => ModelArgCompletion::None,
+        super::image::ImageArgCompletion::Modified {
+            replacement,
+            notice,
+        } => ModelArgCompletion::Modified {
+            replacement,
+            notice,
+        },
+        super::image::ImageArgCompletion::Notice(notice) => ModelArgCompletion::Notice(notice),
+    }
+}
+
+pub(crate) fn complete_export_md_arg(
+    arg_prefix: &str,
+    workspace_root: Option<&Path>,
+) -> ModelArgCompletion {
+    from_path_completion(super::image::complete_local_path_arg(
+        arg_prefix,
+        workspace_root,
+    ))
 }
 
 pub(crate) fn complete_model_arg(arg_prefix: &str, candidates: &[String]) -> ModelArgCompletion {
+    complete_dynamic_arg(
+        "Models",
+        "No model profiles configured",
+        "No matching model or profile for",
+        candidates,
+        arg_prefix,
+        false,
+    )
+}
+
+pub(crate) fn complete_agent_arg(arg_prefix: &str, candidates: &[String]) -> ModelArgCompletion {
+    complete_dynamic_arg(
+        "Agents",
+        "Open a session first for /agents",
+        "No matching agent for",
+        candidates,
+        arg_prefix,
+        true,
+    )
+}
+
+pub(crate) fn complete_resume_arg(arg_prefix: &str, resume_ids: &[String]) -> ModelArgCompletion {
+    if arg_prefix.chars().any(char::is_whitespace) {
+        return ModelArgCompletion::None;
+    }
+    if resume_ids.is_empty() {
+        return ModelArgCompletion::Notice("No saved sessions available".into());
+    }
+    let mut short_counts: HashMap<&str, usize> = HashMap::new();
+    for id in resume_ids {
+        let short = id.get(..8).unwrap_or(id.as_str());
+        *short_counts.entry(short).or_default() += 1;
+    }
+    let mut short_or_unique = Vec::with_capacity(resume_ids.len());
+    let mut seen = HashSet::new();
+    for id in resume_ids {
+        let short = id.get(..8).unwrap_or(id.as_str());
+        let candidate = if short_counts.get(short).copied().unwrap_or(0) > 1 {
+            id.clone()
+        } else {
+            short.to_owned()
+        };
+        if seen.insert(candidate.clone()) {
+            short_or_unique.push(candidate);
+        }
+    }
+    let result = complete_dynamic_arg(
+        "Sessions",
+        "No saved sessions available",
+        "No matching session ID for",
+        &short_or_unique,
+        arg_prefix,
+        true,
+    );
+    if arg_prefix.chars().count() > 8
+        && matches!(&result, ModelArgCompletion::Notice(n) if n.starts_with("No matching "))
+    {
+        return complete_dynamic_arg(
+            "Sessions",
+            "No saved sessions available",
+            "No matching session ID for",
+            resume_ids,
+            arg_prefix,
+            true,
+        );
+    }
+    result
+}
+
+fn complete_dynamic_arg(
+    label: &str,
+    empty_msg: &str,
+    no_match_prefix: &str,
+    candidates: &[String],
+    arg_prefix: &str,
+    skip_if_exact: bool,
+) -> ModelArgCompletion {
     if arg_prefix.chars().any(char::is_whitespace) {
         return ModelArgCompletion::None;
     }
     if candidates.is_empty() {
-        return ModelArgCompletion::Notice("No model profiles configured".into());
+        return ModelArgCompletion::Notice(empty_msg.into());
     }
     let mut matches: Vec<&str> = candidates
         .iter()
@@ -186,19 +320,23 @@ pub(crate) fn complete_model_arg(arg_prefix: &str, candidates: &[String]) -> Mod
     }
     match matches.as_slice() {
         [] => ModelArgCompletion::Notice(format!(
-            "No matching model or profile for '{}'",
+            "{no_match_prefix} '{}'",
             escape_untrusted_text(arg_prefix)
         )),
-        [single] => ModelArgCompletion::Modified {
-            replacement: (*single).to_owned(),
-            notice: None,
-        },
+        [single] => {
+            if skip_if_exact && *single == arg_prefix {
+                ModelArgCompletion::None
+            } else {
+                ModelArgCompletion::Modified {
+                    replacement: (*single).to_owned(),
+                    notice: None,
+                }
+            }
+        }
         many => {
             let lcp = longest_common_prefix(many);
-            let notice = format_candidate_notice(
-                "Models",
-                many.iter().map(|name| escape_untrusted_text(name)),
-            );
+            let notice =
+                format_candidate_notice(label, many.iter().map(|name| escape_untrusted_text(name)));
             if lcp.len() > arg_prefix.len() {
                 ModelArgCompletion::Modified {
                     replacement: lcp,
@@ -226,31 +364,6 @@ fn apply_arg_completion(
     let target_col = completed.chars().count();
     replace_line_and_move_cursor(editor, 0, new_line, target_col);
     CompleteResult::Modified { notice }
-}
-
-fn complete_model_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-    profile_names: &[String],
-) -> CompleteResult {
-    match complete_model_arg(arg_prefix, profile_names) {
-        ModelArgCompletion::None => CompleteResult::None,
-        ModelArgCompletion::Modified {
-            replacement,
-            notice,
-        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
-        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
-    }
-}
-
-pub(crate) fn strip_copy_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/copy")
-        .or_else(|| input.strip_prefix("copy"))?;
-    let first = rest.chars().next()?;
-    first.is_whitespace().then(|| rest.trim_start())
 }
 
 pub(crate) fn complete_copy_arg(arg_prefix: &str) -> ModelArgCompletion {
@@ -292,57 +405,9 @@ pub(crate) fn complete_copy_arg(arg_prefix: &str) -> ModelArgCompletion {
     }
 }
 
-fn complete_copy_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-) -> CompleteResult {
-    match complete_copy_arg(arg_prefix) {
-        ModelArgCompletion::None => CompleteResult::None,
-        ModelArgCompletion::Modified {
-            replacement,
-            notice,
-        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
-        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
-    }
-}
-
-pub(crate) fn strip_effort_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/effort")
-        .or_else(|| input.strip_prefix("effort"))?;
-    let first = rest.chars().next()?;
-    first.is_whitespace().then(|| rest.trim_start())
-}
-
 pub(crate) fn complete_effort_arg(arg_prefix: &str) -> ModelArgCompletion {
     const EFFORT_CHOICES: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "default"];
     complete_fixed_subcommand("Effort", "effort", &EFFORT_CHOICES, arg_prefix)
-}
-
-fn complete_effort_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-) -> CompleteResult {
-    match complete_effort_arg(arg_prefix) {
-        ModelArgCompletion::None => CompleteResult::None,
-        ModelArgCompletion::Modified {
-            replacement,
-            notice,
-        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
-        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
-    }
-}
-
-pub(crate) fn strip_thinking_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/thinking")
-        .or_else(|| input.strip_prefix("thinking"))?;
-    let first = rest.chars().next()?;
-    first.is_whitespace().then(|| rest.trim_start())
 }
 
 pub(crate) fn complete_thinking_arg(arg_prefix: &str) -> ModelArgCompletion {
@@ -350,49 +415,43 @@ pub(crate) fn complete_thinking_arg(arg_prefix: &str) -> ModelArgCompletion {
     complete_fixed_subcommand("Thinking", "thinking", &THINKING_CHOICES, arg_prefix)
 }
 
-fn complete_thinking_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-) -> CompleteResult {
-    match complete_thinking_arg(arg_prefix) {
-        ModelArgCompletion::None => CompleteResult::None,
-        ModelArgCompletion::Modified {
-            replacement,
-            notice,
-        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
-        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
-    }
-}
-
-pub(crate) fn strip_notify_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/notify")
-        .or_else(|| input.strip_prefix("notify"))?;
-    let first = rest.chars().next()?;
-    first.is_whitespace().then(|| rest.trim_start())
-}
-
 pub(crate) fn complete_notify_arg(arg_prefix: &str) -> ModelArgCompletion {
     const NOTIFY_CHOICES: [&str; 5] = ["auto", "osc9", "osc777", "bel", "off"];
     complete_fixed_subcommand("Notify", "notify", &NOTIFY_CHOICES, arg_prefix)
 }
 
-fn complete_notify_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-) -> CompleteResult {
-    match complete_notify_arg(arg_prefix) {
-        ModelArgCompletion::None => CompleteResult::None,
-        ModelArgCompletion::Modified {
-            replacement,
-            notice,
-        } => apply_arg_completion(editor, line, cursor_byte, arg_prefix, replacement, notice),
-        ModelArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
+pub(crate) fn complete_theme_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const THEME_CHOICES: [&str; 4] = ["auto", "dark", "light", "high-contrast"];
+    complete_fixed_subcommand("Theme", "theme", &THEME_CHOICES, arg_prefix)
+}
+
+pub(crate) fn complete_mode_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const MODE_CHOICES: [&str; 4] = ["ask", "accept-edits", "read-only", "full-access"];
+    complete_fixed_subcommand("Mode", "mode", &MODE_CHOICES, arg_prefix)
+}
+
+pub(crate) fn complete_auto_compact_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const AUTO_COMPACT_CHOICES: [&str; 3] = ["on", "off", "status"];
+    complete_fixed_subcommand(
+        "Auto-compact",
+        "auto_compact",
+        &AUTO_COMPACT_CHOICES,
+        arg_prefix,
+    )
+}
+
+pub(crate) fn complete_rules_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const RULES_CHOICES: [&str; 3] = ["list", "remove", "clear"];
+    if arg_prefix.chars().any(char::is_whitespace) {
+        let lower = arg_prefix.to_ascii_lowercase();
+        if lower.starts_with("remove ") || lower.starts_with("remove\t") {
+            return ModelArgCompletion::Notice(
+                "Usage: /rules remove <N> (1-based session rule index)".into(),
+            );
+        }
+        return ModelArgCompletion::None;
     }
+    complete_fixed_subcommand("Rules", "rules", &RULES_CHOICES, arg_prefix)
 }
 
 fn complete_fixed_subcommand(
@@ -493,31 +552,6 @@ fn complete_slash_command(
                 CompleteResult::Notice(notice)
             }
         }
-    }
-}
-
-fn complete_image_in_editor(
-    editor: &mut TextArea<'static>,
-    line: &str,
-    cursor_byte: usize,
-    arg_prefix: &str,
-    workspace_root: Option<&Path>,
-) -> CompleteResult {
-    let command_prefix_len = cursor_byte - arg_prefix.len();
-    let command_prefix = &line[..command_prefix_len];
-    match super::image::complete_image_arg(arg_prefix, workspace_root) {
-        super::image::ImageArgCompletion::None => CompleteResult::None,
-        super::image::ImageArgCompletion::Modified {
-            replacement,
-            notice,
-        } => {
-            let completed = format!("{command_prefix}{replacement}");
-            let new_line = format!("{completed}{}", &line[cursor_byte..]);
-            let target_col = completed.chars().count();
-            replace_line_and_move_cursor(editor, 0, new_line, target_col);
-            CompleteResult::Modified { notice }
-        }
-        super::image::ImageArgCompletion::Notice(notice) => CompleteResult::Notice(notice),
     }
 }
 
@@ -671,15 +705,174 @@ fn replace_line_and_move_cursor(
     if row < lines.len() {
         lines[row] = new_line;
     }
-    let mut next = super::editor();
-    next.insert_str(lines.join("\n"));
-    next.move_cursor(CursorMove::Top);
-    for _ in 0..row {
-        next.move_cursor(CursorMove::Down);
+    set_editor_text_and_cursor(editor, &lines.join("\n"), (row, target_col));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor_with(text: &str) -> TextArea<'static> {
+        let mut ed = crate::input::editor();
+        ed.insert_str(text);
+        ed
     }
-    next.move_cursor(CursorMove::Head);
-    for _ in 0..target_col {
-        next.move_cursor(CursorMove::Forward);
+
+    #[test]
+    fn complete_mode_auto_compact_and_rules_args() {
+        let ctx = CompletionContext::default();
+
+        let mut ed = editor_with("/mode ac");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/mode accept-edits"]);
+
+        let mut ed = editor_with("/mode ");
+        match complete_editor(&mut ed, &ctx) {
+            CompleteResult::Notice(n) => {
+                assert!(n.starts_with("Mode: ") && n.contains("full-access"), "{n}");
+            }
+            _ => panic!("expected Mode notice"),
+        }
+
+        let mut ed = editor_with("/auto_compact st");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/auto_compact status"]);
+
+        let mut ed = editor_with("/auto_compact o");
+        match complete_editor(&mut ed, &ctx) {
+            CompleteResult::Notice(n) => assert!(n.contains("on") && n.contains("off"), "{n}"),
+            _ => panic!("expected Auto-compact choices"),
+        }
+
+        let mut ed = editor_with("/rules r");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/rules remove"]);
+
+        let mut ed = editor_with("/rules remove ");
+        match complete_editor(&mut ed, &ctx) {
+            CompleteResult::Notice(n) => assert!(n.contains("Usage: /rules remove"), "{n}"),
+            _ => panic!("expected usage notice"),
+        }
     }
-    *editor = next;
+
+    #[test]
+    fn complete_agents_and_resume_candidates() {
+        let agents = vec![
+            "main".to_owned(),
+            "explore".to_owned(),
+            "a1b2c3d4".to_owned(),
+        ];
+        let resume_ids = vec![
+            "019abc12-1111-7000-8000-000000000001".to_owned(),
+            "019abc12-2222-7000-8000-000000000002".to_owned(),
+            "deadbeef-3333-7000-8000-000000000003".to_owned(),
+        ];
+        let ctx = CompletionContext {
+            agent_candidates: &agents,
+            resume_ids: &resume_ids,
+            ..Default::default()
+        };
+
+        let mut ed = editor_with("/agents ex");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/agents explore"]);
+
+        let mut ed = editor_with("/agents ma");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/agents main"]);
+
+        let mut ed = editor_with("/agents a1");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/agents a1b2c3d4"]);
+
+        // Unique 8-char prefix completes to short prefix.
+        let mut ed = editor_with("/resume dead");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/resume deadbeef"]);
+
+        // Colliding 8-char prefix completes via unique full IDs.
+        let mut ed = editor_with("/resume 019abc12-2");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(
+            ed.lines(),
+            &["/resume 019abc12-2222-7000-8000-000000000002"]
+        );
+
+        // Extending past 8 chars of a unique prefix completes to full ID.
+        let mut ed = editor_with("/resume deadbeef-3");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(
+            ed.lines(),
+            &["/resume deadbeef-3333-7000-8000-000000000003"]
+        );
+    }
+
+    #[test]
+    fn complete_export_md_paths_without_image_extension_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join("docs/notes.md"), "hi").unwrap();
+        std::fs::write(dir.path().join("docs/report.txt"), "hi").unwrap();
+
+        let ctx = CompletionContext {
+            workspace_root: Some(dir.path()),
+            ..Default::default()
+        };
+
+        let mut ed = editor_with("/export-md do");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/export-md docs/"]);
+
+        let mut ed = editor_with("/export-md docs/no");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/export-md docs/notes.md"]);
+
+        let mut ed = editor_with("/export-md docs/re");
+        assert!(matches!(
+            complete_editor(&mut ed, &ctx),
+            CompleteResult::Modified { notice: None }
+        ));
+        assert_eq!(ed.lines(), &["/export-md docs/report.txt"]);
+
+        let mut ed = editor_with("/export-md docs/");
+        match complete_editor(&mut ed, &ctx) {
+            CompleteResult::Notice(n) => {
+                assert!(n.contains("notes.md") && n.contains("report.txt"), "{n}");
+            }
+            _ => panic!("expected Paths notice"),
+        }
+    }
 }

@@ -14,6 +14,7 @@ mod runtime;
 mod source;
 mod status;
 mod stderr;
+mod workspace;
 
 // The tests start a stdio fixture process and probe it with `kill`.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -26,5 +27,9 @@ mod tests;
 )]
 pub(crate) use permissions::{McpToolAdapter, McpToolInfo, classify_mcp_tool};
 pub(crate) use runtime::McpRuntime;
-pub use runtime::McpStartError;
-pub use status::{McpServerStatus, McpSkippedTool};
+pub use runtime::{McpStartError, test_mcp_server_connection};
+pub use status::{McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpTransport};
+pub(crate) use workspace::{
+    LoadedWorkspaceMcp, WorkspaceMcpSnapshot, load_workspace_mcp_snapshot, workspace_mcp_diff,
+};
+pub use workspace::{WorkspaceMcpReport, WorkspaceMcpTrustPrompt};

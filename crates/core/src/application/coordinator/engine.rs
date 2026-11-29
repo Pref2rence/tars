@@ -18,13 +18,13 @@ use crate::definition::{
     narrow_child_definition, permission_mode_rank,
 };
 use crate::events::{
-    AgentInteraction, AgentNotificationPayload, BackgroundTaskKind, BackgroundTaskRegistration,
-    BackgroundTaskRegistry, BackgroundTaskSnapshot, ConsumedInboxEvents,
-    DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, DrainedNotification, EventDeliveryState, EventPriority,
-    EventSourceKind, InboxEvent, MAX_OPERATION_INPUT_BYTES, MAX_PROMPT_BYTES, NewInboxEvent,
-    OnParentComplete, OperationExecutionMode, OperationStatus, SessionBus, SessionEvent,
-    TASK_NOTIFICATION_SOURCE, TaskLifecyclePolicy, WakePolicy, slice_utf8_page,
-    truncate_utf8_boundary,
+    AgentInteraction, AgentNotificationPayload, BackgroundCommandNotificationPayload,
+    BackgroundTaskKind, BackgroundTaskRegistration, BackgroundTaskRegistry, BackgroundTaskSnapshot,
+    ConsumedInboxEvents, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, DrainedNotification,
+    EventDeliveryState, EventPriority, EventSourceKind, InboxEvent, MAX_OPERATION_INPUT_BYTES,
+    MAX_PROMPT_BYTES, NewInboxEvent, OnParentComplete, OperationExecutionMode, OperationStatus,
+    SessionBus, SessionEvent, TASK_NOTIFICATION_SOURCE, TaskLifecyclePolicy, WakePolicy,
+    slice_utf8_page, truncate_utf8_boundary,
 };
 use crate::permission::{ApprovalOrigin, ApprovalsHub, CommandRuleSet, WorkspaceRulesBackend};
 use crate::policy::PermissionMode;
@@ -33,6 +33,7 @@ use crate::store::{
     AdmitOperationOutcome, AdmitOperationRequest, AgentMaterialUpdate, NewAgentRow,
     OperationTerminalUpdate, OutboxCommitRequest, StoreError, StoredAgentRow, StoredOperationRow,
 };
+use crate::tools::{BackgroundShellCompletion, BackgroundShellHooks, BackgroundShellRegistry};
 use crate::usage::SessionUsage;
 use causa::kernel::{
     BlockContent, BlockMeta, CancellationToken, Context, ContextBlock, ControlError, Role, TurnId,
@@ -175,15 +176,17 @@ pub(crate) struct SessionCoordinator {
     pub(super) session_id: String,
     pub(super) entry_agent_id: String,
     pub(super) persistent: bool,
-    pub(super) host: Arc<HostInner>,
+    pub(in crate::application) host: Arc<HostInner>,
     pub(super) entry: Weak<Entry>,
     pub(super) bus: Arc<SessionBus>,
     pub(super) background_tasks: Arc<BackgroundTaskRegistry>,
+    pub(super) background_shells: Arc<BackgroundShellRegistry>,
     pub(super) approvals: Arc<ApprovalsHub>,
     pub(super) writer_gate: Arc<tokio::sync::Mutex<()>>,
     pub(super) wakeup_notify: Arc<Notify>,
     pub(crate) state_changed: Arc<Notify>,
     pub(super) shutdown: AtomicBool,
+    pub(super) transient_event_seq: std::sync::atomic::AtomicI64,
     pub(super) state: Mutex<CoordinatorState>,
 }
 
@@ -264,6 +267,7 @@ impl SessionCoordinator {
         entry: Weak<Entry>,
         approvals: Arc<ApprovalsHub>,
         writer_gate: Arc<tokio::sync::Mutex<()>>,
+        background_shells: Arc<BackgroundShellRegistry>,
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow>,
         restored_operations: Vec<StoredOperationRow>,
@@ -373,7 +377,7 @@ impl SessionCoordinator {
             agents.insert(row.agent_id, unit);
         }
 
-        Arc::new(Self {
+        let coord = Arc::new(Self {
             session_id,
             entry_agent_id,
             persistent,
@@ -381,11 +385,13 @@ impl SessionCoordinator {
             entry,
             bus: Arc::new(SessionBus::default()),
             background_tasks: Arc::new(BackgroundTaskRegistry::new()),
+            background_shells: background_shells.clone(),
             approvals,
             writer_gate,
             wakeup_notify: Arc::new(Notify::new()),
             state_changed: Arc::new(Notify::new()),
             shutdown: AtomicBool::new(false),
+            transient_event_seq: std::sync::atomic::AtomicI64::new(1),
             state: Mutex::new(CoordinatorState {
                 config,
                 agents,
@@ -405,7 +411,9 @@ impl SessionCoordinator {
                 child_saves_in_flight: 0,
                 admissions_in_flight: 0,
             }),
-        })
+        });
+        background_shells.attach_hooks(Arc::new(CoordinatorShellHooks(Arc::downgrade(&coord))));
+        coord
     }
 
     pub(crate) fn start_scheduler(self: &Arc<Self>, runtime: &tokio::runtime::Handle) {
@@ -492,6 +500,10 @@ impl SessionCoordinator {
 
     pub(crate) fn active_finite_background_tasks(&self) -> usize {
         self.background_tasks.active_finite_count()
+    }
+
+    pub(crate) fn active_background_tasks(&self) -> usize {
+        self.background_tasks.active_background_count()
     }
 
     pub(crate) fn background_task_snapshot(&self) -> Vec<BackgroundTaskSnapshot> {
@@ -3275,6 +3287,32 @@ impl SessionCoordinator {
         .await;
     }
 
+    pub(crate) fn agent_permits_ask_user(&self, entry: &Entry, agent_id: &str) -> bool {
+        if !self.host.options.ask_user_enabled {
+            return false;
+        }
+        if agent_id == self.entry_agent_id {
+            return true;
+        }
+        let preset_name = {
+            let state = self.state.lock().expect("coord lock");
+            let Some(unit) = state.agents.get(agent_id) else {
+                return false;
+            };
+            unit.descriptor.preset_name.clone()
+        };
+        let Some(preset_name) = preset_name else {
+            return true;
+        };
+        let registry = entry.agent_registry.read().expect("agent registry lock");
+        registry.get(&preset_name).is_some_and(|preset| {
+            preset
+                .tools
+                .as_ref()
+                .is_none_or(|tools| tools.contains(&crate::definition::BuiltinTool::AskUser))
+        })
+    }
+
     async fn lazy_assemble_child(
         &self,
         entry: &Arc<Entry>,
@@ -3352,12 +3390,14 @@ impl SessionCoordinator {
             .with_inbox(inbox)
             .with_approval_origin(ApprovalOrigin::new(agent_id, &agent_name, operation_id))
             .with_shared_approvals(self.approvals.clone())
+            .with_background_shells(self.background_shells.clone())
             .with_storage(storage)
             .with_credentials_path(self.host.credentials_path())
             .with_compaction(history, None, None)
             .with_usage(Some(usage))
             .with_command_rules(command_rules)
             .with_workspace_rules_backend(workspace_rules_backend)
+            .with_ask_user_enabled(self.agent_permits_ask_user(entry, agent_id))
             .persistent(self.persistent);
         if let Some(tools) = self.host.external_tools.clone() {
             resources = resources.with_external_tools(tools);
@@ -3826,6 +3866,260 @@ impl SessionCoordinator {
         }
     }
 
+    async fn handle_background_shell_finished(&self, completion: BackgroundShellCompletion) {
+        let _ = self
+            .background_tasks
+            .transition(&completion.command_id, completion.op_status);
+        self.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: self.session_id.clone(),
+            task_id: completion.command_id.clone(),
+            kind: BackgroundTaskKind::ShellCommand,
+            status: completion.op_status,
+        });
+
+        let Some(entry) = self.entry.upgrade() else {
+            self.state_changed.notify_waiters();
+            return;
+        };
+        let entry_closing = {
+            let entry_state = entry.lock();
+            matches!(
+                entry_state.lifecycle,
+                Lifecycle::Closing | Lifecycle::Closed | Lifecycle::Faulted
+            ) || entry_state.closing.is_some()
+        };
+        if self.shutdown.load(Ordering::SeqCst) || entry_closing {
+            self.state_changed.notify_waiters();
+            return;
+        }
+
+        let finished_at_ms = crate::time::current_time_ms();
+        let target_agent_id = {
+            let state = self.state.lock().expect("coord lock");
+            if state.agents.contains_key(&completion.owner_agent_id) {
+                completion.owner_agent_id.clone()
+            } else {
+                self.entry_agent_id.clone()
+            }
+        };
+        let (summary_prefix, inline_truncated) = truncate_utf8_boundary(
+            &completion.summary_text,
+            DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
+        );
+        let payload = BackgroundCommandNotificationPayload {
+            command_id: completion.command_id.clone(),
+            command: completion.command,
+            status: completion.status.as_str().to_owned(),
+            exit_code: completion.exit_code,
+            summary_text: summary_prefix.to_owned(),
+            total_bytes: completion.total_bytes,
+            truncated: completion.truncated || inline_truncated,
+        };
+        let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
+        let wake_policy = if completion.deliver_on_next_turn {
+            WakePolicy::DeliverOnNextTurn
+        } else {
+            WakePolicy::WakeIfIdle
+        };
+        let new_event = NewInboxEvent {
+            target_agent_id: target_agent_id.clone(),
+            priority: EventPriority::Normal,
+            source_kind: EventSourceKind::BackgroundCommand,
+            source_id: completion.command_id.clone(),
+            coalesce_key: None,
+            wake_policy,
+            payload_json,
+            created_at_ms: finished_at_ms,
+        };
+
+        let mut inserted_event: Option<InboxEvent> = None;
+        let writer_for_outbox = if self.persistent {
+            entry.lock().writer.clone()
+        } else {
+            None
+        };
+        if let Some(writer) = writer_for_outbox {
+            let _writer_guard = self.writer_gate.lock().await;
+            let expected_session_revision = entry.lock().revision.unwrap_or(0);
+            let outbox_req = OutboxCommitRequest {
+                commit_id: uuid::Uuid::now_v7().to_string(),
+                expected_session_revision,
+                updated_at_ms: finished_at_ms,
+                agent_update: None,
+                operation_update: None,
+                new_events: vec![new_event.clone()],
+                delivered_event_ids: Vec::new(),
+                dropped_event_ids: Vec::new(),
+            };
+            let w = writer.clone();
+            let req_clone = outbox_req.clone();
+            match saving::io(&self.host, move || w.commit_outbox(&req_clone)).await {
+                Ok(out) => {
+                    entry.lock().revision = Some(out.session_revision);
+                    if let Some(&event_id) = out.inserted_event_ids.first() {
+                        inserted_event = Some(InboxEvent {
+                            event_id,
+                            session_id: self.session_id.clone(),
+                            target_agent_id: new_event.target_agent_id.clone(),
+                            priority: new_event.priority,
+                            source_kind: new_event.source_kind,
+                            source_id: new_event.source_id.clone(),
+                            coalesce_key: new_event.coalesce_key.clone(),
+                            wake_policy: new_event.wake_policy,
+                            payload_json: new_event.payload_json.clone(),
+                            state: EventDeliveryState::Pending,
+                            claimed_op_id: None,
+                            created_at_ms: new_event.created_at_ms,
+                            delivered_at_ms: None,
+                        });
+                    }
+                }
+                Err(ApplicationError::Store(store_err)) => {
+                    let deferred_before_write =
+                        matches!(&*store_err, crate::store::StoreError::PendingCommit);
+                    {
+                        let mut es = entry.lock();
+                        es.save = SaveStatus::SaveBlocked {
+                            error: store_err.clone(),
+                            commit_id: outbox_req.commit_id.clone(),
+                            material_version: entry.version(&es),
+                        };
+                        es.error = Some(ApplicationError::SaveBlocked(store_err.clone()));
+                        entry.changed();
+                    }
+                    let mut state = self.state.lock().expect("coord lock");
+                    state.save_blocked = Some(store_err);
+                    state.pending_outboxes.push_back(QueuedOutbox {
+                        req: outbox_req,
+                        deferred_before_write,
+                    });
+                }
+                Err(_) => {}
+            }
+        } else {
+            let event_id = self.transient_event_seq.fetch_add(1, Ordering::Relaxed);
+            inserted_event = Some(InboxEvent {
+                event_id,
+                session_id: self.session_id.clone(),
+                target_agent_id: new_event.target_agent_id.clone(),
+                priority: new_event.priority,
+                source_kind: new_event.source_kind,
+                source_id: new_event.source_id.clone(),
+                coalesce_key: new_event.coalesce_key.clone(),
+                wake_policy: new_event.wake_policy,
+                payload_json: new_event.payload_json.clone(),
+                state: EventDeliveryState::Pending,
+                claimed_op_id: None,
+                created_at_ms: new_event.created_at_ms,
+                delivered_at_ms: None,
+            });
+        }
+
+        if let Some(mut inbox_ev) = inserted_event {
+            let should_suppress = self.shutdown.load(Ordering::SeqCst);
+            if should_suppress && inbox_ev.wake_policy == WakePolicy::WakeIfIdle {
+                inbox_ev.wake_policy = WakePolicy::SuppressWake;
+            }
+            {
+                let mut state = self.state.lock().expect("coord lock");
+                if let Some(unit) = state.agents.get_mut(&inbox_ev.target_agent_id) {
+                    unit.inbox.enqueue(inbox_ev.clone());
+                    unit.pending_events.push(inbox_ev.clone());
+                }
+            }
+            self.bus.publish(SessionEvent::InboxEventChanged {
+                session_id: self.session_id.clone(),
+                target_agent_id: inbox_ev.target_agent_id,
+                event_id: inbox_ev.event_id,
+                state: inbox_ev.state,
+                wake_policy: inbox_ev.wake_policy,
+            });
+        }
+
+        self.state_changed.notify_waiters();
+        self.wakeup_notify.notify_one();
+    }
+}
+
+struct CoordinatorShellHooks(Weak<SessionCoordinator>);
+
+#[async_trait::async_trait]
+impl BackgroundShellHooks for CoordinatorShellHooks {
+    fn is_shutting_down(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_none_or(|coord| coord.shutdown.load(Ordering::SeqCst))
+    }
+
+    fn on_registered(
+        &self,
+        task_id: &str,
+        owner_agent_id: &str,
+        created_at_ms: u64,
+        cancel_token: CancellationToken,
+    ) {
+        let Some(coord) = self.0.upgrade() else {
+            cancel_token.cancel();
+            return;
+        };
+        let _ = coord.background_tasks.register(BackgroundTaskRegistration {
+            task_id: task_id.to_owned(),
+            kind: BackgroundTaskKind::ShellCommand,
+            owner_agent_id: owner_agent_id.to_owned(),
+            parent_operation_id: None,
+            policy: TaskLifecyclePolicy::Daemon,
+            status: OperationStatus::Running,
+            cancel_token: cancel_token.clone(),
+            created_at_ms,
+        });
+        coord.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: coord.session_id.clone(),
+            task_id: task_id.to_owned(),
+            kind: BackgroundTaskKind::ShellCommand,
+            status: OperationStatus::Running,
+        });
+        if coord.shutdown.load(Ordering::SeqCst) {
+            cancel_token.cancel();
+        }
+        coord.state_changed.notify_waiters();
+    }
+
+    fn on_spawned_watcher(&self, handle: JoinHandle<()>) {
+        let Some(coord) = self.0.upgrade() else {
+            return;
+        };
+        {
+            let mut state = coord.state.lock().expect("coord lock");
+            state.utility_tasks.retain(|h| !h.is_finished());
+            state.utility_tasks.push(handle);
+        }
+        coord.state_changed.notify_waiters();
+    }
+
+    fn on_rollback(&self, task_id: &str) {
+        let Some(coord) = self.0.upgrade() else {
+            return;
+        };
+        let _ = coord
+            .background_tasks
+            .transition(task_id, OperationStatus::Failed);
+        coord.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: coord.session_id.clone(),
+            task_id: task_id.to_owned(),
+            kind: BackgroundTaskKind::ShellCommand,
+            status: OperationStatus::Failed,
+        });
+        coord.state_changed.notify_waiters();
+    }
+
+    async fn on_finished(&self, completion: BackgroundShellCompletion) {
+        if let Some(coord) = self.0.upgrade() {
+            coord.handle_background_shell_finished(completion).await;
+        }
+    }
+}
+
+impl SessionCoordinator {
     // -----------------------------------------------------------------------
     // Plane 1: 7-Guard Idle Reactive Wakeup Scheduler + 0ms / 50ms Debounce
     // -----------------------------------------------------------------------
@@ -4025,6 +4319,7 @@ impl SessionCoordinator {
             if entry_state.lifecycle != Lifecycle::Open
                 || entry_state.closing.is_some()
                 || entry_state.forking > 0
+                || entry_state.rewinding
                 || matches!(entry_state.save, SaveStatus::SaveBlocked { .. })
                 || entry_state.fault.is_some()
             {
@@ -4119,6 +4414,18 @@ impl SessionCoordinator {
                     BlockContent::text(Role::User, drained.rendered.clone()),
                     BlockMeta::from_source(TASK_NOTIFICATION_SOURCE),
                 );
+                let (pre_turn_block_count, pre_turn_history) =
+                    if let Some(owner) = entry_state.owner.as_mut() {
+                        if let Some(wt) = owner.workspace_tools() {
+                            let _ = wt.take_staged_checkpoint_files();
+                        }
+                        let count = owner.with_context(|ctx| ctx.blocks().len()).unwrap_or(0);
+                        let history = owner.history_entries();
+                        (count, history)
+                    } else {
+                        (0, Vec::new())
+                    };
+                let anchor_blocks = [block.clone()];
                 match handle.submit(SubmitRequest {
                     request_key: uuid::Uuid::now_v7().to_string(),
                     blocks: vec![block],
@@ -4130,6 +4437,22 @@ impl SessionCoordinator {
                         }
                         state.active_root_turn = Some(receipt.work.turn_id.clone());
                         state.auto_wakeup_turns.insert(receipt.work.turn_id.clone());
+                        let turn_seq = entry_state
+                            .checkpoints
+                            .iter()
+                            .map(|cp| cp.turn_seq)
+                            .max()
+                            .unwrap_or(0)
+                            + 1;
+                        entry_state.pending_turn_anchor =
+                            Some(crate::application::checkpoints::build_pending_anchor(
+                                receipt.work.clone(),
+                                turn_seq,
+                                &anchor_blocks,
+                                &[],
+                                pre_turn_block_count,
+                                &pre_turn_history,
+                            ));
                         entry_state.active = Some(receipt.work.clone());
                         entry_state.root_work_seq = entry_state.root_work_seq.saturating_add(1);
                         entry_state.last_root_work = Some(receipt.work);

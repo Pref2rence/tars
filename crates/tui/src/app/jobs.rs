@@ -85,6 +85,16 @@ pub(super) enum Message {
     Opened(Key, Result<ManagedSession, ApplicationError>),
     WorkspaceRulesTrusted(Key, Result<usize, ApplicationError>),
     WorkspaceAgentsTrusted(Key, Result<usize, ApplicationError>),
+    WorkspaceMcpTrusted(
+        Key,
+        Result<
+            (
+                Vec<tars_core::McpServerStatus>,
+                Vec<tars_core::McpServerStatus>,
+            ),
+            ApplicationError,
+        >,
+    ),
     Finished(
         Key,
         WorkRef,
@@ -156,6 +166,52 @@ pub(super) enum Message {
         key: Key,
         result: Result<Option<Vec<u8>>, String>,
     },
+    /// Cross-session persistent prompt history finished loading.
+    PromptHistoryLoaded {
+        seq: u64,
+        workspace_root: Option<std::path::PathBuf>,
+        result: Result<Vec<tars_core::application::PromptHistoryItem>, ApplicationError>,
+    },
+    /// Persisting a submitted prompt in SQLite prompt history finished.
+    PromptHistoryRecorded,
+    /// Explicit `!` / `!!` user shell command execution finished or handed off to background.
+    UserShellFinished(
+        Key,
+        String,
+        bool,
+        Result<tars_core::application::UserShellResult, ApplicationError>,
+    ),
+    /// `/diff` report finished loading.
+    WorkspaceDiffLoaded(
+        Key,
+        Result<tars_core::application::WorkspaceDiffReport, ApplicationError>,
+    ),
+    /// `/rewind` operation finished.
+    Rewound(
+        Key,
+        tars_core::application::RewindMode,
+        Result<super::rewind::RewindReload, ApplicationError>,
+    ),
+    /// `session.reconnect_mcp` finished from `/mcp`.
+    McpReconnected {
+        key: Key,
+        server_id: String,
+        result:
+            Result<(tars_core::McpServerStatus, Vec<tars_core::McpServerStatus>), ApplicationError>,
+    },
+    /// `session.set_mcp_enabled` finished from `/mcp`.
+    McpToggled {
+        key: Key,
+        server_id: String,
+        enabled: bool,
+        result:
+            Result<(tars_core::McpServerStatus, Vec<tars_core::McpServerStatus>), ApplicationError>,
+    },
+    /// Saving an MCP server via `upsert_mcp_server` finished from `/mcp`.
+    McpServerSaved {
+        server_id: String,
+        result: Result<Vec<tars_core::config::ConfiguredMcpServerEntry>, String>,
+    },
     JobPanicked(Option<Key>, JobKind, String),
 }
 
@@ -166,6 +222,7 @@ pub(super) enum JobKind {
     Open,
     TrustWorkspaceRules,
     TrustWorkspaceAgents,
+    TrustWorkspaceMcp,
     Work,
     Close,
     Retry,
@@ -204,6 +261,22 @@ pub(super) enum JobKind {
     SaveProvider,
     /// Reading a binary image from the system clipboard.
     ReadClipboardImage,
+    /// Loading cross-session persistent prompt history.
+    LoadPromptHistory,
+    /// Persisting a submitted prompt into SQLite prompt history.
+    RecordPromptHistory,
+    /// Executing an explicit `!` / `!!` user shell command.
+    RunUserShell,
+    /// Loading workspace `/diff` report.
+    LoadWorkspaceDiff,
+    /// Executing `/rewind` to a turn checkpoint.
+    RewindSession,
+    /// Reconnecting one MCP server in `/mcp`.
+    ReconnectMcp,
+    /// Enabling or disabling one MCP server in `/mcp`.
+    ToggleMcp,
+    /// Saving a new MCP server to `mcp.json` from `/mcp`.
+    SaveMcpServer,
 }
 
 pub(super) fn save_label(save: &SaveStatus) -> String {
@@ -535,14 +608,16 @@ impl App {
                             entry.turn_started_at =
                                 session.status().active_work.as_ref().map(|_| now);
                             entry.approvals_rx = Some(session.connect_approvals());
+                            entry.clarifications_rx = Some(session.connect_clarifications());
                             entry.session_events_rx = Some(session.subscribe_events());
-                            entry.active_bg_count = session.active_finite_background_tasks();
+                            entry.active_bg_count = session.active_background_tasks();
                             entry.viewed_agent_id = None;
                             entry.viewed_agent_label = None;
                             entry.viewed_agent_dirty = false;
                             entry.approval_queue.clear();
                             entry.approval_reason = None;
                             entry.approval_scroll = 0;
+                            entry.clear_clarifications(Some("session reopened"));
                             let def = session.definition();
                             entry.model = def.model;
                             entry.title = session.title();
@@ -559,7 +634,13 @@ impl App {
                                 super::state::WorkspaceAgentsTrustPrompt::from_report(
                                     &report.workspace_agents,
                                 );
+                            entry.workspace_mcp_trust =
+                                super::state::WorkspaceMcpTrustPrompt::from_open(
+                                    &report.workspace_mcp,
+                                    session.pending_workspace_mcp_trust().as_ref(),
+                                );
                             let mcp_status = session.mcp_status();
+                            entry.mcp_servers = mcp_status.clone();
                             let mcp_clean = mcp_status
                                 .iter()
                                 .all(|server| server.ready && server.skipped_tools.is_empty());
@@ -588,6 +669,7 @@ impl App {
                             if let Some(ws) = opened_ws {
                                 self.refresh_folder_trust_cache(ws);
                             }
+                            self.load_prompt_history();
                             self.update_workspace_trust_guard();
                         }
                         Err(error) => {
@@ -623,11 +705,38 @@ impl App {
                     };
                 }
             }
+            Message::WorkspaceMcpTrusted(key, result) => {
+                if let Some(entry) = self.entry_mut(&key) {
+                    if entry.busy == Some("trusting workspace MCP") {
+                        entry.clear_busy();
+                    }
+                    match result {
+                        Ok((merged, all_statuses)) => {
+                            entry.mcp_servers = all_statuses;
+                            let ready = merged.iter().filter(|s| s.ready).count();
+                            let failed = merged.len().saturating_sub(ready);
+                            entry.notice = if merged.is_empty() {
+                                "Trusted workspace .tars/mcp.json".into()
+                            } else if failed == 0 {
+                                format!("Trusted workspace MCP; {ready} server(s) ready")
+                            } else {
+                                format!(
+                                    "Trusted workspace MCP; {ready} server(s) ready, {failed} unavailable"
+                                )
+                            };
+                        }
+                        Err(error) => {
+                            entry.notice = format!("Failed to trust workspace MCP: {error}");
+                        }
+                    }
+                }
+            }
             Message::Finished(key, work, result) => {
                 let mut should_try_dequeue = false;
                 let mut notify_body: Option<&'static str> = None;
                 let now = self.clock.now();
                 let view_width = self.view_width;
+                let theme = self.theme();
                 if let Some(entry) = self.entry_mut(&key)
                     && entry.work.as_ref() == Some(&work)
                 {
@@ -643,6 +752,7 @@ impl App {
                     entry.approval_queue.clear();
                     entry.approval_reason = None;
                     entry.approval_scroll = 0;
+                    entry.clear_clarifications_for_work(&work, Some("work completed"));
                     if entry.scroll.is_some() {
                         entry.has_unread_output = true;
                     }
@@ -665,17 +775,17 @@ impl App {
                         .unwrap_or_else(|_| "Observation failed".to_owned());
                     let outcome_msg = outcome.as_ref().ok().and_then(outcome_notice);
                     if let Err(error) = result {
-                        entry.set_turn_error(Some(error.clone()), view_width);
+                        entry.set_turn_error(Some(error.clone()), view_width, &theme);
                         entry.notice = error;
                     } else if let Some(notice) = outcome_msg {
                         if !completed && outcome_kind != Some("cancelled") {
-                            entry.set_turn_error(Some(notice.clone()), view_width);
+                            entry.set_turn_error(Some(notice.clone()), view_width, &theme);
                         } else {
-                            entry.set_turn_error(None, view_width);
+                            entry.set_turn_error(None, view_width, &theme);
                         }
                         entry.notice = notice;
                     } else {
-                        entry.set_turn_error(None, view_width);
+                        entry.set_turn_error(None, view_width, &theme);
                         if entry.notice.starts_with("Input accepted")
                             || entry.notice.starts_with("Cancellation requested")
                         {
@@ -740,9 +850,9 @@ impl App {
                                 return;
                             }
                             entry.superseded_material_version = None;
-                            // A read started before `/compact` would show the old
-                            // materials; the compaction result reloads them.
-                            if entry.busy == Some("compacting") {
+                            // A read started before `/compact` or `/rewind` would show the old
+                            // materials; the compaction/rewind result reloads them.
+                            if entry.busy == Some("compacting") || entry.busy == Some("rewinding") {
                                 entry.requested_material_version = None;
                                 return;
                             }
@@ -863,23 +973,28 @@ impl App {
                             .entries
                             .get(self.selected)
                             .is_some_and(|selected| selected.key == key)
-                        && let Some(super::commands::Panel::Info {
+                    {
+                        let theme = self.theme();
+                        let view_width = self.view_width;
+                        if let Some(super::commands::Panel::Info {
                             title,
                             kind,
                             lines: panel_lines,
                             scroll,
                         }) = &mut self.panel
-                        && title == "Recorded tool materials · viewing never executes"
-                    {
-                        *panel_lines = lines;
-                        *kind = super::commands::InfoKind::Tools(meta);
-                        let max = crate::transcript::info_panel_row_count(
-                            kind,
-                            panel_lines,
-                            self.view_width,
-                        )
-                        .saturating_sub(1);
-                        *scroll = (*scroll).min(max);
+                            && title == "Recorded tool materials · viewing never executes"
+                        {
+                            *panel_lines = lines;
+                            *kind = super::commands::InfoKind::Tools(meta);
+                            let max = crate::transcript::info_panel_row_count(
+                                kind,
+                                panel_lines,
+                                view_width,
+                                &theme,
+                            )
+                            .saturating_sub(1);
+                            *scroll = (*scroll).min(max);
+                        }
                     }
                 }
             }
@@ -923,10 +1038,12 @@ impl App {
             }
             Message::Wrapped(key, rows, history_rows) => {
                 let width = self.view_width;
+                let theme = self.theme();
                 if let Some(entry) = self.entry_mut(&key) {
                     entry.wrapping = false;
-                    let accepted =
-                        Arc::ptr_eq(&rows.transcript, &entry.transcript) && rows.width == width;
+                    let accepted = Arc::ptr_eq(&rows.transcript, &entry.transcript)
+                        && rows.width == width
+                        && rows.theme == theme;
                     if accepted {
                         entry.rows = Some(rows);
                     }
@@ -937,6 +1054,7 @@ impl App {
                             if current.as_ref().is_some_and(|display| {
                                 Arc::ptr_eq(&history_rows.transcript, display)
                             }) && history_rows.width == width
+                                && history_rows.theme == theme
                             {
                                 let added = history_rows.len().saturating_sub(previous);
                                 entry.history_rows = Some(history_rows);
@@ -1123,6 +1241,94 @@ impl App {
             }
             Message::ProviderSaved(result) => {
                 self.provider_saved(result);
+            }
+            Message::PromptHistoryLoaded {
+                seq,
+                workspace_root,
+                result,
+            } => {
+                self.on_prompt_history_loaded(seq, workspace_root, result);
+            }
+            Message::PromptHistoryRecorded => {}
+            Message::UserShellFinished(key, cmd, silent, result) => {
+                let view_width = self.view_width;
+                let theme = self.theme();
+                let mut touched = false;
+                if let Some(entry) = self.entry_mut(&key) {
+                    touched = true;
+                    let is_backgrounded_res = matches!(
+                        &result,
+                        Ok(res) if res.background_command_id.is_some()
+                    );
+                    if !is_backgrounded_res
+                        || entry
+                            .user_shell_running
+                            .as_ref()
+                            .is_some_and(|(running_cmd, _)| running_cmd == &cmd)
+                    {
+                        entry.user_shell_running = None;
+                        entry.user_shell_cancel = None;
+                    }
+                    entry.active_bg_count = entry
+                        .session
+                        .as_ref()
+                        .map_or(0, ManagedSession::active_background_tasks);
+                    if entry.scroll.is_some() {
+                        entry.has_unread_output = true;
+                    }
+                    match result {
+                        Ok(shell_res) => {
+                            let card = super::state::UserShellCard::from_result(
+                                &shell_res, silent, view_width, &theme,
+                            );
+                            entry.push_user_shell_card(card, view_width, &theme);
+                            if let Some(bg_id) = &shell_res.background_command_id {
+                                entry.notice = format!("Moved {bg_id} to background");
+                            } else {
+                                if !silent {
+                                    if entry.pending_shell_context.len() >= 8 {
+                                        let drop_count = entry.pending_shell_context.len() + 1 - 8;
+                                        entry.pending_shell_context.drain(..drop_count);
+                                    }
+                                    entry
+                                        .pending_shell_context
+                                        .push(format_pending_shell_context(&shell_res));
+                                }
+                                entry.notice = if shell_res.cancelled {
+                                    "User shell command cancelled".into()
+                                } else if shell_res.timed_out {
+                                    "User shell command timed out".into()
+                                } else if let Some(sig) = shell_res.signal {
+                                    format!("Shell command terminated by signal {sig}")
+                                } else if let Some(code) = shell_res.exit_code {
+                                    if code == 0 {
+                                        if silent {
+                                            "Shell command exited 0 (local only)".into()
+                                        } else {
+                                            "Shell command exited 0 (attached to next turn)".into()
+                                        }
+                                    } else {
+                                        format!("Shell command exited {code}")
+                                    }
+                                } else {
+                                    "User shell command finished".into()
+                                };
+                            }
+                        }
+                        Err(err) => {
+                            let raw_err = err.to_string();
+                            let escaped = crate::transcript::display_single_line(&raw_err);
+                            let card = super::state::UserShellCard::from_error(
+                                cmd, silent, raw_err, view_width, &theme,
+                            );
+                            entry.push_user_shell_card(card, view_width, &theme);
+                            entry.notice = format!("User shell failed: {escaped}");
+                        }
+                    }
+                }
+                if touched {
+                    self.refresh_viewport_height();
+                }
             }
             Message::ClipboardImageReady { key, result } => {
                 let mut attached = false;
@@ -1317,18 +1523,30 @@ impl App {
                 }
             }
             Message::Closed(key, result) => {
+                let theme = self.theme();
                 if let Some(entry) = self.entry_mut(&key) {
                     entry.clear_busy();
                     entry.approvals_rx = None;
                     entry.approval_queue.clear();
                     entry.approval_reason = None;
                     entry.approval_scroll = 0;
+                    entry.clarifications_rx = None;
+                    entry.clear_clarifications(Some("session closed"));
                     match &result {
                         Ok(outcome) => {
                             let was_viewing_child = entry.viewed_agent_id.take().is_some();
+                            if let Some(tok) = entry.user_shell_cancel.take() {
+                                tok.cancel();
+                            }
+                            entry.user_shell_running = None;
+                            entry.user_shell_cards.clear();
+                            entry.rebuild_user_shell_lines(0, &theme);
+                            entry.pending_shell_context.clear();
                             entry.session = None;
                             entry.session_events_rx = None;
                             entry.active_bg_count = 0;
+                            entry.child_progress.clear();
+                            entry.known_agent_names.clear();
                             entry.viewed_agent_label = None;
                             entry.viewed_agent_dirty = false;
                             if was_viewing_child {
@@ -1339,6 +1557,8 @@ impl App {
                             }
                             entry.workspace_rules_trust = None;
                             entry.workspace_agents_trust = None;
+                            entry.workspace_mcp_trust = None;
+                            entry.mcp_servers.clear();
                             entry.prepared = None;
                             entry.work = None;
                             entry.turn_in_flight = false;
@@ -1349,7 +1569,7 @@ impl App {
                             entry.next_clipboard_image_seq = 1;
                             entry.execution = "No work in this instance".into();
                             entry.clear_progress();
-                            entry.set_turn_error(None, 0);
+                            entry.set_turn_error(None, 0, &theme);
                             entry.clear_history();
                             entry.tools = super::tool_progress::ToolView::default();
                             entry.editor = crate::input::editor();
@@ -1384,6 +1604,158 @@ impl App {
                     }
                 }
             }
+            Message::WorkspaceDiffLoaded(key, result) => {
+                self.workspace_diff_loaded(key, result);
+            }
+            Message::Rewound(key, mode, result) => {
+                self.rewound(key, mode, result);
+            }
+            Message::McpReconnected {
+                key,
+                server_id,
+                result,
+            } => {
+                let (notice_text, next_statuses, err_text) = match result {
+                    Ok((status, all_statuses)) => {
+                        let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                        let msg = if status.ready {
+                            format!(
+                                "Reconnected MCP server '{escaped}' ({} tool(s))",
+                                status.ready_tools.len()
+                            )
+                        } else {
+                            let reason = status.reason.as_deref().unwrap_or("unknown reason");
+                            format!(
+                                "MCP server '{escaped}' failed: {}",
+                                tars_core::permission::escape_untrusted_text(reason)
+                            )
+                        };
+                        (Some(msg), Some(all_statuses), None)
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "Failed to reconnect MCP server '{}': {err}",
+                            tars_core::permission::escape_untrusted_text(&server_id)
+                        );
+                        (Some(msg.clone()), None, Some(msg))
+                    }
+                };
+                if let Some(entry) = self.entry_mut(&key) {
+                    if let Some(statuses) = &next_statuses {
+                        entry.mcp_servers = statuses.clone();
+                    }
+                    if let Some(msg) = &notice_text {
+                        entry.notice = msg.clone();
+                    }
+                }
+                if let Some(super::commands::Panel::Mcp(panel)) = &mut self.panel
+                    && panel.session_key.as_ref() == Some(&key)
+                {
+                    panel.busy = None;
+                    if let Some(statuses) = next_statuses {
+                        panel.session_statuses = statuses;
+                        panel.clamp_selection();
+                    }
+                    if let Some(err) = err_text {
+                        panel.error = Some(err);
+                    } else {
+                        panel.error = None;
+                        panel.notice = notice_text;
+                    }
+                }
+            }
+            Message::McpToggled {
+                key,
+                server_id,
+                enabled,
+                result,
+            } => {
+                let (notice_text, next_statuses, err_text) = match result {
+                    Ok((status, all_statuses)) => {
+                        let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                        let msg = if !enabled {
+                            format!("Disabled MCP server '{escaped}' in session")
+                        } else if status.ready {
+                            format!(
+                                "Enabled MCP server '{escaped}' ({} tool(s))",
+                                status.ready_tools.len()
+                            )
+                        } else {
+                            let reason = status.reason.as_deref().unwrap_or("unknown reason");
+                            format!(
+                                "Enabled MCP server '{escaped}', but connection failed: {}",
+                                tars_core::permission::escape_untrusted_text(reason)
+                            )
+                        };
+                        (Some(msg), Some(all_statuses), None)
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "Failed to update MCP server '{}': {err}",
+                            tars_core::permission::escape_untrusted_text(&server_id)
+                        );
+                        (Some(msg.clone()), None, Some(msg))
+                    }
+                };
+                if let Some(entry) = self.entry_mut(&key) {
+                    if let Some(statuses) = &next_statuses {
+                        entry.mcp_servers = statuses.clone();
+                    }
+                    if let Some(msg) = &notice_text {
+                        entry.notice = msg.clone();
+                    }
+                }
+                if let Some(super::commands::Panel::Mcp(panel)) = &mut self.panel
+                    && panel.session_key.as_ref() == Some(&key)
+                {
+                    panel.busy = None;
+                    if let Some(statuses) = next_statuses {
+                        panel.session_statuses = statuses;
+                        panel.clamp_selection();
+                    }
+                    if let Some(err) = err_text {
+                        panel.error = Some(err);
+                    } else {
+                        panel.error = None;
+                        panel.notice = notice_text;
+                    }
+                }
+            }
+            Message::McpServerSaved { server_id, result } => match result {
+                Ok(entries) => {
+                    let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                    let notice = format!(
+                        "Saved MCP server '{escaped}' to mcp.json (applies to new sessions; saved sessions unchanged)"
+                    );
+                    if let Some(entry) = self.entries.get_mut(self.selected) {
+                        entry.notice = notice.clone();
+                    } else {
+                        self.notice = notice.clone();
+                    }
+                    if let Some(super::commands::Panel::Mcp(panel)) = &mut self.panel {
+                        panel.configured_entries = entries;
+                        panel.config_path_error = None;
+                        panel.add_form = None;
+                        panel.error = None;
+                        panel.notice = Some(notice);
+                        if let Some(pos) = panel.rows().iter().position(|row| row.id == server_id) {
+                            panel.selected = pos;
+                        } else {
+                            panel.clamp_selection();
+                        }
+                    }
+                }
+                Err(err) => {
+                    if let Some(super::commands::Panel::Mcp(panel)) = &mut self.panel
+                        && let Some(form) = &mut panel.add_form
+                    {
+                        form.saving = false;
+                        form.error = Some(err);
+                    } else {
+                        self.notice = format!("Failed to save MCP server: {err}");
+                    }
+                }
+            },
             Message::JobPanicked(key, kind, detail) => {
                 let detail = tars_core::permission::escape_untrusted_text(&detail);
                 let message = format!("Background task failed: {detail}");
@@ -1447,6 +1819,12 @@ impl App {
                     self.credential_store_cache = super::provider::CredentialStoreCache::Error;
                     return;
                 }
+                if matches!(
+                    kind,
+                    JobKind::LoadPromptHistory | JobKind::RecordPromptHistory
+                ) {
+                    return;
+                }
                 if kind == JobKind::FetchProviderModels {
                     if let Some(super::commands::Panel::Provider(wizard)) = self.panel.as_mut()
                         && wizard.step == super::provider::ProviderWizardStep::SelectModels
@@ -1462,6 +1840,17 @@ impl App {
                     if let Some(super::commands::Panel::Provider(wizard)) = self.panel.as_mut() {
                         wizard.saving = false;
                         wizard.error = message.clone();
+                    } else {
+                        self.notice = message;
+                    }
+                    return;
+                }
+                if kind == JobKind::SaveMcpServer {
+                    if let Some(super::commands::Panel::Mcp(panel)) = self.panel.as_mut()
+                        && let Some(form) = &mut panel.add_form
+                    {
+                        form.saving = false;
+                        form.error = Some(message);
                     } else {
                         self.notice = message;
                     }
@@ -1493,7 +1882,10 @@ impl App {
                         | JobKind::LoadTrustStatus
                         | JobKind::LoadCredentialNames
                         | JobKind::FetchProviderModels
-                        | JobKind::SaveProvider => {
+                        | JobKind::SaveProvider
+                        | JobKind::SaveMcpServer
+                        | JobKind::LoadPromptHistory
+                        | JobKind::RecordPromptHistory => {
                             unreachable!("handled before the entry lookup")
                         }
                         JobKind::Materials | JobKind::AgentMaterials => {
@@ -1542,6 +1934,10 @@ impl App {
                             clear_busy(entry, "trusting workspace agents");
                             entry.notice = message.clone();
                         }
+                        JobKind::TrustWorkspaceMcp => {
+                            clear_busy(entry, "trusting workspace MCP");
+                            entry.notice = message.clone();
+                        }
                         JobKind::Close => {
                             clear_busy(entry, "closing");
                             panicked_close = true;
@@ -1582,8 +1978,34 @@ impl App {
                             }
                             entry.notice = message.clone();
                         }
+                        JobKind::RunUserShell => {
+                            entry.user_shell_running = None;
+                            entry.user_shell_cancel = None;
+                            entry.notice = message.clone();
+                        }
+                        JobKind::LoadWorkspaceDiff => {
+                            if entry.notice == "Loading workspace diff..." {
+                                entry.notice.clear();
+                            }
+                            entry.notice = message.clone();
+                        }
+                        JobKind::RewindSession => {
+                            clear_busy(entry, "rewinding");
+                            entry.requested_material_version = None;
+                            entry.notice = message.clone();
+                        }
+                        JobKind::ReconnectMcp | JobKind::ToggleMcp => {
+                            entry.notice = message.clone();
+                            if let Some(super::commands::Panel::Mcp(panel)) = &mut self.panel
+                                && panel.session_key.as_ref() == Some(&key)
+                            {
+                                panel.busy = None;
+                                panel.error = Some(message.clone());
+                            }
+                        }
                     }
                 }
+                self.refresh_viewport_height();
                 if panicked_close && self.quitting {
                     self.quitting = false;
                     self.notice =
@@ -1596,6 +2018,12 @@ impl App {
                 {
                     panel.busy = false;
                     panel.lines = vec![message];
+                } else if kind == JobKind::RewindSession
+                    && let Some(super::Panel::Rewind(panel)) = &mut self.panel
+                    && panel.key == key
+                {
+                    panel.busy = false;
+                    panel.error = Some(message);
                 }
             }
         }
@@ -1603,9 +2031,13 @@ impl App {
 
     /// Switch to an existing open entry or open a closed entry at `pos`.
     pub(super) fn switch_or_open_entry(&mut self, pos: usize) {
-        let Some(entry) = self.entries.get(pos) else {
+        if pos >= self.entries.len() {
             return;
-        };
+        }
+        if pos != self.selected {
+            self.cancel_selected_user_shell();
+        }
+        let entry = &self.entries[pos];
         let short = entry.id().get(..8).unwrap_or(entry.id()).to_owned();
         let already_open = entry.session.is_some();
         let busy = entry.busy.is_some();
@@ -1624,8 +2056,11 @@ impl App {
             {
                 self.refresh_folder_trust_cache(ws);
             }
+            self.seed_entry_from_history_cache(pos);
+            self.load_prompt_history();
             self.notice = format!("Switched to session {short}");
         } else if !busy {
+            self.seed_entry_from_history_cache(pos);
             self.open();
         }
     }
@@ -1690,6 +2125,41 @@ impl<F: std::future::Future> std::future::Future for SuppressRestore<F> {
     ) -> std::task::Poll<Self::Output> {
         let _guard = crate::terminal::SuppressTerminalRestore::enter();
         self.inner.as_mut().poll(context)
+    }
+}
+
+fn format_pending_shell_context(res: &tars_core::application::UserShellResult) -> String {
+    let status = if res.cancelled {
+        "cancelled".to_owned()
+    } else if res.timed_out {
+        "timed out".to_owned()
+    } else if let Some(sig) = res.signal {
+        format!("signal {sig}")
+    } else if let Some(code) = res.exit_code {
+        format!("exit {code}")
+    } else {
+        "finished".to_owned()
+    };
+    let cmd = crate::transcript::display_single_line(&res.command);
+    let output_trimmed = res.output.trim();
+    if output_trimmed.is_empty() {
+        format!(
+            "[User ran shell command `{cmd}` ({status}, {}ms)]",
+            res.wall_time_ms
+        )
+    } else {
+        const MAX_CONTEXT_CHARS: usize = 1500;
+        let snippet: String = output_trimmed.chars().take(MAX_CONTEXT_CHARS).collect();
+        let truncated_here = output_trimmed.chars().nth(MAX_CONTEXT_CHARS).is_some();
+        let suffix = if truncated_here || res.truncated {
+            "\n… (truncated)"
+        } else {
+            ""
+        };
+        format!(
+            "[User ran shell command `{cmd}` ({status}, {}ms)]\n```text\n{snippet}{suffix}\n```",
+            res.wall_time_ms
+        )
     }
 }
 

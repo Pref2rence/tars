@@ -419,18 +419,6 @@ pub(crate) fn format_human_size(bytes: usize) -> String {
     }
 }
 
-/// Strip a leading `/image` (or `image` in the command palette) followed by whitespace.
-pub(crate) fn strip_image_command_prefix(input: &str) -> Option<&str> {
-    let rest = input
-        .strip_prefix("/image")
-        .or_else(|| input.strip_prefix("image"))?;
-    let first = rest.chars().next()?;
-    if !first.is_whitespace() {
-        return None;
-    }
-    Some(&rest[first.len_utf8()..])
-}
-
 /// Tokenize shell-style path lists (drag-and-drop or pasted paths).
 ///
 /// Supports single quotes (`'...'`), double quotes (`"..."` with `\"` / `\\`),
@@ -708,21 +696,69 @@ pub(crate) fn complete_image_arg(arg_prefix: &str, base_dir: Option<&Path>) -> I
         return ImageArgCompletion::Notice(format_candidate_notice("Image", items));
     }
 
+    if sub_matches.is_empty() {
+        return complete_path_candidates(
+            &path_candidates,
+            &unescaped_partial,
+            arg_prefix,
+            quote,
+            "image path",
+        );
+    }
+
     match path_candidates.as_slice() {
-        [] => {
-            if sub_matches.is_empty() {
-                ImageArgCompletion::Notice(format!(
-                    "No matching image path '{}'",
-                    escape_untrusted_text(arg_prefix)
-                ))
-            } else {
-                ImageArgCompletion::Notice(format_candidate_notice(
-                    "Subcommands",
-                    sub_matches.into_iter().map(str::to_owned),
-                ))
-            }
+        [] => ImageArgCompletion::Notice(format_candidate_notice(
+            "Subcommands",
+            sub_matches.into_iter().map(str::to_owned),
+        )),
+        many => {
+            let mut all_labels: Vec<String> = sub_matches.iter().map(|s| (*s).to_owned()).collect();
+            all_labels.extend(many.iter().map(|c| escape_untrusted_text(&c.display_name)));
+            ImageArgCompletion::Notice(format_candidate_notice("Paths", all_labels))
         }
-        [single] if sub_matches.is_empty() => {
+    }
+}
+
+/// Complete a local or workspace-relative file/directory path (for `/export-md`, etc.).
+pub(crate) fn complete_local_path_arg(
+    arg_prefix: &str,
+    base_dir: Option<&Path>,
+) -> ImageArgCompletion {
+    let (quote, unescaped_partial) = match parse_partial_path(arg_prefix) {
+        Some(parsed) => parsed,
+        None => return ImageArgCompletion::None,
+    };
+
+    if quote.is_none() && unescaped_partial == "~" {
+        return ImageArgCompletion::Modified {
+            replacement: "~/".into(),
+            notice: None,
+        };
+    }
+
+    let path_candidates = list_path_candidates(&unescaped_partial, base_dir);
+    complete_path_candidates(
+        &path_candidates,
+        &unescaped_partial,
+        arg_prefix,
+        quote,
+        "path",
+    )
+}
+
+fn complete_path_candidates(
+    path_candidates: &[PathCandidate],
+    unescaped_partial: &str,
+    arg_prefix: &str,
+    quote: Option<char>,
+    no_match_subject: &str,
+) -> ImageArgCompletion {
+    match path_candidates {
+        [] => ImageArgCompletion::Notice(format!(
+            "No matching {no_match_subject} '{}'",
+            escape_untrusted_text(arg_prefix)
+        )),
+        [single] => {
             let replacement = format_completed_path(&single.full_path, single.is_dir, quote);
             ImageArgCompletion::Modified {
                 replacement,
@@ -730,21 +766,21 @@ pub(crate) fn complete_image_arg(arg_prefix: &str, base_dir: Option<&Path>) -> I
             }
         }
         many => {
-            let mut all_labels: Vec<String> = sub_matches.iter().map(|s| (*s).to_owned()).collect();
-            all_labels.extend(many.iter().map(|c| escape_untrusted_text(&c.display_name)));
-            let notice = format_candidate_notice("Paths", all_labels);
-            if sub_matches.is_empty() {
-                let raw_paths: Vec<&str> = many.iter().map(|c| c.full_path.as_str()).collect();
-                let lcp = longest_common_prefix(&raw_paths);
-                if lcp.len() > unescaped_partial.len() {
-                    let replacement = format_completed_path(&lcp, true, quote);
-                    return ImageArgCompletion::Modified {
-                        replacement,
-                        notice: Some(notice),
-                    };
+            let notice = format_candidate_notice(
+                "Paths",
+                many.iter().map(|c| escape_untrusted_text(&c.display_name)),
+            );
+            let raw_paths: Vec<&str> = many.iter().map(|c| c.full_path.as_str()).collect();
+            let lcp = longest_common_prefix(&raw_paths);
+            if lcp.len() > unescaped_partial.len() {
+                let replacement = format_completed_path(&lcp, true, quote);
+                ImageArgCompletion::Modified {
+                    replacement,
+                    notice: Some(notice),
                 }
+            } else {
+                ImageArgCompletion::Notice(notice)
             }
-            ImageArgCompletion::Notice(notice)
         }
     }
 }

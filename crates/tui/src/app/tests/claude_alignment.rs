@@ -835,11 +835,43 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     use ratatui::style::Color;
     use std::sync::Arc;
 
-    assert_eq!(theme::ACCENT, Color::Cyan);
-    assert_eq!(theme::MUTED, Color::Indexed(245));
-    assert_eq!(theme::OK, Color::Green);
-    assert_eq!(theme::ERR, Color::Red);
-    assert_eq!(theme::WARN, Color::Yellow);
+    let dark = theme::Theme::dark();
+    assert_eq!(dark.accent, Color::Cyan);
+    assert_eq!(dark.muted, Color::Indexed(245));
+    assert_eq!(dark.ok, Color::Green);
+    assert_eq!(dark.err, Color::Red);
+    assert_eq!(dark.warn, Color::Yellow);
+
+    let light = theme::Theme::light();
+    for token in [
+        light.accent,
+        light.muted,
+        light.ok,
+        light.err,
+        light.warn,
+        light.primary,
+        light.full_access,
+        light.diff_add,
+        light.diff_del,
+        light.diff_hunk,
+        light.syntax_keyword,
+        light.syntax_type,
+        light.syntax_string,
+        light.syntax_number,
+        light.find_active_fg,
+        light.find_active_bg,
+        light.find_match_fg,
+        light.find_match_bg,
+    ] {
+        assert_ne!(
+            token,
+            Color::Yellow,
+            "light theme must never emit pale yellow"
+        );
+        assert_ne!(token, Color::Cyan, "light theme must never emit pale cyan");
+    }
+    let hc = theme::Theme::high_contrast();
+    assert_ne!(hc.accent, dark.accent);
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -868,7 +900,7 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     .unwrap();
     let mut entry = Entry::new("ctrl-o-sess".into(), "model".into());
     let transcript = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
-    entry.rows = Some(crate::transcript::Rows::wrap(transcript.clone(), 80));
+    entry.rows = Some(crate::transcript::Rows::wrap(transcript.clone(), 80, &dark));
     entry.transcript = transcript;
     app.entries.push(entry);
 
@@ -949,14 +981,15 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
     };
     view.apply(&read_call, t0);
 
+    let dark = theme::Theme::dark();
     let t1 = t0 + Duration::from_millis(1200);
-    let lines_f0 = view.styled_lines(t1, 0);
-    let lines_f1 = view.styled_lines(t1, 1);
+    let lines_f0 = view.styled_lines(t1, 0, &dark);
+    let lines_f1 = view.styled_lines(t1, 1, &dark);
     assert_eq!(
         lines_f0[0].spans[0].content,
         format!("{} ", theme::SPINNER_FRAMES[0])
     );
-    assert_eq!(lines_f0[0].spans[0].style.fg, Some(theme::ACCENT));
+    assert_eq!(lines_f0[0].spans[0].style.fg, Some(dark.accent));
     assert_eq!(
         lines_f1[0].spans[0].content,
         format!("{} ", theme::SPINNER_FRAMES[1])
@@ -975,7 +1008,7 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
     read_call.phase = ToolPhase::Running;
     view.apply(&read_call, t1);
     let t2 = t0 + Duration::from_millis(2500);
-    let running_text: String = view.styled_lines(t2, 12)[0]
+    let running_text: String = view.styled_lines(t2, 12, &dark)[0]
         .spans
         .iter()
         .map(|s| s.content.as_ref())
@@ -991,12 +1024,12 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
     read_call.status = Some(ToolResultStatus::Succeeded);
     view.apply(&read_call, t2);
     let t3 = t2 + Duration::from_secs(5);
-    let committed_lines = view.styled_lines(t3, 0);
+    let committed_lines = view.styled_lines(t3, 0, &dark);
     assert_eq!(
         committed_lines[0].spans[0].content,
         format!("{} ", theme::TOOL_DONE_GLYPH)
     );
-    assert_eq!(committed_lines[0].spans[0].style.fg, Some(theme::OK));
+    assert_eq!(committed_lines[0].spans[0].style.fg, Some(dark.ok));
     let committed_text: String = committed_lines[0]
         .spans
         .iter()
@@ -1034,13 +1067,13 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         },
         t3,
     );
-    let final_lines = view.styled_lines(t3 + Duration::from_secs(3), 0);
+    let final_lines = view.styled_lines(t3 + Duration::from_secs(3), 0, &dark);
     assert_eq!(final_lines.len(), 2);
     assert_eq!(
         final_lines[1].spans[0].content,
         format!("{} ", theme::TOOL_ERR_GLYPH)
     );
-    assert_eq!(final_lines[1].spans[0].style.fg, Some(theme::ERR));
+    assert_eq!(final_lines[1].spans[0].style.fg, Some(dark.err));
     let bash_text: String = final_lines[1]
         .spans
         .iter()
@@ -1218,7 +1251,7 @@ async fn cc06_tick_animation_idle_zero_redraw_and_activity_strip_variants() {
 async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_sizes() {
     use super::support::{Server, create, ctrl};
     use crate::render::theme;
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Modifier;
     use tars_core::permission::{ApprovalSubject, PermissionMode};
 
     // 1. `format_workspace_label_with_home`: `~` substitution, tail-preserving ellipsis, sanitization.
@@ -1273,12 +1306,14 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
         6,
     );
     assert!(tight_cjk.width() <= 6, "{tight_cjk}");
+    let dark = theme::Theme::dark();
     let truncated_spans = render::truncate_spans_display_width(
         vec![
             ratatui::text::Span::raw("你好👩‍💻"),
             ratatui::text::Span::raw(" · 🚀test"),
         ],
         7,
+        &dark,
     );
     let joined: String = truncated_spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(joined.width() <= 7, "{joined}");
@@ -1288,7 +1323,6 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     assert_eq!(render::header_height(12), 1);
     assert_eq!(render::header_height(14), 1);
     assert_eq!(render::header_height(15), 2);
-    assert_eq!(render::footer_base_height(), 4);
 
     // 3. Header shows shortened workspace_root and 80-col status bar highlights Running & permission modes.
     let dir = tempfile::tempdir().unwrap();
@@ -1296,7 +1330,10 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     std::fs::create_dir_all(&ws).unwrap();
     let server = Server::new().await;
     let mut app = app(dir.path());
+    assert_eq!(render::footer_base_height(&app), 2);
     create(&mut app, &server.endpoint).await;
+    // "Ready · new session" notice is suppressed from footer notice lines so idle height stays 2.
+    assert_eq!(render::footer_base_height(&app), 2);
     app.entries[0].workspace_root = Some(ws.clone());
     app.entries[0].execution = "Running".into();
     app.entries[0]
@@ -1316,8 +1353,15 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     assert!(row0.contains("workspace-alpha"), "{row0}");
     assert!(row0.contains("Session "), "{row0}");
 
-    // Locate `Running` and `accept-edits` cells in footer status row (row 21 = 24 - 3).
-    let status_y = 21u16;
+    // Locate `Running` and `accept-edits` cells in footer status row.
+    let status_y = (0..24u16)
+        .find(|&y| {
+            let row: String = (0..80)
+                .map(|x| buf80.cell((x, y)).unwrap().symbol())
+                .collect();
+            row.contains("mode accept-edits")
+        })
+        .expect("status row with mode accept-edits");
     let status_row: String = (0..80)
         .map(|x| buf80.cell((x, status_y)).unwrap().symbol())
         .collect();
@@ -1325,12 +1369,12 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     assert!(status_row.contains("mode accept-edits"), "{status_row}");
     let run_x = status_row.find("Running").unwrap() as u16;
     let run_cell = buf80.cell((run_x, status_y)).unwrap();
-    assert_eq!(run_cell.fg, theme::ACCENT);
+    assert_eq!(run_cell.fg, dark.accent);
     assert!(run_cell.modifier.contains(Modifier::BOLD));
     let mode_x = status_row.find("accept-edits").unwrap() as u16;
-    assert_eq!(buf80.cell((mode_x, status_y)).unwrap().fg, theme::ACCENT);
+    assert_eq!(buf80.cell((mode_x, status_y)).unwrap().fg, dark.accent);
 
-    // FullAccess highlights in LightRed + BOLD.
+    // FullAccess highlights in full_access + BOLD.
     app.entries[0]
         .session
         .as_ref()
@@ -1345,7 +1389,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
         .collect();
     let full_x = status_row_full.find("full-access").unwrap() as u16;
     let full_cell = buf_full.cell((full_x, status_y)).unwrap();
-    assert_eq!(full_cell.fg, Color::LightRed);
+    assert_eq!(full_cell.fg, dark.full_access);
     assert!(full_cell.modifier.contains(Modifier::BOLD));
 
     // 4. Minimum size 30 x 12 with ALL optional bars + multi-line draft stays panic-free and conv >= 1.
@@ -1426,6 +1470,7 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
     app.entries[0].rows = Some(Rows::wrap(
         app.entries[0].transcript.clone(),
         app.view_width,
+        &crate::render::theme::Theme::dark(),
     ));
 
     let work = WorkRef {
@@ -1585,7 +1630,11 @@ fn cc08_fine_grained_keyboard_scroll_and_editor_home_end_separation() {
         text,
         ..Transcript::default()
     });
-    entry.rows = Some(Rows::wrap(entry.transcript.clone(), app.view_width));
+    entry.rows = Some(Rows::wrap(
+        entry.transcript.clone(),
+        app.view_width,
+        &crate::render::theme::Theme::dark(),
+    ));
     app.entries.push(entry);
 
     let end = app.entries[0].viewport(app.viewport_height).end;
@@ -2199,11 +2248,11 @@ async fn slash_popup_keeps_input_box_fixed_shows_cursor_and_handles_backspace_an
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
 
-    // 1. Empty composer shows reversed cursor cell at column 0 before placeholder.
+    // 1. Empty composer shows reversed first character of placeholder as cursor.
     let before_buf = render_buffer(&app, 80, 24);
     let (prompt_x, prompt_y) = find_prompt_row(&before_buf).expect("bottom composer prompt");
     let cursor_cell = &before_buf[(prompt_x + 2, prompt_y)];
-    assert_eq!(cursor_cell.symbol(), " ");
+    assert_eq!(cursor_cell.symbol(), "/");
     assert!(
         cursor_cell.modifier.contains(Modifier::REVERSED),
         "empty composer cursor cell must be reversed: {cursor_cell:?}"
@@ -2688,6 +2737,7 @@ async fn d4_inline_approval_and_tars_trust_cards_layout_guards_and_colors() {
     app.entries[0].rows = Some(crate::transcript::Rows::wrap(
         transcript.clone(),
         app.view_width,
+        &crate::render::theme::Theme::dark(),
     ));
     app.entries[0].transcript = transcript;
     app.entries[0].editor.insert_str("draft-still-kept");
@@ -3031,7 +3081,6 @@ async fn d5_at_workspace_file_floating_popup_interaction_and_fallbacks() {
 async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
     use super::support::{Server, create_with_definition, ctrl, fixture_definition};
     use crate::app::{InfoKind, state::Entry};
-    use ratatui::style::{Color, Modifier};
     use std::sync::Arc;
 
     let dir = tempfile::tempdir().unwrap();
@@ -3076,6 +3125,7 @@ async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
     app.entries[0].rows = Some(crate::transcript::Rows::wrap(
         transcript.clone(),
         app.view_width,
+        &crate::render::theme::Theme::dark(),
     ));
     app.entries[0].transcript = transcript;
     app.entries[0].record_reads = 0;
@@ -3126,15 +3176,16 @@ async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
     let _ = render_buffer(&app, 100, 26);
 
     // Direct UTF-8 safety test on highlight_line_matches for 'İ', 'ẞ', 'K'.
+    let dark = crate::render::theme::Theme::dark();
     for (needle, input) in [("i", "İ"), ("ß", "ẞ"), ("k", "K")] {
         let highlighted = render::highlight_line_matches(
             ratatui::text::Line::from(format!("prefix {input} suffix")),
             needle,
             true,
+            &dark,
         );
-        let has_active_style = highlighted.spans.iter().any(|s| {
-            s.style.fg == Some(Color::Cyan) && s.style.add_modifier.contains(Modifier::REVERSED)
-        });
+        let expected_style = dark.find_highlight_style(ratatui::style::Style::default(), true);
+        let has_active_style = highlighted.spans.iter().any(|s| s.style == expected_style);
         assert!(
             has_active_style,
             "expected active highlight for {input} / {needle}"
@@ -3246,4 +3297,172 @@ async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
         }
         _ => panic!("expected grouped Info panel for /help"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_chrome() {
+    use super::support::{Server, create, ctrl};
+    use crate::app::{Panel, state::Entry};
+    use crate::input::ModelArgCompletion;
+    use crate::render::theme::{Theme, ThemeMode};
+    use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, Role};
+    use ratatui::style::{Color, Modifier};
+    use std::sync::Arc;
+
+    // 1. ThemeMode::from_config & Theme::for_mode mapping.
+    assert_eq!(
+        ThemeMode::from_config(tars_core::config::TuiTheme::Auto),
+        ThemeMode::Auto
+    );
+    assert_eq!(
+        ThemeMode::from_config(tars_core::config::TuiTheme::Light),
+        ThemeMode::Light
+    );
+    assert_eq!(Theme::for_mode(ThemeMode::Auto, true), Theme::dark());
+    assert_eq!(Theme::for_mode(ThemeMode::Auto, false), Theme::light());
+    assert_eq!(
+        Theme::for_mode(ThemeMode::HighContrast, true),
+        Theme::high_contrast()
+    );
+
+    // 2. `/theme` Tab completion + switching + immediate transcript/error cache invalidation.
+    assert!(matches!(
+        crate::input::complete_theme_arg("li"),
+        ModelArgCompletion::Modified { replacement, .. } if replacement == "light"
+    ));
+    assert!(matches!(
+        crate::input::complete_theme_arg("hi"),
+        ModelArgCompletion::Modified { replacement, .. } if replacement == "high-contrast"
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    let mut app = app(dir.path());
+    app.set_detected_terminal_dark(true);
+    assert_eq!(app.theme(), Theme::dark());
+    assert_eq!(render::footer_base_height(&app), 2);
+
+    create(&mut app, &server.endpoint).await;
+    assert_eq!(render::footer_base_height(&app), 2);
+
+    let ctx = Context::from_blocks(vec![ContextBlock::new(
+        causa::runtime::new_block_id(),
+        BlockContent::text(Role::Assistant, "Look at `inline` and **bold**"),
+        BlockMeta::default(),
+    )])
+    .unwrap();
+    let transcript = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
+    app.entries[0].transcript = transcript.clone();
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap(
+        transcript.clone(),
+        app.view_width,
+        &app.theme(),
+    ));
+    app.entries[0].history_rows = Some(crate::transcript::Rows::wrap(
+        transcript,
+        app.view_width,
+        &app.theme(),
+    ));
+    let dark_theme = app.theme();
+    app.entries[0].set_turn_error(
+        Some("Model error: boom".into()),
+        app.view_width,
+        &dark_theme,
+    );
+    assert_eq!(
+        app.entries[0].last_turn_error_lines[0].spans[0].style.fg,
+        Some(Theme::dark().err)
+    );
+
+    // Empty draft composer on open session: reversed `'A'` of `"Ask something…"`, no `Esc interrupt`,
+    // and `"Idle · Saved"` status mapping.
+    let idle_buf = render_buffer(&app, 100, 24);
+    let (prompt_x, prompt_y) = find_prompt_row(&idle_buf).expect("composer prompt");
+    let first_placeholder_cell = &idle_buf[(prompt_x + 2, prompt_y)];
+    assert_eq!(first_placeholder_cell.symbol(), "A");
+    assert!(first_placeholder_cell.modifier.contains(Modifier::REVERSED));
+    let idle_screen: String = (0..idle_buf.area.height)
+        .map(|y| row_text(&idle_buf, y))
+        .collect();
+    assert!(idle_screen.contains("Ask something…"), "{idle_screen}");
+    assert!(!idle_screen.contains("Esc interrupt"), "{idle_screen}");
+    assert!(idle_screen.contains("Idle · Saved"), "{idle_screen}");
+
+    // Typing a draft shows `Ctrl-P commands` instead of `F1 commands`, and `Ctrl-P` opens Commands
+    // while keeping the draft intact.
+    for ch in "hello".chars() {
+        app.event(key(KeyCode::Char(ch)));
+    }
+    let draft_buf = render_buffer(&app, 100, 24);
+    let draft_screen: String = (0..draft_buf.area.height)
+        .map(|y| row_text(&draft_buf, y))
+        .collect();
+    assert!(draft_screen.contains("Ctrl-P commands"), "{draft_screen}");
+    assert!(!draft_screen.contains("F1 commands"), "{draft_screen}");
+    app.event(ctrl('p'));
+    assert!(matches!(&app.panel, Some(Panel::Commands { .. })));
+    assert_eq!(app.entries[0].editor.lines(), &["hello"]);
+    app.event(key(KeyCode::Esc));
+    app.entries[0].editor = crate::input::editor();
+
+    // Dynamic notice footer height (2 idle -> 3 with 1 notice -> 4 with 2 notices).
+    app.notice = "Notice one".into();
+    assert_eq!(render::footer_base_height(&app), 3);
+    app.entries[0].notice = "Notice two".into();
+    assert_eq!(render::footer_base_height(&app), 4);
+    app.notice.clear();
+    app.entries[0].notice.clear();
+
+    // Running turn shows `Esc interrupt` in footer.
+    app.entries[0].turn_in_flight = true;
+    let run_buf = render_buffer(&app, 100, 24);
+    let run_screen: String = (0..run_buf.area.height)
+        .map(|y| row_text(&run_buf, y))
+        .collect();
+    assert!(run_screen.contains("Esc interrupt"), "{run_screen}");
+    app.entries[0].turn_in_flight = false;
+
+    // `/theme` Tab completion in composer + switching to light invalidates cached rows/error lines.
+    app.event(Event::Paste("/theme li".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/theme light"]);
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.theme_mode, ThemeMode::Light);
+    assert_eq!(app.theme(), Theme::light());
+    assert!(
+        app.entries[0].notice.contains("light"),
+        "{}",
+        app.entries[0].notice
+    );
+    assert_eq!(
+        app.entries[0].rows.as_ref().map(|r| r.theme),
+        Some(Theme::light())
+    );
+    assert!(app.entries[0].history_rows.is_none());
+    assert_eq!(
+        app.entries[0].last_turn_error_lines[0].spans[0].style.fg,
+        Some(Theme::light().err)
+    );
+
+    let light_buf = render_buffer(&app, 100, 24);
+    let light_screen: String = (0..light_buf.area.height)
+        .map(|y| row_text(&light_buf, y))
+        .collect();
+    assert!(light_screen.contains("inline"), "{light_screen}");
+    let has_yellow = light_buf.content().iter().any(|c| c.fg == Color::Yellow);
+    assert!(
+        !has_yellow,
+        "light theme screen must never emit Color::Yellow"
+    );
+
+    // Invalid `/theme` value reports usage error and leaves active mode intact.
+    app.event(Event::Paste("/theme neon".into()));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.theme_mode, ThemeMode::Light);
+    assert!(
+        app.entries[0].notice.contains("Usage: /theme"),
+        "{}",
+        app.entries[0].notice
+    );
+    let _ = Entry::new("dummy".into(), "m".into());
 }
