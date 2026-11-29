@@ -251,7 +251,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(not(target_os = "linux"))]
 fn is_process_alive(pid: i32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return false;
@@ -260,6 +260,52 @@ fn is_process_alive(pid: i32) -> bool {
         rustix::process::test_kill_process(pid),
         Err(rustix::io::Errno::SRCH)
     )
+}
+
+/// On macOS Seatbelt, the child shares the host PID namespace so `test_kill_process`
+/// probes it directly. On Linux Bubblewrap `--unshare-pid`, `$$` inside the sandbox is
+/// namespace-local (e.g. `2`), so verify liveliness via workspace heartbeat file growth.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
+    #[cfg(not(target_os = "linux"))]
+    assert!(is_process_alive(pid), "expected process {pid} to be alive");
+    #[cfg(target_os = "linux")]
+    let _ = pid;
+
+    let initial = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let now_len = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        if now_len > initial {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for background child heartbeat {} to grow beyond {initial}",
+            heartbeat.display()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_child_dead(desc: &str, pid: i32, heartbeat: &std::path::Path) {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = heartbeat;
+        wait_until(desc, || !is_process_alive(pid)).await;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (desc, pid);
+        let before = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let after = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        assert_eq!(
+            after, before,
+            "{desc}: background child continued writing heartbeat after termination ({before} -> {after})"
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -280,9 +326,11 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let pid_path = root.join("bg.pid");
+    let hb_path = root.join("bg.hb");
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo hello-bg-1; echo hello-bg-2 >&2; sleep 60",
-        pid_path.display()
+        "echo $$ > '{}'; echo hello-bg-1; echo hello-bg-2 >&2; while :; do printf x >> '{}'; sleep 0.05; done",
+        pid_path.display(),
+        hb_path.display()
     );
 
     let gateway = SequenceGateway::new(vec![
@@ -338,7 +386,7 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
     assert_eq!(session.active_finite_background_tasks(), 0);
     assert_eq!(session.active_background_tasks(), 1);
     let pid = wait_for_pid_file(&pid_path).await;
-    assert!(is_process_alive(pid));
+    assert_child_alive(pid, &hb_path).await;
 
     // Wait for initial output to hit the capture buffer, then read via read_command_output & stop via stop_command.
     wait_until("background output captured", || {
@@ -382,10 +430,7 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
     let stopped = session.stop_background_shell(&cmd_id).await.unwrap();
     assert_eq!(stopped.status, BackgroundShellStatus::Killed);
     assert_eq!(session.active_background_tasks(), 0);
-    wait_until("pid dead after stop_background_shell", || {
-        !is_process_alive(pid)
-    })
-    .await;
+    wait_child_dead("pid dead after stop_background_shell", pid, &hb_path).await;
 
     // Verify BackgroundTaskChanged + InboxEventChanged were published on SessionBus,
     // and that the Coordinator's entry inbox received a rendered BackgroundCommand notification.
@@ -462,9 +507,11 @@ async fn read_only_mode_rejects_background_run_command_while_read_and_stop_work(
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let pid_path = root.join("ro.pid");
+    let hb_path = root.join("ro.hb");
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo ro-output; sleep 60",
-        pid_path.display()
+        "echo $$ > '{}'; echo ro-output; while :; do printf x >> '{}'; sleep 0.05; done",
+        pid_path.display(),
+        hb_path.display()
     );
 
     let started_bg = Arc::new(Notify::new());
@@ -543,7 +590,7 @@ async fn read_only_mode_rejects_background_run_command_while_read_and_stop_work(
     assert_eq!(results[3].1, ToolResultStatus::Succeeded);
     assert_eq!(results[3].2["status"], "killed");
 
-    wait_until("pid dead after stop_command", || !is_process_alive(pid)).await;
+    wait_child_dead("pid dead after stop_command", pid, &hb_path).await;
 
     host.close(&session.target(), ClosePolicy::DiscardLocal)
         .await
@@ -602,9 +649,11 @@ async fn ctrl_b_handoff_frees_gate_and_session_close_terminates_process_tree() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let pid_path = root.join("ctrlb.pid");
+    let hb_path = root.join("ctrlb.hb");
     let fg_cmd = format!(
-        "echo $$ > '{}'; echo before-ctrl-b; sleep 60",
-        pid_path.display()
+        "echo $$ > '{}'; echo before-ctrl-b; while :; do printf x >> '{}'; sleep 0.05; done",
+        pid_path.display(),
+        hb_path.display()
     );
 
     let gateway = SequenceGateway::new(vec![
@@ -626,7 +675,7 @@ async fn ctrl_b_handoff_frees_gate_and_session_close_terminates_process_tree() {
 
     let receipt = session.submit(request("turn-ctrl-b")).unwrap();
     let pid = wait_for_pid_file(&pid_path).await;
-    assert!(is_process_alive(pid));
+    assert_child_alive(pid, &hb_path).await;
 
     // Trigger Ctrl-B handoff mid-flight!
     let bg_id = session
@@ -654,19 +703,18 @@ async fn ctrl_b_handoff_frees_gate_and_session_close_terminates_process_tree() {
             .unwrap()
             .contains("gate-free")
     );
-    assert!(
-        is_process_alive(pid),
-        "backgrounded process must stay alive across turn"
-    );
+    assert_child_alive(pid, &hb_path).await;
 
     // Closing the session must terminate and await the daemon background process tree!
     host.close(&session.target(), ClosePolicy::DiscardLocal)
         .await
         .unwrap();
-    assert!(
-        !is_process_alive(pid),
-        "session close must leave zero lingering child processes"
-    );
+    wait_child_dead(
+        "session close must leave zero lingering child processes",
+        pid,
+        &hb_path,
+    )
+    .await;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -697,27 +745,32 @@ async fn run_user_shell_works_without_run_command_tool_and_supports_cancel_and_c
 
     // 2. Cooperative cancellation kills process group cleanly.
     let cancel_pid_path = root.join("user-cancel.pid");
+    let cancel_hb_path = root.join("user-cancel.hb");
     let cancel = CancellationToken::new();
     let cancel_clone = cancel.clone();
     let s_clone = session.clone();
-    let cancel_cmd = format!("echo $$ > '{}'; sleep 60", cancel_pid_path.display());
+    let cancel_cmd = format!(
+        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+        cancel_pid_path.display(),
+        cancel_hb_path.display()
+    );
     let task =
         tokio::spawn(async move { s_clone.run_user_shell(cancel_cmd, None, cancel_clone).await });
     let cancel_pid = wait_for_pid_file(&cancel_pid_path).await;
+    assert_child_alive(cancel_pid, &cancel_hb_path).await;
     cancel.cancel();
     let cancel_res = task.await.unwrap().unwrap();
     assert!(cancel_res.cancelled);
-    wait_until("cancelled user shell dead", || {
-        !is_process_alive(cancel_pid)
-    })
-    .await;
+    wait_child_dead("cancelled user shell dead", cancel_pid, &cancel_hb_path).await;
 
     // 3. Ctrl-B handoff moves user shell to background and stop_background_shell stops it.
     let bg_pid_path = root.join("user-bg.pid");
+    let bg_hb_path = root.join("user-bg.hb");
     let s_clone = session.clone();
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo user-bg-out; sleep 60",
-        bg_pid_path.display()
+        "echo $$ > '{}'; echo user-bg-out; while :; do printf x >> '{}'; sleep 0.05; done",
+        bg_pid_path.display(),
+        bg_hb_path.display()
     );
     let bg_task = tokio::spawn(async move {
         s_clone
@@ -734,13 +787,13 @@ async fn run_user_shell_works_without_run_command_tool_and_supports_cancel_and_c
         bg_res.background_command_id.as_deref(),
         Some(bg_id.as_str())
     );
-    assert!(is_process_alive(bg_pid));
+    assert_child_alive(bg_pid, &bg_hb_path).await;
     assert_eq!(session.active_background_tasks(), 1);
     assert_eq!(session.list_background_shells().unwrap().len(), 1);
 
     let stopped = session.stop_background_shell(&bg_id).await.unwrap();
     assert_eq!(stopped.status, BackgroundShellStatus::Killed);
-    assert!(!is_process_alive(bg_pid));
+    wait_child_dead("user bg dead after stop", bg_pid, &bg_hb_path).await;
 
     host.close(&session.target(), ClosePolicy::DiscardLocal)
         .await
