@@ -23,6 +23,9 @@ default_profile = "work"
 # [external_tools]
 # rg = "auto"                  # auto | managed | system | an absolute path
 
+# [tui]
+# theme = "auto"               # auto | dark | light | high-contrast
+
 [profiles.work]
 provider = "openai-chat"
 model = "your-model-id"
@@ -307,6 +310,19 @@ Resolution happens once per process and is cached; session binding uses the reso
 
 Only `tars tools install rg` (or the TUI startup consent) downloads anything, and only when configured as `auto` or `managed`: HTTPS only, restricted to `github.com` and GitHub release asset hosts including redirects, at most 10 MiB and 120 seconds, proxies from the environment, hash verified before extraction, only the single `rg` entry extracted from the `.tar.gz` with link and path escapes rejected, mode 0755, atomic rename, and one `rg --version` after installation. Any failure leaves nothing at the final path. `[external_tools] rg = "system"` or an absolute path disables the managed installation and `tars tools install rg` refuses with a notice; switch the source back to `auto` or `managed` to install.
 
+## Terminal interface (`[tui]`)
+
+The optional top-level `[tui]` table configures interactive TUI appearance defaults (`deny_unknown_fields` rejects unknown keys):
+
+```toml
+[tui]
+theme = "auto"   # auto | dark | light | high-contrast
+```
+
+- `auto` (default when `[tui]` or `theme` is omitted): probes the terminal's background polarity at TUI startup via OSC 11 (`\x1b]11;?\x07` luminance threshold `0.5`, falling back to `dark` on non-TTY, timeout, or unrecognized responses) and selects the `dark` or `light` palette accordingly.
+- `dark`, `light`, `high-contrast`: force the corresponding built-in palette regardless of terminal background.
+- Inside the TUI, `/theme [auto | dark | light | high-contrast]` switches the active palette in memory without rewriting `config.toml`.
+
 ## MCP servers
 
 MCP servers are defined in a separate `mcp.json`, kept apart from `config.toml`: common `mcpServers` JSON fragments can be pasted directly, and `config.toml` only stores the preset selection. See [mcp.example.json](../mcp.example.json) for a complete example.
@@ -376,9 +392,26 @@ Common foreign keys `disabled`, `autoApprove`, `alwaysAllow`, `trust` and `descr
 
 ### Selection, lifecycle and boundaries
 
-A preset selects defined ids with `mcp = ["git"]`; CLI `run` and `session create` override the preset with `--mcp git,docs`, where an empty string enables none. None are enabled by default. The configuration snapshot of the selected servers is saved with the new session definition, and later changes to `mcp.json` do not affect existing sessions; reopening reconnects from the snapshot, so rotated variable values take effect.
+A preset selects defined ids with `mcp = ["git"]`; CLI `run` and `session create` override the preset with `--mcp git,docs`, where an empty string enables none. None are enabled by default. The configuration snapshot of the selected servers is saved with the new session definition, and later changes to `mcp.json` do not affect existing sessions; reopening reconnects from the snapshot, so rotated variable values take effect. Inside the TUI, `/mcp` inspects session and `mcp.json` servers, allows session-only reconnect (`r`) or enable/disable (`Space`) without mutating the saved `SessionDefinition`, and offers an `a` add-server form writing validated entries to `mcp.json`.
 
 Opening a session starts the selected servers, and closing shuts the connections down and waits for stdio child processes to exit; `session create` and `session repair` only save the definition or materials and do not start servers. When startup fails, or listing tools fails or times out after startup, that server's tools are absent, the interface shows the reason, and the other tools remain available. A stdio child process receives only the variables listed in `PATH`, `HOME`, `LANG` and `env`, not TARS's entire environment, so model credentials do not leak to third-party servers. The working directory defaults to the session workspace root; without a configured workspace it inherits the TARS process's current directory.
+
+### Managing `mcp.json` via `tars mcp`
+
+`tars mcp` manages global `mcp.json` entries (resolved via `TARS_MCP_CONFIG`, else `<config_dir>/mcp.json`, else `<user_tars_dir>/mcp.json`) and probes connections without touching `config.toml`:
+
+- **`tars mcp list [--config <file> | --no-config] [--json]`**: lists configured servers with active-profile selection status and redacted secret fields (`--no-config` reports empty/disabled).
+- **`tars mcp add <id> (--command <cmd> [--arg <arg>]... [--env KEY=${VAR}]... | --url <http-url> [--header KEY=VAL]...) [options]`**: validates IDs, URLs, and `${VAR}` placeholder hygiene (failing closed on plaintext secrets in secret-named headers/env vars, symlinks, or `--no-config`) before atomically updating `mcp.json`. Supports `--approval prompt|writes|approve`, `--enabled-tool` / `--disabled-tool`, `--startup-timeout` (`1..=60`), `--tool-timeout` (`1..=3600`), and `--required`.
+- **`tars mcp remove <id> [--config <file>] [--json]`**: atomically removes `<id>` from `mcp.json`.
+- **`tars mcp test <id> [--workspace <dir>] [--config <file>] [--json]`**: runs an isolated one-shot connection probe and reports ready/skipped tools and redacted diagnostics.
+
+### Workspace `.tars/mcp.json` and trust gating
+
+A workspace-bound session also checks `<workspace_root>/.tars/mcp.json` when opening or creating a session (never loaded by `Config::load` or CWD discovery):
+
+- **Trust gate (`workspace_trust`, `kind = "workspace_mcp"`)**: untrusted or modified `.tars/mcp.json` files start zero processes and never expand `${VAR}` templates before explicit confirmation. In the TUI, an inline `.tars/mcp.json` trust card previews unexpanded server configs (and unified diff when previously trusted, or bounded error on malformed/symlinked files); confirming (`Enter`/`y`) records the SHA-256 snapshot in SQLite `workspace_trust` and merges the workspace servers into the live session. On the CLI, `tars session create`, `tars session run`, and `tars -p --resume` accept `--trust-workspace-mcp` (rejected on transient `tars run` and non-resuming `tars -p`, which have no Store and leave workspace MCP servers unstarted).
+- **Precedence and server cap**: definition-level servers (`mcp = [...]`) are never overwritten by workspace servers sharing the same ID, and the combined total of definition and workspace servers per session cannot exceed `8` (`MAX_MCP_SERVERS`).
+- **Workspace trust isolation**: trusting a folder in `FolderTrustWizard` never trusts `.tars/mcp.json` (just as it never trusts `.tars/permissions.toml` or `.tars/agents/*.md`).
 
 **MCP servers run with the user's privileges, and TARS's workspace boundary does not constrain them.** A server can reach whatever user files, network and processes it can access; `read-only` mode can only block the call, not sandbox the server. The `writes` level trusts the server's read-only declarations; TARS cannot detect a server that declares a writing tool as read-only, which is the cost of choosing that level.
 

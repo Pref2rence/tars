@@ -16,6 +16,11 @@ default_profile = "default"
 # [external_tools]
 # rg = "auto"
 
+# Terminal UI appearance (`auto` probes terminal background polarity via OSC 11
+# and falls back to dark when unavailable).
+# [tui]
+# theme = "auto"                # auto | dark | light | high-contrast
+
 [profiles.default]
 provider = "openai-chat"
 model = "replace-with-your-model-id"
@@ -52,8 +57,9 @@ max_tool_calls = 64
 # workspace_root = "../my-project"
 # tools = ["list_directory", "read_file", "search_text", "find_files", "write_file", "edit_file", "run_command"]
 # Add "write_file" and "edit_file" to enable workspace writes; ask mode confirms each write.
-# MCP servers are defined in mcp.json next to this file (or in TARS_MCP_CONFIG).
-# Select them by id; omitted or empty selects none.
+# MCP servers are defined in mcp.json next to this file (or in TARS_MCP_CONFIG),
+# or per-project in <workspace_root>/.tars/mcp.json (trust-gated on open).
+# Select global servers by id; omitted or empty selects none.
 # mcp = ["git"]
 
 # Optional lower limits (never raises the supported ceilings).
