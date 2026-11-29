@@ -328,7 +328,7 @@ impl App {
         );
     }
 
-    fn is_workspace_trusted_cached(&self, ws: &std::path::Path) -> bool {
+    pub(super) fn is_workspace_trusted_cached(&self, ws: &std::path::Path) -> bool {
         self.trusted_workspace
             .as_ref()
             .is_some_and(|trusted| super::actions::workspaces_match(trusted, ws))
@@ -1749,6 +1749,9 @@ impl App {
             return;
         };
         if key.code == KeyCode::Esc {
+            if matches!(panel, Panel::Commands { .. }) {
+                self.clear_unknown_command_notice();
+            }
             return;
         }
         let (query, selected, current_workspace_only, commands) = match &mut panel {
@@ -2071,18 +2074,27 @@ impl App {
                 if commands {
                     if let Some(item) = command_matches.get(*selected).cloned() {
                         let query_str = query.clone();
+                        self.clear_unknown_command_notice();
                         self.panel = None;
                         self.execute_slash_command_item(&item, &query_str, false);
                         return;
                     }
+                    let token = query
+                        .trim_start_matches('/')
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("");
+                    let msg = if token.is_empty() {
+                        "No matching commands · type a command name or Esc to dismiss".to_owned()
+                    } else {
+                        format!(
+                            "Unknown command '/{}' · edit query or Esc to dismiss",
+                            tars_core::permission::escape_untrusted_text(token)
+                        )
+                    };
+                    self.set_active_notice(msg);
                 } else if let Some(&index) = session_matches.get(*selected) {
-                    self.panel = None;
-                    self.selected = index;
-                    self.clear_session_overlays();
-                    self.refresh_size_flags();
-                    self.open();
-                    self.update_approval_guard();
-                    self.update_workspace_trust_guard();
+                    self.switch_or_open_entry(index);
                     return;
                 }
             }
@@ -2092,6 +2104,9 @@ impl App {
                 }
                 query.pop();
                 *selected = 0;
+                if commands {
+                    self.clear_unknown_command_notice();
+                }
             }
             KeyCode::Delete
                 if !commands
@@ -2120,10 +2135,27 @@ impl App {
             {
                 query.push(c);
                 *selected = 0;
+                if commands {
+                    self.clear_unknown_command_notice();
+                }
             }
             _ => {}
         }
         self.panel = Some(panel);
+    }
+
+    fn clear_unknown_command_notice(&mut self) {
+        let is_unknown = |notice: &str| {
+            notice.starts_with("Unknown command '/") || notice.starts_with("No matching commands ·")
+        };
+        if let Some(entry) = self.entries.get_mut(self.selected)
+            && is_unknown(&entry.notice)
+        {
+            entry.notice.clear();
+        }
+        if is_unknown(&self.notice) {
+            self.notice.clear();
+        }
     }
 
     fn request_delete_session_at(&mut self, index: usize) -> bool {

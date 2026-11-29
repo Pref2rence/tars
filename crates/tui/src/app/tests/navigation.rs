@@ -38,10 +38,18 @@ async fn menus_keep_drafts_and_pastes_cannot_execute_commands() {
     app.event(key(KeyCode::Esc));
     assert!(app.panel.is_none());
     assert!(app.entries[0].work.is_none());
-    // Unknown commands remain in the picker and never enter the model prompt.
+    // Unknown commands remain in the picker, show an actionable notice, and never enter the model prompt.
     command(&mut app, "not-a-command");
     assert!(matches!(app.panel, Some(Panel::Commands { .. })));
+    assert!(
+        app.entries[app.selected]
+            .notice
+            .contains("Unknown command '/not-a-command'"),
+        "{}",
+        app.entries[app.selected].notice
+    );
     app.event(key(KeyCode::Esc));
+    assert!(!app.entries[app.selected].notice.contains("Unknown command"));
     app.event(key(KeyCode::Char('/')));
     assert!(matches!(app.panel, Some(Panel::Commands { .. })));
     app.event(key(KeyCode::Esc));

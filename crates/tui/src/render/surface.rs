@@ -1,4 +1,4 @@
-use super::theme::{ACCENT, MUTED, SPINNER_FRAMES, THINKING_GLYPH};
+use super::theme::{ACCENT, ERR, MUTED, SPINNER_FRAMES, THINKING_GLYPH};
 use crate::app::{App, Confirmation, Entry};
 use ratatui::{
     Frame,
@@ -930,6 +930,12 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .map_or(0, crate::transcript::Rows::len);
         let current = entry.rows.as_ref().map_or(0, crate::transcript::Rows::len);
         let committed = history + current;
+        let show_live_root = entry.viewed_agent_id.is_none();
+        let error_count = if show_live_root {
+            entry.error_line_count()
+        } else {
+            0
+        };
         let height = usize::from(regions[1].height);
         let viewport = entry.viewport(height);
         active_viewport_stats = Some((viewport.start, viewport.end));
@@ -941,7 +947,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
                 let label = entry.preview.compact_label();
-                let text = entry.preview.line(start.saturating_sub(committed));
+                let text = entry
+                    .preview
+                    .line(start.saturating_sub(committed + error_count));
                 let space = usize::from(regions[1].width).saturating_sub(label.width());
                 let mut tail = text.len();
                 let mut cells = 0;
@@ -984,7 +992,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     lines.push(Line::styled(warning, Style::default().fg(Color::Yellow)));
                 }
             }
-            let show_live_root = entry.viewed_agent_id.is_none();
             let tool_lines = entry
                 .tools
                 .styled_lines(app.clock.now(), app.spinner_tick as usize);
@@ -1029,14 +1036,20 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         };
                         lines.push(rendered);
                     }
-                } else if show_live_root && index >= committed + entry.preview.line_count() {
+                } else if show_live_root && index < committed + error_count {
+                    if let Some(line) = entry.last_turn_error_lines.get(index - committed) {
+                        lines.push(line.clone());
+                    }
+                } else if show_live_root
+                    && index >= committed + error_count + entry.preview.line_count()
+                {
                     if let Some(line) =
-                        tool_lines.get(index - committed - entry.preview.line_count())
+                        tool_lines.get(index - committed - error_count - entry.preview.line_count())
                     {
                         lines.push(line.clone());
                     }
                 } else if show_live_root {
-                    let offset = index - committed;
+                    let offset = index - committed - error_count;
                     let text = entry.preview.line(offset);
                     let style = match entry.preview.line_kind(offset) {
                         crate::preview::PreviewLineKind::Label
@@ -1081,6 +1094,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             } else if entry.viewed_agent_id.is_none()
                 && entry.transcript.is_conversation_empty()
                 && entry.history.is_empty()
+                && entry.last_turn_error.is_none()
                 && !entry.preview.is_active()
                 && entry.tools.calls.is_empty()
             {
@@ -1734,17 +1748,37 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool) {
             format!("{search}\n{notice}")
         };
     }
-    let warning = app.search_reason.is_some()
-        || notice.contains("failed")
-        || notice.contains("Failed")
-        || notice.contains("paused")
-        || notice.contains("retained")
-        || notice.contains("UNRESOLVED")
-        || notice.contains("waiting for confirmation");
+    let notice_lines: Vec<Line<'_>> = notice
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let is_error = line.contains("failed")
+                || line.contains("Failed")
+                || line.contains("Model error:")
+                || line.contains("rejected")
+                || line.contains("Rejected")
+                || line.contains("timed out")
+                || line.contains("Timed out")
+                || line.contains("UNRESOLVED")
+                || line.starts_with("Error:");
+            let warning = !is_error
+                && (line.starts_with("search unavailable:")
+                    || line.contains("paused")
+                    || line.contains("retained")
+                    || line.contains("waiting for confirmation")
+                    || line.contains("Unknown command"));
+            let color = if is_error {
+                ERR
+            } else if warning {
+                Color::Yellow
+            } else {
+                MUTED
+            };
+            Line::styled(line.to_owned(), Style::default().fg(color))
+        })
+        .collect();
     frame.render_widget(
-        Paragraph::new(notice)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(if warning { Color::Yellow } else { MUTED })),
+        Paragraph::new(notice_lines).wrap(Wrap { trim: false }),
         notice_area,
     );
 }

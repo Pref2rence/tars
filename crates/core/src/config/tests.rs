@@ -2045,7 +2045,7 @@ credential = "work"
 }
 
 #[test]
-fn context_window_resolution_prefers_explicit_then_profile_then_known_model() {
+fn context_window_and_max_tokens_resolve_explicit_then_per_model_then_profile_without_inference() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(
@@ -2057,53 +2057,95 @@ default_profile = "known_no_window"
 [profiles.known_no_window]
 provider = "openai-responses"
 model = "gpt-5.4"
+models = ["gpt-5.4", "deepseek/deepseek-v4.1-flash", "custom-local"]
 credential = "openai"
 
-[profiles.known_with_profile_window]
-provider = "openai-responses"
-model = "gpt-5.4"
-credential = "openai"
+[profiles.known_no_window.model_limits."deepseek/deepseek-v4.1-flash"]
+max_tokens = 16384
 context_window = 128000
 
-[profiles.unknown_local]
-provider = "openai-chat"
-model = "qwen3:8b"
-credential = "ollama"
+[profiles.with_profile_fallback]
+provider = "openai-responses"
+model = "gpt-5.4"
+models = ["gpt-5.4", "gpt-5-mini"]
+credential = "openai"
+max_tokens = 8192
+context_window = 128000
+
+[profiles.with_profile_fallback.model_limits."gpt-5-mini"]
+max_tokens = 4096
+context_window = 256000
 "#,
     )
     .unwrap();
     let cfg = Config::load(ConfigSource::File(path)).unwrap();
 
-    // 1. Known model without explicit or profile window -> inferred
-    let inferred = cfg
+    // 1. Known model families without explicit per-model/profile/override window stay None (no inference).
+    let primary = cfg
         .definition(Some("known_no_window"), DefinitionOverrides::default())
         .unwrap();
-    assert_eq!(inferred.context_window, Some(400_000));
+    assert_eq!(primary.context_window, None);
+    assert_eq!(primary.max_tokens, None);
 
-    // 2. Profile window overrides inferred window
-    let from_profile = cfg
+    // 2. Per-model limits apply when that model is selected on the profile.
+    let per_model = cfg
         .definition(
-            Some("known_with_profile_window"),
+            Some("known_no_window"),
+            DefinitionOverrides {
+                model: Some("deepseek/deepseek-v4.1-flash".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(per_model.max_tokens, Some(16_384));
+    assert_eq!(per_model.context_window, Some(128_000));
+
+    // 3. Other models without model_limits on the same profile stay None.
+    let sibling_unset = cfg
+        .definition(
+            Some("known_no_window"),
+            DefinitionOverrides {
+                model: Some("custom-local".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(sibling_unset.max_tokens, None);
+    assert_eq!(sibling_unset.context_window, None);
+
+    // 4. Per-model limits override legacy profile fallback, and CLI overrides win over both.
+    let fallback_primary = cfg
+        .definition(
+            Some("with_profile_fallback"),
             DefinitionOverrides::default(),
         )
         .unwrap();
-    assert_eq!(from_profile.context_window, Some(128_000));
+    assert_eq!(fallback_primary.max_tokens, Some(8_192));
+    assert_eq!(fallback_primary.context_window, Some(128_000));
 
-    // 3. Explicit override wins over both profile and inferred window
-    let from_override = cfg
+    let mini_override = cfg
         .definition(
-            Some("known_with_profile_window"),
+            Some("with_profile_fallback"),
             DefinitionOverrides {
+                model: Some("gpt-5-mini".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(mini_override.max_tokens, Some(4_096));
+    assert_eq!(mini_override.context_window, Some(256_000));
+
+    let explicit_override = cfg
+        .definition(
+            Some("with_profile_fallback"),
+            DefinitionOverrides {
+                model: Some("gpt-5-mini".into()),
+                max_tokens: Some(2048),
                 context_window: Some(64_000),
                 ..Default::default()
             },
         )
         .unwrap();
-    assert_eq!(from_override.context_window, Some(64_000));
-
-    // 4. Unknown local model stays None when no profile/explicit window is set
-    let unknown = cfg
-        .definition(Some("unknown_local"), DefinitionOverrides::default())
-        .unwrap();
-    assert_eq!(unknown.context_window, None);
+    assert_eq!(explicit_override.max_tokens, Some(2_048));
+    assert_eq!(explicit_override.context_window, Some(64_000));
 }

@@ -393,6 +393,13 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             provider: Provider::Anthropic,
             model: "claude-sonnet-4".into(),
             models: Vec::new(),
+            model_limits: BTreeMap::from([(
+                "claude-haiku-4".to_owned(),
+                crate::agents::ModelLimits {
+                    max_tokens: Some(2048),
+                    context_window: Some(150_000),
+                },
+            )]),
             endpoint: Some("https://anthropic.example.com/v1/messages".into()),
             credential: CredentialRef::Environment("TARS_ANTHROPIC_KEY".into()),
             max_tokens: Some(4096),
@@ -411,6 +418,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             provider: Provider::Anthropic,
             model: "claude-sonnet-4".into(),
             models: Vec::new(),
+            model_limits: Default::default(),
             endpoint: None,
             credential: CredentialRef::Environment("TARS_ANTHROPIC_KEY".into()),
             max_tokens: None,
@@ -511,6 +519,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             provider: Provider::OpenAiChat,
             model: "gpt-4o-mini".into(),
             models: Vec::new(),
+            model_limits: Default::default(),
             endpoint: Some("https://openai.example.com/v1/chat/completions".into()),
             credential: CredentialRef::Environment("OPENAI_KEY".into()),
             max_tokens: Some(512),
@@ -552,6 +561,20 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
     );
     assert_eq!(switched.max_tokens, Some(Some(4096)));
     assert_eq!(switched.reasoning_effort, Some(Some("medium".to_owned())));
+
+    // 7. Per-model limits inside `profile.model_limits` apply when `model.id` selects that model.
+    let haiku_call = ModelConfigInput {
+        profile: Some("claude".into()),
+        id: Some("claude-haiku-4".into()),
+        reasoning_effort: None,
+        temperature: None,
+        max_tokens: None,
+    };
+    let haiku_resolved = resolve_model_override(&parent, None, Some(&haiku_call), &profiles)
+        .unwrap()
+        .expect("haiku override");
+    assert_eq!(haiku_resolved.max_tokens, Some(Some(2048)));
+    assert_eq!(haiku_resolved.context_window, Some(Some(150_000)));
 }
 
 #[test]
@@ -561,6 +584,7 @@ fn model_profile_available_models_places_primary_first_preserves_order_and_dedup
         provider: Provider::OpenAiResponses,
         model: "gpt-5.4".into(),
         models: Vec::new(),
+        model_limits: Default::default(),
         endpoint: None,
         credential: CredentialRef::Store("openai".into()),
         max_tokens: None,

@@ -136,6 +136,8 @@ pub(super) enum Message {
     DoctorLoaded(Vec<String>),
     /// Pre-session folder-trust check finished.
     FolderTrustChecked(std::path::PathBuf, FolderTrustCheck),
+    /// Silent read-only folder-trust cache refresh on session open/resume/switch finished.
+    FolderTrustCheckedSilent(std::path::PathBuf, Option<std::path::PathBuf>),
     /// Persisting folder-level trust from [`FolderTrustWizard`] finished.
     FolderTrustSaved(std::path::PathBuf, Result<std::path::PathBuf, String>),
     /// `/trust` status lines finished loading.
@@ -188,6 +190,8 @@ pub(super) enum JobKind {
     Doctor,
     /// Pre-session folder-trust lookup.
     CheckFolderTrust,
+    /// Silent read-only folder-trust cache refresh on session open/resume/switch.
+    CheckFolderTrustSilent,
     /// Persisting folder-level trust from the startup wizard.
     TrustWorkspaceFolder,
     /// Read-only `/trust` status lookup.
@@ -555,18 +559,35 @@ impl App {
                                 super::state::WorkspaceAgentsTrustPrompt::from_report(
                                     &report.workspace_agents,
                                 );
+                            let mcp_status = session.mcp_status();
+                            let mcp_clean = mcp_status
+                                .iter()
+                                .all(|server| server.ready && server.skipped_tools.is_empty());
+                            let is_new_create = entry.prepared.is_some();
                             let command_notice = session
                                 .command_status()
                                 .and_then(|status| command_sandbox_notice(status.is_available()));
-                            entry.notice = opened_notice(
-                                &session.mcp_status(),
-                                report.permission_downgraded,
-                                command_notice,
-                            );
+                            entry.notice = if is_new_create
+                                && !report.permission_downgraded
+                                && command_notice.is_none()
+                                && mcp_clean
+                            {
+                                "Ready · new session".into()
+                            } else {
+                                opened_notice(
+                                    &mcp_status,
+                                    report.permission_downgraded,
+                                    command_notice,
+                                )
+                            };
                             entry.session = Some(session);
                             entry.prepared = None;
+                            let opened_ws = entry.workspace_root.clone();
                             self.refresh_size_flags();
                             self.refresh_custom_commands();
+                            if let Some(ws) = opened_ws {
+                                self.refresh_folder_trust_cache(ws);
+                            }
                             self.update_workspace_trust_guard();
                         }
                         Err(error) => {
@@ -606,6 +627,7 @@ impl App {
                 let mut should_try_dequeue = false;
                 let mut notify_body: Option<&'static str> = None;
                 let now = self.clock.now();
+                let view_width = self.view_width;
                 if let Some(entry) = self.entry_mut(&key)
                     && entry.work.as_ref() == Some(&work)
                 {
@@ -643,13 +665,22 @@ impl App {
                         .unwrap_or_else(|_| "Observation failed".to_owned());
                     let outcome_msg = outcome.as_ref().ok().and_then(outcome_notice);
                     if let Err(error) = result {
+                        entry.set_turn_error(Some(error.clone()), view_width);
                         entry.notice = error;
                     } else if let Some(notice) = outcome_msg {
+                        if !completed && outcome_kind != Some("cancelled") {
+                            entry.set_turn_error(Some(notice.clone()), view_width);
+                        } else {
+                            entry.set_turn_error(None, view_width);
+                        }
                         entry.notice = notice;
-                    } else if entry.notice.starts_with("Input accepted")
-                        || entry.notice.starts_with("Cancellation requested")
-                    {
-                        entry.notice.clear();
+                    } else {
+                        entry.set_turn_error(None, view_width);
+                        if entry.notice.starts_with("Input accepted")
+                            || entry.notice.starts_with("Cancellation requested")
+                        {
+                            entry.notice.clear();
+                        }
                     }
                     if !entry.queued_prompts.is_empty() {
                         let status = entry.session.as_ref().map(ManagedSession::status);
@@ -1034,6 +1065,18 @@ impl App {
                     }
                 }
             }
+            Message::FolderTrustCheckedSilent(workspace, canonical) => {
+                if let Some(canon) = canonical {
+                    let relevant = self.active_or_cli_workspace().is_some_and(|active| {
+                        super::actions::workspaces_match(&active, &canon) || active == workspace
+                    });
+                    if relevant || self.trusted_workspace.is_none() {
+                        self.trusted_workspace = Some(canon);
+                        self.trusted_workspace_raw = Some(workspace);
+                        self.refresh_custom_commands();
+                    }
+                }
+            }
             Message::FolderTrustSaved(workspace, result) => match result {
                 Ok(canonical) => {
                     self.folder_trust = None;
@@ -1306,6 +1349,7 @@ impl App {
                             entry.next_clipboard_image_seq = 1;
                             entry.execution = "No work in this instance".into();
                             entry.clear_progress();
+                            entry.set_turn_error(None, 0);
                             entry.clear_history();
                             entry.tools = super::tool_progress::ToolView::default();
                             entry.editor = crate::input::editor();
@@ -1384,8 +1428,10 @@ impl App {
                     self.notice = message;
                     return;
                 }
-                if kind == JobKind::CheckFolderTrust {
-                    self.notice = message;
+                if kind == JobKind::CheckFolderTrust || kind == JobKind::CheckFolderTrustSilent {
+                    if kind == JobKind::CheckFolderTrust {
+                        self.notice = message;
+                    }
                     return;
                 }
                 if kind == JobKind::TrustWorkspaceFolder {
@@ -1442,6 +1488,7 @@ impl App {
                         | JobKind::StartupInstall
                         | JobKind::Doctor
                         | JobKind::CheckFolderTrust
+                        | JobKind::CheckFolderTrustSilent
                         | JobKind::TrustWorkspaceFolder
                         | JobKind::LoadTrustStatus
                         | JobKind::LoadCredentialNames
@@ -1555,7 +1602,7 @@ impl App {
     }
 
     /// Switch to an existing open entry or open a closed entry at `pos`.
-    fn switch_or_open_entry(&mut self, pos: usize) {
+    pub(super) fn switch_or_open_entry(&mut self, pos: usize) {
         let Some(entry) = self.entries.get(pos) else {
             return;
         };
@@ -1570,6 +1617,13 @@ impl App {
         self.update_workspace_trust_guard();
         if already_open {
             self.refresh_custom_commands();
+            if let Some(ws) = self
+                .entries
+                .get(pos)
+                .and_then(|entry| entry.workspace_root.clone())
+            {
+                self.refresh_folder_trust_cache(ws);
+            }
             self.notice = format!("Switched to session {short}");
         } else if !busy {
             self.open();

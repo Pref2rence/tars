@@ -395,7 +395,8 @@ async fn ft06_idle_surfaces_new_form_repair_guard_and_too_small_ctrl_c() {
         let mut app = app(dir.path());
         app.event(Event::Paste("unsent draft".into()));
         app.open_provider_wizard();
-        app.event(key(KeyCode::Enter));
+        app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+        app.event(key(KeyCode::Enter)); // SelectPreset -> OpenAI Configure
         app.event(Event::Paste("sk-secret-to-wipe".into()));
         app.event(ctrl('c'));
         assert!(app.panel.is_none());
@@ -679,9 +680,10 @@ async fn ft06_ctrl_repeat_never_inserts_char_or_double_confirms_and_esc_never_ex
     assert_eq!(app.scratch_editor.lines(), &[""]);
     assert!(!app.quitting);
 
-    // 2. Panel::Provider Step 2 swallows Ctrl Repeat events; Esc returns to Step 1 then closes without quitting.
+    // 2. Panel::Provider Step 2 swallows Ctrl Repeat events; Esc unwinds Step 2 -> Step 1 -> ConfiguredProviders -> closed without quitting.
     app.open_provider_wizard();
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+    app.event(key(KeyCode::Enter)); // SelectPreset -> OpenAI Configure
     app.event(ctrl_repeat('c'));
     assert!(!app.quitting);
     assert!(app.confirmation.is_none());
@@ -691,7 +693,8 @@ async fn ft06_ctrl_repeat_never_inserts_char_or_double_confirms_and_esc_never_ex
         panic!("expected Panel::Provider");
     }
 
-    // Esc returns to Step 1 then closes Panel::Provider, never exits App.
+    // Esc returns Configure -> SelectPreset -> ConfiguredProviders then closes Panel::Provider, never exits App.
+    app.event(key(KeyCode::Esc));
     app.event(key(KeyCode::Esc));
     app.event(key(KeyCode::Esc));
     assert!(app.panel.is_none());
@@ -749,6 +752,7 @@ async fn cr10_ctrl_c_on_provider_wizard_respects_active_work_and_clears_secret_b
     assert!(app.entry_has_active_work());
 
     app.open_provider_wizard();
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
     app.event(key(KeyCode::Enter)); // openai Step 2
     app.event(Event::Paste("sk-secret-during-work".into()));
     app.event(ctrl('c'));

@@ -383,6 +383,10 @@ pub(crate) struct Entry {
     pub execution: String,
     pub status: String,
     pub notice: String,
+    /// UI-only error message from the most recent failed turn (never stored in Context).
+    pub(crate) last_turn_error: Option<String>,
+    pub(crate) last_turn_error_lines: Vec<ratatui::text::Line<'static>>,
+    last_turn_error_width: u16,
     pub editor: TextArea<'static>,
     pub(crate) paste_store: input::PasteStore,
     pub(crate) input_history: Vec<String>,
@@ -428,6 +432,8 @@ pub(crate) struct Entry {
     pub(crate) viewed_agent_id: Option<String>,
     pub(crate) viewed_agent_label: Option<String>,
     pub(super) viewed_agent_dirty: bool,
+    /// `App::provider_config_generation` active when this entry was created or opened.
+    pub(crate) config_generation: u64,
 }
 impl Entry {
     pub(super) fn new(id: String, model: String) -> Self {
@@ -454,6 +460,9 @@ impl Entry {
             execution: "No work in this instance".into(),
             status: "Stored; F3 to open".into(),
             notice: String::new(),
+            last_turn_error: None,
+            last_turn_error_lines: Vec::new(),
+            last_turn_error_width: 0,
             editor: input::editor(),
             paste_store: input::PasteStore::default(),
             input_history: Vec::new(),
@@ -495,6 +504,7 @@ impl Entry {
             viewed_agent_id: None,
             viewed_agent_label: None,
             viewed_agent_dirty: false,
+            config_generation: 0,
         }
     }
     pub fn id(&self) -> &str {
@@ -538,6 +548,55 @@ impl Entry {
     }
     pub fn has_draft(&self) -> bool {
         self.has_text_draft() || !self.pending_images.is_empty()
+    }
+
+    pub(crate) fn error_line_count(&self) -> usize {
+        self.last_turn_error_lines.len()
+    }
+
+    pub(crate) fn set_turn_error(&mut self, error: Option<String>, view_width: u16) {
+        self.last_turn_error = error;
+        self.rebuild_turn_error_lines(view_width);
+    }
+
+    pub(crate) fn refresh_turn_error_lines(&mut self, view_width: u16) {
+        let target_width = view_width.max(24);
+        if self.last_turn_error.is_some() && self.last_turn_error_width != target_width {
+            self.rebuild_turn_error_lines(target_width);
+        }
+    }
+
+    fn rebuild_turn_error_lines(&mut self, view_width: u16) {
+        let Some(error) = &self.last_turn_error else {
+            self.last_turn_error_lines.clear();
+            self.last_turn_error_width = 0;
+            return;
+        };
+        let target_width = view_width.max(24);
+        let escaped = tars_core::permission::escape_untrusted_text(error);
+        let indent = [ratatui::text::Span::raw("  ")];
+        let mut lines = Vec::new();
+        for raw_line in escaped.split('\n') {
+            let text = if lines.is_empty() {
+                format!("{} {raw_line}", crate::render::theme::TOOL_ERR_GLYPH)
+            } else {
+                format!("  {raw_line}")
+            };
+            let wrapped = crate::markdown::wrap_styled_line(
+                ratatui::text::Line::from(vec![ratatui::text::Span::styled(
+                    text,
+                    ratatui::style::Style::default().fg(crate::render::theme::ERR),
+                )]),
+                usize::from(target_width),
+                &indent,
+            );
+            lines.extend(wrapped);
+        }
+        if !lines.is_empty() {
+            lines.push(ratatui::text::Line::default());
+        }
+        self.last_turn_error_lines = lines;
+        self.last_turn_error_width = target_width;
     }
 
     pub(crate) fn set_busy(&mut self, label: &'static str, now: Instant) {
@@ -768,6 +827,8 @@ pub(crate) struct App {
     pub(super) notified_workspace_trust: HashSet<(String, u64, VisibleWorkspaceTrustKind)>,
     /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
     pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
+    /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
+    pub(crate) provider_config_generation: u64,
 }
 impl App {
     pub fn new(options: Options) -> Self {
@@ -855,6 +916,7 @@ impl App {
             notification_sink: None,
             notified_workspace_trust: HashSet::new(),
             custom_commands: tars_core::commands::CommandDiscovery::default(),
+            provider_config_generation: 0,
         };
         app.refresh_custom_commands();
         app
@@ -944,6 +1006,9 @@ impl App {
     /// that size its decisions are not offered at all.
     pub(super) fn refresh_size_flags(&mut self) {
         let width = self.view_width.saturating_add(4);
+        for entry in &mut self.entries {
+            entry.refresh_turn_error_lines(self.view_width);
+        }
         let pending = self.entries.get(self.selected).is_some_and(|entry| {
             entry.workspace_rules_trust.is_some()
                 || entry.workspace_agents_trust.is_some()

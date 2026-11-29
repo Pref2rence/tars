@@ -113,15 +113,39 @@ async fn cr10_provider_wizard_presets_ollama_masking_paste_esc_and_compact() {
     let mut app = app_with_config(dir.path(), None);
 
     run_command(&mut app, "provider");
-    assert!(matches!(app.panel, Some(Panel::Provider(_))));
+    assert!(matches!(
+        app.panel,
+        Some(Panel::Provider(ref w)) if w.step == ProviderWizardStep::ConfiguredProviders
+    ));
+    let configured_empty_view = screen(&app);
+    assert!(
+        configured_empty_view.contains("No model providers configured yet."),
+        "{configured_empty_view}"
+    );
+    assert!(
+        configured_empty_view.contains("+ Add model provider"),
+        "{configured_empty_view}"
+    );
+    app.event(key(KeyCode::Enter)); // Enters SelectPreset
 
     let step1_view = screen(&app);
     assert!(
-        step1_view.contains("Add model provider (1/3"),
+        step1_view.contains("Add model provider (1/4"),
         "{step1_view}"
     );
     for preset in PROVIDER_PRESETS {
         assert!(step1_view.contains(preset.label), "{step1_view}");
+        assert!(
+            !step1_view.contains(preset.suggested_model),
+            "preset catalog must not show suggested model {}: {step1_view}",
+            preset.suggested_model
+        );
+        if let Some(ep) = preset.endpoint {
+            assert!(
+                !step1_view.contains(ep),
+                "preset catalog must not show endpoint {ep}: {step1_view}"
+            );
+        }
     }
     assert!(step1_view.contains("Custom provider"), "{step1_view}");
 
@@ -151,19 +175,23 @@ async fn cr10_provider_wizard_presets_ollama_masking_paste_esc_and_compact() {
         ollama_view.contains("local default · replace if your server requires auth"),
         "{ollama_view}"
     );
+    assert!(
+        !ollama_view.contains("11434"),
+        "preset Configure header must not display endpoint URL: {ollama_view}"
+    );
 
     // Compact 30x12 renders Step 2 cleanly without panic.
     let compact_view = screen_sized(&app, 30, 12);
     assert!(compact_view.contains("Configure"), "{compact_view}");
 
-    // Esc from Step 2 clears secret buffer and returns to Step 1.
+    // Esc from Step 2 clears secret buffer and returns to SelectPreset.
     app.event(key(KeyCode::Esc));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::SelectPreset);
         assert!(wizard.api_key.is_empty());
         assert_eq!(wizard.api_key.capacity(), 0);
     } else {
-        panic!("expected Step 1");
+        panic!("expected Step 1 SelectPreset");
     }
 
     // Select OpenAI (index 0): initial focus is ApiKey (index 1), paste API key, verify masking & zero plaintext in view.
@@ -187,8 +215,17 @@ async fn cr10_provider_wizard_presets_ollama_masking_paste_esc_and_compact() {
         "{masked_view}"
     );
 
-    // Esc in Step 2 -> Step 1, Esc in Step 1 -> closes panel.
+    // Esc in Step 2 -> SelectPreset, Esc -> ConfiguredProviders, Esc -> closes panel.
     app.event(key(KeyCode::Esc));
+    assert!(matches!(
+        app.panel,
+        Some(Panel::Provider(ref w)) if w.step == ProviderWizardStep::SelectPreset
+    ));
+    app.event(key(KeyCode::Esc));
+    assert!(matches!(
+        app.panel,
+        Some(Panel::Provider(ref w)) if w.step == ProviderWizardStep::ConfiguredProviders
+    ));
     app.event(key(KeyCode::Esc));
     assert!(app.panel.is_none());
 }
@@ -206,8 +243,9 @@ async fn cr10_provider_save_hot_reloads_host_preserving_open_sessions_and_saves_
     let existing_id = app.entries[0].id().to_owned();
     assert!(app.host.lookup(&existing_id.clone().into()).is_some());
 
-    // Open `/provider`, choose Custom (index 7), configure protocol & fields in Step 2.
+    // Open `/provider`, select `+ Add model provider`, choose Custom (index 7), configure protocol & fields in Step 2.
     run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
     for _ in 0..7 {
         app.event(key(KeyCode::Down));
     }
@@ -221,7 +259,6 @@ async fn cr10_provider_save_hot_reloads_host_preserving_open_sessions_and_saves_
                 ProviderFieldKind::Endpoint,
                 ProviderFieldKind::ProfileName,
                 ProviderFieldKind::ApiKey,
-                ProviderFieldKind::MaxTokens,
             ]
         );
         assert_eq!(wizard.active_field, 0);
@@ -236,18 +273,15 @@ async fn cr10_provider_save_hot_reloads_host_preserving_open_sessions_and_saves_
         assert_eq!(wizard.provider, Provider::OpenAiChat);
     }
 
-    // Cycle Protocol: OpenAiChat -> OpenAiResponses -> Anthropic (auto-fills max_tokens = 8192).
+    // Cycle Protocol: OpenAiChat -> OpenAiResponses -> Anthropic -> OpenAiChat.
     app.event(key(KeyCode::Right));
     app.event(key(KeyCode::Char(' ')));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.provider, Provider::Anthropic);
-        assert_eq!(wizard.max_tokens, "8192");
     }
-    // Cycle back to OpenAiChat -> restores empty max_tokens.
     app.event(key(KeyCode::Right));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.provider, Provider::OpenAiChat);
-        assert_eq!(wizard.max_tokens, "");
     }
 
     // Enter custom endpoint, profile name, and API key via paste.
@@ -273,9 +307,16 @@ async fn cr10_provider_save_hot_reloads_host_preserving_open_sessions_and_saves_
     )
     .await;
 
-    // Type custom model in Step 3 and press Enter to save.
+    // Type custom model in Step 3 -> Enter advances to Step 4 (`ConfigureModels`), then Enter saves.
     app.event(Event::Paste("custom-model-1".into()));
     app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(wizard.pending_models, vec!["custom-model-1"]);
+    } else {
+        panic!("expected Step 4 ConfigureModels");
+    }
+    app.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
 
     // 1. Existing open session A was NOT auto-replaced and STILL exists in HostInner.entries!
@@ -362,9 +403,17 @@ async fn cr10_provider_saved_respects_folder_trust_and_never_bypasses_wizard() {
     until(&mut untrusted, |a| !a.listing && a.folder_trust.is_some()).await;
     // Even if ProviderSaved arrives while folder_trust is pending, no session is opened.
     untrusted.open_provider_wizard();
+    untrusted.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
     untrusted.event(key(KeyCode::Enter)); // openai
     untrusted.event(Event::Paste("sk-untrusted-test".into()));
-    untrusted.event(ctrl('s')); // quick-save preset with suggested_model
+    untrusted.event(key(KeyCode::Enter)); // Step 2 -> Step 3
+    until(
+        &mut untrusted,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+    )
+    .await;
+    untrusted.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    untrusted.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut untrusted, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     assert!(untrusted.entries.is_empty());
     assert!(untrusted.folder_trust.is_some());
@@ -385,11 +434,19 @@ async fn cr10_provider_saved_respects_folder_trust_and_never_bypasses_wizard() {
     assert_eq!(trusted.trusted_workspace.as_ref(), Some(&canonical_ws));
 
     trusted.open_provider_wizard();
+    trusted.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
     for _ in 0..6 {
         trusted.event(key(KeyCode::Down)); // ollama (prefills "ollama")
     }
     trusted.event(key(KeyCode::Enter));
-    trusted.event(ctrl('s'));
+    trusted.event(key(KeyCode::Enter)); // Step 2 -> Step 3
+    until(
+        &mut trusted,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+    )
+    .await;
+    trusted.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    trusted.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut trusted, |a| {
         a.panel.is_none() && !a.entries.is_empty() && a.entries[0].session.is_some()
     })
@@ -409,10 +466,18 @@ async fn cr10_provider_saved_respects_folder_trust_and_never_bypasses_wizard() {
         std::os::unix::fs::symlink(&target, dir3.path().join("config.toml")).unwrap();
         let mut sym_app = app_with_config(dir3.path(), None);
         sym_app.open_provider_wizard();
+        sym_app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
         sym_app.event(key(KeyCode::Enter));
         let secret = "sk-symlink-must-not-leak-999";
         sym_app.event(Event::Paste(secret.into()));
-        sym_app.event(ctrl('s'));
+        sym_app.event(key(KeyCode::Enter)); // Step 2 -> Step 3
+        until(
+            &mut sym_app,
+            |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+        )
+        .await;
+        sym_app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+        sym_app.event(key(KeyCode::Enter)); // Step 4 -> fails closed on symlink
         until(
             &mut sym_app,
             |a| matches!(&a.panel, Some(Panel::Provider(w)) if !w.saving && !w.error.is_empty()),
@@ -531,6 +596,7 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
 
     // 1. Custom provider -> Enter in Step 2 -> Step 3 fetches `/models`, shows spinner, handles stale generation & JobPanicked.
     run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
     for _ in 0..7 {
         app.event(key(KeyCode::Down));
     }
@@ -628,8 +694,14 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
     let compact_step3 = screen_sized(&app, 30, 12);
     assert!(compact_step3.contains("Select models"), "{compact_step3}");
 
-    // Confirm -> saves `model = "gpt-5-mini"` and `models = ["gpt-5-mini", "gpt-5.4"]`.
+    // Confirm Step 3 -> Step 4 (`ConfigureModels`), then save `model = "gpt-5-mini"` and `models = ["gpt-5-mini", "gpt-5.4"]`.
     app.event(key(KeyCode::Enter));
+    assert!(matches!(
+        &app.panel,
+        Some(Panel::Provider(w)) if w.step == ProviderWizardStep::ConfigureModels
+    ));
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    app.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     let config_raw = std::fs::read_to_string(&cfg_path).unwrap();
     assert!(
@@ -648,7 +720,9 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
 
     // 2. JobPanicked for JobKind::FetchProviderModels resets status cleanly without looking up entry.
     app.open_provider_wizard();
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Down)); // skip `custom-multi` (idx 0) -> `+ Add model provider` (idx 1)
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+    app.event(key(KeyCode::Enter)); // openai Step 2
     app.event(Event::Paste("sk-panic-test".into()));
     app.event(key(KeyCode::Enter));
     app.complete(Message::JobPanicked(
@@ -666,7 +740,7 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
     // 3. HTTP 500 failure + manual custom model fallback + Ctrl+R retry.
     server.mode.store(1, Ordering::SeqCst);
     app.event(key(KeyCode::Esc)); // Step 2
-    app.event(key(KeyCode::Esc)); // Step 1
+    app.event(key(KeyCode::Esc)); // Step 1 SelectPreset
     for _ in 0..7 {
         app.event(key(KeyCode::Down));
     }
@@ -717,7 +791,8 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
     assert_eq!(cands.len(), 1);
     assert!(cands[0].is_custom_entry);
     app.event(key(KeyCode::Char(' '))); // checks offline-v2
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    app.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     assert_eq!(
         app.options
@@ -740,9 +815,10 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
     app.credential_store_cache = CredentialStoreCache::Loaded(vec!["openai".into()]);
 
     run_command(&mut app, "provider");
-    app.event(key(KeyCode::Enter)); // Step 2 for OpenAI preset
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders idx 0 -> Edit `openai` Step 2
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::Configure);
+        assert!(wizard.editing_existing);
         assert!(wizard.api_key.is_empty());
         assert_eq!(wizard.endpoint, server.endpoint);
         assert_eq!(wizard.selected_models, vec!["gpt-5.4", "gpt-4o"]);
@@ -777,7 +853,8 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
             .flatten(),
         Some("Bearer sk-stored-reconfig-555".to_owned())
     );
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    app.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     assert_eq!(
         CredentialsStore::load(&creds_path).unwrap().get("openai"),
@@ -794,10 +871,7 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
     app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
 
     run_command(&mut app, "provider");
-    for _ in 0..3 {
-        app.event(key(KeyCode::Down)); // deepseek
-    }
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders idx 0 -> Edit `deepseek` Step 2
     let env_view = screen(&app);
     assert!(
         env_view.contains("[env:PATH · enter key to migrate]"),
@@ -809,14 +883,19 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
         |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
     )
     .await;
-    app.event(key(KeyCode::Enter)); // Saving without new key is refused cleanly
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    app.event(key(KeyCode::Enter)); // Step 4 save without new key is refused cleanly
     if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
         assert!(wizard.error.contains("env:PATH"), "{}", wizard.error);
     } else {
-        panic!("expected error staying on Step 3");
+        panic!("expected error staying on Step 4");
     }
-    // Go back to Step 2, enter new key, save -> migrates to credentials.toml!
+    // Go back Step 4 -> Step 3 -> Step 2, move focus to ApiKey (`Protocol -> Endpoint -> ApiKey`), enter new key, Ctrl+S saves!
     app.event(key(KeyCode::Esc));
+    app.event(key(KeyCode::Esc));
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(key(KeyCode::Tab)); // ApiKey
     app.event(Event::Paste("sk-migrated-from-env".into()));
     app.event(ctrl('s'));
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
@@ -881,7 +960,8 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
             .flatten(),
         Some("Bearer sk-shared-cred-999".to_owned())
     );
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    app.event(key(KeyCode::Enter)); // Step 4 -> save
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     assert_eq!(
         app.options
@@ -906,8 +986,7 @@ async fn d2_provider_3step_models_discovery_multiselect_fallback_reconfigure_and
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn provider_wizard_persists_discovered_or_inferred_context_window_and_preserves_manual_on_none()
- {
+async fn provider_wizard_disables_window_inference_and_configures_per_model_limits_in_step_4() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!(
         "http://{}/v1/chat/completions",
@@ -933,7 +1012,7 @@ async fn provider_wizard_persists_discovered_or_inferred_context_window_and_pres
                         break;
                     }
                 }
-                let body = r#"{"data":[{"id":"custom-discovered-256k","context_length":262144},{"id":"custom-no-window"}]}"#;
+                let body = r#"{"data":[{"id":"gpt-5.4","context_length":400000},{"id":"custom-discovered-256k","context_length":262144},{"id":"custom-no-window"}]}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -947,8 +1026,10 @@ async fn provider_wizard_persists_discovered_or_inferred_context_window_and_pres
     let cfg_path = dir.path().join("config.toml");
     let mut app = app_with_config(dir.path(), None);
 
-    // 1. Step 3 confirm saves `context_length` discovered from `/models`.
+    // 1. Even when `/models` returns `context_length` and model name is well-known (`gpt-5.4`),
+    //    Step 4 starts blank (no name inference and no metadata prefill) and saves `None` if left blank.
     run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders (empty) -> SelectPreset
     for _ in 0..7 {
         app.event(key(KeyCode::Down)); // Custom (index 7)
     }
@@ -956,7 +1037,7 @@ async fn provider_wizard_persists_discovered_or_inferred_context_window_and_pres
     app.event(key(KeyCode::Tab)); // Endpoint
     app.event(Event::Paste(endpoint.clone()));
     app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
-    app.event(Event::Paste("-gw".into()));
+    app.event(Event::Paste("-multi-limits".into()));
     app.event(key(KeyCode::Tab)); // ApiKey
     app.event(Event::Paste("sk-custom-gw".into()));
     app.event(key(KeyCode::Enter));
@@ -965,99 +1046,360 @@ async fn provider_wizard_persists_discovered_or_inferred_context_window_and_pres
         |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
     )
     .await;
-    app.event(key(KeyCode::Enter)); // Confirm primary model `custom-discovered-256k`
-    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
-    assert_eq!(
-        app.options.config.model_profiles()["custom-gw"].context_window,
-        Some(262_144)
-    );
 
-    // 2. Step 2 Ctrl+S quick-save infers known model context_window (`gpt-5.4` -> 400_000).
-    run_command(&mut app, "provider");
-    app.event(key(KeyCode::Enter)); // OpenAI preset (suggested_model = gpt-5.4)
-    app.event(Event::Paste("sk-openai-quick".into()));
-    app.event(ctrl('s'));
+    // Select all 3 models: `gpt-5.4` (leave blank), `custom-discovered-256k` (leave blank), `custom-no-window` (leave blank -> later set per-model).
+    app.event(key(KeyCode::Char(' '))); // gpt-5.4
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Char(' '))); // custom-discovered-256k
+    app.event(key(KeyCode::Enter)); // Advance to Step 4
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(
+            wizard.pending_models,
+            vec!["gpt-5.4", "custom-discovered-256k"]
+        );
+        for model in &wizard.pending_models {
+            let draft = &wizard.model_limit_drafts[model];
+            assert_eq!(draft.max_tokens, "");
+            assert_eq!(draft.context_window, "");
+        }
+    } else {
+        panic!("expected Step 4 ConfigureModels");
+    }
+
+    // Set custom per-model values ONLY on `gpt-5.4` (`max_tokens = 32768`, `context_window = 400000`),
+    // leave `custom-discovered-256k` blank -> must NOT infer or prefill 262144!
+    app.event(Event::Paste("32768".into()));
+    app.event(key(KeyCode::Tab));
+    app.event(Event::Paste("400000".into()));
+
+    // Esc back to Step 3 and re-enter Step 4 preserves the entered values!
+    app.event(key(KeyCode::Esc));
+    assert!(matches!(
+        &app.panel,
+        Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels
+    ));
+    app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(wizard.model_limit_drafts["gpt-5.4"].max_tokens, "32768");
+        assert_eq!(
+            wizard.model_limit_drafts["gpt-5.4"].context_window,
+            "400000"
+        );
+    }
+
+    // Confirm invalid `"0"` on `custom-discovered-256k` max_tokens fails inline and focuses that exact field,
+    // then clear and set distinct values (`16384`, `131072`) and save!
+    app.event(key(KeyCode::Tab)); // gpt-5.4 context_window
+    app.event(key(KeyCode::Tab)); // custom-discovered-256k max_tokens
+    app.event(key(KeyCode::Char('0')));
+    app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(wizard.model_config_cursor, 2);
+        assert!(
+            wizard.error.contains("custom-discovered-256k"),
+            "{}",
+            wizard.error
+        );
+    } else {
+        panic!("expected validation error in Step 4");
+    }
+    app.event(key(KeyCode::Backspace)); // remove '0'
+    app.event(key(KeyCode::Enter)); // save with `custom-discovered-256k` unset and `gpt-5.4` set!
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+
+    let saved_profile = &app.options.config.model_profiles()["custom-multi-limits"];
+    assert_eq!(saved_profile.effective_max_tokens("gpt-5.4"), Some(32_768));
     assert_eq!(
-        app.options.config.model_profiles()["openai"].context_window,
+        saved_profile.effective_context_window("gpt-5.4"),
         Some(400_000)
     );
-
-    // 3. Reconfiguring a custom model that has a manual `context_window = 99999`
-    //    and no `/models` metadata preserves the manual `context_window`.
-    let manual_cfg = format!(
-        "version = 1\ndefault_profile = \"custom-manual\"\n[profiles.custom-manual]\nprovider = \"openai-chat\"\nmodel = \"custom-no-window\"\nendpoint = \"{endpoint}\"\ncredential = \"custom-gw\"\ncontext_window = 99999\n",
+    assert_eq!(
+        saved_profile.effective_max_tokens("custom-discovered-256k"),
+        None
     );
-    std::fs::write(&cfg_path, manual_cfg).unwrap();
-    app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
+    assert_eq!(
+        saved_profile.effective_context_window("custom-discovered-256k"),
+        None
+    );
+    let def_unset = app
+        .options
+        .config
+        .definition(
+            Some("custom-multi-limits"),
+            tars_core::config::DefinitionOverrides {
+                model: Some("custom-discovered-256k".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(def_unset.context_window, None);
+    assert_eq!(def_unset.max_tokens, None);
 
+    // 2. OpenAI preset flow: Step 2 -> Step 3 -> Step 4 leaves `gpt-5.4` context_window blank (no inference).
     run_command(&mut app, "provider");
-    for _ in 0..7 {
-        app.event(key(KeyCode::Down)); // Custom
-    }
-    app.event(key(KeyCode::Enter));
-    app.event(key(KeyCode::Tab)); // Endpoint
-    app.event(Event::Paste(endpoint.clone()));
-    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
-    app.event(Event::Paste("-manual".into()));
-    app.event(key(KeyCode::Tab)); // ApiKey
-    app.event(Event::Paste("sk-new-manual".into()));
+    app.event(key(KeyCode::Down)); // idx 1 -> `+ Add model provider`
+    app.event(key(KeyCode::Enter)); // SelectPreset
+    app.event(key(KeyCode::Enter)); // OpenAI preset (Step 2)
+    app.event(Event::Paste("sk-openai-no-infer".into()));
     app.event(key(KeyCode::Enter)); // Step 3
     until(
         &mut app,
-        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
     )
     .await;
-    app.event(key(KeyCode::Down)); // Select `custom-no-window`
-    app.event(key(KeyCode::Enter));
+    app.event(key(KeyCode::Enter)); // Step 4
+    app.event(key(KeyCode::Enter)); // Save with unset limits
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     assert_eq!(
-        app.options.config.model_profiles()["custom-manual"].context_window,
-        Some(99_999)
-    );
-    let saved_text = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(
-        saved_text.contains("context_window = 99999"),
-        "{saved_text}"
+        app.options.config.model_profiles()["openai"].effective_context_window("gpt-5.4"),
+        None
     );
 
-    // 4. Reconfiguring an existing profile whose primary model IS in `/models` with a
-    //    discovered `context_length` (262144) still preserves manual `context_window = 99999`
-    //    when the primary model is unchanged.
-    let manual_discovered_cfg = format!(
-        "version = 1\ndefault_profile = \"custom-manual\"\n[profiles.custom-manual]\nprovider = \"openai-chat\"\nmodel = \"custom-discovered-256k\"\nendpoint = \"{endpoint}\"\ncredential = \"custom-gw\"\ncontext_window = 99999\n",
-    );
-    std::fs::write(&cfg_path, manual_discovered_cfg).unwrap();
-    app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
-
+    // 3. Anthropic preset defaults Max tokens to `"8192"` in Step 4 and leaves Context window blank,
+    //    and rejects clearing Max tokens before save.
     run_command(&mut app, "provider");
-    for _ in 0..7 {
-        app.event(key(KeyCode::Down)); // Custom
+    for _ in 0..2 {
+        app.event(key(KeyCode::Down)); // `+ Add model provider`
     }
-    app.event(key(KeyCode::Enter));
-    app.event(key(KeyCode::Tab)); // Endpoint
-    app.event(Event::Paste(endpoint));
-    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
-    app.event(Event::Paste("-manual".into()));
-    app.event(key(KeyCode::Tab)); // ApiKey
-    app.event(Event::Paste("sk-new-manual".into()));
+    app.event(key(KeyCode::Enter)); // SelectPreset
+    app.event(key(KeyCode::Down)); // Anthropic preset (idx 1)
+    app.event(key(KeyCode::Enter)); // Step 2
+    app.event(Event::Paste("sk-ant-step4".into()));
     app.event(key(KeyCode::Enter)); // Step 3
     until(
         &mut app,
-        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.model_fetch_status == ModelFetchStatus::Loaded),
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
     )
     .await;
-    app.event(key(KeyCode::Enter)); // Keep `custom-discovered-256k` unchanged
+    app.event(key(KeyCode::Enter)); // Step 4
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        let first = wizard.pending_models[0].clone();
+        assert_eq!(wizard.model_limit_drafts[&first].max_tokens, "8192");
+        assert_eq!(wizard.model_limit_drafts[&first].context_window, "");
+    } else {
+        panic!("expected Step 4 for Anthropic");
+    }
+    // Clear `8192` -> rejected on Enter
+    for _ in 0..4 {
+        app.event(key(KeyCode::Backspace));
+    }
+    app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert!(wizard.error.contains("Anthropic requires max_tokens"));
+    }
+    // Type `4096` + Tab + `200000` -> saves per-model Anthropic limits!
+    app.event(Event::Paste("4096".into()));
+    app.event(key(KeyCode::Tab));
+    app.event(Event::Paste("200000".into()));
+    app.event(key(KeyCode::Enter));
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
-    assert_eq!(
-        app.options.config.model_profiles()["custom-manual"].context_window,
-        Some(99_999)
-    );
-    let preserved_text = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(
-        preserved_text.contains("context_window = 99999"),
-        "{preserved_text}"
-    );
-
+    let ant = &app.options.config.model_profiles()["anthropic"];
+    let ant_model = ant.model.clone();
+    assert_eq!(ant.effective_max_tokens(&ant_model), Some(4_096));
+    assert_eq!(ant.effective_context_window(&ant_model), Some(200_000));
+    let _ = cfg_path;
     server_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bf09_provider_configured_list_reedit_saves_with_blank_key_and_hot_reloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let creds_path = dir.path().join("credentials.toml");
+    CredentialsStore::set(&creds_path, "commandcode", "sk-cc-stored-0600").unwrap();
+    let initial_cfg = "\
+version = 1
+default_profile = \"commandcode\"
+
+[profiles.commandcode]
+provider = \"openai-responses\"
+model = \"deepseek/deepseek-v4.1-flash\"
+models = [\"deepseek/deepseek-v4.1-flash\", \"gpt-5.4\"]
+endpoint = \"https://api.commandcode.ai/v1/responses\"
+credential = \"commandcode\"
+max_tokens = 1000000
+";
+    std::fs::write(&cfg_path, initial_cfg).unwrap();
+
+    let mut app = app_with_config(dir.path(), None);
+    app.options.profile = Some("commandcode".into());
+    app.options.config = Arc::new(Config::load(ConfigSource::File(cfg_path.clone())).unwrap());
+    app.options.preset = app.options.config.preset(Some("commandcode")).unwrap();
+    let initial_def = app
+        .options
+        .config
+        .definition(Some("commandcode"), Default::default())
+        .unwrap();
+    app.prepare_and_open_definition(initial_def).unwrap();
+    until(&mut app, |a| {
+        a.entries.len() == 1 && a.entries[0].session.is_some()
+    })
+    .await;
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .definition()
+            .max_tokens,
+        Some(1_000_000)
+    );
+    // Intentionally leave credential_store_cache as `Unknown` to test race-free immediate `Ctrl-S`.
+    app.credential_store_cache = CredentialStoreCache::Unknown;
+
+    run_command(&mut app, "provider");
+    let list_view = screen(&app);
+    assert!(list_view.contains("Model providers"), "{list_view}");
+    assert!(list_view.contains("commandcode"), "{list_view}");
+    assert!(list_view.contains("[active]"), "{list_view}");
+    assert!(list_view.contains("[default]"), "{list_view}");
+    assert!(list_view.contains("+ Add model provider"), "{list_view}");
+
+    // Enter edits `commandcode` directly.
+    app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::Configure);
+        assert!(wizard.editing_existing);
+        assert_eq!(wizard.profile_name, "commandcode");
+        assert_eq!(wizard.provider, Provider::OpenAiResponses);
+        assert_eq!(wizard.endpoint, "https://api.commandcode.ai/v1/responses");
+        assert_eq!(
+            wizard.model_limit_drafts["deepseek/deepseek-v4.1-flash"].max_tokens,
+            "1000000"
+        );
+        assert_eq!(wizard.model_limit_drafts["gpt-5.4"].max_tokens, "1000000");
+        assert_eq!(
+            wizard.selected_models,
+            vec!["deepseek/deepseek-v4.1-flash", "gpt-5.4"]
+        );
+        assert_eq!(
+            wizard.fields(),
+            vec![
+                ProviderFieldKind::Protocol,
+                ProviderFieldKind::Endpoint,
+                ProviderFieldKind::ApiKey,
+            ]
+        );
+    } else {
+        panic!("expected Configure step in edit mode");
+    }
+    let edit_view = screen(&app);
+    assert!(
+        edit_view.contains("[stored · leave blank to keep]"),
+        "{edit_view}"
+    );
+    assert!(
+        !edit_view.contains("missing stored credential"),
+        "{edit_view}"
+    );
+
+    // Advance Step 2 -> Step 3 -> Step 4 (`ConfigureModels`), update `deepseek/deepseek-v4.1-flash`
+    // to `max_tokens = 16384` and `context_window = 128000` (keeping `gpt-5.4` at `1000000`),
+    // leave API key blank, and press Enter even before async credential scan finishes!
+    app.event(key(KeyCode::Enter)); // Step 2 -> Step 3
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(
+            wizard.pending_models,
+            vec!["deepseek/deepseek-v4.1-flash", "gpt-5.4"]
+        );
+    } else {
+        panic!("expected Step 4 ConfigureModels");
+    }
+    let step4_view = screen(&app);
+    assert!(step4_view.contains("Configure models"), "{step4_view}");
+    assert!(
+        step4_view.contains("deepseek/deepseek-v4.1-flash"),
+        "{step4_view}"
+    );
+    assert!(step4_view.contains("gpt-5.4"), "{step4_view}");
+    for _ in 0..7 {
+        app.event(key(KeyCode::Backspace));
+    }
+    app.event(Event::Paste("16384".into()));
+    app.event(key(KeyCode::Tab)); // Context window for deepseek/deepseek-v4.1-flash
+    app.event(Event::Paste("128000".into()));
+    app.event(ctrl('s'));
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+
+    let updated_profile = app
+        .options
+        .config
+        .model_profiles()
+        .get("commandcode")
+        .cloned()
+        .expect("commandcode profile preserved");
+    assert_eq!(updated_profile.max_tokens, None);
+    assert_eq!(
+        updated_profile.effective_max_tokens("deepseek/deepseek-v4.1-flash"),
+        Some(16_384)
+    );
+    assert_eq!(
+        updated_profile.effective_context_window("deepseek/deepseek-v4.1-flash"),
+        Some(128_000)
+    );
+    assert_eq!(
+        updated_profile.effective_max_tokens("gpt-5.4"),
+        Some(1_000_000)
+    );
+    assert_eq!(updated_profile.effective_context_window("gpt-5.4"), None);
+    assert_eq!(
+        updated_profile.available_models(),
+        vec!["deepseek/deepseek-v4.1-flash", "gpt-5.4"]
+    );
+    assert_eq!(
+        CredentialsStore::load(&creds_path)
+            .unwrap()
+            .get("commandcode"),
+        Some("sk-cc-stored-0600")
+    );
+
+    // `/new` after editing an active provider inherits updated per-model `max_tokens` and `context_window`
+    // instead of cloning the stale pre-edit SessionDefinition from entries[0].
+    run_command(&mut app, "new");
+    until(&mut app, |a| {
+        a.entries.len() == 2 && a.entries[1].session.is_some()
+    })
+    .await;
+    let new_def = app.entries[1].session.as_ref().unwrap().definition();
+    assert_eq!(new_def.max_tokens, Some(16_384));
+    assert_eq!(new_def.context_window, Some(128_000));
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .definition()
+            .max_tokens,
+        Some(1_000_000)
+    );
+
+    // Re-open edit mode, type a temporary secret, switch protocol, then press Esc ->
+    // wipes secret and returns directly to ConfiguredProviders without saving changes!
+    run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // Edit commandcode
+    app.event(key(KeyCode::Right)); // Protocol -> Anthropic
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-discard-secret".into()));
+    app.event(key(KeyCode::Esc));
+    if let Some(Panel::Provider(wizard)) = &app.panel {
+        assert_eq!(wizard.step, ProviderWizardStep::ConfiguredProviders);
+        assert!(!wizard.editing_existing);
+        assert!(wizard.api_key.is_empty());
+        assert_eq!(wizard.api_key.capacity(), 0);
+    } else {
+        panic!("Esc from edit Configure must return to ConfiguredProviders");
+    }
+    app.event(key(KeyCode::Esc));
+    assert!(app.panel.is_none());
+    assert_eq!(
+        app.options.config.model_profiles()["commandcode"].provider,
+        Provider::OpenAiResponses
+    );
 }

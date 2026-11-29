@@ -352,6 +352,7 @@ fn make_child_profile(name: &str, provider: Provider, endpoint: &str) -> ModelPr
         provider,
         model: "child-wire-model".into(),
         models: Vec::new(),
+        model_limits: Default::default(),
         endpoint: Some(endpoint.to_owned()),
         credential: CredentialRef::Environment("PATH".into()),
         max_tokens: (provider == Provider::Anthropic).then_some(512),

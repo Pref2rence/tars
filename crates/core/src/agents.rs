@@ -11,7 +11,7 @@ mod tests;
 
 pub use discovery::{MAX_AGENT_FILE_BYTES, scan_workspace_agents};
 pub use model::{
-    EffectiveModelConfig, ModelConfigInput, ModelProfile, ModelResolutionError,
+    EffectiveModelConfig, ModelConfigInput, ModelLimits, ModelProfile, ModelResolutionError,
     resolve_model_override,
 };
 pub use types::{

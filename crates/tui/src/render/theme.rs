@@ -4,8 +4,8 @@ use ratatui::style::Color;
 
 /// Primary UI accent color (dark- and light-terminal friendly).
 pub(crate) const ACCENT: Color = Color::Cyan;
-/// Muted secondary metadata and rail color.
-pub(crate) const MUTED: Color = Color::DarkGray;
+/// Muted secondary metadata and rail color (balanced for dark and light terminals).
+pub(crate) const MUTED: Color = Color::Indexed(245);
 /// Success / addition color.
 pub(crate) const OK: Color = Color::Green;
 /// Error / denied / deletion color.

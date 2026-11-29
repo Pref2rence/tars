@@ -497,7 +497,8 @@ impl Config {
             .collect()
     }
 
-    pub(crate) fn default_profile(&self) -> Option<&str> {
+    /// Name of the default model profile configured via `default_profile`, if any.
+    pub fn default_profile(&self) -> Option<&str> {
         self.default_profile.as_deref()
     }
 

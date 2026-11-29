@@ -532,3 +532,106 @@ async fn work_outcomes_surface_core_summary_and_compact_hint_without_entry_copy(
     assert_eq!(app.entries[0].execution, fault_outcome.summary);
     assert!(app.entries[0].notice.contains("boom"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+
+    // 1. Newly created healthy session displays clean notice (not "only materials are restored").
+    assert_eq!(app.entries[0].notice, "Ready · new session");
+    let session_id = app.entries[0].id().to_owned();
+
+    // 2. Turn failure renders red ERR error lines in conversation AND red ERR in footer notice,
+    //    without polluting persisted Context materials.
+    let failed_work = tars_core::session::WorkRef {
+        conversation_id: session_id.clone().into(),
+        turn_id: causa::kernel::TurnId::new("failed-turn"),
+    };
+    app.entries[0].work = Some(failed_work.clone());
+    app.complete(Message::Finished(
+        app.entries[0].key.clone(),
+        failed_work,
+        Err("Model error: openai_responses error 400: max_output_tokens limit".into()),
+    ));
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let mut drawn = String::new();
+    let mut has_err_in_conversation = false;
+    let mut has_err_in_footer = false;
+    terminal.draw(|frame| render::draw(frame, &app)).unwrap();
+    let buf = terminal.backend().buffer();
+    for y in 0..24 {
+        let mut line = String::new();
+        for x in 0..100 {
+            let cell = &buf[(x, y)];
+            line.push_str(cell.symbol());
+            if cell.fg == crate::render::theme::ERR {
+                if y < 18 {
+                    has_err_in_conversation = true;
+                } else {
+                    has_err_in_footer = true;
+                }
+            }
+        }
+        drawn.push_str(line.trim_end());
+        drawn.push('\n');
+    }
+    assert!(
+        has_err_in_conversation,
+        "expected ERR in transcript:\n{drawn}"
+    );
+    assert!(has_err_in_footer, "expected ERR in footer:\n{drawn}");
+    // An informational `app.notice` above the entry's error notice keeps `MUTED` instead of
+    // inheriting red `ERR` from the lower line.
+    app.notice = "Saved provider commandcode · ready for /new or /model".into();
+    let mut split_term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    split_term.draw(|frame| render::draw(frame, &app)).unwrap();
+    let split_buf = split_term.backend().buffer();
+    let mut info_line_is_muted = false;
+    let mut err_line_is_red = false;
+    for y in 27..34 {
+        let mut line = String::new();
+        for x in 0..120 {
+            let cell = &split_buf[(x, y)];
+            line.push_str(cell.symbol());
+        }
+        if line.contains("Saved provider commandcode") {
+            info_line_is_muted = (0..120).any(|x| {
+                split_buf[(x, y)].symbol() == "S"
+                    && split_buf[(x, y)].fg == crate::render::theme::MUTED
+            });
+        }
+        if line.contains("Model error: openai_responses error 400") {
+            err_line_is_red = (0..120).any(|x| split_buf[(x, y)].fg == crate::render::theme::ERR);
+        }
+    }
+    assert!(info_line_is_muted, "info line above error should use MUTED");
+    assert!(err_line_is_red, "error line below info should remain ERR");
+    app.notice.clear();
+    assert!(
+        drawn.contains("Model error: openai_responses error 400"),
+        "{drawn}"
+    );
+    assert!(!drawn.contains("Welcome to TARS"), "{drawn}");
+
+    // 3. Reopening an existing clean session preserves the "Opened; only materials..." notice
+    //    and clears stale `last_turn_error`.
+    app.event(ctrl('w'));
+    until(&mut app, |a| {
+        a.entries[0].session.is_none() && a.entries[0].busy.is_none()
+    })
+    .await;
+    app.event(key(KeyCode::F(3)));
+    until(&mut app, |a| a.entries[0].session.is_some()).await;
+    assert_eq!(
+        app.entries[0].notice,
+        "Opened; only materials are restored, not old work records"
+    );
+    assert!(app.entries[0].last_turn_error.is_none());
+
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+}

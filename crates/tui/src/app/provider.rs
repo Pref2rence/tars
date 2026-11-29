@@ -4,11 +4,11 @@ use super::{
     jobs::{JobKind, Message, blocking},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tars_core::config::{
-    Config, CredentialsStore, DiscoveredModel, PROVIDER_PRESETS, ProfileUpsertInput,
+    Config, CredentialsStore, DiscoveredModel, ModelLimits, PROVIDER_PRESETS, ProfileUpsertInput,
     default_config_path, derive_models_url, fetch_available_models, upsert_profile_in_config,
 };
 use tars_core::definition::{CredentialRef, Provider, valid_credential_name};
@@ -39,12 +39,16 @@ impl CredentialStoreCache {
 /// Active step of [`Panel::Provider`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProviderWizardStep {
-    /// Step 1: pick one of the 7 built-in presets or Custom.
+    /// Entry step: list already-configured profiles with `+ Add model provider` at bottom.
+    ConfiguredProviders,
+    /// Add Step 1: pick one of the 7 built-in presets or Custom.
     SelectPreset,
-    /// Step 2: configure connection, profile name, masked API key, and optional max_tokens.
+    /// Configure connection, profile identity, and masked API key.
     Configure,
-    /// Step 3: discover, filter, and multi-select models from the endpoint `/models` API.
+    /// Discover, filter, and multi-select models from the endpoint `/models` API.
     SelectModels,
+    /// Step 4: configure explicit `max_tokens` and `context_window` for each selected model.
+    ConfigureModels,
 }
 
 /// Editable/selectable field kind in [`ProviderWizardStep::Configure`].
@@ -54,7 +58,14 @@ pub(crate) enum ProviderFieldKind {
     Endpoint,
     ProfileName,
     ApiKey,
-    MaxTokens,
+}
+
+/// Per-model draft values edited in [`ProviderWizardStep::ConfigureModels`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModelLimitsDraft {
+    pub(crate) max_tokens: String,
+    pub(crate) context_window: String,
+    pub(crate) auto_max_tokens: bool,
 }
 
 /// Asynchronous `/models` fetch status in [`ProviderWizardStep::SelectModels`].
@@ -76,14 +87,15 @@ pub(crate) struct ModelCandidateRow {
     pub(crate) is_custom_entry: bool,
 }
 
-/// State for the three-step `/provider` preset, connection, and model discovery wizard.
+/// State for `/provider`: manage configured profiles, add presets, select models, and set limits.
 pub(crate) struct ProviderWizardState {
     pub(crate) step: ProviderWizardStep,
+    pub(crate) configured_cursor: usize,
     pub(crate) selected_preset: usize,
+    pub(crate) editing_existing: bool,
     pub(crate) is_custom: bool,
     pub(crate) preset_label: String,
     pub(crate) preset_endpoint: Option<String>,
-    pub(crate) preset_has_max_tokens: bool,
     pub(crate) preset_requires_api_key: bool,
     pub(crate) provider: Provider,
     pub(crate) profile_name: String,
@@ -91,8 +103,6 @@ pub(crate) struct ProviderWizardState {
     pub(crate) endpoint: String,
     pub(crate) api_key: String,
     pub(crate) ollama_default_hint: bool,
-    pub(crate) max_tokens: String,
-    pub(crate) auto_max_tokens: bool,
     pub(crate) active_field: usize,
     pub(crate) saving: bool,
     pub(crate) error: String,
@@ -105,6 +115,9 @@ pub(crate) struct ProviderWizardState {
     pub(crate) model_query: String,
     pub(crate) model_cursor: usize,
     pub(crate) selected_models: Vec<String>,
+    pub(crate) pending_models: Vec<String>,
+    pub(crate) model_limit_drafts: BTreeMap<String, ModelLimitsDraft>,
+    pub(crate) model_config_cursor: usize,
     pub(crate) fetch_generation: u64,
 }
 
@@ -117,12 +130,13 @@ impl Drop for ProviderWizardState {
 impl ProviderWizardState {
     pub(crate) fn new() -> Self {
         Self {
-            step: ProviderWizardStep::SelectPreset,
+            step: ProviderWizardStep::ConfiguredProviders,
+            configured_cursor: 0,
             selected_preset: 0,
+            editing_existing: false,
             is_custom: false,
             preset_label: String::new(),
             preset_endpoint: None,
-            preset_has_max_tokens: false,
             preset_requires_api_key: true,
             provider: Provider::OpenAiChat,
             profile_name: String::new(),
@@ -130,8 +144,6 @@ impl ProviderWizardState {
             endpoint: String::new(),
             api_key: String::new(),
             ollama_default_hint: false,
-            max_tokens: String::new(),
-            auto_max_tokens: false,
             active_field: 0,
             saving: false,
             error: String::new(),
@@ -144,6 +156,9 @@ impl ProviderWizardState {
             model_query: String::new(),
             model_cursor: 0,
             selected_models: Vec::new(),
+            pending_models: Vec::new(),
+            model_limit_drafts: BTreeMap::new(),
+            model_config_cursor: 0,
             fetch_generation: 0,
         }
     }
@@ -153,17 +168,93 @@ impl ProviderWizardState {
         self.ollama_default_hint = false;
     }
 
-    pub(crate) fn enter_step_2(&mut self, config: &Config) {
+    pub(crate) fn enter_select_preset(&mut self) {
+        self.clear_secret();
+        self.editing_existing = false;
+        self.is_custom = false;
+        self.error.clear();
+        self.saving = false;
+        self.step = ProviderWizardStep::SelectPreset;
+    }
+
+    fn seed_limit_drafts_from_profile(&mut self, profile: &tars_core::config::ModelProfile) {
+        for model_id in profile.available_models() {
+            let max_tokens = profile
+                .effective_max_tokens(&model_id)
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let context_window = profile
+                .effective_context_window(&model_id)
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            self.model_limit_drafts.insert(
+                model_id,
+                ModelLimitsDraft {
+                    max_tokens,
+                    context_window,
+                    auto_max_tokens: false,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn enter_edit_existing(&mut self, profile_name: &str, config: &Config) {
         self.clear_secret();
         self.error.clear();
         self.saving = false;
-        self.auto_max_tokens = false;
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         self.model_fetch_status = ModelFetchStatus::Idle;
         self.fetched_models.clear();
         self.model_query.clear();
         self.model_cursor = 0;
         self.selected_models.clear();
+        self.pending_models.clear();
+        self.model_limit_drafts.clear();
+        self.model_config_cursor = 0;
+        self.existing_credential = None;
+        self.suggested_model = None;
+        self.has_existing_models = false;
+        self.user_modified_selection = false;
+
+        let profiles = config.model_profiles();
+        let Some(existing) = profiles.get(profile_name) else {
+            self.enter_select_preset();
+            return;
+        };
+        let preset_requires_api_key = tars_core::config::find_provider_preset(profile_name)
+            .is_none_or(|preset| preset.requires_api_key);
+        self.editing_existing = true;
+        self.is_custom = false;
+        self.preset_label = profile_name.to_owned();
+        self.preset_endpoint = None;
+        self.preset_requires_api_key = preset_requires_api_key;
+        self.provider = existing.provider;
+        self.profile_name = profile_name.to_owned();
+        self.initial_profile_name = profile_name.to_owned();
+        self.endpoint = existing.endpoint.clone().unwrap_or_default();
+        self.existing_credential = Some(existing.credential.clone());
+        let avail = existing.available_models();
+        self.has_existing_models = !avail.is_empty();
+        self.selected_models = avail;
+        self.seed_limit_drafts_from_profile(existing);
+        self.active_field = 0;
+        self.step = ProviderWizardStep::Configure;
+    }
+
+    pub(crate) fn enter_step_2(&mut self, config: &Config) {
+        self.clear_secret();
+        self.error.clear();
+        self.saving = false;
+        self.editing_existing = false;
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        self.model_fetch_status = ModelFetchStatus::Idle;
+        self.fetched_models.clear();
+        self.model_query.clear();
+        self.model_cursor = 0;
+        self.selected_models.clear();
+        self.pending_models.clear();
+        self.model_limit_drafts.clear();
+        self.model_config_cursor = 0;
         self.existing_credential = None;
         self.suggested_model = None;
         self.has_existing_models = false;
@@ -174,7 +265,6 @@ impl ProviderWizardState {
             self.is_custom = false;
             self.preset_label = preset.label.to_owned();
             self.preset_endpoint = preset.endpoint.map(str::to_owned);
-            self.preset_has_max_tokens = preset.default_max_tokens.is_some();
             self.preset_requires_api_key = preset.requires_api_key;
             self.provider = preset.provider;
             self.profile_name = preset.id.to_owned();
@@ -187,20 +277,13 @@ impl ProviderWizardState {
                     .endpoint
                     .clone()
                     .unwrap_or_else(|| preset.endpoint.unwrap_or_default().to_owned());
-                self.max_tokens = existing
-                    .max_tokens
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
                 self.existing_credential = Some(existing.credential.clone());
                 let avail = existing.available_models();
                 self.has_existing_models = !avail.is_empty();
                 self.selected_models = avail;
+                self.seed_limit_drafts_from_profile(existing);
             } else {
                 self.endpoint = preset.endpoint.unwrap_or_default().to_owned();
-                self.max_tokens = preset
-                    .default_max_tokens
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
                 if preset.id == "ollama" {
                     self.api_key = "ollama".to_owned();
                     self.ollama_default_hint = true;
@@ -212,13 +295,11 @@ impl ProviderWizardState {
             self.is_custom = true;
             self.preset_label = "Custom provider".to_owned();
             self.preset_endpoint = None;
-            self.preset_has_max_tokens = false;
             self.preset_requires_api_key = true;
             self.provider = Provider::OpenAiChat;
             self.profile_name = "custom".to_owned();
             self.initial_profile_name = "custom".to_owned();
             self.endpoint.clear();
-            self.max_tokens.clear();
             self.active_field = 0;
         }
         self.step = ProviderWizardStep::Configure;
@@ -240,11 +321,57 @@ impl ProviderWizardState {
         }
     }
 
+    pub(crate) fn enter_step_4(&mut self, models: Vec<String>) {
+        self.pending_models = models;
+        for model_id in &self.pending_models {
+            let draft = self.model_limit_drafts.entry(model_id.clone()).or_default();
+            if self.provider == Provider::Anthropic {
+                if draft.max_tokens.trim().is_empty() {
+                    draft.max_tokens = "8192".to_owned();
+                    draft.auto_max_tokens = true;
+                }
+            } else if draft.auto_max_tokens {
+                draft.max_tokens.clear();
+                draft.auto_max_tokens = false;
+            }
+        }
+        self.model_config_cursor = 0;
+        self.error.clear();
+        self.step = ProviderWizardStep::ConfigureModels;
+    }
+
     pub(crate) fn back_to_step_2(&mut self) {
         self.step = ProviderWizardStep::Configure;
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         self.model_fetch_status = ModelFetchStatus::Idle;
         self.error.clear();
+    }
+
+    pub(crate) fn back_to_step_3(&mut self) {
+        self.step = ProviderWizardStep::SelectModels;
+        self.error.clear();
+    }
+
+    pub(crate) fn back_to_configured(&mut self) {
+        self.clear_secret();
+        self.fetch_generation = self.fetch_generation.wrapping_add(1);
+        self.model_fetch_status = ModelFetchStatus::Idle;
+        self.fetched_models.clear();
+        self.selected_models.clear();
+        self.pending_models.clear();
+        self.model_limit_drafts.clear();
+        self.model_config_cursor = 0;
+        self.existing_credential = None;
+        self.suggested_model = None;
+        self.has_existing_models = false;
+        self.user_modified_selection = false;
+        self.model_query.clear();
+        self.model_cursor = 0;
+        self.editing_existing = false;
+        self.is_custom = false;
+        self.error.clear();
+        self.saving = false;
+        self.step = ProviderWizardStep::ConfiguredProviders;
     }
 
     pub(crate) fn back_to_step_1(&mut self) {
@@ -253,12 +380,16 @@ impl ProviderWizardState {
         self.model_fetch_status = ModelFetchStatus::Idle;
         self.fetched_models.clear();
         self.selected_models.clear();
+        self.pending_models.clear();
+        self.model_limit_drafts.clear();
+        self.model_config_cursor = 0;
         self.existing_credential = None;
         self.suggested_model = None;
         self.has_existing_models = false;
         self.user_modified_selection = false;
         self.model_query.clear();
         self.model_cursor = 0;
+        self.editing_existing = false;
         self.error.clear();
         self.saving = false;
         self.step = ProviderWizardStep::SelectPreset;
@@ -284,13 +415,12 @@ impl ProviderWizardState {
                 ProviderFieldKind::Endpoint,
                 ProviderFieldKind::ProfileName,
                 ProviderFieldKind::ApiKey,
-                ProviderFieldKind::MaxTokens,
             ]
-        } else if self.provider == Provider::Anthropic || self.preset_has_max_tokens {
+        } else if self.editing_existing {
             vec![
-                ProviderFieldKind::ProfileName,
+                ProviderFieldKind::Protocol,
+                ProviderFieldKind::Endpoint,
                 ProviderFieldKind::ApiKey,
-                ProviderFieldKind::MaxTokens,
             ]
         } else {
             vec![ProviderFieldKind::ProfileName, ProviderFieldKind::ApiKey]
@@ -328,14 +458,16 @@ impl ProviderWizardState {
         };
         let next = PROTOCOLS[next_idx];
         self.provider = next;
-        if next == Provider::Anthropic {
-            if self.max_tokens.trim().is_empty() {
-                self.max_tokens = "8192".to_owned();
-                self.auto_max_tokens = true;
+        for draft in self.model_limit_drafts.values_mut() {
+            if next == Provider::Anthropic {
+                if draft.max_tokens.trim().is_empty() {
+                    draft.max_tokens = "8192".to_owned();
+                    draft.auto_max_tokens = true;
+                }
+            } else if draft.auto_max_tokens {
+                draft.max_tokens.clear();
+                draft.auto_max_tokens = false;
             }
-        } else if self.auto_max_tokens {
-            self.max_tokens.clear();
-            self.auto_max_tokens = false;
         }
     }
 
@@ -348,14 +480,11 @@ impl ProviderWizardState {
             return;
         }
         match self.step {
-            ProviderWizardStep::SelectPreset => {}
+            ProviderWizardStep::ConfiguredProviders | ProviderWizardStep::SelectPreset => {}
             ProviderWizardStep::Configure => {
                 let Some(field) = self.current_field() else {
                     return;
                 };
-                if field == ProviderFieldKind::Protocol {
-                    return;
-                }
                 match field {
                     ProviderFieldKind::Protocol => {}
                     ProviderFieldKind::Endpoint => self.endpoint.push_str(&sanitized),
@@ -364,10 +493,6 @@ impl ProviderWizardState {
                         self.api_key.push_str(&sanitized);
                         self.ollama_default_hint = false;
                     }
-                    ProviderFieldKind::MaxTokens => {
-                        self.max_tokens.push_str(&sanitized);
-                        self.auto_max_tokens = false;
-                    }
                 }
             }
             ProviderWizardStep::SelectModels => {
@@ -375,7 +500,29 @@ impl ProviderWizardState {
                 self.model_cursor = 0;
                 self.error.clear();
             }
+            ProviderWizardStep::ConfigureModels => {
+                if let Some((model_id, is_ctx)) = self.focused_model_limit_target() {
+                    let draft = self.model_limit_drafts.entry(model_id).or_default();
+                    if is_ctx {
+                        draft.context_window.push_str(&sanitized);
+                    } else {
+                        draft.max_tokens.push_str(&sanitized);
+                        draft.auto_max_tokens = false;
+                    }
+                    self.error.clear();
+                }
+            }
         }
+    }
+
+    pub(crate) fn focused_model_limit_target(&self) -> Option<(String, bool)> {
+        if self.pending_models.is_empty() {
+            return None;
+        }
+        let total = self.pending_models.len() * 2;
+        let idx = self.model_config_cursor.min(total - 1);
+        let model_id = self.pending_models.get(idx / 2)?.clone();
+        Some((model_id, idx % 2 == 1))
     }
 
     pub(crate) fn visible_model_candidates(&self) -> Vec<ModelCandidateRow> {
@@ -480,7 +627,6 @@ struct ValidatedConnection {
     profile_name: String,
     provider: Provider,
     endpoint: Option<String>,
-    max_tokens: Option<u32>,
     trimmed_key: String,
     has_store_cred: bool,
     store_cred_name: String,
@@ -544,23 +690,6 @@ fn validate_step_2_fields(
         Some(endpoint_trimmed.to_owned())
     };
 
-    let max_tokens_trimmed = wizard.max_tokens.trim();
-    let max_tokens = if max_tokens_trimmed.is_empty() {
-        None
-    } else {
-        match max_tokens_trimmed.parse::<u32>().ok().filter(|v| *v > 0) {
-            Some(v) => Some(v),
-            None => {
-                wizard.error = "Max tokens must be a positive integer".into();
-                return None;
-            }
-        }
-    };
-    if wizard.provider == Provider::Anthropic && max_tokens.is_none() {
-        wizard.error = "Anthropic requires max_tokens (e.g. 8192)".into();
-        return None;
-    }
-
     let trimmed_key = wizard.api_key.trim().to_owned();
     if trimmed_key.chars().any(char::is_control) {
         wizard.error = "API key must not contain control characters".into();
@@ -568,17 +697,20 @@ fn validate_step_2_fields(
     }
 
     let existing_cred = wizard.effective_existing_credential(config);
+    let check_store = |name: &str| {
+        if matches!(existing_names, CredentialStoreCache::Unknown) {
+            load_credential_cache(&credentials_path).contains(name)
+        } else {
+            existing_names.contains(name)
+        }
+    };
     let (has_store_cred, store_cred_name, env_var_name) = match &existing_cred {
-        Some(CredentialRef::Store(name)) => (existing_names.contains(name), name.clone(), None),
+        Some(CredentialRef::Store(name)) => (check_store(name), name.clone(), None),
         Some(CredentialRef::Environment(var)) => (false, profile_name.clone(), Some(var.clone())),
-        None => (
-            existing_names.contains(&profile_name),
-            profile_name.clone(),
-            None,
-        ),
+        None => (check_store(&profile_name), profile_name.clone(), None),
     };
 
-    let needs_key = wizard.is_custom || wizard.preset_requires_api_key;
+    let needs_key = wizard.is_custom || wizard.editing_existing || wizard.preset_requires_api_key;
     if trimmed_key.is_empty() && needs_key && !has_store_cred && env_var_name.is_none() {
         wizard.error = "API key is required".into();
         return None;
@@ -590,12 +722,101 @@ fn validate_step_2_fields(
         profile_name,
         provider: wizard.provider,
         endpoint,
-        max_tokens,
         trimmed_key,
         has_store_cred,
         store_cred_name,
         env_var_name,
     })
+}
+
+fn normalize_models_list(raw_models: &[String]) -> Result<Vec<String>, String> {
+    let mut normalized = Vec::with_capacity(raw_models.len());
+    let mut seen = HashSet::with_capacity(raw_models.len());
+    for raw in raw_models {
+        let trimmed = raw.trim().to_owned();
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+            return Err("Model identifier must not be blank".into());
+        }
+        if seen.insert(trimmed.clone()) {
+            normalized.push(trimmed);
+        }
+    }
+    if normalized.is_empty() {
+        return Err("Select or enter at least one model".into());
+    }
+    Ok(normalized)
+}
+
+fn parse_optional_positive_u32(raw: &str) -> Result<Option<u32>, ()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        trimmed
+            .parse::<u32>()
+            .ok()
+            .filter(|v| *v > 0)
+            .map(Some)
+            .ok_or(())
+    }
+}
+
+fn parse_optional_positive_u64(raw: &str) -> Result<Option<u64>, ()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        trimmed
+            .parse::<u64>()
+            .ok()
+            .filter(|v| *v > 0)
+            .map(Some)
+            .ok_or(())
+    }
+}
+
+fn validate_model_limit_drafts(
+    wizard: &ProviderWizardState,
+    models: &[String],
+) -> Result<BTreeMap<String, ModelLimits>, (usize, String)> {
+    let mut result = BTreeMap::new();
+    for (idx, model_id) in models.iter().enumerate() {
+        let draft = wizard.model_limit_drafts.get(model_id);
+        let max_raw = draft.map_or("", |d| d.max_tokens.as_str());
+        let ctx_raw = draft.map_or("", |d| d.context_window.as_str());
+        let escaped = crate::transcript::display_single_line(model_id);
+
+        let max_tokens = parse_optional_positive_u32(max_raw).map_err(|()| {
+            (
+                idx * 2,
+                format!("Invalid max_tokens for '{escaped}': must be a positive integer"),
+            )
+        })?;
+        if wizard.provider == Provider::Anthropic && max_tokens.is_none() {
+            return Err((
+                idx * 2,
+                format!("Anthropic requires max_tokens for '{escaped}' (e.g. 8192)"),
+            ));
+        }
+
+        let context_window = parse_optional_positive_u64(ctx_raw).map_err(|()| {
+            (
+                idx * 2 + 1,
+                format!("Invalid context_window for '{escaped}': must be a positive integer"),
+            )
+        })?;
+
+        if max_tokens.is_some() || context_window.is_some() {
+            result.insert(
+                model_id.clone(),
+                ModelLimits {
+                    max_tokens,
+                    context_window,
+                },
+            );
+        }
+    }
+    Ok(result)
 }
 
 impl App {
@@ -635,8 +856,13 @@ impl App {
         }
         if key.code == KeyCode::Esc {
             match wizard.step {
-                ProviderWizardStep::SelectPreset => {
+                ProviderWizardStep::ConfiguredProviders => {
                     wizard.clear_secret();
+                    return;
+                }
+                ProviderWizardStep::SelectPreset => {
+                    wizard.back_to_configured();
+                    self.panel = Some(Panel::Provider(wizard));
                     return;
                 }
                 ProviderWizardStep::Configure => {
@@ -644,7 +870,11 @@ impl App {
                         self.panel = Some(Panel::Provider(wizard));
                         return;
                     }
-                    wizard.back_to_step_1();
+                    if wizard.editing_existing {
+                        wizard.back_to_configured();
+                    } else {
+                        wizard.back_to_step_1();
+                    }
                     self.panel = Some(Panel::Provider(wizard));
                     return;
                 }
@@ -654,6 +884,15 @@ impl App {
                         return;
                     }
                     wizard.back_to_step_2();
+                    self.panel = Some(Panel::Provider(wizard));
+                    return;
+                }
+                ProviderWizardStep::ConfigureModels => {
+                    if wizard.saving {
+                        self.panel = Some(Panel::Provider(wizard));
+                        return;
+                    }
+                    wizard.back_to_step_3();
                     self.panel = Some(Panel::Provider(wizard));
                     return;
                 }
@@ -669,6 +908,35 @@ impl App {
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
 
         match wizard.step {
+            ProviderWizardStep::ConfiguredProviders => {
+                let profiles = self.options.config.model_profiles();
+                let names: Vec<String> = profiles.keys().cloned().collect();
+                let total = names.len() + 1;
+                wizard.configured_cursor = wizard.configured_cursor.min(total - 1);
+                match key.code {
+                    KeyCode::Up => {
+                        wizard.configured_cursor = wizard.configured_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Down => {
+                        wizard.configured_cursor = (wizard.configured_cursor + 1).min(total - 1);
+                    }
+                    KeyCode::Char('k' | 'K') if no_ctrl_alt => {
+                        wizard.configured_cursor = wizard.configured_cursor.saturating_sub(1);
+                    }
+                    KeyCode::Char('j' | 'J') if no_ctrl_alt => {
+                        wizard.configured_cursor = (wizard.configured_cursor + 1).min(total - 1);
+                    }
+                    KeyCode::Enter if no_ctrl_alt => {
+                        if let Some(name) = names.get(wizard.configured_cursor) {
+                            wizard.enter_edit_existing(name, &self.options.config);
+                        } else {
+                            wizard.enter_select_preset();
+                        }
+                    }
+                    _ => {}
+                }
+                self.panel = Some(Panel::Provider(wizard));
+            }
             ProviderWizardStep::SelectPreset => {
                 let total = PROVIDER_PRESETS.len() + 1;
                 match key.code {
@@ -735,10 +1003,6 @@ impl App {
                                 wizard.api_key.pop();
                                 wizard.ollama_default_hint = false;
                             }
-                            ProviderFieldKind::MaxTokens => {
-                                wizard.max_tokens.pop();
-                                wizard.auto_max_tokens = false;
-                            }
                         }
                     }
                     KeyCode::Char(c)
@@ -753,10 +1017,6 @@ impl App {
                             ProviderFieldKind::ApiKey => {
                                 wizard.api_key.push(c);
                                 wizard.ollama_default_hint = false;
-                            }
-                            ProviderFieldKind::MaxTokens => {
-                                wizard.max_tokens.push(c);
-                                wizard.auto_max_tokens = false;
                             }
                         }
                     }
@@ -807,6 +1067,58 @@ impl App {
                         wizard.model_query.push(c);
                         wizard.model_cursor = 0;
                         wizard.error.clear();
+                    }
+                    _ => {}
+                }
+                self.panel = Some(Panel::Provider(wizard));
+            }
+            ProviderWizardStep::ConfigureModels => {
+                if super::super::input::control(key, 's')
+                    || (key.code == KeyCode::Enter && no_ctrl_alt)
+                {
+                    self.panel = Some(Panel::Provider(wizard));
+                    self.confirm_provider_step_4();
+                    return;
+                }
+                let total_fields = wizard.pending_models.len() * 2;
+                if total_fields == 0 {
+                    wizard.back_to_step_3();
+                    self.panel = Some(Panel::Provider(wizard));
+                    return;
+                }
+                wizard.model_config_cursor = wizard.model_config_cursor.min(total_fields - 1);
+                match key.code {
+                    KeyCode::Tab | KeyCode::Down => {
+                        wizard.model_config_cursor =
+                            (wizard.model_config_cursor + 1) % total_fields;
+                    }
+                    KeyCode::BackTab | KeyCode::Up => {
+                        wizard.model_config_cursor =
+                            (wizard.model_config_cursor + total_fields - 1) % total_fields;
+                    }
+                    KeyCode::Backspace => {
+                        if let Some((model_id, is_ctx)) = wizard.focused_model_limit_target() {
+                            let draft = wizard.model_limit_drafts.entry(model_id).or_default();
+                            if is_ctx {
+                                draft.context_window.pop();
+                            } else {
+                                draft.max_tokens.pop();
+                                draft.auto_max_tokens = false;
+                            }
+                            wizard.error.clear();
+                        }
+                    }
+                    KeyCode::Char(c) if no_ctrl_alt && !c.is_control() => {
+                        if let Some((model_id, is_ctx)) = wizard.focused_model_limit_target() {
+                            let draft = wizard.model_limit_drafts.entry(model_id).or_default();
+                            if is_ctx {
+                                draft.context_window.push(c);
+                            } else {
+                                draft.max_tokens.push(c);
+                                draft.auto_max_tokens = false;
+                            }
+                            wizard.error.clear();
+                        }
                     }
                     _ => {}
                 }
@@ -965,18 +1277,27 @@ impl App {
         else {
             return;
         };
-        let quick_models = if !wizard.selected_models.is_empty() {
-            Some(wizard.selected_models.clone())
-        } else {
-            wizard.suggested_model.clone().map(|model| vec![model])
-        };
-        let Some(models_to_save) = quick_models else {
+        if wizard.selected_models.is_empty() {
+            wizard.enter_step_3();
+            let generation = wizard.fetch_generation;
+            self.spawn_fetch_models(validated, generation);
+            return;
+        }
+        let models = normalize_models_list(&wizard.selected_models);
+        let Ok(models) = models else {
             wizard.enter_step_3();
             let generation = wizard.fetch_generation;
             self.spawn_fetch_models(validated, generation);
             return;
         };
-        self.save_provider_wizard(validated, models_to_save);
+        match validate_model_limit_drafts(wizard, &models) {
+            Ok(limits) => self.save_provider_wizard(validated, models, limits),
+            Err((field_cursor, msg)) => {
+                wizard.enter_step_4(models);
+                wizard.model_config_cursor = field_cursor;
+                wizard.error = msg;
+            }
+        }
     }
 
     fn confirm_provider_step_3(&mut self) {
@@ -996,7 +1317,7 @@ impl App {
         if wizard.saving {
             return;
         }
-        let Some(validated) =
+        let Some(_validated) =
             validate_step_2_fields(wizard, &config, &existing_names, target_config_path)
         else {
             return;
@@ -1007,7 +1328,7 @@ impl App {
             && !wizard.has_existing_models
             && highlighted.is_some_and(|row| row.is_custom_entry);
 
-        let models_to_save: Vec<String> = if custom_selected_without_toggle {
+        let raw_models: Vec<String> = if custom_selected_without_toggle {
             vec![highlighted.expect("checked above").id.clone()]
         } else if !wizard.selected_models.is_empty() {
             wizard.selected_models.clone()
@@ -1025,13 +1346,57 @@ impl App {
                 return;
             }
         };
-        self.save_provider_wizard(validated, models_to_save);
+        match normalize_models_list(&raw_models) {
+            Ok(models) => {
+                wizard.enter_step_4(models);
+            }
+            Err(err) => {
+                wizard.error = err;
+            }
+        }
+    }
+
+    fn confirm_provider_step_4(&mut self) {
+        if !self.check_not_no_config() {
+            return;
+        }
+        let existing_names = self.credential_store_cache.clone();
+        let target_config_path = self
+            .options
+            .config_path
+            .clone()
+            .or_else(default_config_path);
+        let config = Arc::clone(&self.options.config);
+        let Some(Panel::Provider(wizard)) = self.panel.as_mut() else {
+            return;
+        };
+        if wizard.saving {
+            return;
+        }
+        let Some(validated) =
+            validate_step_2_fields(wizard, &config, &existing_names, target_config_path)
+        else {
+            wizard.back_to_step_2();
+            return;
+        };
+        let Ok(models) = normalize_models_list(&wizard.pending_models) else {
+            wizard.back_to_step_3();
+            return;
+        };
+        match validate_model_limit_drafts(wizard, &models) {
+            Ok(limits) => self.save_provider_wizard(validated, models, limits),
+            Err((field_cursor, msg)) => {
+                wizard.model_config_cursor = field_cursor;
+                wizard.error = msg;
+            }
+        }
     }
 
     fn save_provider_wizard(
         &mut self,
         validated: ValidatedConnection,
-        models_to_save: Vec<String>,
+        normalized_models: Vec<String>,
+        model_limits: BTreeMap<String, ModelLimits>,
     ) {
         if !self.capacity() {
             return;
@@ -1039,18 +1404,6 @@ impl App {
         let Some(Panel::Provider(wizard)) = self.panel.as_mut() else {
             return;
         };
-        let mut normalized_models = Vec::with_capacity(models_to_save.len());
-        let mut seen = HashSet::with_capacity(models_to_save.len());
-        for raw in models_to_save {
-            let trimmed = raw.trim().to_owned();
-            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
-                wizard.error = "Model identifier must not be blank".into();
-                return;
-            }
-            if seen.insert(trimmed.clone()) {
-                normalized_models.push(trimmed);
-            }
-        }
         if normalized_models.is_empty() {
             wizard.error = "Select or enter at least one model".into();
             return;
@@ -1078,29 +1431,6 @@ impl App {
         wizard.error.clear();
 
         let primary_model = normalized_models[0].clone();
-        let preserve_existing_window = self
-            .options
-            .config
-            .model_profiles()
-            .get(&validated.profile_name)
-            .is_some_and(|existing| {
-                existing.context_window.is_some() && existing.model == primary_model
-            });
-        let context_window = if preserve_existing_window {
-            None
-        } else {
-            wizard
-                .fetched_models
-                .iter()
-                .find(|model| model.id == primary_model)
-                .and_then(|model| model.context_window)
-                .or_else(|| {
-                    tars_core::config::infer_known_context_window(
-                        validated.provider,
-                        &primary_model,
-                    )
-                })
-        };
         let input = ProfileUpsertInput {
             profile_name: validated.profile_name.clone(),
             provider: validated.provider,
@@ -1108,8 +1438,10 @@ impl App {
             models: normalized_models,
             credential: credential_name,
             endpoint: validated.endpoint,
-            max_tokens: validated.max_tokens,
-            context_window,
+            max_tokens: None,
+            context_window: None,
+            model_limits,
+            clear_profile_limits: true,
         };
         let config_path = validated.config_path;
         let credentials_path = validated.credentials_path;
@@ -1180,6 +1512,7 @@ impl App {
     pub(super) fn provider_saved(&mut self, result: Result<ProviderSavedState, String>) {
         match result {
             Ok(saved) => {
+                self.provider_config_generation += 1;
                 self.options.config = Arc::new(saved.config);
                 self.options.config_path = Some(saved.config_path.clone());
                 self.options.profile = Some(saved.profile_name.clone());

@@ -65,6 +65,7 @@ impl App {
         entry.prompt_cache = prompt_cache;
         entry.code_execution = code_execution;
         entry.workspace_root = workspace_root;
+        entry.config_generation = self.provider_config_generation;
         entry.prepared = Some(prepared);
         self.entries.push(entry);
         self.scratch_editor = input::editor();
@@ -86,12 +87,48 @@ impl App {
         {
             return;
         }
-        let definition = if let Some(session) = self
-            .entries
-            .get(self.selected)
-            .and_then(|entry| entry.session.as_ref())
+        let definition = if let Some(entry) = self.entries.get(self.selected)
+            && let Some(session) = entry.session.as_ref()
         {
-            session.definition().clone()
+            if entry.config_generation == self.provider_config_generation {
+                session.definition().clone()
+            } else if let Some(preset) = self.options.preset.clone() {
+                let current_def = session.definition();
+                let workspace_root = current_def
+                    .workspace_root
+                    .clone()
+                    .or_else(|| self.active_or_cli_workspace())
+                    .or_else(|| preset.workspace_root.clone())
+                    .or_else(|| std::env::current_dir().ok());
+                let tools = if !current_def.tools.is_empty() {
+                    Some(current_def.tools.clone())
+                } else if preset.tools.is_empty() && workspace_root.is_some() {
+                    Some(self.default_workspace_tools())
+                } else {
+                    None
+                };
+                match self.resolve_preset_definition(
+                    self.options.profile.as_deref(),
+                    &preset,
+                    workspace_root,
+                    tools,
+                ) {
+                    Ok(mut definition) => {
+                        definition.permission_mode = current_def.permission_mode;
+                        definition.reasoning_effort = current_def.reasoning_effort.clone();
+                        definition
+                    }
+                    Err(error) => {
+                        self.notice = format!(
+                            "Could not start fresh session: {} · Run /doctor or /provider",
+                            crate::transcript::display_single_line(&error)
+                        );
+                        return;
+                    }
+                }
+            } else {
+                session.definition().clone()
+            }
         } else if let Some(preset) = self.options.preset.clone() {
             let workspace_root = self
                 .active_or_cli_workspace()
@@ -386,6 +423,7 @@ impl App {
         }
         // Reopen changes the UI instance key. Old completions can never update it.
         entry.clear_progress();
+        entry.set_turn_error(None, 0);
         entry.tools = super::tool_progress::ToolView::default();
         entry.key.generation += 1;
         entry.approvals_rx = None;
@@ -668,6 +706,7 @@ impl App {
                 Err((Some(reason), prompt))
             }
             Ok(receipt) => {
+                entry.set_turn_error(None, 0);
                 if push_history {
                     entry.editor = input::editor();
                     entry.paste_store.clear();
@@ -754,6 +793,44 @@ impl App {
             };
             Message::FolderTrustChecked(workspace, check)
         });
+    }
+
+    /// Refresh the in-memory trusted workspace cache in the background without
+    /// ever displaying [`FolderTrustWizard`] or writing `trusted_workspaces`.
+    pub(super) fn refresh_folder_trust_cache(&mut self, workspace: PathBuf) {
+        if !self.options.check_folder_trust
+            || self.is_workspace_trusted_cached(&workspace)
+            || tokio::runtime::Handle::try_current().is_err()
+            || !self.capacity()
+        {
+            return;
+        }
+        let host = self.host.clone();
+        let ws = workspace.clone();
+        self.spawn_job(
+            None,
+            super::jobs::JobKind::CheckFolderTrustSilent,
+            async move {
+                let canonical = super::jobs::blocking({
+                    let ws = ws.clone();
+                    move || match std::fs::metadata(&ws) {
+                        Ok(meta) if meta.is_dir() => Some(std::fs::canonicalize(&ws).unwrap_or(ws)),
+                        _ => None,
+                    }
+                })
+                .await
+                .ok()
+                .flatten();
+                let trusted_canonical = match canonical {
+                    Some(canon) => match host.is_workspace_folder_trusted(&canon).await {
+                        Ok(true) => Some(canon),
+                        Ok(false) | Err(_) => None,
+                    },
+                    None => None,
+                };
+                Message::FolderTrustCheckedSilent(workspace, trusted_canonical)
+            },
+        );
     }
 
     pub(super) fn finish_startup_after_trust(&mut self, invalid_workspace: Option<String>) {
@@ -894,7 +971,8 @@ impl App {
             let escaped_ws =
                 tars_core::permission::escape_untrusted_text(&workspace.display().to_string());
             let mut lines = vec![
-                format!("Workspace: {escaped_ws}"),
+                "Workspace path:".to_owned(),
+                format!("  {escaped_ws}"),
                 format!("Folder trust (trusted_workspaces): {folder_status}"),
             ];
             if let Some(rules) = rules_line {

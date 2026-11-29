@@ -502,6 +502,27 @@ impl Transcript {
                 index += 1;
                 continue;
             }
+            match block.content() {
+                BlockContent::Message { parts, .. } => {
+                    let has_renderable_part = parts.iter().any(|part| match part {
+                        ContentPart::Text(value) => !value.0.trim().is_empty(),
+                        ContentPart::Media(_) => true,
+                        ContentPart::Sealed(_) => false,
+                    });
+                    if !is_summary
+                        && matches!(block.meta().source.as_deref(), None | Some("assistant"))
+                        && !has_renderable_part
+                    {
+                        index += 1;
+                        continue;
+                    }
+                }
+                BlockContent::ToolChange(_) => {
+                    index += 1;
+                    continue;
+                }
+                BlockContent::ToolCall(_) | BlockContent::ToolResult(_) => {}
+            }
             match block.meta().source.as_deref() {
                 Some("user") => {
                     text.push_str("❯ You\n");
@@ -3717,5 +3738,64 @@ mod tests {
             assert!(combined.contains("旧代码"), "width {width}: {combined}");
             assert!(combined.contains("新代码"), "width {width}: {combined}");
         }
+    }
+
+    #[test]
+    fn bf05_sealed_only_assistant_blocks_omit_orphan_bullet_and_keep_mixed_blocks() {
+        use super::{Rows, TranscriptSegment};
+        use causa::kernel::{BlockMeta, ContentPart, SealedPart, TextPayload};
+        use std::sync::Arc;
+
+        let sealed_none = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![ContentPart::Sealed(SealedPart::new(
+                    "openai_responses",
+                    serde_json::json!({"encrypted_content": "opaque-1"}),
+                ))],
+            },
+            BlockMeta::default(),
+        );
+        let sealed_asst = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![ContentPart::Sealed(SealedPart::new(
+                    "anthropic_messages",
+                    serde_json::json!({"thinking": "opaque-2"}),
+                ))],
+            },
+            BlockMeta::from_source("assistant"),
+        );
+        let mixed = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Sealed(SealedPart::new(
+                        "openai_responses",
+                        serde_json::json!({"encrypted_content": "opaque-3"}),
+                    )),
+                    ContentPart::Text(TextPayload::new("Visible answer")),
+                ],
+            },
+            BlockMeta::default(),
+        );
+        let ctx = Context::from_blocks(vec![sealed_none, sealed_asst, mixed]).unwrap();
+        let tr = Arc::new(Transcript::from_materials(&ctx, &[]));
+        assert_eq!(
+            tr.segments,
+            vec![
+                TranscriptSegment::RoleHeader("●".into()),
+                TranscriptSegment::MarkdownBody("Visible answer".into()),
+            ]
+        );
+        let rows = Rows::wrap(tr, 80);
+        let non_empty: Vec<String> = (0..rows.len())
+            .map(|i| rows.row_text(i).unwrap())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(non_empty, vec!["●", "Visible answer"]);
     }
 }

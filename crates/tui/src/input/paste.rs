@@ -62,7 +62,7 @@ impl PasteStore {
         let lines = if sanitized.is_empty() {
             0
         } else {
-            sanitized.split('\n').count()
+            sanitized.lines().count()
         };
         let chars = sanitized.chars().count();
         if multiline && (lines >= LARGE_PASTE_MIN_LINES || chars >= LARGE_PASTE_MIN_CHARS) {
@@ -248,6 +248,18 @@ mod tests {
         assert_eq!(store.chunks().len(), 1);
         assert_eq!(store.chunks()[0].lines, 6);
         assert_eq!(store.chunks()[0].content, "a\nb\nc\nd\ne\nf");
+
+        // 10 lines with trailing `\n` (pbpaste / wc -l convention) -> +10 lines, not +11 lines
+        let mut trailing_nl_editor = crate::input::editor();
+        let mut trailing_nl_store = PasteStore::default();
+        let ten_with_trailing_nl = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+        assert!(trailing_nl_store.paste(&mut trailing_nl_editor, ten_with_trailing_nl, true));
+        assert_eq!(trailing_nl_editor.lines(), &["[Pasted text #1 +10 lines]"]);
+        assert_eq!(trailing_nl_store.chunks()[0].lines, 10);
+        assert_eq!(
+            trailing_nl_store.expand(&trailing_nl_editor.lines().join("\n")),
+            ten_with_trailing_nl
+        );
 
         // Single-line 400 chars -> collapsed chip with char count
         editor = crate::input::editor();

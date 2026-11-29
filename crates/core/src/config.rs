@@ -14,7 +14,7 @@ mod model_discovery;
 mod onboarding;
 mod providers;
 
-pub use crate::agents::ModelProfile;
+pub use crate::agents::{ModelLimits, ModelProfile};
 pub use credentials::{
     CredentialsError, CredentialsFileStatus, CredentialsStore, MAX_CREDENTIALS_FILE_BYTES,
     credentials_path_for_config, default_credentials_path,
@@ -27,7 +27,6 @@ pub use model::{
 };
 pub use model_discovery::{
     DiscoveredModel, ModelDiscoveryError, derive_models_url, fetch_available_models,
-    infer_known_context_window,
 };
 pub use onboarding::{
     OnboardingError, OnboardingInput, default_config_path, default_store_dir,

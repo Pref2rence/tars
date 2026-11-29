@@ -5,6 +5,18 @@ use crate::definition::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
+/// Optional per-model output limit and context window configured under `[profiles.<name>.model_limits.<model>]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelLimits {
+    /// Optional per-call output token cap for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Optional model context window in tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
 /// Credential-free authorized model profile exposed to agent preset and call resolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +30,9 @@ pub struct ModelProfile {
     /// Optional list of selectable model identifiers configured on this profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// Optional explicit per-model `max_tokens` and `context_window` overrides.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_limits: BTreeMap<String, ModelLimits>,
     /// Optional explicit HTTP(S) endpoint URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
@@ -64,6 +79,25 @@ impl ModelProfile {
             }
         }
         out
+    }
+
+    /// Returns any explicit per-model limits configured for `model`.
+    pub fn limits_for(&self, model: &str) -> Option<&ModelLimits> {
+        self.model_limits.get(model.trim())
+    }
+
+    /// Resolves the effective output token cap for `model` (per-model first, then profile default).
+    pub fn effective_max_tokens(&self, model: &str) -> Option<u32> {
+        self.limits_for(model)
+            .and_then(|limits| limits.max_tokens)
+            .or(self.max_tokens)
+    }
+
+    /// Resolves the effective context window in tokens for `model` (per-model first, then profile default).
+    pub fn effective_context_window(&self, model: &str) -> Option<u64> {
+        self.limits_for(model)
+            .and_then(|limits| limits.context_window)
+            .or(self.context_window)
     }
 }
 
@@ -225,7 +259,9 @@ pub fn resolve_model_override(
                 .map(|s| s.trim().to_owned())
                 .or_else(|| profile.reasoning_effort.clone());
             let final_temp = temperature.or(profile.temperature);
-            let final_max_tokens = max_tokens.or(profile.max_tokens);
+            let final_max_tokens =
+                max_tokens.or_else(|| profile.effective_max_tokens(&final_model));
+            let final_context_window = profile.effective_context_window(&final_model);
             let child_override = ChildModelOverride {
                 provider: Some(profile.provider),
                 model: Some(final_model),
@@ -235,7 +271,7 @@ pub fn resolve_model_override(
                 reasoning_effort: Some(final_effort),
                 temperature: Some(final_temp),
                 extra_body: Some(profile.extra_body.clone()),
-                context_window: Some(profile.context_window),
+                context_window: Some(final_context_window),
                 max_model_attempts: Some(profile.max_model_attempts),
                 render_options: Some(profile.render_options.clone()),
             };

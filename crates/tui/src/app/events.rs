@@ -617,6 +617,13 @@ impl App {
                         self.clear_session_overlays();
                         self.refresh_size_flags();
                         self.refresh_custom_commands();
+                        if let Some(ws) = self
+                            .entries
+                            .get(self.selected)
+                            .and_then(|entry| entry.workspace_root.clone())
+                        {
+                            self.refresh_folder_trust_cache(ws);
+                        }
                         self.update_approval_guard();
                         self.update_workspace_trust_guard();
                     }

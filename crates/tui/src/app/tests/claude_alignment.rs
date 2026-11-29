@@ -836,7 +836,7 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     use std::sync::Arc;
 
     assert_eq!(theme::ACCENT, Color::Cyan);
-    assert_eq!(theme::MUTED, Color::DarkGray);
+    assert_eq!(theme::MUTED, Color::Indexed(245));
     assert_eq!(theme::OK, Color::Green);
     assert_eq!(theme::ERR, Color::Red);
     assert_eq!(theme::WARN, Color::Yellow);

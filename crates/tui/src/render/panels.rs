@@ -38,10 +38,22 @@ pub(super) fn commands_popup(
     };
     let matches = app.matching_slash_command_items(query);
     if matches.is_empty() {
+        let active_notice = app
+            .entries
+            .get(app.selected)
+            .map(|entry| entry.notice.as_str())
+            .filter(|notice| !notice.is_empty())
+            .unwrap_or(app.notice.as_str());
+        let (text, style) = if active_notice.starts_with("Unknown command ") {
+            (active_notice, Style::default().fg(Color::Yellow))
+        } else {
+            (
+                "No matching commands · Esc closes",
+                Style::default().fg(MUTED),
+            )
+        };
         frame.render_widget(
-            Paragraph::new("No matching commands · Esc closes")
-                .wrap(Wrap { trim: false })
-                .style(Style::default().fg(MUTED)),
+            Paragraph::new(text).wrap(Wrap { trim: false }).style(style),
             list_area,
         );
         return;
@@ -601,14 +613,8 @@ pub(super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rect) {
         lines.push(Line::default());
         lines.push(Line::from(vec![
             Span::styled("Folder: ", Style::default().fg(MUTED)),
-            Span::raw(short_path.clone()),
+            Span::raw(full_path),
         ]));
-        if short_path != full_path {
-            lines.push(Line::from(vec![
-                Span::styled("Path:   ", Style::default().fg(MUTED)),
-                Span::raw(full_path),
-            ]));
-        }
         lines.push(Line::default());
         lines.push(Line::from("Trusting this folder allows TARS to:"));
         lines.push(Line::from(
@@ -1236,6 +1242,127 @@ fn render_workspace_trust_prompt(
 fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardState, area: Rect) {
     let compact = area.height < 16 || area.width < 46;
     match wizard.step {
+        ProviderWizardStep::ConfiguredProviders => {
+            let profiles = app.options.config.model_profiles();
+            let active_profile = app
+                .options
+                .profile
+                .as_deref()
+                .or_else(|| app.options.config.default_profile());
+            let default_profile = app.options.config.default_profile();
+            let intro_rows = if profiles.is_empty() { 1u16 } else { 0u16 };
+            let rows = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Length(intro_rows),
+                Constraint::Min(1),
+                Constraint::Length(1),
+            ])
+            .split(area);
+            frame.render_widget(
+                Paragraph::new("Model providers")
+                    .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                rows[0],
+            );
+            if intro_rows > 0 {
+                frame.render_widget(
+                    Paragraph::new("No model providers configured yet.")
+                        .style(Style::default().fg(MUTED)),
+                    rows[1],
+                );
+            }
+            let mut items: Vec<ListItem<'_>> = profiles
+                .iter()
+                .map(|(name, profile)| {
+                    let escaped_name = crate::transcript::display_single_line(name);
+                    let mut badges = String::new();
+                    if active_profile == Some(name.as_str()) {
+                        badges.push_str("  [active]");
+                    }
+                    if default_profile == Some(name.as_str()) {
+                        badges.push_str("  [default]");
+                    }
+                    let title = format!("{escaped_name}  ({}){badges}", profile.provider.as_str());
+                    if compact {
+                        ListItem::new(Line::from(title))
+                    } else {
+                        let avail = profile.available_models();
+                        let primary = avail.first().map_or_else(
+                            || crate::transcript::display_single_line(&profile.model),
+                            |m| crate::transcript::display_single_line(m),
+                        );
+                        let models_label = if avail.len() > 1 {
+                            format!("{primary} (+{})", avail.len() - 1)
+                        } else {
+                            primary
+                        };
+                        let cred_label = match &profile.credential {
+                            tars_core::definition::CredentialRef::Store(cred_name) => {
+                                match &app.credential_store_cache {
+                                    crate::app::provider::CredentialStoreCache::Unknown => {
+                                        "stored".to_owned()
+                                    }
+                                    crate::app::provider::CredentialStoreCache::Loaded(_)
+                                        if app.credential_store_cache.contains(cred_name) =>
+                                    {
+                                        "stored".to_owned()
+                                    }
+                                    _ => format!(
+                                        "missing cred '{}'",
+                                        crate::transcript::display_single_line(cred_name)
+                                    ),
+                                }
+                            }
+                            tars_core::definition::CredentialRef::Environment(var) => {
+                                format!("env:{}", crate::transcript::display_single_line(var))
+                            }
+                        };
+                        let mut detail = format!("  {models_label} · {cred_label}");
+                        if let Some(tokens) = profile.effective_max_tokens(&profile.model) {
+                            detail.push_str(&format!(" · max_tokens {tokens}"));
+                        }
+                        if let Some(window) = profile.effective_context_window(&profile.model) {
+                            detail.push_str(&format!(" · context_window {window}"));
+                        }
+                        if profile.endpoint.is_some() {
+                            detail.push_str(" · custom endpoint");
+                        }
+                        ListItem::new(vec![
+                            Line::from(title),
+                            Line::styled(detail, Style::default().fg(MUTED)),
+                        ])
+                    }
+                })
+                .collect();
+            items.push(if compact {
+                ListItem::new(Line::from("+ Add model provider"))
+            } else {
+                ListItem::new(vec![
+                    Line::from("+ Add model provider"),
+                    Line::styled(
+                        "  Choose a built-in preset or configure a custom provider",
+                        Style::default().fg(MUTED),
+                    ),
+                ])
+            });
+            let mut state = ListState::default()
+                .with_selected(Some(wizard.configured_cursor.min(items.len() - 1)));
+            frame.render_stateful_widget(
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                rows[2],
+                &mut state,
+            );
+            let hint = if compact {
+                "↑↓/jk · Enter · Esc"
+            } else {
+                "↑↓ / j k select · Enter edit / add · Esc back"
+            };
+            frame.render_widget(
+                Paragraph::new(hint).style(Style::default().fg(MUTED)),
+                rows[3],
+            );
+        }
         ProviderWizardStep::SelectPreset => {
             let rows = Layout::vertical([
                 Constraint::Length(2),
@@ -1244,7 +1371,7 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
             ])
             .split(area);
             frame.render_widget(
-                Paragraph::new("Add model provider (1/3 · select preset)")
+                Paragraph::new("Add model provider (1/4 · select preset)")
                     .style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
                 rows[0],
             );
@@ -1255,26 +1382,11 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
                     let configured = profiles.contains_key(preset.id)
                         || app.credential_store_cache.contains(preset.id);
                     let badge = if configured { "  [configured]" } else { "" };
-                    let endpoint_note = preset.endpoint.unwrap_or("protocol default");
-                    if compact {
-                        ListItem::new(Line::from(format!(
-                            "{} ({}){badge}",
-                            preset.label,
-                            preset.provider.as_str()
-                        )))
-                    } else {
-                        ListItem::new(vec![
-                            Line::from(format!(
-                                "{}  ({}){badge}",
-                                preset.label,
-                                preset.provider.as_str()
-                            )),
-                            Line::styled(
-                                format!("  model {} · {endpoint_note}", preset.suggested_model),
-                                Style::default().fg(MUTED),
-                            ),
-                        ])
-                    }
+                    ListItem::new(Line::from(format!(
+                        "{}  ({}){badge}",
+                        preset.label,
+                        preset.provider.as_str()
+                    )))
                 })
                 .collect();
             items.push(if compact {
@@ -1314,7 +1426,7 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
             let info_rows = if wizard.is_custom || compact || ultra_compact {
                 0u16
             } else {
-                2u16
+                1u16
             };
             let title_rows = if ultra_compact { 1u16 } else { 2u16 };
             let field_height = if ultra_compact { 2u16 } else { 3u16 };
@@ -1341,10 +1453,15 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
             sizes.push(Constraint::Length(hint_rows));
             let rows = Layout::vertical(sizes).split(area);
 
-            let title = if wizard.is_custom {
-                "Configure custom provider (2/3)".to_owned()
+            let title = if wizard.editing_existing {
+                format!(
+                    "Edit provider: {} (2/4)",
+                    crate::transcript::display_single_line(&wizard.profile_name)
+                )
+            } else if wizard.is_custom {
+                "Configure custom provider (2/4)".to_owned()
             } else {
-                format!("Configure {} (2/3)", wizard.preset_label)
+                format!("Configure {} (2/4)", wizard.preset_label)
             };
             frame.render_widget(
                 Paragraph::new(title)
@@ -1354,19 +1471,20 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
 
             let mut row_cursor = 1;
             if info_rows > 0 {
-                let ep = wizard.preset_endpoint.as_deref().unwrap_or("default");
+                let info_line = if wizard.editing_existing {
+                    format!(
+                        "Profile: {}  (leave API key blank to keep stored credential)",
+                        crate::transcript::display_single_line(&wizard.profile_name)
+                    )
+                } else {
+                    format!(
+                        "Provider: {} ({})",
+                        wizard.preset_label,
+                        wizard.provider.as_str()
+                    )
+                };
                 frame.render_widget(
-                    Paragraph::new(vec![
-                        Line::styled(
-                            format!(
-                                "Provider: {} ({})",
-                                wizard.preset_label,
-                                wizard.provider.as_str()
-                            ),
-                            Style::default().fg(MUTED),
-                        ),
-                        Line::styled(format!("Endpoint: {ep}"), Style::default().fg(MUTED)),
-                    ]),
+                    Paragraph::new(Line::styled(info_line, Style::default().fg(MUTED))),
                     rows[row_cursor],
                 );
                 row_cursor += 1;
@@ -1395,7 +1513,10 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
                         } else if wizard.api_key.is_empty() {
                             match &existing_cred {
                                 Some(tars_core::definition::CredentialRef::Store(name))
-                                    if app.credential_store_cache.contains(name) =>
+                                    if matches!(
+                                        app.credential_store_cache,
+                                        crate::app::provider::CredentialStoreCache::Unknown
+                                    ) || app.credential_store_cache.contains(name) =>
                                 {
                                     " [stored · leave blank to keep]".to_owned()
                                 }
@@ -1424,14 +1545,6 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
                         };
                         (format!("API Key{suffix}"), wizard.masked_api_key())
                     }
-                    ProviderFieldKind::MaxTokens => (
-                        if wizard.provider == tars_core::definition::Provider::Anthropic {
-                            "Max tokens (required for anthropic)".to_owned()
-                        } else {
-                            "Max tokens (optional)".to_owned()
-                        },
-                        wizard.max_tokens.clone(),
-                    ),
                 };
                 let block = Block::default()
                     .borders(Borders::BOTTOM)
@@ -1463,7 +1576,7 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
                 "Saving configuration and 0600 credentials..."
             } else if compact {
                 "Tab field · Enter next · Ctrl-S save · Esc back"
-            } else if wizard.is_custom {
+            } else if wizard.is_custom || wizard.editing_existing {
                 "Tab / ↑↓ field · ←/→/Space protocol · Enter next · Ctrl-S save · Esc back"
             } else {
                 "Tab / ↑↓ field · Enter next · Ctrl-S save · Esc back"
@@ -1523,7 +1636,7 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
             let query_escaped = crate::transcript::display_single_line(&wizard.model_query);
             let mut header_lines = vec![Line::from(vec![
                 Span::styled(
-                    format!("Select models · {profile_label} (3/3)"),
+                    format!("Select models · {profile_label} (3/4)"),
                     Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                 ),
                 status_span,
@@ -1634,9 +1747,180 @@ fn provider_wizard(frame: &mut Frame<'_>, app: &App, wizard: &ProviderWizardStat
             let hint = if wizard.saving {
                 "Saving configuration and 0600 credentials..."
             } else if compact {
-                "↑↓ · Space [x] · Enter save · Ctrl-R retry · Esc back"
+                "↑↓ · Space [x] · Enter next · Ctrl-R retry · Esc back"
             } else {
-                "↑↓ select · Space toggle [x] · Type to filter/custom · Ctrl-R retry · Enter confirm · Esc back"
+                "↑↓ select · Space toggle [x] · Type to filter/custom · Ctrl-R retry · Enter next · Esc back"
+            };
+            frame.render_widget(
+                Paragraph::new(hint)
+                    .wrap(Wrap { trim: false })
+                    .style(Style::default().fg(MUTED)),
+                rows[3],
+            );
+        }
+        ProviderWizardStep::ConfigureModels => {
+            let ultra_compact = area.height < 10;
+            let header_rows = if ultra_compact { 1u16 } else { 2u16 };
+            let error_rows = if wizard.error.is_empty() { 0u16 } else { 1u16 };
+            let hint_rows = if compact || ultra_compact { 1u16 } else { 2u16 };
+            let rows = Layout::vertical([
+                Constraint::Length(header_rows),
+                Constraint::Min(1),
+                Constraint::Length(error_rows),
+                Constraint::Length(hint_rows),
+            ])
+            .split(area);
+
+            let profile_label = crate::transcript::display_single_line(&wizard.profile_name);
+            let mut header_lines = vec![Line::from(vec![
+                Span::styled(
+                    format!("Configure models · {profile_label} (4/4)"),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(" · {} selected", wizard.pending_models.len()),
+                    Style::default().fg(MUTED),
+                ),
+            ])];
+            if !ultra_compact {
+                header_lines.push(Line::styled(
+                    "Set max output tokens and context window per model (blank = unset)",
+                    Style::default().fg(MUTED),
+                ));
+            }
+            frame.render_widget(Paragraph::new(header_lines), rows[0]);
+
+            let body_area = rows[1];
+            let max_item_width = usize::from(body_area.width);
+            let model_count = wizard.pending_models.len();
+            let total_fields = model_count * 2;
+            if total_fields > 0 {
+                let cursor = wizard.model_config_cursor.min(total_fields - 1);
+                let active_model_idx = cursor / 2;
+                let active_is_ctx = cursor % 2 == 1;
+                let is_anthropic = wizard.provider == tars_core::definition::Provider::Anthropic;
+
+                let lines_per_model = if ultra_compact && body_area.height < 3 {
+                    2usize
+                } else if compact || ultra_compact {
+                    3usize
+                } else {
+                    4usize
+                };
+                let visible_models = (usize::from(body_area.height) / lines_per_model).max(1);
+                let start_idx = if active_model_idx >= visible_models {
+                    active_model_idx + 1 - visible_models
+                } else {
+                    0
+                };
+                let end_idx = (start_idx + visible_models).min(model_count);
+
+                let mut body_lines: Vec<Line<'_>> = Vec::new();
+                for (m_idx, model_id) in wizard
+                    .pending_models
+                    .iter()
+                    .enumerate()
+                    .take(end_idx)
+                    .skip(start_idx)
+                {
+                    let is_model_active = m_idx == active_model_idx;
+                    let escaped_id = crate::transcript::display_single_line(model_id);
+                    let marker = if is_model_active { "❯ " } else { "  " };
+                    let default_tag = if m_idx == 0 { " (default)" } else { "" };
+                    let model_style = if is_model_active {
+                        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    };
+                    body_lines.push(Line::from(super::surface::truncate_spans_display_width(
+                        vec![Span::styled(
+                            format!("{marker}{escaped_id}{default_tag}"),
+                            model_style,
+                        )],
+                        max_item_width,
+                    )));
+
+                    let draft = wizard.model_limit_drafts.get(model_id);
+                    let max_val = draft.map_or("", |d| d.max_tokens.as_str());
+                    let ctx_val = draft.map_or("", |d| d.context_window.as_str());
+
+                    let render_limit_line =
+                        |label: &str, val: &str, focused: bool| -> Line<'static> {
+                            let label_style = if focused {
+                                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default().fg(MUTED)
+                            };
+                            let value_spans = if focused {
+                                vec![
+                                    Span::styled(format!("    {label}: "), label_style),
+                                    Span::raw(format!("{val}▏")),
+                                ]
+                            } else if val.is_empty() {
+                                vec![
+                                    Span::styled(format!("    {label}: "), label_style),
+                                    Span::styled("(unset)", Style::default().fg(MUTED)),
+                                ]
+                            } else {
+                                vec![
+                                    Span::styled(format!("    {label}: "), label_style),
+                                    Span::raw(val.to_owned()),
+                                ]
+                            };
+                            Line::from(super::surface::truncate_spans_display_width(
+                                value_spans,
+                                max_item_width,
+                            ))
+                        };
+
+                    let max_label = if is_anthropic {
+                        "Max tokens (required)"
+                    } else {
+                        "Max tokens (optional)"
+                    };
+                    let max_focused = is_model_active && !active_is_ctx;
+                    let ctx_focused = is_model_active && active_is_ctx;
+
+                    if lines_per_model == 2 {
+                        if ctx_focused {
+                            body_lines.push(render_limit_line(
+                                "Context window (optional)",
+                                ctx_val,
+                                true,
+                            ));
+                        } else {
+                            body_lines.push(render_limit_line(max_label, max_val, max_focused));
+                        }
+                    } else {
+                        body_lines.push(render_limit_line(max_label, max_val, max_focused));
+                        body_lines.push(render_limit_line(
+                            "Context window (optional)",
+                            ctx_val,
+                            ctx_focused,
+                        ));
+                    }
+                    if lines_per_model == 4 && m_idx + 1 < end_idx {
+                        body_lines.push(Line::default());
+                    }
+                }
+                frame.render_widget(Paragraph::new(body_lines), body_area);
+            }
+
+            if error_rows > 0 {
+                frame.render_widget(
+                    Paragraph::new(crate::transcript::display_single_line(&wizard.error))
+                        .wrap(Wrap { trim: false })
+                        .style(Style::default().fg(Color::Yellow)),
+                    rows[2],
+                );
+            }
+
+            let hint = if wizard.saving {
+                "Saving configuration and 0600 credentials..."
+            } else if compact {
+                "Tab/↑↓ field · Enter/Ctrl-S save · Esc back"
+            } else {
+                "Tab / ↑↓ field · Enter / Ctrl-S save · Esc back to models"
             };
             frame.render_widget(
                 Paragraph::new(hint)

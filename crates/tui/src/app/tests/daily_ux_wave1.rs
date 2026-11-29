@@ -184,7 +184,7 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
     let mut app = crate::app::App::new(crate::options::Options {
         store: dir.path().join("store"),
         recovery_dir: dir.path().to_path_buf(),
-        config: loaded_config,
+        config: Arc::clone(&loaded_config),
         profile: None,
         preset: None,
         config_path: None,
@@ -338,8 +338,104 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
     })
     .await;
 
+    let store_dir = dir.path().join("store");
+    let resumed_id = app.entries[app.selected].id().to_owned();
     app.quitting = true;
     until(&mut app, |a| a.done).await;
+
+    // 5. Reopen via `-r <id>` (`StartupAction::Resume`) on a trusted workspace refreshes
+    //    `trusted_workspace` silently (never triggers `FolderTrustWizard`) and loads `.tars/commands`.
+    let trust_host = tars_core::application::SessionHost::new(Some(store_dir.clone()));
+    trust_host
+        .trust_workspace_folder(&ws)
+        .await
+        .expect("trust ws in sqlite");
+    drop(trust_host);
+    let mut resumed_app = crate::app::App::new(crate::options::Options {
+        store: store_dir.clone(),
+        recovery_dir: dir.path().to_path_buf(),
+        config: Arc::clone(&loaded_config),
+        profile: None,
+        preset: None,
+        config_path: None,
+        credentials_path: None,
+        workspace: Some(ws.clone()),
+        code_execution_enabled: None,
+        no_config: true,
+        check_folder_trust: true,
+        startup_action: crate::options::StartupAction::Resume(resumed_id),
+    });
+    resumed_app.clock = crate::app::Clock::manual(std::time::Instant::now());
+    resumed_app.list();
+    until(&mut resumed_app, |a| {
+        !a.listing && a.jobs.is_empty() && a.entries.iter().any(|e| e.session.is_some())
+    })
+    .await;
+    assert!(
+        resumed_app.folder_trust.is_none(),
+        "resuming via -r must never pop FolderTrustWizard"
+    );
+    assert!(
+        resumed_app.trusted_workspace.is_some(),
+        "silent trust cache refresh should populate trusted_workspace on trusted -r resume"
+    );
+    resumed_app.event(key(KeyCode::Char('/')));
+    let resumed_cmds = resumed_app.matching_slash_command_items("");
+    assert!(
+        resumed_cmds.iter().any(|i| i.name == "deploy"),
+        "expected workspace command `deploy` on `-r` resume, got: {:?}",
+        resumed_cmds.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+    resumed_app.event(key(KeyCode::Esc));
+    resumed_app.quitting = true;
+    until(&mut resumed_app, |a| a.done).await;
+
+    // Counterexample: `-r` resume in an UNTRUSTED workspace shows no wizard AND keeps `.tars/commands` blocked.
+    let untrusted_ws = dir.path().join("untrusted-resume-ws");
+    std::fs::create_dir_all(untrusted_ws.join(".tars/commands")).unwrap();
+    std::fs::write(
+        untrusted_ws.join(".tars/commands/secretcmd.md"),
+        "Must stay hidden when untrusted: $ARGUMENTS\n",
+    )
+    .unwrap();
+    let mut seed_app = super::support::app(dir.path());
+    let mut untrusted_def = fixture_definition("openai-chat", &server.endpoint);
+    untrusted_def.workspace_root = Some(untrusted_ws.clone());
+    create_with_definition(&mut seed_app, untrusted_def).await;
+    let untrusted_id = seed_app.entries[0].id().to_owned();
+    seed_app.quitting = true;
+    until(&mut seed_app, |a| a.done).await;
+
+    let mut untrusted_app = crate::app::App::new(crate::options::Options {
+        store: store_dir,
+        recovery_dir: dir.path().to_path_buf(),
+        config: Arc::clone(&loaded_config),
+        profile: None,
+        preset: None,
+        config_path: None,
+        credentials_path: None,
+        workspace: Some(untrusted_ws.clone()),
+        code_execution_enabled: None,
+        no_config: true,
+        check_folder_trust: true,
+        startup_action: crate::options::StartupAction::Resume(untrusted_id),
+    });
+    untrusted_app.clock = crate::app::Clock::manual(std::time::Instant::now());
+    untrusted_app.list();
+    until(&mut untrusted_app, |a| {
+        !a.listing && a.jobs.is_empty() && a.entries.iter().any(|e| e.session.is_some())
+    })
+    .await;
+    assert!(untrusted_app.folder_trust.is_none());
+    assert!(untrusted_app.trusted_workspace.is_none());
+    assert!(
+        !untrusted_app
+            .custom_commands
+            .commands
+            .contains_key("secretcmd")
+    );
+    untrusted_app.quitting = true;
+    until(&mut untrusted_app, |a| a.done).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1010,7 +1106,7 @@ async fn phase2_polish_switch_or_open_entry_refreshes_custom_commands() {
     let mut app = crate::app::App::new(crate::options::Options {
         store: dir.path().join("store"),
         recovery_dir: dir.path().to_path_buf(),
-        config: loaded_config,
+        config: Arc::clone(&loaded_config),
         profile: None,
         preset: None,
         config_path: None,

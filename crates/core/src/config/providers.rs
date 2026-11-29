@@ -4,10 +4,10 @@
 //! never silently on startup, and writes only `credential = "<name>"` references
 //! (never plaintext API keys).
 
-use super::{Config, ConfigError, ConfigSource, toml_string};
+use super::{Config, ConfigError, ConfigSource, ModelLimits, toml_string};
 use crate::definition::{Provider, valid_credential_name, valid_http_endpoint};
 use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::Path;
@@ -125,8 +125,13 @@ pub struct ProfileUpsertInput {
     pub endpoint: Option<String>,
     /// Optional maximum output tokens per model call (required and positive for Anthropic).
     pub max_tokens: Option<u32>,
-    /// Optional model context window in tokens (`Some(0)` is rejected; `None` preserves existing manual config).
+    /// Optional model context window in tokens (`Some(0)` is rejected; `None` preserves existing manual config unless `clear_profile_limits` is set).
     pub context_window: Option<u64>,
+    /// Optional explicit per-model output limit and context window map (`[profiles.<name>.model_limits.<model>]`).
+    pub model_limits: BTreeMap<String, ModelLimits>,
+    /// When true, remove profile-level `max_tokens`/`context_window` and replace any existing
+    /// `[profiles.<name>.model_limits.*]` subtables with `model_limits`.
+    pub clear_profile_limits: bool,
 }
 
 struct NormalizedUpsert<'a> {
@@ -138,6 +143,8 @@ struct NormalizedUpsert<'a> {
     endpoint: Option<&'a str>,
     max_tokens: Option<u32>,
     context_window: Option<u64>,
+    model_limits: BTreeMap<&'a str, ModelLimits>,
+    clear_profile_limits: bool,
 }
 
 /// Insert or update `[profiles.<profile_name>]` in `config_path` using only a
@@ -279,8 +286,40 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
             crate::definition::DefinitionError::InvalidContextWindow,
         ));
     }
-    if input.provider == Provider::Anthropic && input.max_tokens.is_none() {
-        return Err(ConfigError::AnthropicRequiresMaxTokens);
+    let mut normalized_limits = BTreeMap::new();
+    let mut seen_limit_keys = HashSet::with_capacity(input.model_limits.len());
+    for (raw_id, limits) in &input.model_limits {
+        let trimmed_id = raw_id.trim();
+        if trimmed_id.is_empty()
+            || trimmed_id.chars().any(char::is_control)
+            || !seen_limit_keys.insert(trimmed_id)
+        {
+            return Err(ConfigError::InvalidProfileModels(profile_name.to_owned()));
+        }
+        if limits.max_tokens == Some(0) {
+            return Err(ConfigError::Definition(
+                crate::definition::DefinitionError::InvalidMaxTokens,
+            ));
+        }
+        if limits.context_window == Some(0) {
+            return Err(ConfigError::Definition(
+                crate::definition::DefinitionError::InvalidContextWindow,
+            ));
+        }
+        if limits.max_tokens.is_some() || limits.context_window.is_some() {
+            normalized_limits.insert(trimmed_id, limits.clone());
+        }
+    }
+    if input.provider == Provider::Anthropic {
+        for candidate in &unique_models {
+            let effective = normalized_limits
+                .get(candidate)
+                .and_then(|limits| limits.max_tokens)
+                .or(input.max_tokens);
+            if effective.is_none() {
+                return Err(ConfigError::AnthropicRequiresMaxTokens);
+            }
+        }
     }
 
     Ok(NormalizedUpsert {
@@ -292,6 +331,8 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         endpoint,
         max_tokens: input.max_tokens,
         context_window: input.context_window,
+        model_limits: normalized_limits,
+        clear_profile_limits: input.clear_profile_limits,
     })
 }
 
@@ -306,6 +347,11 @@ fn render_new_config(input: &NormalizedUpsert<'_>) -> String {
     for line in rendered_profile_fields(input) {
         out.push_str(&line);
         out.push('\n');
+    }
+    let limits_sections = render_model_limits_sections(input, "\n");
+    if !limits_sections.is_empty() {
+        out.push('\n');
+        out.push_str(&limits_sections);
     }
     out
 }
@@ -330,13 +376,44 @@ fn rendered_profile_fields(input: &NormalizedUpsert<'_>) -> Vec<String> {
     if let Some(ep) = input.endpoint {
         lines.push(format!("endpoint = {}", toml_string(ep)));
     }
-    if let Some(max_tokens) = input.max_tokens {
+    if !input.clear_profile_limits
+        && let Some(max_tokens) = input.max_tokens
+    {
         lines.push(format!("max_tokens = {max_tokens}"));
     }
-    if let Some(context_window) = input.context_window {
+    if !input.clear_profile_limits
+        && let Some(context_window) = input.context_window
+    {
         lines.push(format!("context_window = {context_window}"));
     }
     lines
+}
+
+fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> String {
+    let mut out = String::new();
+    let mut first = true;
+    for (model_id, limits) in &input.model_limits {
+        if limits.max_tokens.is_none() && limits.context_window.is_none() {
+            continue;
+        }
+        if !first {
+            out.push_str(eol);
+        }
+        first = false;
+        let _ = write!(
+            out,
+            "[profiles.{}.model_limits.{}]{eol}",
+            input.profile_name,
+            toml_string(model_id)
+        );
+        if let Some(max_tokens) = limits.max_tokens {
+            let _ = write!(out, "max_tokens = {max_tokens}{eol}");
+        }
+        if let Some(context_window) = limits.context_window {
+            let _ = write!(out, "context_window = {context_window}{eol}");
+        }
+    }
+    out
 }
 
 fn read_existing_config(
@@ -432,6 +509,8 @@ enum ActiveSection {
     TopLevel,
     ProfilesTable,
     TargetProfile,
+    TargetProfileSubtable,
+    TargetModelLimits,
     Other,
 }
 
@@ -631,7 +710,11 @@ fn merge_existing_config(
 
     let mut target_header_line: Option<usize> = None;
     let mut target_last_managed_line: Option<usize> = None;
+    let mut target_block_end_line: Option<usize> = None;
     let mut managed_spans: HashMap<&'static str, (usize, usize)> = HashMap::new();
+    let manage_model_limits = input.clear_profile_limits || !input.model_limits.is_empty();
+    let mut removed_subtable_spans: Vec<(usize, usize)> = Vec::new();
+    let mut table_header_lines: HashSet<usize> = HashSet::new();
 
     let mut i = 0;
     while i < lines.len() {
@@ -653,6 +736,7 @@ fn merge_existing_config(
             if first_table_line.is_none() {
                 first_table_line = Some(i);
             }
+            table_header_lines.insert(i);
             let segments = parse_table_header(trimmed, true)?;
             if segments.first().map(String::as_str) == Some("profiles") {
                 return Err(ConfigError::UnsupportedProfileLayout);
@@ -666,6 +750,7 @@ fn merge_existing_config(
             if first_table_line.is_none() {
                 first_table_line = Some(i);
             }
+            table_header_lines.insert(i);
             let segments = parse_table_header(trimmed, false)?;
             section = if segments.len() == 1 && segments[0] == "profiles" {
                 ActiveSection::ProfilesTable
@@ -677,13 +762,24 @@ fn merge_existing_config(
                     return Err(ConfigError::UnsupportedProfileLayout);
                 }
                 target_header_line = Some(i);
+                target_block_end_line = Some(i);
                 ActiveSection::TargetProfile
             } else if segments.len() >= 3
                 && segments[0] == "profiles"
                 && segments[1] == input.profile_name
-                && !is_known_profile_subtable(&segments[2])
             {
-                return Err(ConfigError::UnsupportedProfileLayout);
+                if !is_known_profile_subtable(&segments[2]) {
+                    return Err(ConfigError::UnsupportedProfileLayout);
+                }
+                if segments[2] == "model_limits" {
+                    if manage_model_limits {
+                        removed_subtable_spans.push((i, i));
+                    }
+                    ActiveSection::TargetModelLimits
+                } else {
+                    target_block_end_line = Some(i);
+                    ActiveSection::TargetProfileSubtable
+                }
             } else {
                 ActiveSection::Other
             };
@@ -713,11 +809,24 @@ fn merge_existing_config(
                 return Err(ConfigError::UnsupportedProfileLayout);
             }
             ActiveSection::TargetProfile => {
+                target_block_end_line = Some(end_line);
                 if lhs.len() == 1
-                    && let Some(key) = managed_key_name(&lhs[0], input.context_window.is_some())
+                    && let Some(key) = managed_key_name(
+                        &lhs[0],
+                        input.clear_profile_limits || input.context_window.is_some(),
+                        manage_model_limits,
+                    )
                 {
                     managed_spans.insert(key, (start_line, end_line));
                     target_last_managed_line = Some(end_line);
+                }
+            }
+            ActiveSection::TargetProfileSubtable => {
+                target_block_end_line = Some(end_line);
+            }
+            ActiveSection::TargetModelLimits => {
+                if manage_model_limits {
+                    removed_subtable_spans.push((start_line, end_line));
                 }
             }
             ActiveSection::Other => {}
@@ -737,11 +846,25 @@ fn merge_existing_config(
 
     let top_insert_after = last_top_level_content_line;
     let mut default_inserted = default_profile_line.is_none();
+    let model_limits_text = render_model_limits_sections(input, eol);
 
     if let Some(header_line) = target_header_line {
         let mut replacement_by_start: HashMap<usize, Option<String>> = HashMap::new();
         let mut skip_lines = vec![false; lines.len()];
         let mut placed_keys: Vec<&'static str> = Vec::new();
+
+        for &(start, end) in &removed_subtable_spans {
+            if table_header_lines.contains(&start) {
+                let mut back = start;
+                while back > 0 && lines[back - 1].text.trim().is_empty() {
+                    back -= 1;
+                    skip_lines[back] = true;
+                }
+            }
+            for slot in &mut skip_lines[start..=end] {
+                *slot = true;
+            }
+        }
 
         let desired = desired_key_lines(input);
         for (key, maybe_line) in &desired {
@@ -754,6 +877,13 @@ fn merge_existing_config(
                     placed_keys.push(key);
                 }
             }
+        }
+
+        if manage_model_limits && let Some(&(start, end)) = managed_spans.get("model_limits") {
+            for slot in &mut skip_lines[start..=end] {
+                *slot = true;
+            }
+            replacement_by_start.insert(start, None);
         }
 
         // Remove api_key_env (or replace it with credential if credential was absent).
@@ -774,6 +904,9 @@ fn merge_existing_config(
         }
 
         let extra_insert_after = target_last_managed_line.unwrap_or(header_line);
+        let limits_insert_after = target_block_end_line
+            .unwrap_or(extra_insert_after)
+            .max(extra_insert_after);
         let missing_lines: Vec<String> = desired
             .into_iter()
             .filter(|(k, v)| v.is_some() && !placed_keys.contains(k))
@@ -799,7 +932,9 @@ fn merge_existing_config(
                 out.push_str(line_piece.text);
                 if !line_piece.eol.is_empty() {
                     out.push_str(line_piece.eol);
-                } else if idx == extra_insert_after && !missing_lines.is_empty() {
+                } else if (idx == extra_insert_after && !missing_lines.is_empty())
+                    || (idx == limits_insert_after && !model_limits_text.is_empty())
+                {
                     out.push_str(eol);
                 }
             }
@@ -817,6 +952,13 @@ fn merge_existing_config(
                     out.push_str(missing);
                     out.push_str(eol);
                 }
+            }
+
+            if idx == limits_insert_after && !model_limits_text.is_empty() {
+                if !out.is_empty() && !out.ends_with("\n\n") && !out.ends_with("\r\n\r\n") {
+                    out.push_str(eol);
+                }
+                out.push_str(&model_limits_text);
             }
         }
 
@@ -870,6 +1012,10 @@ fn merge_existing_config(
             out.push_str(&field_line);
             out.push_str(eol);
         }
+        if !model_limits_text.is_empty() {
+            out.push_str(eol);
+            out.push_str(&model_limits_text);
+        }
     }
 
     if !out.ends_with('\n') {
@@ -879,6 +1025,9 @@ fn merge_existing_config(
 }
 
 fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<String>)> {
+    let profile_max = (!input.clear_profile_limits)
+        .then_some(input.max_tokens)
+        .flatten();
     let mut lines = vec![
         (
             "provider",
@@ -904,10 +1053,12 @@ fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<
         ),
         (
             "max_tokens",
-            input.max_tokens.map(|mt| format!("max_tokens = {mt}")),
+            profile_max.map(|mt| format!("max_tokens = {mt}")),
         ),
     ];
-    if let Some(context_window) = input.context_window {
+    if input.clear_profile_limits {
+        lines.push(("context_window", None));
+    } else if let Some(context_window) = input.context_window {
         lines.push((
             "context_window",
             Some(format!("context_window = {context_window}")),
@@ -916,7 +1067,11 @@ fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<
     lines
 }
 
-fn managed_key_name(key: &str, manage_context_window: bool) -> Option<&'static str> {
+fn managed_key_name(
+    key: &str,
+    manage_context_window: bool,
+    manage_model_limits: bool,
+) -> Option<&'static str> {
     match key {
         "provider" => Some("provider"),
         "model" => Some("model"),
@@ -926,6 +1081,7 @@ fn managed_key_name(key: &str, manage_context_window: bool) -> Option<&'static s
         "endpoint" => Some("endpoint"),
         "max_tokens" => Some("max_tokens"),
         "context_window" if manage_context_window => Some("context_window"),
+        "model_limits" if manage_model_limits => Some("model_limits"),
         _ => None,
     }
 }
@@ -939,6 +1095,7 @@ fn is_known_profile_subtable(name: &str) -> bool {
             | "write_limits"
             | "command"
             | "code_execution"
+            | "model_limits"
     )
 }
 
@@ -1098,6 +1255,8 @@ mod tests {
                 endpoint: Some("   ".into()),
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1165,6 +1324,8 @@ max_tokens = 8192
                 endpoint: None,
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1236,6 +1397,8 @@ mcp = ["echo"]
                 endpoint: Some("https://api.deepseek.com/v1/chat/completions".into()),
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1274,6 +1437,8 @@ mcp = ["missing_server"]
                 endpoint: None,
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap_err();
@@ -1295,6 +1460,8 @@ mcp = ["missing_server"]
             endpoint: None,
             max_tokens: None,
             context_window: None,
+            model_limits: BTreeMap::new(),
+            clear_profile_limits: false,
         };
 
         // Validation checks before disk writes
@@ -1411,6 +1578,8 @@ temperature = 0.2
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1443,6 +1612,8 @@ temperature = 0.2
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1483,6 +1654,8 @@ models = [
                 endpoint: None,
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1507,6 +1680,8 @@ models = [
                     endpoint: None,
                     max_tokens: None,
                     context_window: None,
+                    model_limits: BTreeMap::new(),
+                    clear_profile_limits: false,
                 },
             )
             .unwrap_err();
@@ -1530,6 +1705,8 @@ models = [
                 endpoint: None,
                 max_tokens: None,
                 context_window: Some(0),
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap_err();
@@ -1550,6 +1727,8 @@ models = [
                 endpoint: None,
                 max_tokens: None,
                 context_window: Some(262_144),
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1572,6 +1751,8 @@ models = [
                 endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".into()),
                 max_tokens: None,
                 context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1597,6 +1778,8 @@ models = [
                 endpoint: None,
                 max_tokens: None,
                 context_window: Some(524_288),
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: false,
             },
         )
         .unwrap();
@@ -1607,5 +1790,149 @@ models = [
         let replaced_text = std::fs::read_to_string(&config_path).unwrap();
         assert!(replaced_text.contains("context_window = 524288"));
         assert!(!replaced_text.contains("262144"));
+    }
+
+    #[test]
+    fn upsert_profile_in_config_writes_updates_and_cleans_per_model_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+
+        std::fs::write(
+            &config_path,
+            r#"version = 1
+default_profile = "work"
+
+[profiles.work]
+provider = "openai-responses"
+model = "old-a"
+credential = "work"
+max_tokens = 999999
+context_window = 50000
+
+[profiles.work.extra_body]
+foo = "bar"
+
+[profiles.other]
+provider = "openai-chat"
+model = "other-m"
+credential = "other"
+"#,
+        )
+        .unwrap();
+
+        let limits_1 = BTreeMap::from([
+            (
+                "deepseek/deepseek-v4.1-flash".into(),
+                ModelLimits {
+                    max_tokens: Some(16_384),
+                    context_window: Some(128_000),
+                },
+            ),
+            (
+                "gpt-5.4".into(),
+                ModelLimits {
+                    max_tokens: Some(32_768),
+                    context_window: None,
+                },
+            ),
+        ]);
+        let updated = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "work".into(),
+                provider: Provider::OpenAiResponses,
+                model: "deepseek/deepseek-v4.1-flash".into(),
+                models: vec!["deepseek/deepseek-v4.1-flash".into(), "gpt-5.4".into()],
+                credential: "work".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: None,
+                model_limits: limits_1,
+                clear_profile_limits: true,
+            },
+        )
+        .unwrap();
+        let text_1 = std::fs::read_to_string(&config_path).unwrap();
+        assert!(!text_1.contains("999999"), "{text_1}");
+        assert!(!text_1.contains("50000"), "{text_1}");
+        assert!(text_1.contains("[profiles.work.extra_body]"), "{text_1}");
+        assert!(text_1.contains("[profiles.other]"), "{text_1}");
+        assert!(
+            text_1.contains("[profiles.work.model_limits.\"deepseek/deepseek-v4.1-flash\"]"),
+            "{text_1}"
+        );
+        assert!(
+            text_1.contains("[profiles.work.model_limits.\"gpt-5.4\"]"),
+            "{text_1}"
+        );
+        assert_eq!(
+            updated.model_profiles()["work"].effective_max_tokens("deepseek/deepseek-v4.1-flash"),
+            Some(16_384)
+        );
+        assert_eq!(
+            updated.model_profiles()["work"]
+                .effective_context_window("deepseek/deepseek-v4.1-flash"),
+            Some(128_000)
+        );
+        assert_eq!(
+            updated.model_profiles()["work"].effective_max_tokens("gpt-5.4"),
+            Some(32_768)
+        );
+        assert_eq!(
+            updated.model_profiles()["work"].effective_context_window("gpt-5.4"),
+            None
+        );
+
+        // Removing a model and clearing all limits strips stale `[profiles.work.model_limits.*]` cleanly.
+        let cleared = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "work".into(),
+                provider: Provider::OpenAiResponses,
+                model: "gpt-5.4".into(),
+                models: vec!["gpt-5.4".into()],
+                credential: "work".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: None,
+                model_limits: BTreeMap::new(),
+                clear_profile_limits: true,
+            },
+        )
+        .unwrap();
+        let text_2 = std::fs::read_to_string(&config_path).unwrap();
+        assert!(!text_2.contains("model_limits"), "{text_2}");
+        assert!(!text_2.contains("deepseek/deepseek-v4.1-flash"), "{text_2}");
+        assert!(text_2.contains("[profiles.work.extra_body]"), "{text_2}");
+        assert!(text_2.contains("[profiles.other]"), "{text_2}");
+        assert_eq!(
+            cleared.model_profiles()["work"].effective_max_tokens("gpt-5.4"),
+            None
+        );
+
+        // Anthropic requires every selected model to have a positive max_tokens (per-model counts).
+        let err = upsert_profile_in_config(
+            &config_path,
+            &ProfileUpsertInput {
+                profile_name: "claude".into(),
+                provider: Provider::Anthropic,
+                model: "claude-a".into(),
+                models: vec!["claude-a".into(), "claude-b".into()],
+                credential: "claude".into(),
+                endpoint: None,
+                max_tokens: None,
+                context_window: None,
+                model_limits: BTreeMap::from([(
+                    "claude-a".into(),
+                    ModelLimits {
+                        max_tokens: Some(8192),
+                        context_window: Some(200_000),
+                    },
+                )]),
+                clear_profile_limits: true,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ConfigError::AnthropicRequiresMaxTokens));
     }
 }

@@ -139,6 +139,8 @@ pub(super) struct Profile {
     model: String,
     #[serde(default)]
     models: Vec<String>,
+    #[serde(default)]
+    model_limits: BTreeMap<String, crate::agents::ModelLimits>,
     endpoint: Option<String>,
     credential: Option<String>,
     api_key_env: Option<String>,
@@ -192,7 +194,37 @@ impl Profile {
                 return Err(ConfigError::InvalidProfileModels(name.to_owned()));
             }
         }
+        let mut seen_limits = std::collections::HashSet::with_capacity(self.model_limits.len());
+        for (model_id, limits) in &self.model_limits {
+            let trimmed = model_id.trim();
+            if trimmed.is_empty()
+                || trimmed.chars().any(char::is_control)
+                || !seen_limits.insert(trimmed)
+            {
+                return Err(ConfigError::InvalidProfileModels(name.to_owned()));
+            }
+            if limits.max_tokens == Some(0) {
+                return Err(ConfigError::Definition(
+                    crate::definition::DefinitionError::InvalidMaxTokens,
+                ));
+            }
+            if limits.context_window == Some(0) {
+                return Err(ConfigError::Definition(
+                    crate::definition::DefinitionError::InvalidContextWindow,
+                ));
+            }
+        }
         Ok(())
+    }
+
+    pub(super) fn limits_for(&self, model: &str) -> Option<&crate::agents::ModelLimits> {
+        let target = model.trim();
+        self.model_limits.get(target).or_else(|| {
+            self.model_limits
+                .iter()
+                .find(|(key, _)| key.trim() == target)
+                .map(|(_, value)| value)
+        })
     }
 
     pub(super) fn to_model_profile(&self, name: &str) -> crate::agents::ModelProfile {
@@ -203,11 +235,17 @@ impl Profile {
         } else {
             CredentialRef::Store(name.to_owned())
         };
+        let model_limits = self
+            .model_limits
+            .iter()
+            .map(|(k, v)| (k.trim().to_owned(), v.clone()))
+            .collect();
         crate::agents::ModelProfile {
             name: name.to_owned(),
             provider: self.provider,
             model: self.model.clone(),
             models: self.models.iter().map(|m| m.trim().to_owned()).collect(),
+            model_limits,
             endpoint: self.endpoint.clone(),
             credential,
             max_tokens: self.max_tokens,
@@ -439,10 +477,15 @@ pub(super) fn resolve(
         .map(Temperature::new)
         .transpose()
         .map_err(ConfigError::Definition)?;
+    let per_model_limits = profile.and_then(|p| p.limits_for(&model));
     let context_window = options
         .context_window
-        .or(profile.and_then(|p| p.context_window))
-        .or_else(|| super::model_discovery::infer_known_context_window(provider, &model));
+        .or_else(|| per_model_limits.and_then(|limits| limits.context_window))
+        .or(profile.and_then(|p| p.context_window));
+    let max_tokens = options
+        .max_tokens
+        .or_else(|| per_model_limits.and_then(|limits| limits.max_tokens))
+        .or(profile.and_then(|p| p.max_tokens));
     let definition = SessionDefinition {
         provider,
         model,
@@ -477,9 +520,9 @@ pub(super) fn resolve(
             .unwrap_or(64),
         // No default: an unset limit stays unset, and the Anthropic protocol
         // then rejects the request before it is sent.
-        max_tokens: options.max_tokens.or(profile.and_then(|p| p.max_tokens)),
-        // Explicit override or profile config wins; otherwise infer known model families.
-        // Unknown/custom models remain None, leaving automatic compaction inactive.
+        max_tokens,
+        // Explicit override, per-model config, or profile config wins; unset stays None
+        // (never inferred from model names), leaving automatic compaction inactive.
         context_window,
         auto_compact: options
             .auto_compact
