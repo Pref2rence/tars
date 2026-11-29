@@ -555,10 +555,12 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
             .is_some()
     );
     let card_screen = screen(&app);
-    assert!(
-        card_screen.contains("moved to background:"),
-        "{card_screen}"
-    );
+    let normalized = card_screen
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(normalized.contains("moved to background:"), "{card_screen}");
 
     // Foreground `!` is immediately free while background shell keeps running.
     app.event(key(KeyCode::Char('!')));
