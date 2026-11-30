@@ -32,7 +32,7 @@ Writes and reads use the same path rules. `write_file` can create a new file ins
 | Tool | Input | Output |
 | --- | --- | --- |
 | `list_directory` | `path`, optional `limit` | One level of `entries` (name/type), `truncated`, `limit_reason`; enumeration order is filesystem-defined |
-| `read_file` | `path`, optional one-based `start_line` and `max_lines` (default 200, at most 2000) | Requested starting line, actual `end_line` (null when no lines are returned), text, scanned bytes, truncation reason |
+| `read_file` | `path`, optional one-based `start_line` and `max_lines` (default 1000, at most 2000) | Requested starting line, actual `end_line` (null when no lines are returned), text, scanned bytes, truncation reason |
 | `search_text` | `path` (directory or single file), non-empty single-line `query` (at most 1024 bytes; CR/LF/NUL rejected), optional `regex`, `ignore_case`, `glob` (at most 256 bytes), `context_lines` (0–3), `include_ignored` and `max_matches` | Relative file paths, one-based line numbers, snippets near the match with optional `before`/`after`, scanned file/byte counts from `rg`, at most 32 issues and `complete` |
 | `find_files` | All optional: `path` (directory, defaults to `.`), `pattern` (glob at most 256 bytes; CR/LF/NUL rejected), `max_results` (`1..=max_search_matches`), `max_depth` (`1..=max_search_depth`), `ignore_case`, `include_ignored` | Deterministic sorted BFS list of workspace-relative `files`, `path`, `pattern`, `scanned_dirs`, `complete`, `truncated`, `limit_reason`, and at most 32 `issues` |
 | `write_file` | `path`, `content` | `path`, `action` (`created` / `updated`), `bytes_written`, `lines_added`, `lines_removed` |

@@ -1242,7 +1242,7 @@ pub(crate) fn workspace_tool_definition(
             json!({"path":{"type":"string","maxLength":4096},"limit":{"type":"integer","minimum":1,"maximum":limits.max_directory_entries}}),
         ),
         WorkspaceTool::ReadFile => (
-            "Read UTF-8 lines from a regular workspace-relative file; line numbers start at one.",
+            "Read UTF-8 lines from a workspace-relative file (default 1000 lines, max 2000; 1-based).",
             json!({"path":{"type":"string","maxLength":4096},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1,"maximum":2000}}),
         ),
         WorkspaceTool::SearchText => (
@@ -1301,10 +1301,7 @@ pub(crate) fn workspace_tool_definition(
             }),
         ),
         WorkspaceTool::RunCommand => (
-            "Run one shell command in a sandboxed workspace; network is disabled unless the \
-             session enables it. Set outside_sandbox with a justification only when the \
-             sandbox blocked a command you need and it requires writes, credentials or \
-             network outside the workspace.",
+            "Run one shell command in a sandboxed workspace; network is disabled unless the session enables it. Writes outside workspace (e.g. /tmp; use workspace or $TMPDIR) fail unless outside_sandbox=true with justification.",
             json!({
                 "command": {"type":"string","minLength":1,"maxLength":16384},
                 "workdir": {"type":"string","maxLength":4096},

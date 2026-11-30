@@ -286,7 +286,7 @@ fn read(
         bounded_text(file, limits.max_file_scan_bytes, control, &mut scanned)?;
     let version = FileVersion::from_stat_and_content(&stat, text.as_bytes());
     let start = p.start_line.unwrap_or(1);
-    let max_lines = p.max_lines.unwrap_or(200);
+    let max_lines = p.max_lines.unwrap_or(1000);
     let mut output = json!({"path":p.path,"start_line":start,"end_line":null,"text":"","scanned_bytes":scanned,"truncated":scan_limited,"limit_reason":if scan_limited { Some("file_scan_bytes") } else { None }});
     let path_escaped_bytes: usize = p.path.chars().map(json_escaped_len).sum();
     let content_budget = limits

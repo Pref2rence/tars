@@ -938,6 +938,23 @@ async fn scan_limit_rejection_and_max_lines_partial_read() {
     assert_eq!(partial_read.output.content["truncated"], true);
     assert_eq!(partial_read.output.content["limit_reason"], "max_lines");
 
+    // Default max_lines allows reading 1000 lines without premature pagination.
+    let (default_dir, default_shared) =
+        tools(WorkspaceToolLimits::default(), WriteToolLimits::default());
+    let big_lines_path = default_dir.path().join("thousand_plus.txt");
+    let big_lines: String = (1..=1050).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(&big_lines_path, big_lines).unwrap();
+    let default_read = invoke(
+        &default_shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "thousand_plus.txt"}),
+    )
+    .await;
+    assert_eq!(default_read.status, ToolResultStatus::Succeeded);
+    assert_eq!(default_read.output.content["end_line"], 1000);
+    assert_eq!(default_read.output.content["truncated"], true);
+    assert_eq!(default_read.output.content["limit_reason"], "max_lines");
+
     let edit_res = invoke(
         &shared,
         WorkspaceTool::EditFile,
