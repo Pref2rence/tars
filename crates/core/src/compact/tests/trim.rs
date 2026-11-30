@@ -500,3 +500,20 @@ fn test_si04_be27_rejects_middle_system_after_prelude_or_without_dynamic_prefix(
     assert_eq!(ids(&trimmed.frame.blocks), vec![base.id(), u_cur.id()]);
     assert_eq!(segment::leading_system_end(&trimmed.frame.blocks), 1);
 }
+
+#[test]
+fn oversize_max_tokens_does_not_saturate_window_or_trigger_spurious_trim() {
+    use super::super::trim::{exceeds_window, reserved_output_tokens};
+
+    // Narrowed window (64K) with large model output ceiling (384K) must clamp
+    // output reservation instead of saturating available input to zero.
+    assert_eq!(reserved_output_tokens(64_000, Some(384_000)), 16_000);
+    assert_eq!(reserved_output_tokens(64_000, Some(64_000)), 16_000);
+    assert_eq!(reserved_output_tokens(64_000, Some(4_096)), 4_096);
+    assert!(!exceeds_window(10_000, 64_000, Some(384_000)));
+    assert!(exceeds_window(49_000, 64_000, Some(384_000)));
+
+    let blocks = vec![system("rules"), user("request"), assistant("working")];
+    let est = segment::blocks_estimate(&blocks);
+    assert!(trim_frame(&blocks, 64_000, Some(384_000), est, &HashSet::new()).is_none());
+}

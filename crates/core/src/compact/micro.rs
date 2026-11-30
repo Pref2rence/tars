@@ -257,7 +257,7 @@ fn passes_gate(
             if u128::from(estimate_after) > max_after {
                 return false;
             }
-            if max_tokens.is_some_and(|m| estimate_after.saturating_add(u64::from(m)) > window) {
+            if super::trim::exceeds_window(estimate_after, window, max_tokens) {
                 return false;
             }
             if !cache_is_cold {

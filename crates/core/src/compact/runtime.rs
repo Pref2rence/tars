@@ -425,9 +425,7 @@ impl CompactionRuntime {
         }
         let threshold = u128::from(window) * u128::from(threshold_percent) / 100;
         let over_threshold = u128::from(estimate) >= threshold;
-        let leaves_no_output = cfg
-            .max_tokens
-            .is_some_and(|output| estimate.saturating_add(u64::from(output)) > window);
+        let leaves_no_output = super::trim::exceeds_window(estimate, window, cfg.max_tokens);
         (over_threshold || leaves_no_output).then_some(HistoryTrigger::Auto)
     }
 

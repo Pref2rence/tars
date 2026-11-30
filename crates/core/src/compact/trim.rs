@@ -55,13 +55,27 @@ pub(crate) struct TrimResult {
     pub(crate) after_tokens: u64,
 }
 
+/// Effective output token reservation against `window`.
+///
+/// When `max_tokens` is strictly below `window`, reserves it verbatim; when a
+/// model's nominal output ceiling equals or exceeds `window` (for example a
+/// narrowed `--context-window`), reserving the full `max_tokens` would leave
+/// zero input headroom and trigger continuous compaction, so clamp to `window / 4`.
+pub(crate) fn reserved_output_tokens(window: u64, max_tokens: Option<u32>) -> u64 {
+    match max_tokens.map(u64::from) {
+        Some(output) if output >= window => window / 4,
+        Some(output) => output,
+        None => 0,
+    }
+}
+
 /// Whether `estimate_tokens` plus reserved `max_tokens` exceeds `window`.
 pub(crate) fn exceeds_window(estimate_tokens: u64, window: u64, max_tokens: Option<u32>) -> bool {
-    let output = u64::from(max_tokens.unwrap_or(0));
+    let output = reserved_output_tokens(window, max_tokens);
     estimate_tokens.saturating_add(output) > window
 }
 
-/// Trim a copy of `blocks` when `estimate_before + max_tokens > window`.
+/// Trim a copy of `blocks` when `estimate_before + reserved_output_tokens > window`.
 ///
 /// Returns `None` when the full frame already fits or nothing after the head
 /// can be dropped.
@@ -81,7 +95,7 @@ pub(crate) fn trim_frame(
     if head_end >= blocks.len() {
         return None;
     }
-    let target = window.saturating_sub(u64::from(max_tokens.unwrap_or(0)));
+    let target = window.saturating_sub(reserved_output_tokens(window, max_tokens));
     let head = &blocks[..head_end];
     let head_has_user = head.iter().any(segment::is_user_message);
     let full_blocks_tokens = segment::blocks_estimate(blocks);
