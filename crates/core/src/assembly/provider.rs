@@ -589,6 +589,8 @@ pub(crate) fn assemble(
         // without a backend must fail creation with an error that names the
         // platform, not with a workspace error, and the workspace tools are
         // unavailable on those platforms anyway.
+        #[cfg(test)]
+        let command_injected = command_sandbox.is_some();
         let command = if let Some(settings) = command_settings {
             #[cfg(test)]
             let command = match command_sandbox {
@@ -626,12 +628,35 @@ pub(crate) fn assemble(
             .contains(&crate::definition::WorkspaceTool::SearchText)
         {
             #[cfg(test)]
-            let bound = match search_sandbox {
-                Some(sandbox) => crate::tools::SearchRuntime::bind_with_sandbox(
+            let bound = match (
+                search_sandbox,
+                command.as_ref().filter(|_| !command_injected),
+            ) {
+                (Some(sandbox), _) => crate::tools::SearchRuntime::bind_with_sandbox(
                     workspace.clone(),
                     root,
                     external_tools.as_ref(),
                     sandbox,
+                ),
+                (None, Some(cmd)) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                    workspace.clone(),
+                    root,
+                    external_tools.as_ref(),
+                    cmd.shared_sandbox(),
+                ),
+                (None, None) => crate::tools::SearchRuntime::bind(
+                    workspace.clone(),
+                    root,
+                    external_tools.as_ref(),
+                ),
+            };
+            #[cfg(not(test))]
+            let bound = match command.as_ref() {
+                Some(cmd) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                    workspace.clone(),
+                    root,
+                    external_tools.as_ref(),
+                    cmd.shared_sandbox(),
                 ),
                 None => crate::tools::SearchRuntime::bind(
                     workspace.clone(),
@@ -639,9 +664,6 @@ pub(crate) fn assemble(
                     external_tools.as_ref(),
                 ),
             };
-            #[cfg(not(test))]
-            let bound =
-                crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools.as_ref());
             Some(bound.map_err(|error| AssemblyError::SearchUnavailable(error.to_string()))?)
         } else {
             None

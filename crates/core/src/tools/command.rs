@@ -111,7 +111,7 @@ impl CommandRuntime {
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
         let root = std::fs::canonicalize(workspace_root).map_err(CommandBindError::Workspace)?;
-        let sandbox = Sandbox::open();
+        let sandbox = Sandbox::open().map(Arc::new);
         Self::build(root, settings, sandbox, storage)
     }
 
@@ -123,16 +123,20 @@ impl CommandRuntime {
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
         let root = std::fs::canonicalize(workspace_root).map_err(CommandBindError::Workspace)?;
-        Self::build(root, settings, sandbox, storage)
+        Self::build(root, settings, sandbox.map(Arc::new), storage)
+    }
+
+    /// Share the probed sandbox handle with sibling runtimes in the same session.
+    pub(crate) fn shared_sandbox(&self) -> Result<Arc<Sandbox>, SandboxUnavailable> {
+        self.sandbox.clone()
     }
 
     fn build(
         root: PathBuf,
         settings: CommandSettings,
-        sandbox: Result<Sandbox, SandboxUnavailable>,
+        sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
-        let sandbox = sandbox.map(Arc::new);
         let temp_dir = tempfile::tempdir().map_err(CommandBindError::Temporary)?;
         let temp = std::fs::canonicalize(temp_dir.path()).map_err(CommandBindError::Temporary)?;
         let storage = storage.map(|path| super::execute::project_storage_path(&path));

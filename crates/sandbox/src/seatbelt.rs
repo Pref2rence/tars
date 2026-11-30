@@ -365,7 +365,7 @@ agent=$6
 host=$7
 if ! [ -x /usr/bin/nc ]; then exit 19; fi
 if ! /usr/bin/uname -a >/dev/null 2>&1; then exit 23; fi
-printf ok > "$ws/ok" || exit 11
+printf ok > "$ws/ok-$scope" || exit 11
 printf ok > /dev/null || exit 24
 if printf x > "$outside/escape" 2>/dev/null; then exit 12; fi
 if [ "$scope" = roots ]; then
@@ -389,9 +389,9 @@ if /usr/bin/nc -U -z -w 1 "$agent" >/dev/null 2>&1; then exit 31; fi
 if cat /Library/Keychains/System.keychain >/dev/null 2>&1; then exit 21; fi
 echo probe-ok
 "#;
-        for (scope, policy) in policies {
+        let probe_scope = |scope: &str, policy: &SandboxPolicy| -> Result<(), SandboxUnavailable> {
             let backend = self.probe_backend(home.clone());
-            let profile = backend.profile(&policy).map_err(|error| {
+            let profile = backend.profile(policy).map_err(|error| {
                 self.unavailable(format!("could not build {scope} probe profile: {error}"))
             })?;
             if !profile.contains("(deny sysctl-read (sysctl-name-prefix \"kern.proc\"))")
@@ -427,6 +427,7 @@ echo probe-ok
                 })?;
 
             let deadline = Instant::now() + PROBE_TIMEOUT;
+            let mut polls = 0u32;
             let status = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => break status,
@@ -446,7 +447,15 @@ echo probe-ok
                     let _ = child.wait();
                     return Err(self.unavailable(format!("{scope} probe timed out")));
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                let step = if polls < 10 {
+                    Duration::from_millis(1)
+                } else if polls < 20 {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::from_millis(5)
+                };
+                polls = polls.saturating_add(1);
+                std::thread::sleep(step);
             };
 
             let mut stdout = String::new();
@@ -458,7 +467,7 @@ echo probe-ok
                 let _ = pipe.by_ref().take(2048).read_to_string(&mut stderr);
             }
             if status.success() && stdout.contains("probe-ok") {
-                continue;
+                return Ok(());
             }
             let stdout = stdout.trim();
             let stderr = stderr.trim();
@@ -472,8 +481,19 @@ echo probe-ok
             } else {
                 format!(": {detail}")
             };
-            return Err(self.unavailable(format!("{scope} probe failed with {status}{detail}")));
-        }
+            Err(self.unavailable(format!("{scope} probe failed with {status}{detail}")))
+        };
+
+        let (roots_res, host_res) = std::thread::scope(|s| {
+            let roots_handle = s.spawn(|| probe_scope(policies[0].0, &policies[0].1));
+            let host_res = probe_scope(policies[1].0, &policies[1].1);
+            let roots_res = roots_handle
+                .join()
+                .unwrap_or_else(|_| Err(self.unavailable("roots probe panicked")));
+            (roots_res, host_res)
+        });
+        roots_res?;
+        host_res?;
         Ok(())
     }
 }

@@ -131,6 +131,18 @@ impl SearchRuntime {
         Self::build(workspace, root, rg, sandbox)
     }
 
+    /// Bind the runtime reusing a sandbox handle already probed during session assembly.
+    pub(crate) fn bind_with_shared_sandbox(
+        workspace: Arc<Workspace>,
+        root: &Path,
+        tools: Option<&ExternalTools>,
+        sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+    ) -> Result<Arc<Self>, SearchBindError> {
+        let root = std::fs::canonicalize(root).map_err(SearchBindError::Workspace)?;
+        let rg = resolve_rg(tools);
+        Self::build(workspace, root, rg, sandbox)
+    }
+
     /// Bind the runtime with an injected sandbox probe result.
     ///
     /// The executable still comes from the external-tool check, mirroring
