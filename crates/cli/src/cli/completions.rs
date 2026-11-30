@@ -88,7 +88,7 @@ _tars_completions() {
     fi
 
     local top_commands="run session auth mcp trust tools doctor completions"
-    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-tokens --reasoning-effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
+    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-tokens --reasoning-effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
     local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
     local mcp_commands="list add remove test"
@@ -338,6 +338,7 @@ _tars() {
         '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
         '--code-execution[Enable sandboxed run_code]'
         '--no-code-execution[Disable run_code]'
+        '--no-agents[Disable subagent discovery and collaboration tools]'
         '--trust-workspace-rules[Trust workspace permissions.toml]'
         '--trust-workspace-agents[Trust workspace agents]'
         '--trust-workspace-mcp[Trust workspace .tars/mcp.json]'
@@ -611,6 +612,7 @@ complete -c tars -l tools -r -d "Comma-separated workspace tools"
 complete -c tars -l permission-mode -r -a "read-only ask accept-edits full-access" -d "Permission mode"
 complete -c tars -l code-execution -d "Enable sandboxed run_code"
 complete -c tars -l no-code-execution -d "Disable run_code"
+complete -c tars -l no-agents -d "Disable subagent discovery and collaboration tools"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-rules -d "Trust workspace permissions.toml"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-agents -d "Trust workspace agents"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-mcp -d "Trust workspace .tars/mcp.json"

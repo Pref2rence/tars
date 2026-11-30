@@ -66,6 +66,7 @@ Options:
   --dynamic-context-file  UTF-8 dynamic custom context file, relative to cwd
   --skill-dir         Additional skill directory, relative to cwd (repeatable)
   --no-skills         Disable skills discovery (conflicts with --skill-dir)
+  --no-agents         Disable agent discovery and subagent collaboration tools
   --load              Initial Context material file; creates a new conversation
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
@@ -324,6 +325,7 @@ Create options:
                       configured dirs and before <workspace>/.tars/skills)
   --no-skills         Disable skills discovery, <available_skills> injection, and load_skill
                       (conflicts with --skill-dir)
+  --no-agents         Disable agent discovery, <available_agents> injection, and collaboration tools
   --load              Initial Context material file; creates a new conversation
   --trust-workspace-rules
                       Trust and activate allow rules in <workspace>/.tars/permissions.toml

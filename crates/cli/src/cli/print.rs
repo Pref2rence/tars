@@ -50,7 +50,7 @@ Transient model & tool options (cannot be used with -c / --resume):
   --render-options, --max-model-attempts, --context-window, --auto-compact,
   --prompt-cache, --code-execution, --no-code-execution, --workspace, --tools,
   --command-network, --mcp, --system, --system-file, --dynamic-context,
-  --dynamic-context-file, --skill-dir, --no-skills, --load, --save
+  --dynamic-context-file, --skill-dir, --no-skills, --no-agents, --load, --save
 
 Common options:
   --permission-mode   read-only | ask | accept-edits | full-access
@@ -194,6 +194,7 @@ impl PrintCommand {
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
+        let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
         let mut stdin = false;
@@ -310,6 +311,13 @@ impl PrintCommand {
                     }
                     no_skills = true;
                     transient_only_flags.push("--no-skills");
+                }
+                "--no-agents" => {
+                    if no_agents {
+                        return Err(CliError::argument("duplicate option: --no-agents"));
+                    }
+                    no_agents = true;
+                    transient_only_flags.push("--no-agents");
                 }
                 "--code-execution" => {
                     if code_execution {
@@ -507,6 +515,7 @@ impl PrintCommand {
             PreludeCliOptions {
                 skill_dirs,
                 no_skills,
+                no_agents,
             },
             code_execution_enabled,
         )?;

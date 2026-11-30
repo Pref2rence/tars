@@ -92,6 +92,7 @@ Run options:
                  configured dirs and before <workspace>/.tars/skills)
   --no-skills    Disable skills discovery, <available_skills> injection, and load_skill
                  (conflicts with --skill-dir)
+  --no-agents    Disable agent discovery, <available_agents> injection, and collaboration tools
   --load         Import a Context material file into a new session
   --save         Replace a material file after completion or controlled interruption
   --json         Output a structured result instead of answer text

@@ -46,6 +46,7 @@ Options:
   --skill-dir         Additional skill directory, relative to cwd (repeatable)
   --no-skills         Disable skills discovery, <available_skills> injection, and load_skill
                       (conflicts with --skill-dir)
+  --no-agents         Disable agent discovery, <available_agents> injection, and collaboration tools
   --load              Import a Context material file into a new session
   --save              Replace a material file after completion or controlled interruption
   --json              Output a structured JSON result object
@@ -79,6 +80,7 @@ impl RunOptions {
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
+        let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
         let mut stdin = false;
@@ -111,6 +113,12 @@ impl RunOptions {
                         return Err(CliError::argument("duplicate option: --no-skills"));
                     }
                     no_skills = true;
+                }
+                "--no-agents" => {
+                    if no_agents {
+                        return Err(CliError::argument("duplicate option: --no-agents"));
+                    }
+                    no_agents = true;
                 }
                 "--code-execution" => {
                     if code_execution {
@@ -222,6 +230,7 @@ impl RunOptions {
             PreludeCliOptions {
                 skill_dirs,
                 no_skills,
+                no_agents,
             },
             code_execution_enabled,
         )?;

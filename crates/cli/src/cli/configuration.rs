@@ -16,6 +16,7 @@ pub(super) type Values<'a> = HashMap<&'a str, &'a OsString>;
 pub(super) struct PreludeCliOptions {
     pub skill_dirs: Vec<PathBuf>,
     pub no_skills: bool,
+    pub no_agents: bool,
 }
 
 /// Resolve mutually exclusive `--code-execution` / `--no-code-execution` boolean flags.
@@ -222,6 +223,7 @@ pub(super) fn definition(
         extra_skill_dirs: prelude_cli.skill_dirs,
         include_workspace_skills: None,
         skills_enabled: prelude_cli.no_skills.then_some(false),
+        agents_enabled: prelude_cli.no_agents.then_some(false),
         ..Default::default()
     };
     let credential = string(values, "--credential")?;

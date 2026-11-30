@@ -684,3 +684,124 @@ fn transient_tars_run_injects_prelude_skills_and_custom_slots_without_writing_fi
     assert!(serialized.contains("load_skill"), "{serialized}");
     assert_eq!(fs::read_dir(&workdir).unwrap().count(), 0);
 }
+
+#[test]
+fn no_agents_flag_disables_agents_prelude_and_collaboration_tools_across_cli_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("workspace");
+    fs::create_dir(&ws).unwrap();
+
+    // 1. session create --no-agents sets definition.prelude.agents_enabled = false and strips <available_agents>.
+    let store = dir.path().join("no-agents-store");
+    let created = json_out(
+        &cli(dir.path())
+            .current_dir(dir.path())
+            .args([
+                "session",
+                "create",
+                "--no-config",
+                "--store",
+                store.to_str().unwrap(),
+                "--provider",
+                "openai-chat",
+                "--model",
+                "m",
+                "--api-key-env",
+                "TARS_PRELUDE_KEY",
+                "--workspace",
+                ws.to_str().unwrap(),
+                "--no-agents",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let cid = created["conversation_id"].as_str().unwrap();
+    let (def_json, ctx_json): (String, String) = {
+        let conn = rusqlite::Connection::open(store.join("tars.db")).unwrap();
+        conn.query_row(
+            "SELECT definition_json, context_json FROM agents WHERE session_id = ?1 AND agent_id = ?1",
+            rusqlite::params![cid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    let def: Value = serde_json::from_str(&def_json).unwrap();
+    let ctx: Value = serde_json::from_str(&ctx_json).unwrap();
+    assert_eq!(def["prelude"]["agents_enabled"], false);
+    assert!(
+        ctx["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["meta"]["source"] != "tars:prelude:agents")
+    );
+
+    // 2. tars -p --no-agents omits <available_agents> and spawn_agent from wire request.
+    let (endpoint, requests) = server_once(json!({
+        "choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]
+    }));
+    let output = cli(dir.path())
+        .current_dir(dir.path())
+        .args([
+            "-p",
+            "hi",
+            "--no-config",
+            "--provider",
+            "openai-chat",
+            "--model",
+            "fixture-model",
+            "--api-key-env",
+            "TARS_PRELUDE_KEY",
+            "--endpoint",
+            &endpoint,
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--no-agents",
+            "--output-format",
+            "stream-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let req = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    let serialized = req.to_string();
+    assert!(req.get("tools").is_none(), "{req}");
+    assert!(!serialized.contains("tars:prelude:agents"), "{serialized}");
+    assert!(
+        !serialized.contains("workspace exploration"),
+        "{serialized}"
+    );
+    assert!(serialized.contains("capabilities: (none)"), "{serialized}");
+
+    // 3. Control without --no-agents includes spawn_agent tool and <available_agents> catalog.
+    let (endpoint2, requests2) = server_once(json!({
+        "choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]
+    }));
+    let output2 = cli(dir.path())
+        .current_dir(dir.path())
+        .args([
+            "-p",
+            "hi",
+            "--no-config",
+            "--provider",
+            "openai-chat",
+            "--model",
+            "fixture-model",
+            "--api-key-env",
+            "TARS_PRELUDE_KEY",
+            "--endpoint",
+            &endpoint2,
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--output-format",
+            "stream-json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output2.status.success(), "{output2:?}");
+    let req2 = requests2.recv_timeout(Duration::from_secs(5)).unwrap();
+    let tools_json = req2["tools"].to_string();
+    assert!(tools_json.contains("spawn_agent"), "{tools_json}");
+    assert!(req2.to_string().contains("<name>explore</name>"), "{req2}");
+}

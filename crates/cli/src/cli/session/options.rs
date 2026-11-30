@@ -142,6 +142,7 @@ fn is_known_session_option(flag: &str) -> bool {
             | "--trust-workspace-agents"
             | "--trust-workspace-mcp"
             | "--no-skills"
+            | "--no-agents"
             | "--code-execution"
             | "--no-code-execution"
             | "--stdin"
@@ -250,6 +251,7 @@ impl SessionCommand {
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
+        let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
         let mut stdin = false;
@@ -321,6 +323,12 @@ impl SessionCommand {
                         return Err(CliError::argument("duplicate option: --no-skills"));
                     }
                     no_skills = true;
+                }
+                "--no-agents" if command == "create" => {
+                    if no_agents {
+                        return Err(CliError::argument("duplicate option: --no-agents"));
+                    }
+                    no_agents = true;
                 }
                 "--code-execution" if command == "create" => {
                     if code_execution {
@@ -522,6 +530,7 @@ impl SessionCommand {
                     PreludeCliOptions {
                         skill_dirs,
                         no_skills,
+                        no_agents,
                     },
                     code_execution_enabled,
                 )?;
