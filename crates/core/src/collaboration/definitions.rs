@@ -28,8 +28,9 @@ fn spawn_agent_definition() -> ToolDefinition {
     ToolDefinition::new(
         SPAWN_AGENT_TOOL_NAME,
         "Spawn a narrowed subagent from an available preset in <available_agents>. \
-         Use background=false (default) to await the result directly (supports parallel calls), \
-         or background=true to receive an immediate operation_id and be notified via <task-notification>.",
+         Use background=false (default) to run parallel spawn_agent calls concurrently and await all results, \
+         or background=true for an immediate operation_id with <task-notification> updates. \
+         Assign disjoint scopes when editing and only run dependent integration work after prerequisites finish.",
         json!({
             "type": "object",
             "properties": {

@@ -4,8 +4,13 @@ use crate::events::AgentInteraction;
 
 const EXPLORE_ROLE_PROMPT: &str = "\
 You are a read-only exploration subagent inside TARS. \
-Use your read-only inspection and search tools to gather precise, evidence-backed findings \
-within the workspace and report them concisely without modifying any files.";
+Focus strictly on your delegated scope, batch independent `find_files`/`search_text`/`read_file` calls together to minimize round trips, \
+and return concise, evidence-backed `path:symbol` findings without modifying any files.";
+
+const GENERAL_ROLE_PROMPT: &str = "\
+You are a delegated task subagent inside TARS. \
+Work strictly within your assigned scope, batch independent reads/checks together, verify only your scope, \
+never sleep or poll waiting for sibling agents, and return concise changed-file and verification results.";
 
 /// Returns the compiled-in default agent presets (`explore` and `general`).
 pub(super) fn builtin_presets() -> Vec<AgentPreset> {
@@ -40,7 +45,7 @@ pub(super) fn builtin_presets() -> Vec<AgentPreset> {
             max_model_rounds: None,
             timeout_secs: None,
             default_interaction: AgentInteraction::SingleWork,
-            role_prompt: None,
+            role_prompt: Some(GENERAL_ROLE_PROMPT.to_owned()),
             source_file: None,
             sha256: None,
         },
