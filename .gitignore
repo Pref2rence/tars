@@ -11,3 +11,6 @@
 
 # Workspace-local private TARS directory
 /.tars/
+
+# Local standalone benchmark workspace (extractable to its own repository)
+/benchmark/
