@@ -453,12 +453,17 @@ fn command_sandbox_status_is_reported_on_stderr_but_not_in_json() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = if cfg!(target_os = "macos") {
-        "TARS: command sandbox: seatbelt: descendant lifecycle partial ("
+    if cfg!(target_os = "macos") {
+        assert!(
+            stderr.contains("TARS: command sandbox: seatbelt: descendant lifecycle partial ("),
+            "{stderr}"
+        );
     } else {
-        "TARS: command sandbox: bwrap: all dimensions full"
-    };
-    assert!(stderr.contains(expected), "{stderr}");
+        assert!(
+            !stderr.contains("TARS: command sandbox:"),
+            "unexpected all-full sandbox status on stderr: {stderr}"
+        );
+    }
     assert!(!stderr.contains("file read full"), "{stderr}");
     let run_report = report(&output);
     assert_eq!(run_report["status"], "completed");

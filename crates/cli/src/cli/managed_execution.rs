@@ -207,9 +207,12 @@ pub(super) fn report_command_details(session: &ManagedSession) {
 }
 
 /// Report the probed command sandbox in its short form when a session is
-/// opened for work. Sessions without the command tool print nothing.
+/// opened for work, suppressing noise when all dimensions are `Full`.
+/// Sessions without the command tool print nothing.
 pub(super) fn report_command_brief(session: &ManagedSession) {
-    if let Some(status) = session.command_status() {
+    if let Some(status) = session.command_status()
+        && !status.is_all_full()
+    {
         let _ = writeln!(
             io::stderr().lock(),
             "TARS: command sandbox: {}",

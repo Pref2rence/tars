@@ -22,6 +22,16 @@ impl SandboxStatus {
         matches!(self, Self::Available(_))
     }
 
+    /// Whether the sandbox is available with every capability dimension at `Full`.
+    pub fn is_all_full(&self) -> bool {
+        match self {
+            Self::Available(report) => dimensions(report)
+                .into_iter()
+                .all(|(_, capability)| *capability == Capability::Full),
+            Self::Unavailable(_) => false,
+        }
+    }
+
     /// The short form: the backend and only the dimensions that are not full,
     /// or the unavailable reason. All-full reports collapse to one phrase.
     pub fn brief(&self) -> String {
