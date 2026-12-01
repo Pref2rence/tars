@@ -136,8 +136,8 @@ fn command_definition(
     let mut def = definition();
     def.workspace_root = workspace_root;
     def.tools = tools;
-    def.max_model_rounds = 16;
-    def.max_tool_calls = 32;
+    def.max_model_rounds = Some(16);
+    def.max_tool_calls = Some(32);
     def.permission_mode = Some(PermissionMode::AcceptEdits);
     def
 }

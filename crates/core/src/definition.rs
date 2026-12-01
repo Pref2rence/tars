@@ -22,12 +22,12 @@ pub(crate) use mcp::{
     expand_template_recording, is_transport_header, redact_substitutions, valid_header_name,
     valid_header_value_template, valid_server_id, valid_url_template, validate_template,
 };
-pub(crate) use types::RenderOptions;
 pub use types::{
     CredentialRef, DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD,
     ModelSwitchOutcome, ModelSwitchTarget, Provider, SessionDefinition, SessionModelOverride,
     Temperature, apply_reasoning_effort, valid_credential_name, validate_reasoning_effort,
 };
+pub(crate) use types::{RenderOptions, limit_exceeds, min_limit};
 pub(crate) use types::{valid_environment_name, valid_http_endpoint};
 
 #[cfg(test)]

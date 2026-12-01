@@ -512,12 +512,10 @@ pub(super) fn resolve(
             .unwrap_or(256),
         max_model_rounds: options
             .max_model_rounds
-            .or(profile.and_then(|p| p.max_model_rounds))
-            .unwrap_or(10),
+            .or(profile.and_then(|p| p.max_model_rounds)),
         max_tool_calls: options
             .max_tool_calls
-            .or(profile.and_then(|p| p.max_tool_calls))
-            .unwrap_or(64),
+            .or(profile.and_then(|p| p.max_tool_calls)),
         // No default: an unset limit stays unset, and the Anthropic protocol
         // then rejects the request before it is sent.
         max_tokens,

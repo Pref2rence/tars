@@ -22,8 +22,8 @@ fn test_definition(
         credential: CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(120),
         retained_work_capacity: 8,
-        max_model_rounds: 1,
-        max_tool_calls: 1,
+        max_model_rounds: Some(1),
+        max_tool_calls: Some(1),
         max_tokens: if provider == Provider::Anthropic {
             Some(1024)
         } else {

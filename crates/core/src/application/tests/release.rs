@@ -159,7 +159,7 @@ async fn unclaimed_original_batches_are_retained_then_released_after_claim() {
     custom_runner(&host, runner);
     let mut definition = definition();
     definition.retained_work_capacity = 2;
-    definition.max_tool_calls = 1;
+    definition.max_tool_calls = Some(1);
     let session = host
         .create(PreparedCreate::persistent(
             definition,

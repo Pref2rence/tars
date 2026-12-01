@@ -95,8 +95,8 @@ fn base_definition(root: Option<&Path>, tools: Vec<WorkspaceTool>) -> SessionDef
         credential: CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(30),
         retained_work_capacity: 8,
-        max_model_rounds: 6,
-        max_tool_calls: 16,
+        max_model_rounds: Some(6),
+        max_tool_calls: Some(16),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -1290,4 +1290,74 @@ return { names: list.map(t => t.name), descRejected, callRejected };
     assert_eq!(out2["names"], json!(["read_file"]));
     assert_eq!(out2["descRejected"], true);
     assert_eq!(out2["callRejected"], true);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ptc10_subcall_read_file_bypasses_2000_line_and_64kib_llm_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let entries: Vec<String> = (0..2_600)
+        .map(|i| format!("  {{\"id\": {i}, \"value\": \"item-{i:04}-payload\"}}"))
+        .collect();
+    let big_json = format!("[\n{}\n]\n", entries.join(",\n"));
+    assert!(big_json.len() > 70 * 1024);
+    assert!(big_json.lines().count() > 2_600);
+    std::fs::write(dir.path().join("big.json"), &big_json).unwrap();
+
+    let ws = crate::workspace::Workspace::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let limits = WorkspaceToolLimits::default();
+    let resources = ToolResources::new(8);
+    let wt = WorkspaceTools::new(ws, limits, resources);
+    let settings = CodeExecutionSettings::default();
+    let host = SubcallHost::new(
+        settings,
+        BuiltinBindings::from_session(&[WorkspaceTool::ReadFile], false),
+        Some(wt.clone()),
+        None,
+    );
+
+    let call = make_call(
+        "run_code",
+        json!({
+            "code": r#"
+const desc = await tools.describe("read_file");
+const res = await read_file({ path: "big.json" });
+const parsed = JSON.parse(res.text);
+const explicit = await read_file({ path: "big.json", max_lines: 2605 });
+return {
+  truncated: res.truncated,
+  count: parsed.length,
+  lastId: parsed[parsed.length - 1].id,
+  explicitTruncated: explicit.truncated,
+  hasMaxCap: desc.parameters.properties.max_lines.maximum !== undefined
+};
+"#
+        }),
+    );
+    let reporter = test_reporter(std::slice::from_ref(&call));
+    let tool = RunCodeTool::new(host, settings, reporter.clone());
+    assert!(tool.definition().description.contains("no `fs`"));
+    assert!(tool.definition().description.contains("run_command"));
+
+    let payload = tool
+        .execute(
+            &call,
+            &CallControl::new(CancellationToken::new(), None),
+            None,
+        )
+        .await;
+    reporter.drain().await;
+    assert_eq!(
+        payload.status,
+        ToolResultStatus::Succeeded,
+        "{:?}",
+        payload.output.content
+    );
+    let out: Value =
+        serde_json::from_str(payload.output.content["output"].as_str().unwrap()).unwrap();
+    assert_eq!(out["truncated"], false);
+    assert_eq!(out["count"], 2600);
+    assert_eq!(out["lastId"], 2599);
+    assert_eq!(out["explicitTruncated"], false);
+    assert_eq!(out["hasMaxCap"], false);
 }

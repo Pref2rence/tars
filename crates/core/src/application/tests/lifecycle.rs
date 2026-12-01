@@ -176,7 +176,7 @@ async fn owner_panic_cancels_but_holds_writer_until_real_tool_stops() {
     ));
     custom_runner(&host, runner);
     let mut def = definition();
-    def.max_tool_calls = 1;
+    def.max_tool_calls = Some(1);
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))
         .await

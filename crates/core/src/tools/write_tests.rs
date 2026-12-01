@@ -1958,3 +1958,62 @@ async fn staged_checkpoints_skip_failed_writes_and_deduplicate_within_turn() {
     assert_eq!(existing_entry.size_bytes, 6);
     assert!(shared.take_staged_checkpoint_files().is_empty());
 }
+
+#[tokio::test]
+async fn tool_descriptions_and_read_before_write_errors_surface_clear_guidance() {
+    let (dir, shared) = tools(WorkspaceToolLimits::default(), WriteToolLimits::default());
+    let root = dir.path().canonicalize().unwrap();
+    let bound = shared.bind_for_test(
+        &[
+            WorkspaceTool::WriteFile,
+            WorkspaceTool::EditFile,
+            WorkspaceTool::RunCommand,
+        ],
+        reporter(&[]),
+    );
+    let write_def = bound[0].definition();
+    let edit_def = bound[1].definition();
+    let cmd_def = bound[2].definition();
+    assert!(write_def.description.contains("read_file"));
+    assert!(write_def.description.contains("run_command"));
+    assert!(edit_def.description.contains("read_file"));
+    assert!(edit_def.description.contains("run_command"));
+    assert!(cmd_def.description.contains("default timeout 120s"));
+    assert!(cmd_def.description.contains("timeout_secs"));
+
+    // Unread existing file rejection includes byte size & read_file guidance.
+    std::fs::write(root.join("preexisting.txt"), "line1\nline2\n").unwrap();
+    let abs = root.join("preexisting.txt").to_string_lossy().into_owned();
+    let unread_edit = invoke(
+        &shared,
+        WorkspaceTool::EditFile,
+        json!({"path": abs, "edits": [{"old_text": "line1", "new_text": "LINE1"}]}),
+    )
+    .await;
+    assert_eq!(unread_edit.status, ToolResultStatus::Rejected);
+    let unread_msg = unread_edit.output.content["error"].as_str().unwrap();
+    assert!(unread_msg.contains("12 bytes"), "{unread_msg}");
+    assert!(
+        unread_msg.contains("must be read with read_file before editing"),
+        "{unread_msg}"
+    );
+
+    // Read then external modification includes external change + byte/line count guidance.
+    let read = invoke(&shared, WorkspaceTool::ReadFile, json!({"path": abs})).await;
+    assert_eq!(read.status, ToolResultStatus::Succeeded);
+    std::fs::write(
+        root.join("preexisting.txt"),
+        "changed1\nchanged2\nchanged3\n",
+    )
+    .unwrap();
+    let stale_edit = invoke(
+        &shared,
+        WorkspaceTool::EditFile,
+        json!({"path": abs, "edits": [{"old_text": "line1", "new_text": "LINE1"}]}),
+    )
+    .await;
+    assert_eq!(stale_edit.status, ToolResultStatus::Rejected);
+    let stale_msg = stale_edit.output.content["error"].as_str().unwrap();
+    assert!(stale_msg.contains("changed externally"), "{stale_msg}");
+    assert!(stale_msg.contains("27 bytes, 3 lines"), "{stale_msg}");
+}

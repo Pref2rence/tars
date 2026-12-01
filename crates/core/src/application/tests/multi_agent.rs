@@ -712,8 +712,8 @@ async fn mid_turn_injection_and_transactional_delivered_commit() {
     let mut def = definition();
     def.workspace_root = Some(ws_root);
     def.tools = vec![WorkspaceTool::ListDirectory];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
 
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))
@@ -1709,8 +1709,8 @@ async fn child_approval_carries_agent_origin_and_aborts_cleanly_on_cancel() {
     def.workspace_root = Some(ws_root.clone());
     def.tools = vec![WorkspaceTool::WriteFile];
     def.permission_mode = Some(PermissionMode::Ask);
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
 
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))
@@ -2121,8 +2121,8 @@ async fn message_agent_enforces_max_rounds_and_rejects_timeout_widening() {
     def.tools = vec![WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::ReadOnly);
     def.work_timeout_secs = None;
-    def.max_model_rounds = 6;
-    def.max_tool_calls = 6;
+    def.max_model_rounds = Some(6);
+    def.max_tool_calls = Some(6);
 
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))
@@ -2235,8 +2235,8 @@ async fn transient_without_context_window_receives_mid_turn_inbox_injection() {
     def.workspace_root = Some(ws_root);
     def.tools = vec![WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::ReadOnly);
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
 
     let session = host
         .create(PreparedCreate::transient(def, Context::new()))
@@ -3317,6 +3317,87 @@ async fn expanded_agent_conversation_returns_agent_busy_when_child_is_running() 
     );
 
     child_release.notify_one();
+    session.wait_settled().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_spawn_agent_batch_enforces_atomic_concurrency_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let host = SessionHost::new(Some(store));
+
+    let entered_1 = Arc::new(Notify::new());
+    let entered_2 = Arc::new(Notify::new());
+    let release_1 = Arc::new(Notify::new());
+    let release_2 = Arc::new(Notify::new());
+    let held_gw = ScriptedGateway::new(
+        vec![
+            ScriptedStep {
+                entered: Some(entered_1.clone()),
+                release: Some(release_1.clone()),
+                response_text: Some("child 1 done".into()),
+                tool_calls: Vec::new(),
+                capture_blocks: None,
+                wait_for_cancel: false,
+            },
+            ScriptedStep {
+                entered: Some(entered_2.clone()),
+                release: Some(release_2.clone()),
+                response_text: Some("child 2 done".into()),
+                tool_calls: Vec::new(),
+                capture_blocks: None,
+                wait_for_cancel: false,
+            },
+        ],
+        "fallback",
+    );
+    host.set_test_gateway(Some(ScriptedGateway::simple("unused")));
+    host.set_test_agent_gateway(Some(Arc::new(move |_, _| Some(held_gw.clone()))));
+
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    session.set_coordinator_config(CoordinatorConfig {
+        max_active_ops_per_agent: 2,
+        max_active_child_ops_per_session: 4,
+        max_delegation_depth: 1,
+        ..CoordinatorConfig::default()
+    });
+    let root_id = entry_id(&session);
+
+    let make_req = |idx: usize| {
+        let mut req = spawn_req(&root_id, &format!("worker-{idx}"), &format!("task {idx}"));
+        req.source_block_id = Some(format!("blk-conc-{idx}"));
+        req
+    };
+    let (r0, r1, r2, r3) = tokio::join!(
+        session.spawn_agent(make_req(0)),
+        session.spawn_agent(make_req(1)),
+        session.spawn_agent(make_req(2)),
+        session.spawn_agent(make_req(3)),
+    );
+    let results = [r0, r1, r2, r3];
+    let succeeded = results.iter().filter(|res| res.is_ok()).count();
+    let rejected = results
+        .iter()
+        .filter(|res| {
+            matches!(
+                res,
+                Err(CoordinatorError::AgentConcurrencyLimit { limit: 2 })
+            )
+        })
+        .count();
+    assert_eq!(succeeded, 2, "expected exact 2 admissions under limit=2");
+    assert_eq!(rejected, 2, "expected 2 atomic concurrency rejections");
+
+    entered_1.notified().await;
+    entered_2.notified().await;
+    release_1.notify_one();
+    release_2.notify_one();
     session.wait_settled().await.unwrap();
     host.close(&session.target(), ClosePolicy::Save)
         .await

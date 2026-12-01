@@ -677,3 +677,90 @@ async fn observation_probe() {
     );
     assert_eq!(shared.metrics().started, 3);
 }
+
+#[tokio::test]
+async fn absolute_paths_inside_workspace_normalize_while_outside_and_escapes_fail() {
+    let (dir, shared) = tools(WorkspaceToolLimits::default());
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::create_dir(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+    std::fs::write(root.join("sub/hello.txt"), "hello\n").unwrap();
+
+    // Workspace root and nested file given as workspace-internal absolute paths work.
+    let listed = invoke(
+        &shared,
+        WorkspaceTool::ListDirectory,
+        json!({"path": root.to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(listed.status, ToolResultStatus::Succeeded);
+
+    let abs_file = root.join("sub/hello.txt").to_string_lossy().into_owned();
+    let read = invoke(&shared, WorkspaceTool::ReadFile, json!({"path": abs_file})).await;
+    assert_eq!(read.status, ToolResultStatus::Succeeded);
+    assert_eq!(read.output.content["text"], "hello\n");
+
+    let found = invoke(
+        &shared,
+        WorkspaceTool::FindFiles,
+        json!({"path": root.join("sub").to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(found.status, ToolResultStatus::Succeeded);
+
+    // Command workdir accepts workspace-internal absolute path and normalizes to relative.
+    let decoded_cmd = crate::tools::parameters::Params::decode(
+        WorkspaceTool::RunCommand,
+        &json!({
+            "command": "true",
+            "workdir": root.join("sub").to_string_lossy()
+        }),
+        shared.limits(),
+        shared.write_limits(),
+        shared.command_settings(),
+        Some(&root),
+    )
+    .expect("workspace-internal workdir decodes cleanly");
+    match decoded_cmd {
+        crate::tools::parameters::Params::Command(cmd) => {
+            assert_eq!(cmd.workdir.as_deref(), Some("sub"));
+        }
+        _ => unreachable!(),
+    }
+
+    // Outside workspace, sibling prefix collisions (`/root2`), parent traversal, VCS metadata, and symlink escapes fail.
+    let mut sibling_prefix = root.to_string_lossy().into_owned();
+    sibling_prefix.push_str("2/file.txt");
+    for bad in [
+        "/etc/passwd".to_owned(),
+        sibling_prefix,
+        format!("{}/../etc/passwd", root.display()),
+    ] {
+        let rejected = invoke(&shared, WorkspaceTool::ReadFile, json!({"path": bad})).await;
+        assert_eq!(rejected.status, ToolResultStatus::Rejected);
+    }
+
+    let vcs_find = invoke(
+        &shared,
+        WorkspaceTool::FindFiles,
+        json!({"path": root.join(".git").to_string_lossy()}),
+    )
+    .await;
+    assert_eq!(vcs_find.status, ToolResultStatus::Rejected);
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&outside_file, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside_file, root.join("sub/escape.txt")).unwrap();
+        let symlink_read = invoke(
+            &shared,
+            WorkspaceTool::ReadFile,
+            json!({"path": root.join("sub/escape.txt").to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(symlink_read.status, ToolResultStatus::Rejected);
+    }
+}

@@ -151,6 +151,7 @@ fn outside_justification_bounds_are_enforced_by_decoding() {
             &WorkspaceToolLimits::default(),
             &WriteToolLimits::default(),
             CommandSettings::default(),
+            None,
         )
     };
     assert!(decode(true, Some("x".repeat(1024))).is_ok());
@@ -284,8 +285,8 @@ fn command_definition_exposes_the_sandbox_and_timeout() {
         credential: crate::definition::CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(10),
         retained_work_capacity: 1,
-        max_model_rounds: 1,
-        max_tool_calls: 1,
+        max_model_rounds: Some(1),
+        max_tool_calls: Some(1),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,

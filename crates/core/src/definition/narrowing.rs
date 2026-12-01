@@ -398,18 +398,28 @@ pub fn narrow_child_definition(
             child.code_execution = None;
         }
         Some(Some(ce)) => {
-            let Some(pce) = parent.code_execution else {
-                return Err(NarrowingError::CodeExecutionEscalation);
-            };
             ce.validate()?;
-            if ce.timeout_secs > pce.timeout_secs
-                || ce.memory_limit_bytes > pce.memory_limit_bytes
-                || ce.stack_limit_bytes > pce.stack_limit_bytes
-                || ce.max_subcalls > pce.max_subcalls
-                || ce.max_concurrency > pce.max_concurrency
-                || ce.max_output_bytes > pce.max_output_bytes
-            {
-                return Err(NarrowingError::CodeExecutionEscalation);
+            if let Some(pce) = parent.code_execution {
+                if ce.timeout_secs > pce.timeout_secs
+                    || ce.memory_limit_bytes > pce.memory_limit_bytes
+                    || ce.stack_limit_bytes > pce.stack_limit_bytes
+                    || ce.max_subcalls > pce.max_subcalls
+                    || ce.max_concurrency > pce.max_concurrency
+                    || ce.max_output_bytes > pce.max_output_bytes
+                {
+                    return Err(NarrowingError::CodeExecutionEscalation);
+                }
+            } else {
+                // Read-only composition (`run_code` over existing read-only tools)
+                // does not widen filesystem or execution privileges for strictly
+                // read-only children using default resource bounds.
+                let is_strictly_readonly = req.permission_mode == Some(PermissionMode::ReadOnly)
+                    && child.command.is_none()
+                    && child.write_limits.is_none()
+                    && child.tools.iter().all(|t| t.is_readonly());
+                if !is_strictly_readonly || ce != CodeExecutionSettings::default() {
+                    return Err(NarrowingError::CodeExecutionEscalation);
+                }
             }
             child.code_execution = Some(ce);
         }
@@ -431,23 +441,27 @@ pub fn narrow_child_definition(
     }
 
     if let Some(rounds) = req.max_model_rounds {
-        if rounds > parent.max_model_rounds {
+        if let Some(parent_rounds) = parent.max_model_rounds
+            && rounds > parent_rounds
+        {
             return Err(NarrowingError::RoundLimitEscalation {
-                parent: parent.max_model_rounds,
+                parent: parent_rounds,
                 child: rounds,
             });
         }
-        child.max_model_rounds = rounds;
+        child.max_model_rounds = Some(rounds);
     }
 
     if let Some(tool_calls) = req.max_tool_calls {
-        if tool_calls > parent.max_tool_calls {
+        if let Some(parent_calls) = parent.max_tool_calls
+            && tool_calls > parent_calls
+        {
             return Err(NarrowingError::ToolCallLimitEscalation {
-                parent: parent.max_tool_calls,
+                parent: parent_calls,
                 child: tool_calls,
             });
         }
-        child.max_tool_calls = tool_calls;
+        child.max_tool_calls = Some(tool_calls);
     }
 
     if let Some(timeout) = req.work_timeout_secs {
@@ -485,8 +499,8 @@ mod tests {
             credential: CredentialRef::Environment("TARS_PARENT_KEY".into()),
             work_timeout_secs: Some(120),
             retained_work_capacity: 16,
-            max_model_rounds: 8,
-            max_tool_calls: 16,
+            max_model_rounds: Some(8),
+            max_tool_calls: Some(16),
             max_tokens: Some(4096),
             reasoning_effort: Some("medium".into()),
             temperature: None,
@@ -611,10 +625,30 @@ mod tests {
             child.mcp_servers[0].approval,
             parent.mcp_servers[0].approval
         );
-        assert_eq!(child.max_model_rounds, 4);
-        assert_eq!(child.max_tool_calls, 6);
+        assert_eq!(child.max_model_rounds, Some(4));
+        assert_eq!(child.max_tool_calls, Some(6));
         assert_eq!(child.work_timeout_secs, Some(30));
         assert_eq!(child.permission_mode, Some(PermissionMode::ReadOnly));
+
+        let mut unlimited_parent = full_parent_definition(&parent_root);
+        unlimited_parent.max_model_rounds = None;
+        unlimited_parent.max_tool_calls = None;
+        let inherited_unlimited =
+            narrow_child_definition(&unlimited_parent, &ChildNarrowingRequest::default())
+                .expect("unlimited parent narrows cleanly with inherited unlimited bounds");
+        assert_eq!(inherited_unlimited.max_model_rounds, None);
+        assert_eq!(inherited_unlimited.max_tool_calls, None);
+        let narrowed_from_unlimited = narrow_child_definition(
+            &unlimited_parent,
+            &ChildNarrowingRequest {
+                max_model_rounds: Some(4),
+                max_tool_calls: Some(12),
+                ..Default::default()
+            },
+        )
+        .expect("unlimited parent accepts finite child ceilings");
+        assert_eq!(narrowed_from_unlimited.max_model_rounds, Some(4));
+        assert_eq!(narrowed_from_unlimited.max_tool_calls, Some(12));
     }
 
     #[test]

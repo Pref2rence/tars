@@ -93,7 +93,7 @@ pub(crate) fn run_code_tool_definition(bindings: BuiltinBindings) -> ToolDefinit
     }
     if bindings.read_file {
         helpers.push(
-            "- `await read_file({ path, start_line, max_lines })` -> `{ path, start_line, end_line, text, scanned_bytes, truncated, limit_reason }`",
+            "- `await read_file({ path, start_line, max_lines })` -> `{ path, start_line, end_line, text, scanned_bytes, truncated, limit_reason }` (omitting `max_lines` inside `run_code` reads the full file up to the workspace scan limit instead of stopping at 1000/2000 lines)",
         );
     }
     if bindings.search_text {
@@ -120,7 +120,7 @@ pub(crate) fn run_code_tool_definition(bindings: BuiltinBindings) -> ToolDefinit
          Each call runs in a fresh stateless sandbox (variables do not persist across calls), so combine multi-step reads and aggregations into one script when possible. \
          Your code runs inside `(async () => {{ <code> }})()` — use top-level `await`, `Promise.all(...)`, and `return <value>` (if `return` is omitted, buffered `console.log` output is returned). \
          Available async helpers (on both global scope and `tools.*`, accepting an object or positional args):\n{}\n\
-         No `fs`, `process`, `require`, `import()`, or `fetch` exists.",
+         Strictly read-only: no `fs`, `process`, `require`, `import()`, `fetch`, `run_command`, `write_file`, `edit_file`, or `spawn_agent` exists inside `run_code` (use top-level tools for edits, shell commands, or subagents; returned value is capped at 32 KiB by default).",
         helpers.join("\n")
     );
 

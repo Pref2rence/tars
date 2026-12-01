@@ -127,6 +127,8 @@ pub(super) struct CoordinatorState {
     pub(super) scheduler_task: Option<JoinHandle<()>>,
     pub(super) child_saves_in_flight: usize,
     pub(super) admissions_in_flight: usize,
+    pub(super) pending_caller_ops: HashMap<String, usize>,
+    pub(super) pending_child_ops: usize,
 }
 
 struct AdmissionInFlightGuard(Arc<SessionCoordinator>);
@@ -138,6 +140,57 @@ impl Drop for AdmissionInFlightGuard {
             state.admissions_in_flight = state.admissions_in_flight.saturating_sub(1);
         }
         self.0.state_changed.notify_waiters();
+    }
+}
+
+struct ConcurrencyReservationGuard {
+    coord: Arc<SessionCoordinator>,
+    caller_agent_id: String,
+    counts_as_child: bool,
+    committed: bool,
+}
+
+impl ConcurrencyReservationGuard {
+    fn new(coord: &Arc<SessionCoordinator>, caller_agent_id: &str, counts_as_child: bool) -> Self {
+        Self {
+            coord: Arc::clone(coord),
+            caller_agent_id: caller_agent_id.to_owned(),
+            counts_as_child,
+            committed: false,
+        }
+    }
+
+    fn commit_under_lock(&mut self, state: &mut CoordinatorState) {
+        if !self.committed {
+            Self::release_from_state(state, &self.caller_agent_id, self.counts_as_child);
+            self.committed = true;
+        }
+    }
+
+    fn release_from_state(
+        state: &mut CoordinatorState,
+        caller_agent_id: &str,
+        counts_as_child: bool,
+    ) {
+        if let Some(count) = state.pending_caller_ops.get_mut(caller_agent_id) {
+            if *count <= 1 {
+                state.pending_caller_ops.remove(caller_agent_id);
+            } else {
+                *count -= 1;
+            }
+        }
+        if counts_as_child {
+            state.pending_child_ops = state.pending_child_ops.saturating_sub(1);
+        }
+    }
+}
+
+impl Drop for ConcurrencyReservationGuard {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut state = self.coord.state.lock().expect("coord lock");
+            Self::release_from_state(&mut state, &self.caller_agent_id, self.counts_as_child);
+        }
     }
 }
 
@@ -410,6 +463,8 @@ impl SessionCoordinator {
                 scheduler_task: None,
                 child_saves_in_flight: 0,
                 admissions_in_flight: 0,
+                pending_caller_ops: HashMap::new(),
+                pending_child_ops: 0,
             }),
         });
         background_shells.attach_hooks(Arc::new(CoordinatorShellHooks(Arc::downgrade(&coord))));
@@ -1220,7 +1275,7 @@ impl SessionCoordinator {
                         .map(|d| d.initial_permission_mode())
                 })
                 .unwrap_or(PermissionMode::Ask);
-            let state = self.state.lock().expect("coord lock");
+            let mut state = self.state.lock().expect("coord lock");
             let caller_unit = state
                 .agents
                 .get(&req.caller_agent_id)
@@ -1256,8 +1311,6 @@ impl SessionCoordinator {
                     max_depth: state.config.max_delegation_depth,
                 });
             }
-
-            check_concurrency_limits(&state, &req.caller_agent_id, &self.entry_agent_id)?;
 
             let caller_def = if req.caller_agent_id == self.entry_agent_id {
                 entry_state
@@ -1313,6 +1366,15 @@ impl SessionCoordinator {
             let child_def = narrow_child_definition(&caller_def, &effective_narrowing)?;
             check_permission_mode_narrowing(caller_live_mode, child_def.initial_permission_mode())?;
 
+            // Reserve concurrency slot only as the final fallible step under `state`
+            // and wrap it in a guard AFTER `state` unlocks so early returns never re-lock `state`.
+            reserve_concurrency_slot_in_state(
+                &mut state,
+                &req.caller_agent_id,
+                &self.entry_agent_id,
+                true,
+            )?;
+
             (
                 caller_def,
                 caller_live_mode,
@@ -1323,6 +1385,8 @@ impl SessionCoordinator {
                 crate::time::current_time_ms(),
             )
         };
+        let mut concurrency_guard =
+            ConcurrencyReservationGuard::new(self, &req.caller_agent_id, true);
         let _ = (caller_def, caller_live_mode);
 
         let initial_context = build_initial_child_context(req.role_prompt.as_deref());
@@ -1479,6 +1543,7 @@ impl SessionCoordinator {
             state.agent_order.push(agent_id.clone());
             state.agents.insert(agent_id.clone(), unit);
             state.operations.insert(operation_id.clone(), op_record);
+            concurrency_guard.commit_under_lock(&mut state);
         }
 
         if req.execution_mode == OperationExecutionMode::Background {
@@ -1595,6 +1660,7 @@ impl SessionCoordinator {
         }
 
         let operation_id = uuid::Uuid::now_v7().to_string();
+        let counts_as_child = req.target_agent_id != self.entry_agent_id;
         let (depth, root_turn_id, effective_timeout_secs, created_at_ms) = {
             let entry_state = entry.lock();
             let entry_live_mode = entry_state
@@ -1609,9 +1675,6 @@ impl SessionCoordinator {
                 })
                 .unwrap_or(PermissionMode::Ask);
             let mut state = self.state.lock().expect("coord lock");
-
-            // Check concurrency limits before borrowing mutable target_unit.
-            check_concurrency_limits(&state, &req.caller_agent_id, &self.entry_agent_id)?;
 
             // Ancestor cycle detection.
             if req.target_agent_id == self.entry_agent_id {
@@ -1747,8 +1810,14 @@ impl SessionCoordinator {
                 .work_timeout_secs
                 .map_or(effective_timeout, |pt| effective_timeout.min(pt));
 
-            // Atomically reserve the target agent before releasing Coordinator::state so
-            // concurrent callers cannot both enter `admit_operation` for the same agent.
+            // Atomically reserve concurrency & the target agent as the final step before
+            // releasing Coordinator::state so early errors never re-lock `state`.
+            reserve_concurrency_slot_in_state(
+                &mut state,
+                &req.caller_agent_id,
+                &self.entry_agent_id,
+                counts_as_child,
+            )?;
             let target_unit_mut = state
                 .agents
                 .get_mut(&req.target_agent_id)
@@ -1763,6 +1832,8 @@ impl SessionCoordinator {
             )
         };
 
+        let mut concurrency_guard =
+            ConcurrencyReservationGuard::new(self, &req.caller_agent_id, counts_as_child);
         let mut reservation = TargetAgentReservation {
             coord: self.clone(),
             target_agent_id: req.target_agent_id.clone(),
@@ -1865,17 +1936,17 @@ impl SessionCoordinator {
 
         {
             let mut state = self.state.lock().expect("coord lock");
-            let target_unit = state
-                .agents
-                .get_mut(&req.target_agent_id)
-                .ok_or_else(|| CoordinatorError::UnknownAgent(req.target_agent_id.clone()))?;
+            let Some(target_unit) = state.agents.get_mut(&req.target_agent_id) else {
+                drop(state);
+                return Err(CoordinatorError::UnknownAgent(req.target_agent_id.clone()));
+            };
             if target_unit.active_operation_id.as_deref() != Some(operation_id.as_str()) {
+                let active_operation_id =
+                    target_unit.active_operation_id.clone().unwrap_or_default();
+                drop(state);
                 return Err(CoordinatorError::AgentBusy {
                     agent_id: req.target_agent_id.clone(),
-                    active_operation_id: target_unit
-                        .active_operation_id
-                        .clone()
-                        .unwrap_or_default(),
+                    active_operation_id,
                 });
             }
             if let Some(source_block_id) = &req.source_block_id {
@@ -1886,6 +1957,7 @@ impl SessionCoordinator {
             }
             state.operations.insert(operation_id.clone(), op_record);
             reservation.committed = true;
+            concurrency_guard.commit_under_lock(&mut state);
         }
 
         if req.execution_mode == OperationExecutionMode::Background {
@@ -3055,8 +3127,10 @@ impl SessionCoordinator {
                     BlockMeta::from_source(TASK_NOTIFICATION_SOURCE),
                 )
             };
-            let max_rounds =
-                max_rounds_override.map(|r| r.min(unit.descriptor.definition.max_model_rounds));
+            let max_rounds = max_rounds_override.map(|r| {
+                crate::definition::min_limit(Some(r), unit.descriptor.definition.max_model_rounds)
+                    .unwrap_or(r)
+            });
             match handle.submit_with_max_rounds(
                 SubmitRequest {
                     request_key: operation_id.clone(),
@@ -4965,18 +5039,25 @@ fn has_ancestor_agent<'a>(
     false
 }
 
-fn check_concurrency_limits(
-    state: &CoordinatorState,
+fn reserve_concurrency_slot_in_state(
+    state: &mut CoordinatorState,
     caller_agent_id: &str,
     entry_agent_id: &str,
+    counts_as_child: bool,
 ) -> Result<(), CoordinatorError> {
+    let caller_pending = state
+        .pending_caller_ops
+        .get(caller_agent_id)
+        .copied()
+        .unwrap_or(0);
     let caller_active = state
         .operations
         .values()
         .filter(|op| {
             op.status.is_active() && op.parent_agent_id.as_deref() == Some(caller_agent_id)
         })
-        .count();
+        .count()
+        + caller_pending;
     if caller_active >= state.config.max_active_ops_per_agent {
         return Err(CoordinatorError::AgentConcurrencyLimit {
             limit: state.config.max_active_ops_per_agent,
@@ -4986,11 +5067,19 @@ fn check_concurrency_limits(
         .operations
         .values()
         .filter(|op| op.status.is_active() && op.target_agent_id != entry_agent_id)
-        .count();
+        .count()
+        + state.pending_child_ops;
     if session_child_active >= state.config.max_active_child_ops_per_session {
         return Err(CoordinatorError::SessionConcurrencyLimit {
             limit: state.config.max_active_child_ops_per_session,
         });
+    }
+    *state
+        .pending_caller_ops
+        .entry(caller_agent_id.to_owned())
+        .or_insert(0) += 1;
+    if counts_as_child {
+        state.pending_child_ops += 1;
     }
     Ok(())
 }
@@ -5123,21 +5212,31 @@ fn verify_capability_coverage(
 
     // 6. Code execution
     if let Some(tce) = target.code_execution {
-        let Some(cce) = caller.code_execution else {
-            return Err(CoordinatorError::CapabilityMismatch(
-                "target code_execution absent from caller".into(),
-            ));
-        };
-        if tce.timeout_secs > cce.timeout_secs
-            || tce.memory_limit_bytes > cce.memory_limit_bytes
-            || tce.stack_limit_bytes > cce.stack_limit_bytes
-            || tce.max_subcalls > cce.max_subcalls
-            || tce.max_concurrency > cce.max_concurrency
-            || tce.max_output_bytes > cce.max_output_bytes
-        {
-            return Err(CoordinatorError::CapabilityMismatch(
-                "target code_execution exceeds caller bounds".into(),
-            ));
+        if let Some(cce) = caller.code_execution {
+            if tce.timeout_secs > cce.timeout_secs
+                || tce.memory_limit_bytes > cce.memory_limit_bytes
+                || tce.stack_limit_bytes > cce.stack_limit_bytes
+                || tce.max_subcalls > cce.max_subcalls
+                || tce.max_concurrency > cce.max_concurrency
+                || tce.max_output_bytes > cce.max_output_bytes
+            {
+                return Err(CoordinatorError::CapabilityMismatch(
+                    "target code_execution exceeds caller bounds".into(),
+                ));
+            }
+        } else {
+            let target_is_strictly_readonly = target.initial_permission_mode()
+                == crate::permission::PermissionMode::ReadOnly
+                && target.command.is_none()
+                && target.write_limits.is_none()
+                && target.tools.iter().all(|t| t.is_readonly());
+            if !target_is_strictly_readonly
+                || tce != crate::definition::CodeExecutionSettings::default()
+            {
+                return Err(CoordinatorError::CapabilityMismatch(
+                    "target code_execution absent from caller".into(),
+                ));
+            }
         }
     }
 
@@ -5162,19 +5261,20 @@ fn verify_capability_coverage(
     }
 
     // 9. Rounds, tool calls, and timeouts
-    if target.max_model_rounds > caller.max_model_rounds {
+    if crate::definition::limit_exceeds(target.max_model_rounds, caller.max_model_rounds) {
         return Err(CoordinatorError::CapabilityMismatch(
             "target max_model_rounds exceeds caller".into(),
         ));
     }
     if let Some(req_rounds) = requested_max_rounds
-        && (req_rounds > caller.max_model_rounds || req_rounds > target.max_model_rounds)
+        && (crate::definition::limit_exceeds(Some(req_rounds), caller.max_model_rounds)
+            || crate::definition::limit_exceeds(Some(req_rounds), target.max_model_rounds))
     {
         return Err(CoordinatorError::CapabilityMismatch(
             "requested max_rounds exceeds caller or target ceiling".into(),
         ));
     }
-    if target.max_tool_calls > caller.max_tool_calls {
+    if crate::definition::limit_exceeds(target.max_tool_calls, caller.max_tool_calls) {
         return Err(CoordinatorError::CapabilityMismatch(
             "target max_tool_calls exceeds caller".into(),
         ));

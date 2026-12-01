@@ -59,6 +59,14 @@ impl WorkspaceTool {
             _ => None,
         }
     }
+
+    /// Whether this workspace capability is strictly read-only.
+    pub const fn is_readonly(self) -> bool {
+        matches!(
+            self,
+            Self::ListDirectory | Self::ReadFile | Self::SearchText | Self::FindFiles
+        )
+    }
 }
 
 /// Every built-in tool advertised by TARS across workspace, history, skill, and code-execution capabilities.

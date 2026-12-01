@@ -1582,8 +1582,8 @@ async fn test_be07_recall_runs_in_read_only_and_ask_without_approval() {
         def.workspace_root = Some(ws_dir.path().canonicalize().unwrap());
         def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
         def.permission_mode = Some(mode);
-        def.max_model_rounds = 3;
-        def.max_tool_calls = 5;
+        def.max_model_rounds = Some(3);
+        def.max_tool_calls = Some(5);
 
         let session = host
             .create(PreparedCreate::persistent(def, Context::new()))
@@ -1688,7 +1688,7 @@ async fn test_be08_compaction_brief_ends_with_recall_pointer_and_recall_lists_or
     host.set_test_gateway(Some(gateway.clone() as Arc<dyn ModelGateway>));
 
     let mut def = compacting_definition(None);
-    def.max_tool_calls = 5;
+    def.max_tool_calls = Some(5);
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))
         .await
@@ -2399,8 +2399,8 @@ async fn test_be16_persistent_list_directory_spills_at_entry_while_transient_doe
         crate::definition::WorkspaceTool::ListDirectory,
         crate::definition::WorkspaceTool::ReadFile,
     ];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
 
     let session = persistent_host
         .create(PreparedCreate::persistent(def.clone(), Context::new()))
@@ -2627,8 +2627,8 @@ async fn test_be17_spill_recall_and_subsequent_summary_uses_preview_not_original
     let mut def = compacting_definition(Some(40_000));
     def.workspace_root = Some(ws_root);
     def.tools = vec![crate::definition::WorkspaceTool::ListDirectory];
-    def.max_model_rounds = 6;
-    def.max_tool_calls = 6;
+    def.max_model_rounds = Some(6);
+    def.max_tool_calls = Some(6);
 
     let session = host
         .create(PreparedCreate::persistent(def, Context::new()))

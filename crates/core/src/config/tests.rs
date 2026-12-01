@@ -40,7 +40,8 @@ fn file_relative_paths_preset_and_explicit_fields_resolve_once() {
     assert_eq!(definition.model, "explicit");
     assert_eq!(definition.provider, Provider::OpenAiChat);
     assert_eq!(definition.work_timeout_secs, Some(17));
-    assert_eq!(definition.max_model_rounds, 3);
+    assert_eq!(definition.max_model_rounds, Some(3));
+    assert_eq!(definition.max_tool_calls, None);
     assert_eq!(
         definition.credential,
         CredentialRef::Environment("FIXTURE_TOKEN".into())

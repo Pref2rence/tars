@@ -195,8 +195,8 @@ async fn interrupted(
     let mut def = definition();
     def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
     def.workspace_root = Some(std::env::current_dir().unwrap());
-    def.max_tool_calls = 4;
-    def.max_model_rounds = 4;
+    def.max_tool_calls = Some(4);
+    def.max_model_rounds = Some(4);
     if matches!(shape, Shape::Deadline) {
         def.work_timeout_secs = Some(1);
     }
@@ -505,8 +505,8 @@ async fn repair_processor_failures_and_commit_collisions_cannot_be_adopted_as_co
             .allow_builtin_repair())
         }));
         let mut def = definition();
-        def.max_model_rounds = 4;
-        def.max_tool_calls = 4;
+        def.max_model_rounds = Some(4);
+        def.max_tool_calls = Some(4);
         let session = host
             .create(PreparedCreate::transient(
                 def,

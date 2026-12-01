@@ -85,7 +85,9 @@ pub(crate) fn run(
     #[cfg(unix)]
     match params {
         Params::List(p) => list(workspace, p, limits, control),
-        Params::Read(p) => read(workspace, p, limits, observations, control),
+        Params::Read(p) => {
+            read_with_default_lines(workspace, p, limits, observations, 1000, control)
+        }
         Params::Search(_) => Err(OperationError::Rejected(
             "search_text must use the sandboxed search executor".into(),
         )),
@@ -122,6 +124,47 @@ pub(crate) fn run(
             limits,
             write_limits,
             observations,
+            control,
+        );
+        Err(WorkspaceError::UnsupportedPlatform.into())
+    }
+}
+
+/// Execute a read-only filesystem operation (`list_directory`, `read_file`, or
+/// `find_files`) with an explicit default line cap for `read_file`.
+pub(crate) fn run_readonly(
+    workspace: &Workspace,
+    params: &Params,
+    limits: &WorkspaceToolLimits,
+    observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
+    default_read_lines: usize,
+    control: &OperationControl,
+) -> Result<Value, OperationError> {
+    control.check()?;
+    #[cfg(unix)]
+    match params {
+        Params::List(p) => list(workspace, p, limits, control),
+        Params::Read(p) => read_with_default_lines(
+            workspace,
+            p,
+            limits,
+            observations,
+            default_read_lines,
+            control,
+        ),
+        Params::Find(p) => super::find::find_files(workspace, p, limits, control),
+        _ => Err(OperationError::Rejected(
+            "only read-only filesystem operations are allowed".into(),
+        )),
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (
+            workspace,
+            params,
+            limits,
+            observations,
+            default_read_lines,
             control,
         );
         Err(WorkspaceError::UnsupportedPlatform.into())
@@ -272,11 +315,12 @@ pub(crate) fn json_escaped_len(ch: char) -> usize {
 }
 
 #[cfg(unix)]
-fn read(
+fn read_with_default_lines(
     workspace: &Workspace,
     p: &ReadParams,
     limits: &WorkspaceToolLimits,
     observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
+    default_max_lines: usize,
     control: &OperationControl,
 ) -> Result<Value, OperationError> {
     let file = workspace.file(&p.path)?;
@@ -286,7 +330,7 @@ fn read(
         bounded_text(file, limits.max_file_scan_bytes, control, &mut scanned)?;
     let version = FileVersion::from_stat_and_content(&stat, text.as_bytes());
     let start = p.start_line.unwrap_or(1);
-    let max_lines = p.max_lines.unwrap_or(1000);
+    let max_lines = p.max_lines.unwrap_or(default_max_lines);
     let mut output = json!({"path":p.path,"start_line":start,"end_line":null,"text":"","scanned_bytes":scanned,"truncated":scan_limited,"limit_reason":if scan_limited { Some("file_scan_bytes") } else { None }});
     let path_escaped_bytes: usize = p.path.chars().map(json_escaped_len).sum();
     let content_budget = limits
@@ -450,8 +494,8 @@ pub(super) fn precheck_write(
         };
         let Some(recorded_version) = recorded_version else {
             return Err(OperationError::Rejected(format!(
-                "file '{}' already exists and must be read with read_file before overwriting",
-                p.path
+                "file '{}' ({} bytes) already exists and must be read with read_file before overwriting (if inspected via run_command, read it once with read_file first)",
+                p.path, stat.st_size
             )));
         };
 
@@ -486,9 +530,12 @@ pub(super) fn precheck_write(
         })?;
         let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
         if current_version != recorded_version {
+            let lines = original_text.lines().count();
             return Err(OperationError::Rejected(format!(
-                "file '{}' has changed since it was read; read it again before overwriting",
-                p.path
+                "file '{}' has changed externally since it was read (now {} bytes, {} lines); read it again with read_file before overwriting",
+                p.path,
+                original_text.len(),
+                lines,
             )));
         }
 
@@ -642,8 +689,8 @@ pub(super) fn precheck_edit(
     };
     let Some(recorded_version) = recorded_version else {
         return Err(OperationError::Rejected(format!(
-            "file '{}' must be read with read_file before editing",
-            p.path
+            "file '{}' ({} bytes) must be read with read_file before editing (if modified or created by run_command, read its latest contents with read_file first)",
+            p.path, stat.st_size
         )));
     };
 
@@ -677,9 +724,12 @@ pub(super) fn precheck_edit(
         .map_err(|_| OperationError::Rejected("file content is binary or invalid UTF-8".into()))?;
     let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
     if current_version != recorded_version {
+        let lines = original_text.lines().count();
         return Err(OperationError::Rejected(format!(
-            "file '{}' has changed since it was read; read it again before editing",
-            p.path
+            "file '{}' has changed externally since it was read (now {} bytes, {} lines); read it again with read_file before editing",
+            p.path,
+            original_text.len(),
+            lines,
         )));
     }
 

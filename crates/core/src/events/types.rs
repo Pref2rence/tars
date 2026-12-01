@@ -29,7 +29,7 @@ pub const DEFAULT_SIBLING_DEBOUNCE_MS: u64 = 50;
 pub const DEFAULT_DELEGATION_MAX_DEPTH: u32 = 1;
 
 /// Default maximum concurrent active delegated operations initiated by a single agent.
-pub const DEFAULT_MAX_ACTIVE_OPS_PER_AGENT: usize = 2;
+pub const DEFAULT_MAX_ACTIVE_OPS_PER_AGENT: usize = 4;
 
 /// Default maximum concurrent active child operations across a single session.
 pub const DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION: usize = 4;

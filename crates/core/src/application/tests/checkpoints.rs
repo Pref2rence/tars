@@ -29,8 +29,8 @@ fn write_session_def(
         WorkspaceTool::WriteFile,
         WorkspaceTool::EditFile,
     ];
-    def.max_model_rounds = 6;
-    def.max_tool_calls = 8;
+    def.max_model_rounds = Some(6);
+    def.max_tool_calls = Some(8);
     def.permission_mode = Some(PermissionMode::FullAccess);
     def
 }

@@ -35,8 +35,8 @@ fn base_definition(endpoint: &str, root: &Path) -> SessionDefinition {
         credential: CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(10),
         retained_work_capacity: 8,
-        max_model_rounds: 4,
-        max_tool_calls: 5,
+        max_model_rounds: Some(4),
+        max_tool_calls: Some(5),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -360,7 +360,7 @@ async fn full_access_refuses_writes_into_dot_tars_and_in_workspace_store() {
         let fixture = Fixture::new("openai-chat", replies, None);
         let host = SessionHost::new(Some(store.clone()));
         let mut def = base_definition(&fixture.endpoint, root.path());
-        def.max_tool_calls = 16;
+        def.max_tool_calls = Some(16);
         def.permission_mode = Some(PermissionMode::FullAccess);
         let session = host
             .create(PreparedCreate::persistent(def, Context::default()))

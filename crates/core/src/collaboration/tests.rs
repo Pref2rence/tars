@@ -158,8 +158,8 @@ fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> Session
         credential: CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(30),
         retained_work_capacity: 16,
-        max_model_rounds: 6,
-        max_tool_calls: 16,
+        max_model_rounds: Some(6),
+        max_tool_calls: Some(16),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -594,6 +594,7 @@ async fn explore_inherits_find_files_when_parent_enables_it() {
     assert_eq!(child_reqs.len(), 1);
     assert!(child_reqs[0].tools.contains(&"read_file".to_owned()));
     assert!(child_reqs[0].tools.contains(&"find_files".to_owned()));
+    assert!(child_reqs[0].tools.contains(&"run_code".to_owned()));
     assert!(!child_reqs[0].tools.contains(&"write_file".to_owned()));
 }
 

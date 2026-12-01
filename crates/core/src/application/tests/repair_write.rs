@@ -52,8 +52,8 @@ async fn wm08_write_cancelled_before_rename_unknown_outcome_old_content_and_clea
         WorkspaceTool::WriteFile,
         WorkspaceTool::EditFile,
     ];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::FullAccess);
 
     let session = host
@@ -265,8 +265,8 @@ async fn wm08_write_cancelled_after_rename_unknown_outcome_new_content() {
         WorkspaceTool::WriteFile,
         WorkspaceTool::EditFile,
     ];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::FullAccess);
 
     let session = host
@@ -455,8 +455,8 @@ async fn wm08_remove_unpaired_shows_write_warning_for_interrupted_write() {
     def.credential = CredentialRef::Environment("PATH".into());
     def.workspace_root = Some(std::fs::canonicalize(&workspace).unwrap());
     def.tools = vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::FullAccess);
 
     let session = host
@@ -542,8 +542,8 @@ async fn wm09_read_and_write_cancelled_during_approval_wait_neither_started_adop
     def.credential = CredentialRef::Environment("PATH".into());
     def.workspace_root = Some(std::fs::canonicalize(&workspace).unwrap());
     def.tools = vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::Ask);
 
     let session = host
@@ -624,8 +624,8 @@ async fn wm09_rejected_write_and_cancelled_write_during_approval_adopts_rejected
     def.credential = CredentialRef::Environment("PATH".into());
     def.workspace_root = Some(std::fs::canonicalize(&workspace).unwrap());
     def.tools = vec![WorkspaceTool::WriteFile];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::Ask);
 
     let session = host
@@ -710,8 +710,8 @@ async fn wm09_read_and_write_cancelled_before_rename_adopts_both_warns_write_onl
     def.credential = CredentialRef::Environment("PATH".into());
     def.workspace_root = Some(std::fs::canonicalize(&workspace).unwrap());
     def.tools = vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile];
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.permission_mode = Some(PermissionMode::AcceptEdits);
     // Limit concurrency to 1 so read_file finishes and is recorded in the batch
     // before write_file reaches the test gate.

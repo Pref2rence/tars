@@ -575,7 +575,7 @@ fn build_narrowing_request(
 
     let max_model_rounds = preset
         .max_model_rounds
-        .map(|r| r.min(caller_def.max_model_rounds));
+        .map(|r| crate::definition::min_limit(Some(r), caller_def.max_model_rounds).unwrap_or(r));
     let work_timeout_secs = preset
         .timeout_secs
         .map(|t| match caller_def.work_timeout_secs {
@@ -588,16 +588,13 @@ fn build_narrowing_request(
             .tools
             .iter()
             .copied()
-            .filter(|t| {
-                matches!(
-                    t,
-                    WorkspaceTool::ReadFile
-                        | WorkspaceTool::ListDirectory
-                        | WorkspaceTool::SearchText
-                        | WorkspaceTool::FindFiles
-                )
-            })
+            .filter(|t| t.is_readonly())
             .collect();
+        let code_execution = if caller_def.code_execution.is_some() {
+            None
+        } else {
+            Some(Some(crate::definition::CodeExecutionSettings::default()))
+        };
         return Ok(ChildNarrowingRequest {
             model_override,
             workspace_root: None,
@@ -605,7 +602,7 @@ fn build_narrowing_request(
             tool_limits: None,
             write_limits: Some(None),
             command: Some(None),
-            code_execution: None,
+            code_execution,
             mcp_server_ids: Some(Vec::new()),
             max_model_rounds,
             max_tool_calls: None,

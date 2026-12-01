@@ -45,8 +45,8 @@ async fn repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_cont
             def.credential = CredentialRef::Environment("PATH".into());
             def.workspace_root = Some(std::fs::canonicalize(workspace).unwrap());
             def.tools = vec![WorkspaceTool::ReadFile];
-            def.max_model_rounds = 4;
-            def.max_tool_calls = 4;
+            def.max_model_rounds = Some(4);
+            def.max_tool_calls = Some(4);
             def.max_tokens = (provider == Provider::Anthropic).then_some(1024);
             let mut session = host
                 .create(PreparedCreate::persistent(def, Context::new()))

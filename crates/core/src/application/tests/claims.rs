@@ -24,7 +24,7 @@ async fn original_batch_claim_is_once_in_saving_blocked_and_closing_without_touc
         ));
         custom_runner(&host, runner);
         let mut def = definition();
-        def.max_tool_calls = 1;
+        def.max_tool_calls = Some(1);
         let session = host
             .create(PreparedCreate::persistent(
                 def,
@@ -164,7 +164,7 @@ async fn batch_claim_rejects_unfinished_and_linearizes_against_forget() {
     ));
     custom_runner(&host, runner);
     let mut def = definition();
-    def.max_tool_calls = 1;
+    def.max_tool_calls = Some(1);
     let session = host
         .create(PreparedCreate::transient(
             def,

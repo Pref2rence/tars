@@ -671,8 +671,8 @@ async fn automatic_compaction_inside_work_with_tool_round_protects_u_with_no_rea
     definition.endpoint = Some(server.endpoint.clone());
     definition.auto_compact = true;
     definition.compact_threshold = 50;
-    definition.max_model_rounds = 4;
-    definition.max_tool_calls = 2;
+    definition.max_model_rounds = Some(4);
+    definition.max_tool_calls = Some(2);
 
     // Earlier context (~1,000 tokens) + request U (~200 tokens) stay under 2,000 threshold before work.
     // The tool round adds ~450 tokens, crossing the threshold and triggering auto-compaction before round 1.

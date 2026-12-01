@@ -182,7 +182,7 @@ impl SubcallHost {
         if !is_bound {
             return None;
         }
-        let def: ToolDefinition = if name == BuiltinTool::Recall.name() {
+        let mut def: ToolDefinition = if name == BuiltinTool::Recall.name() {
             recall_tool_definition()
         } else {
             let kind = WorkspaceTool::from_name(name)?;
@@ -194,6 +194,17 @@ impl SubcallHost {
             };
             workspace_tool_definition(kind, limits, write_limits, command_settings)
         };
+        if name == WorkspaceTool::ReadFile.name() {
+            def.description = "Read UTF-8 lines from a workspace file (relative path or absolute path inside workspace). Inside run_code, omitting max_lines reads the whole file up to max_file_scan_bytes (not truncated at 1000/2000 lines).".to_owned();
+            if let Some(props) = def
+                .parameters
+                .get_mut("properties")
+                .and_then(Value::as_object_mut)
+                && let Some(max_lines) = props.get_mut("max_lines").and_then(Value::as_object_mut)
+            {
+                max_lines.remove("maximum");
+            }
+        }
         Some(SandboxToolDescriptor {
             name: def.name,
             description: def.description,
@@ -447,7 +458,11 @@ impl SubcallSession {
                     ));
                 };
                 let kind = WorkspaceTool::from_name(name).expect("matched readonly workspace tool");
-                let (status, content) = wt.execute_readonly_subcall(kind, arguments, control).await;
+                let read_budget = (kind == WorkspaceTool::ReadFile)
+                    .then_some(self.host.settings.memory_limit_bytes / 4);
+                let (status, content) = wt
+                    .execute_readonly_subcall(kind, arguments, read_budget, control)
+                    .await;
                 map_subcall_payload(status, content, control, self)
             }
             "recall" => {

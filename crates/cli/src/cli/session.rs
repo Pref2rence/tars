@@ -43,8 +43,8 @@ Options:
   --endpoint          Full HTTP(S) URL without credentials, query or fragment
   --timeout-secs      Work deadline, 1–86400 seconds (default 120)
   --capacity          Retained work record count (default 256)
-  --max-model-rounds  Per-work model call limit (default 10)
-  --max-tool-calls    Per-work tool call limit (default 64)
+  --max-model-rounds  Per-work model call limit (default unlimited)
+  --max-tool-calls    Per-work tool call limit (default unlimited)
   --max-tokens        Output token limit per model call (no default; required by anthropic)
   --reasoning-effort  Effort text sent as written, e.g. low, high (default: provider's)
   --extra-body        JSON object of further request fields, sent as written
@@ -296,8 +296,8 @@ Create options:
   --endpoint          Full HTTP(S) URL without credentials, query or fragment
   --timeout-secs      Work deadline, 1–86400 seconds (default 120)
   --capacity          Retained work record count (default 256; not a byte limit)
-  --max-model-rounds  Per-work model call limit (default 10)
-  --max-tool-calls    Per-work tool call limit (default 64)
+  --max-model-rounds  Per-work model call limit (default unlimited)
+  --max-tool-calls    Per-work tool call limit (default unlimited)
   --max-tokens        Output token limit per model call (no default; required by anthropic)
   --reasoning-effort  Effort text sent as written, e.g. low, high (default: provider's)
   --extra-body   JSON object of further request fields, sent as written

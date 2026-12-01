@@ -19,8 +19,8 @@ pub(super) fn definition() -> SessionDefinition {
         credential: CredentialRef::Environment("TARS_UNUSED_FIXTURE".into()),
         work_timeout_secs: None,
         retained_work_capacity: 8,
-        max_model_rounds: 1,
-        max_tool_calls: 0,
+        max_model_rounds: Some(1),
+        max_tool_calls: Some(0),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -281,7 +281,7 @@ pub(super) fn compacting_definition(context_window: Option<u64>) -> SessionDefin
     let mut definition = definition();
     // The real assembly resolves this environment variable; no request uses it.
     definition.credential = CredentialRef::Environment("PATH".into());
-    definition.max_model_rounds = 4;
+    definition.max_model_rounds = Some(4);
     definition.context_window = context_window;
     definition.auto_compact = true;
     definition.compact_threshold = 70;

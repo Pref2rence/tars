@@ -172,8 +172,8 @@ fn ask_definition(
     agents_enabled: bool,
 ) -> SessionDefinition {
     let mut def = definition();
-    def.max_model_rounds = 8;
-    def.max_tool_calls = 16;
+    def.max_model_rounds = Some(8);
+    def.max_tool_calls = Some(16);
     def.work_timeout_secs = Some(15);
     def.permission_mode = Some(mode);
     def.prelude.agents_enabled = agents_enabled;

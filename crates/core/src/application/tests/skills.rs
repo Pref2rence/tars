@@ -153,8 +153,8 @@ async fn test_si06_dynamic_binding_zero_tool_change_on_mutations_and_prelude_bud
     host.set_test_gateway(Some(gateway.clone()));
 
     let mut def = definition();
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.prelude.skill_dirs = vec![skills_dir.canonicalize().unwrap()];
     def.prelude.include_workspace_skills = false;
 
@@ -330,8 +330,8 @@ async fn test_si07_evicted_skill_can_be_reloaded_after_compaction_and_kept_skill
     let mut def = definition();
     def.context_window = Some(16_000);
     def.compact_threshold = 70;
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.prelude.skill_dirs = vec![skills_dir.canonicalize().unwrap()];
     def.prelude.include_workspace_skills = false;
 
@@ -462,8 +462,8 @@ async fn test_si08_trust_boundary_instructions_cannot_escalate_readonly_mode_whi
         crate::definition::WorkspaceTool::WriteFile,
     ];
     def.permission_mode = Some(PermissionMode::ReadOnly);
-    def.max_model_rounds = 3;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(3);
+    def.max_tool_calls = Some(4);
     def.prelude.skill_dirs = vec![skills_dir.canonicalize().unwrap()];
     def.prelude.include_workspace_skills = false;
 
@@ -543,8 +543,8 @@ async fn test_si06_parallel_same_skill_calls_in_one_batch_dedup_race_free() {
     host.set_test_gateway(Some(gateway));
 
     let mut def = definition();
-    def.max_model_rounds = 3;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(3);
+    def.max_tool_calls = Some(4);
     def.prelude.skill_dirs = vec![skills_dir.canonicalize().unwrap()];
     def.prelude.include_workspace_skills = false;
 
@@ -674,8 +674,8 @@ async fn subdir_instructions_discovered_on_read_are_injected_on_next_submit() {
     def.workspace_root = Some(ws_dir.canonicalize().unwrap());
     def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::FullAccess);
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.prelude.skills_enabled = false;
 
     let session = host
@@ -778,8 +778,8 @@ async fn subdir_instructions_survive_persistent_reopen_without_spurious_updates(
     def.workspace_root = Some(ws_dir.canonicalize().unwrap());
     def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::FullAccess);
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 4;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(4);
     def.prelude.skills_enabled = false;
 
     let session = host

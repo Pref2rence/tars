@@ -22,8 +22,8 @@ fn definition() -> SessionDefinition {
         )),
         work_timeout_secs: None,
         retained_work_capacity: 1,
-        max_model_rounds: 0,
-        max_tool_calls: 0,
+        max_model_rounds: Some(0),
+        max_tool_calls: Some(0),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -108,7 +108,7 @@ async fn assembled_work_uses_frozen_limits_and_supplied_conversation_identity() 
         Context::default(),
         runner,
     );
-    definition.max_model_rounds = 99;
+    definition.max_model_rounds = Some(99);
     definition.retained_work_capacity = 0;
     let handle = session.handle();
     let receipt = handle

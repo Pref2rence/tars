@@ -1,6 +1,7 @@
 // Workspace tools run only on Unix; elsewhere this code is compiled but unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
-use std::path::{Component, Path};
+use std::borrow::Cow;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// A selected root resource, pinned for the lifetime of an open session.
@@ -9,6 +10,7 @@ pub struct Workspace {
     pub(crate) root: rustix::fd::OwnedFd,
     #[cfg(unix)]
     pub(super) device: rustix::fs::Dev,
+    root_path: Option<PathBuf>,
 }
 
 /// Classification of a directory entry without following symbolic links.
@@ -54,17 +56,23 @@ impl Workspace {
             use rustix::fs::{Mode, OFlags, fstat, open, openat};
             let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let mut root = open("/", flags, Mode::empty()).map_err(map_errno)?;
+            let mut normalized_root = PathBuf::from("/");
             for part in path.components() {
                 match part {
                     Component::RootDir | Component::CurDir => {}
                     Component::Normal(name) => {
-                        root = openat(&root, name, flags, Mode::empty()).map_err(map_errno)?
+                        root = openat(&root, name, flags, Mode::empty()).map_err(map_errno)?;
+                        normalized_root.push(name);
                     }
                     _ => return Err(WorkspaceError::InvalidPath),
                 }
             }
             let device = fstat(&root).map_err(map_errno)?.st_dev;
-            Ok(Arc::new(Self { root, device }))
+            Ok(Arc::new(Self {
+                root,
+                device,
+                root_path: Some(normalized_root),
+            }))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         Err(WorkspaceError::UnsupportedPlatform)
@@ -80,7 +88,77 @@ impl Workspace {
     /// production code.
     #[cfg(all(test, not(any(target_os = "linux", target_os = "macos"))))]
     pub(crate) fn detached_for_command_tests() -> Arc<Self> {
-        Arc::new(Self {})
+        Arc::new(Self { root_path: None })
+    }
+
+    /// Physical root path pinned when opening this workspace, if backed by a directory.
+    pub(crate) fn root_path(&self) -> Option<&Path> {
+        self.root_path.as_deref()
+    }
+
+    /// Normalize a user/model-supplied path that may be workspace-relative or an
+    /// absolute path inside `workspace_root` into a clean workspace-relative
+    /// path (`"."` or `"a/b"`), rejecting parent traversal (`..`) and paths outside
+    /// `workspace_root`.
+    pub(crate) fn normalize_path_against_root(
+        workspace_root: Option<&Path>,
+        raw: &str,
+    ) -> Result<String, Cow<'static, str>> {
+        if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') || raw.contains('\\') {
+            return Err(Cow::Borrowed("invalid workspace path"));
+        }
+        let candidate = Path::new(raw);
+        if !candidate.is_absolute() {
+            let parts = Self::components(raw)
+                .map_err(|_| Cow::Borrowed("invalid workspace-relative path"))?;
+            return Ok(if parts.is_empty() {
+                ".".to_owned()
+            } else {
+                parts.join("/")
+            });
+        }
+        let Some(root) = workspace_root else {
+            return Err(Cow::Borrowed("invalid workspace-relative path"));
+        };
+        let mut root_parts = Vec::new();
+        for part in root.components() {
+            match part {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => root_parts.push(name),
+                _ => return Err(Cow::Borrowed("invalid workspace path")),
+            }
+        }
+        let mut raw_parts = Vec::new();
+        for part in candidate.components() {
+            match part {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => raw_parts.push(name),
+                _ => {
+                    return Err(Cow::Borrowed(
+                        "path contains parent traversal ('..') and cannot leave the workspace root",
+                    ));
+                }
+            }
+        }
+        if !raw_parts.starts_with(&root_parts) {
+            return Err(Cow::Owned(format!(
+                "path '{}' is outside the workspace root '{}'; use a workspace-relative path or a path inside the workspace",
+                raw,
+                root.display()
+            )));
+        }
+        let rel_parts = &raw_parts[root_parts.len()..];
+        if rel_parts.is_empty() {
+            return Ok(".".to_owned());
+        }
+        let mut joined = Vec::with_capacity(rel_parts.len());
+        for part in rel_parts {
+            joined.push(
+                part.to_str()
+                    .ok_or(Cow::Borrowed("invalid workspace path"))?,
+            );
+        }
+        Ok(joined.join("/"))
     }
 
     pub(crate) fn components(path: &str) -> Result<Vec<String>, WorkspaceError> {

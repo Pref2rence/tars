@@ -45,8 +45,8 @@ fn definition() -> SessionDefinition {
         credential: CredentialRef::Environment("TARS_PROBE_KEY_REF".into()),
         work_timeout_secs: Some(60),
         retained_work_capacity: 8,
-        max_model_rounds: 1,
-        max_tool_calls: 0,
+        max_model_rounds: Some(1),
+        max_tool_calls: Some(0),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -567,9 +567,10 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         .create(PreparedCreate::persistent(definition(), Context::default()))
         .await
         .unwrap();
-    // Keep default concurrency quotas (2 per agent, 4 per session) while enabling depth=2
+    // Keep tight per-agent quota (2 per agent, 4 per session) while enabling depth=2
     // so we can exhaust both the per-agent limit and the session-wide limit deterministically.
     session.set_coordinator_config(CoordinatorConfig {
+        max_active_ops_per_agent: 2,
         max_delegation_depth: 2,
         ..CoordinatorConfig::default()
     });

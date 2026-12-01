@@ -4,6 +4,7 @@ use crate::definition::{CommandSettings, WorkspaceTool, WorkspaceToolLimits, Wri
 use crate::workspace::Workspace;
 use serde::Deserialize;
 use std::borrow::Cow;
+use std::path::Path;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,6 +129,46 @@ impl Params {
         limits: &WorkspaceToolLimits,
         write_limits: &WriteToolLimits,
         command_settings: CommandSettings,
+        workspace_root: Option<&Path>,
+    ) -> Result<Self, Cow<'static, str>> {
+        Self::decode_with_max_read_lines(
+            kind,
+            input,
+            limits,
+            write_limits,
+            command_settings,
+            workspace_root,
+            2000,
+        )
+    }
+
+    pub(crate) fn decode_subcall(
+        kind: WorkspaceTool,
+        input: &serde_json::Value,
+        limits: &WorkspaceToolLimits,
+        write_limits: &WriteToolLimits,
+        command_settings: CommandSettings,
+        workspace_root: Option<&Path>,
+    ) -> Result<Self, Cow<'static, str>> {
+        Self::decode_with_max_read_lines(
+            kind,
+            input,
+            limits,
+            write_limits,
+            command_settings,
+            workspace_root,
+            usize::MAX,
+        )
+    }
+
+    fn decode_with_max_read_lines(
+        kind: WorkspaceTool,
+        input: &serde_json::Value,
+        limits: &WorkspaceToolLimits,
+        write_limits: &WriteToolLimits,
+        command_settings: CommandSettings,
+        workspace_root: Option<&Path>,
+        max_read_lines: usize,
     ) -> Result<Self, Cow<'static, str>> {
         let object = input
             .as_object()
@@ -235,7 +276,7 @@ impl Params {
             }
         }
         let invalid = |_| Cow::Borrowed("invalid tool parameters");
-        let params = match kind {
+        let mut params = match kind {
             WorkspaceTool::ListDirectory => {
                 Self::List(ListParams::deserialize(input).map_err(invalid)?)
             }
@@ -254,17 +295,40 @@ impl Params {
                 Self::Command(CommandParams::deserialize(input).map_err(invalid)?)
             }
         };
-        let path = match &params {
-            Self::List(p) => &p.path,
-            Self::Read(p) => &p.path,
-            Self::Search(p) => &p.path,
-            Self::Find(p) => p.path.as_deref().unwrap_or("."),
-            Self::Write(p) => &p.path,
-            Self::Edit(p) => &p.path,
-            Self::Command(_) => "",
+        let normalized_path = match &mut params {
+            Self::List(p) => {
+                p.path = Workspace::normalize_path_against_root(workspace_root, &p.path)?;
+                Some(p.path.clone())
+            }
+            Self::Read(p) => {
+                p.path = Workspace::normalize_path_against_root(workspace_root, &p.path)?;
+                Some(p.path.clone())
+            }
+            Self::Search(p) => {
+                p.path = Workspace::normalize_path_against_root(workspace_root, &p.path)?;
+                Some(p.path.clone())
+            }
+            Self::Find(p) => {
+                if let Some(raw) = p.path.as_deref() {
+                    let norm = Workspace::normalize_path_against_root(workspace_root, raw)?;
+                    p.path = Some(norm.clone());
+                    Some(norm)
+                } else {
+                    Some(".".to_owned())
+                }
+            }
+            Self::Write(p) => {
+                p.path = Workspace::normalize_path_against_root(workspace_root, &p.path)?;
+                Some(p.path.clone())
+            }
+            Self::Edit(p) => {
+                p.path = Workspace::normalize_path_against_root(workspace_root, &p.path)?;
+                Some(p.path.clone())
+            }
+            Self::Command(_) => None,
         };
-        if !matches!(params, Self::Command(_)) {
-            let components = Workspace::components(path)
+        if let Some(rel_path) = &normalized_path {
+            let components = Workspace::components(rel_path)
                 .map_err(|_| Cow::Borrowed("invalid workspace-relative path"))?;
             if matches!(params, Self::Find(_))
                 && let Some(vcs) = Workspace::vcs_metadata_component(&components)
@@ -274,7 +338,8 @@ impl Params {
                 )));
             }
         }
-        match &params {
+        let path = normalized_path.as_deref().unwrap_or("");
+        match &mut params {
             Self::List(p)
                 if p.limit
                     .is_some_and(|n| n == 0 || n > limits.max_directory_entries) =>
@@ -282,7 +347,8 @@ impl Params {
                 return Err(Cow::Borrowed("directory limit exceeds configured bound"));
             }
             Self::Read(p)
-                if p.start_line == Some(0) || p.max_lines.is_some_and(|n| n == 0 || n > 2000) =>
+                if p.start_line == Some(0)
+                    || p.max_lines.is_some_and(|n| n == 0 || n > max_read_lines) =>
             {
                 return Err(Cow::Borrowed("line range exceeds configured bound"));
             }
@@ -341,12 +407,11 @@ impl Params {
                         "command must be nonempty, at most 16 KiB and contain no NUL",
                     ));
                 }
-                if let Some(workdir) = &p.workdir {
+                if let Some(workdir) = p.workdir.as_mut() {
                     if workdir.len() > 4096 {
                         return Err(Cow::Borrowed("workdir must be a bounded string"));
                     }
-                    Workspace::components(workdir)
-                        .map_err(|_| Cow::Borrowed("invalid workspace-relative path"))?;
+                    *workdir = Workspace::normalize_path_against_root(workspace_root, workdir)?;
                 }
                 if p.timeout_secs.is_some_and(|timeout| {
                     timeout == 0 || timeout > command_settings.max_timeout_secs

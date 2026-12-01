@@ -389,8 +389,8 @@ async fn us06_multi_round_tool_loop_accumulates_model_rounds_and_tokens() {
     def.workspace_root = Some(workspace_dir.path().canonicalize().unwrap());
     def.tools = vec![WorkspaceTool::ListDirectory];
     def.permission_mode = Some(PermissionMode::FullAccess);
-    def.max_model_rounds = 4;
-    def.max_tool_calls = 10;
+    def.max_model_rounds = Some(4);
+    def.max_tool_calls = Some(10);
 
     let session = host
         .create(PreparedCreate::transient(def, Context::new()))

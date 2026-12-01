@@ -8,8 +8,8 @@ fn definition() -> SessionDefinition {
         credential: CredentialRef::Environment("MODEL_API_KEY".into()),
         work_timeout_secs: Some(0),
         retained_work_capacity: 0,
-        max_model_rounds: 0,
-        max_tool_calls: 0,
+        max_model_rounds: Some(0),
+        max_tool_calls: Some(0),
         max_tokens: None,
         reasoning_effort: None,
         temperature: None,
@@ -46,6 +46,41 @@ fn roundtrip_preserves_explicit_execution_choices_and_only_credential_reference(
     assert_eq!(original.session_config().retained_work_capacity, 0);
     assert_eq!(original.run_options().limits.max_model_rounds, 0);
     assert_eq!(original.run_options().limits.max_tool_calls, 0);
+}
+
+#[test]
+fn unlimited_rounds_and_tool_calls_map_to_u32_max_and_roundtrip_legacy_integers() {
+    let mut def = definition();
+    def.max_model_rounds = None;
+    def.max_tool_calls = None;
+    let encoded = serde_json::to_value(&def).unwrap();
+    assert_eq!(encoded["max_model_rounds"], serde_json::Value::Null);
+    assert_eq!(encoded["max_tool_calls"], serde_json::Value::Null);
+    assert_eq!(
+        serde_json::from_value::<SessionDefinition>(encoded).unwrap(),
+        def
+    );
+    let opts = def.run_options();
+    assert_eq!(opts.limits.max_model_rounds, u32::MAX);
+    assert_eq!(opts.limits.max_tool_calls, u32::MAX);
+
+    let mut legacy = serde_json::to_value(&def).unwrap();
+    legacy["max_model_rounds"] = 10.into();
+    legacy["max_tool_calls"] = 64.into();
+    let parsed: SessionDefinition = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.max_model_rounds, Some(10));
+    assert_eq!(parsed.max_tool_calls, Some(64));
+
+    use crate::definition::{limit_exceeds, min_limit};
+    assert!(!limit_exceeds(None, None));
+    assert!(!limit_exceeds(Some(4), None));
+    assert!(limit_exceeds(None, Some(4)));
+    assert!(limit_exceeds(Some(5), Some(4)));
+    assert!(!limit_exceeds(Some(4), Some(4)));
+    assert_eq!(min_limit(None, None), None);
+    assert_eq!(min_limit(Some(4), None), Some(4));
+    assert_eq!(min_limit(None, Some(4)), Some(4));
+    assert_eq!(min_limit(Some(4), Some(7)), Some(4));
 }
 
 #[test]

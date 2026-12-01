@@ -134,10 +134,14 @@ pub struct SessionDefinition {
     pub work_timeout_secs: Option<u64>,
     /// Maximum retained work records; zero rejects new work.
     pub retained_work_capacity: usize,
-    /// Maximum logical model invocations, including the first; zero stops before invocation.
-    pub max_model_rounds: u32,
-    /// Maximum cumulative model tool declarations; zero permits none.
-    pub max_tool_calls: u32,
+    /// Maximum logical model invocations, including the first; `None` leaves
+    /// rounds unlimited, and `Some(0)` stops before invocation.
+    #[serde(deserialize_with = "required_explicit_option")]
+    pub max_model_rounds: Option<u32>,
+    /// Maximum cumulative model tool declarations; `None` leaves tool calls
+    /// unlimited, and `Some(0)` permits none.
+    #[serde(deserialize_with = "required_explicit_option")]
+    pub max_tool_calls: Option<u32>,
     /// Upper bound on generated tokens per model call, or none to leave it to
     /// the provider. A record saved before this field existed reads as none.
     /// The Anthropic protocol requires a value; without one the request is
@@ -193,7 +197,7 @@ pub struct SessionDefinition {
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub render_options: serde_json::Map<String, serde_json::Value>,
     /// Absolute workspace root frozen at creation; never resolved against reopen cwd.
-    #[serde(deserialize_with = "required_workspace_root")]
+    #[serde(deserialize_with = "required_explicit_option")]
     pub workspace_root: Option<PathBuf>,
     /// Explicit read-only capabilities; an empty selection performs no workspace access.
     pub tools: Vec<WorkspaceTool>,
@@ -224,13 +228,15 @@ pub struct SessionDefinition {
     pub code_execution: Option<CodeExecutionSettings>,
 }
 
-// Unlike sparse startup configuration, a record must explicitly retain no-root
-// as null rather than gaining that choice when a field is missing.
-fn required_workspace_root<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+// Unlike sparse startup configuration, a record must explicitly retain unset
+// execution choices (`workspace_root`, `max_model_rounds`, `max_tool_calls`) as
+// `null` rather than silently defaulting when a required key is missing.
+fn required_explicit_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
+    T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    Option::<PathBuf>::deserialize(deserializer)
+    Option::<T>::deserialize(deserializer)
 }
 
 impl SessionDefinition {
@@ -365,7 +371,10 @@ impl SessionDefinition {
         if self.prompt_cache {
             options = options.with_cache(causa::kernel::CacheDirective::StablePrefix);
         }
-        options.limits = TurnLimits::new(self.max_model_rounds, self.max_tool_calls);
+        options.limits = TurnLimits::new(
+            self.max_model_rounds.unwrap_or(u32::MAX),
+            self.max_tool_calls.unwrap_or(u32::MAX),
+        );
         options.generation.max_tokens = self.max_tokens;
         options.generation.temperature = self.temperature.map(Temperature::as_f32);
         options.generation.extra_body = self.extra_body.clone();
@@ -788,4 +797,22 @@ pub enum DefinitionError {
     /// Profile name is blank or contains control characters.
     #[error("profile name must not be blank or contain control characters")]
     InvalidProfile,
+}
+
+/// Compare two optional ceilings where `None` represents unlimited (`None > Some(n)`).
+pub(crate) fn limit_exceeds(child: Option<u32>, parent: Option<u32>) -> bool {
+    match (child, parent) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(c), Some(p)) => c > p,
+    }
+}
+
+/// Tighten an optional ceiling against another optional ceiling (`None` = unlimited).
+pub(crate) fn min_limit(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
 }
