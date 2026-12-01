@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-DEFAULT_BASE_URL="https://github.com/Preference-cmd/tars"
+DEFAULT_BASE_URL="https://github.com/Pref2rence/tars"
 
 tmpdir=""
 tmp_bin=""
@@ -33,7 +33,7 @@ Install or upgrade the TARS (`tars`) binary with mandatory SHA-256 verification.
 Options:
   --version <vX.Y.Z>    Release tag to install (default: latest release)
   --install-dir <dir>   Target bin directory (default: $HOME/.local/bin)
-  --base-url <url>      Release base URL (default: https://github.com/Preference-cmd/tars)
+  --base-url <url>      Release base URL (default: https://github.com/Pref2rence/tars)
   -h, --help            Show this help message and exit
 
 Environment variables:
