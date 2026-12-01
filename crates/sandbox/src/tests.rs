@@ -953,18 +953,26 @@ echo git-missing-denied
         std::fs::create_dir_all(home.join(".cargo")).unwrap();
         std::fs::write(home.join(".cargo/config.toml"), "PROBE-CONFIG\n").unwrap();
         std::fs::write(home.join(".cargo/credentials.toml"), "TOKEN\n").unwrap();
+        std::fs::create_dir_all(home.join(".tars")).unwrap();
+        std::fs::write(home.join(".tars/config.toml"), "TARS-CONFIG\n").unwrap();
+        std::fs::write(home.join(".tars/credentials.toml"), "TARS-TOKEN\n").unwrap();
 
         let backend = super::super::seatbelt::SeatbeltBackend::with_home(home.clone());
         let sandbox =
             Sandbox::open_with(Box::new(backend)).expect("a fake home must not break the probe");
-        let policy = base_policy(&workspace, &private_tmp);
-        let script = r#"set -u
+        let roots_policy = base_policy(&workspace, &private_tmp);
+        let roots_script = r#"set -u
 if ! grep -q PROBE-CONFIG "$HOME/.cargo/config.toml" 2>/dev/null; then echo config-unreadable; exit 1; fi
 if cat "$HOME/.cargo/credentials.toml" >/dev/null 2>&1; then echo credentials-leaked; exit 2; fi
+if cat "$HOME/.tars/credentials.toml" >/dev/null 2>&1; then echo tars-credentials-leaked; exit 3; fi
 echo credential-denied
 "#;
-        let launch = bash_launch(script, &workspace, &private_tmp, &home, &[]);
-        let output = run(&sandbox, &policy, launch).await;
+        let output = run(
+            &sandbox,
+            &roots_policy,
+            bash_launch(roots_script, &workspace, &private_tmp, &home, &[]),
+        )
+        .await;
         assert!(
             output.status.success(),
             "stdout={} stderr={}",
@@ -974,6 +982,30 @@ echo credential-denied
         assert!(output.stdout.contains("credential-denied"));
         assert!(!output.stdout.contains("TOKEN"));
         assert!(!output.stderr.contains("TOKEN"));
+        assert!(!output.stdout.contains("TARS-TOKEN"));
+        assert!(!output.stderr.contains("TARS-TOKEN"));
+
+        let host_policy = base_policy(&workspace, &private_tmp).with_read_scope(ReadScope::Host);
+        let host_script = r#"set -u
+if ! grep -q TARS-CONFIG "$HOME/.tars/config.toml" 2>/dev/null; then echo tars-config-unreadable; exit 4; fi
+if cat "$HOME/.tars/credentials.toml" >/dev/null 2>&1; then echo tars-credentials-leaked; exit 5; fi
+echo tars-credential-denied
+"#;
+        let host_output = run(
+            &sandbox,
+            &host_policy,
+            bash_launch(host_script, &workspace, &private_tmp, &home, &[]),
+        )
+        .await;
+        assert!(
+            host_output.status.success(),
+            "stdout={} stderr={}",
+            host_output.stdout,
+            host_output.stderr
+        );
+        assert!(host_output.stdout.contains("tars-credential-denied"));
+        assert!(!host_output.stdout.contains("TARS-TOKEN"));
+        assert!(!host_output.stderr.contains("TARS-TOKEN"));
     }
 
     #[test]

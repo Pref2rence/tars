@@ -37,6 +37,7 @@ const HOME_FILES: &[&str] = &[
     ".my.cnf",
     ".claude.json",
     ".claude/.credentials.json",
+    ".tars/credentials.toml",
     // Shell histories routinely contain tokens typed on a command line.
     ".zsh_history",
     ".bash_history",
@@ -102,6 +103,7 @@ mod tests {
             ".bash_profile",
             ".profile",
             ".claude.json",
+            ".tars/credentials.toml",
             ".pgpass",
         ] {
             assert!(denials.files.contains(&home.join(file)), "{file}");

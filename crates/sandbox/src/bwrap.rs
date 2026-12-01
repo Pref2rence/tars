@@ -924,10 +924,12 @@ mod tests {
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::create_dir_all(home.join(".cargo")).unwrap();
+        std::fs::create_dir_all(home.join(".tars")).unwrap();
         std::fs::create_dir_all(home.join(".local/share/keyrings")).unwrap();
         std::fs::write(home.join(".ssh/id_ed25519"), "secret").unwrap();
         std::fs::write(home.join(".cargo/config.toml"), "[net]\n").unwrap();
         std::fs::write(home.join(".cargo/credentials.toml"), "secret").unwrap();
+        std::fs::write(home.join(".tars/credentials.toml"), "tars-secret").unwrap();
         std::fs::create_dir_all(ws.join(".git/hooks")).unwrap();
         std::fs::write(ws.join(".git/config"), "[core]\n").unwrap();
         std::fs::create_dir_all(ws.join("sub/deep/store")).unwrap();
@@ -998,6 +1000,11 @@ mod tests {
         assert!(!find_subslice(
             &host_args,
             &["--ro-bind", "/dev/null", ssh_key.to_str().unwrap()]
+        ));
+        let tars_creds = home.join(".tars/credentials.toml");
+        assert!(find_subslice(
+            &host_args,
+            &["--ro-bind", "/dev/null", tars_creds.to_str().unwrap()]
         ));
     }
 
