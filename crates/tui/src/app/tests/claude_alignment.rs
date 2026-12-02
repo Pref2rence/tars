@@ -976,10 +976,24 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     // `/help` documents Ctrl-O / F6.
     run_command(&mut app, "help");
     app.event(key(KeyCode::Down));
-    let help_screen = screen(&app);
+    // A 100-cell content column wraps the help into more rows than before;
+    // walk the viewport and compare words so the assertion tests the documented
+    // shortcut, not its cell position.
+    let mut help_text = String::new();
+    let mut found = false;
+    for _ in 0..40 {
+        help_text.push(' ');
+        help_text.push_str(&screen(&app));
+        let words = help_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.contains("Ctrl-O / F6 / /tools") {
+            found = true;
+            break;
+        }
+        app.event(key(KeyCode::Down));
+    }
     assert!(
-        help_screen.contains("Ctrl-O / F6 / /tools"),
-        "{help_screen}"
+        found,
+        "help did not document Ctrl-O / F6 / /tools: {help_text}"
     );
 }
 

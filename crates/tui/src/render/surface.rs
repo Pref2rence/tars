@@ -11,8 +11,16 @@ use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Widest content column, in terminal cells.
+///
+/// A 150-column terminal would otherwise wrap body text at 146 cells, which is
+/// far past the point where a reader can track a line back to its start. The
+/// measure is capped and the column is centered so the transcript, the composer
+/// and the footer share one left edge.
+pub(crate) const CONTENT_MAX: u16 = 100;
+
 pub(crate) fn transcript_width(width: u16) -> u16 {
-    width.saturating_sub(4).max(1)
+    width.saturating_sub(4).min(CONTENT_MAX).max(1)
 }
 
 pub(crate) fn header_height(height: u16) -> u16 {
@@ -259,7 +267,9 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let extra_bars =
         attachment_bar + queue_bar + find_bar + history_bar + activity_bar + scroll_bar;
 
-    let cells = usize::from(width.saturating_sub(10).max(1));
+    // `width` is already the inset content column; the editor area loses the
+    // rounded border (2) and the prompt gutter (4) inside it.
+    let cells = usize::from(width.saturating_sub(6).max(1));
     let rows = app
         .active_editor()
         .lines()
@@ -643,11 +653,15 @@ pub(crate) fn highlight_line_matches(
     }
 }
 
+/// The centered content column: [`transcript_width`] wide, horizontally centered
+/// in `area`. Every surface that belongs to the conversation uses it, so the
+/// transcript, composer, footer and cards share one left edge.
 pub(super) fn inset(area: Rect) -> Rect {
+    let width = transcript_width(area.width);
     Rect::new(
-        area.x.saturating_add(2),
+        area.x.saturating_add(area.width.saturating_sub(width) / 2),
         area.y,
-        area.width.saturating_sub(4),
+        width,
         area.height,
     )
 }
@@ -1047,7 +1061,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     let body = inset(area);
     let inline_confirm = has_inline_confirm(app);
-    let heights = layout_heights(app, area.width, area.height);
+    let heights = layout_heights(app, body.width, area.height);
     let regions = Layout::vertical([
         Constraint::Length(heights.header),
         if inline_confirm {
@@ -2298,8 +2312,23 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
 #[cfg(test)]
 mod tests {
     use super::super::theme::Theme;
-    use super::{context_label, context_label_color};
+    use super::{context_label, context_label_color, inset, transcript_width};
+    use ratatui::layout::Rect;
     use tars_core::application::ContextUsage;
+
+    #[test]
+    fn content_column_is_capped_and_centered() {
+        assert_eq!(transcript_width(80), 76);
+        assert_eq!(transcript_width(120), 100);
+        assert_eq!(transcript_width(150), 100);
+
+        let wide = inset(Rect::new(0, 0, 150, 40));
+        assert_eq!((wide.x, wide.width), (25, 100));
+        let narrow = inset(Rect::new(0, 0, 80, 24));
+        assert_eq!((narrow.x, narrow.width), (2, 76));
+        let offset = inset(Rect::new(10, 5, 150, 40));
+        assert_eq!((offset.x, offset.y, offset.width), (35, 5, 100));
+    }
 
     #[test]
     fn context_label_reports_percent_estimate_and_auto_off() {
