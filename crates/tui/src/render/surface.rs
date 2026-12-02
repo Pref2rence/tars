@@ -2,7 +2,7 @@ use super::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
 use crate::app::{App, Confirmation, Entry};
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
@@ -20,17 +20,30 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) const CONTENT_MAX: u16 = 100;
 
 pub(crate) fn transcript_width(width: u16) -> u16 {
-    width.saturating_sub(4).min(CONTENT_MAX).max(1)
+    width.saturating_sub(4).clamp(1, CONTENT_MAX)
 }
 
 pub(crate) fn header_height(height: u16) -> u16 {
     if height <= 14 { 1 } else { 2 }
 }
 
+/// Below this content-column width there is not enough room for a key hint and
+/// the session status on one line, so the footer falls back to two rows.
+const FOOTER_STACK_BELOW: u16 = 56;
+
+fn footer_base_rows(width: u16) -> u16 {
+    if width < FOOTER_STACK_BELOW { 2 } else { 1 }
+}
+
+#[cfg(test)]
 pub(crate) fn footer_base_height(app: &App) -> u16 {
+    footer_base_height_for(app, CONTENT_MAX)
+}
+
+fn footer_base_height_for(app: &App, width: u16) -> u16 {
     let entry = app.entries.get(app.selected);
     let notice_rows = collect_notice_strings(app, entry).len().min(2) as u16;
-    2 + notice_rows
+    footer_base_rows(width) + notice_rows
 }
 
 fn has_inline_confirm(app: &App) -> bool {
@@ -232,7 +245,7 @@ struct LayoutHeights {
 
 fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let header = header_height(height);
-    let footer_base = footer_base_height(app);
+    let footer_base = footer_base_height_for(app, width);
     if has_inline_confirm(app) {
         let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
         let avail = height.saturating_sub(header + footer_base + queue_bar);
@@ -1468,6 +1481,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color));
+        let block = match composer_badge(app, entry, usize::from(regions[7].width)) {
+            Some(badge) => block.title_bottom(
+                Line::from(Span::styled(badge, Style::default().fg(theme.muted)))
+                    .alignment(Alignment::Right),
+            ),
+            None => block,
+        };
         let inner = block.inner(regions[7]);
         frame.render_widget(block, regions[7]);
         let (prompt_glyph, prompt_style) = if app.shell_mode && commands_query.is_none() {
@@ -2116,6 +2136,33 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
         .collect()
 }
 
+/// Model and permission mode shown as a legend on the composer's bottom border.
+///
+/// This is the only place the mode appears during normal work: the footer keeps
+/// its single row of key hints, and the header keeps identity/context.
+fn composer_badge(app: &App, entry: Option<&Entry>, max_width: usize) -> Option<String> {
+    if max_width < 16 {
+        return None;
+    }
+    let raw_model = entry
+        .map(|e| e.model.as_str())
+        .or_else(|| app.options.preset.as_ref().map(|p| p.model.as_str()))?;
+    let model = crate::transcript::display_single_line(raw_model);
+    let mode = entry
+        .and_then(|e| e.session.as_ref())
+        .and_then(|s| s.permission_mode())
+        .map(|(m, _)| m.as_str());
+    let suffix = mode.map(|m| format!(" · {m}")).unwrap_or_default();
+    let budget = max_width.saturating_sub(2 + suffix.width());
+    if budget < 8 {
+        return None;
+    }
+    Some(format!(
+        " {}{suffix} ",
+        truncate_display_width(&model, budget)
+    ))
+}
+
 fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {
     let entry = app.entries.get(app.selected);
     let show_esc_interrupt = entry.is_some_and(|e| {
@@ -2200,11 +2247,12 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
     let notice_strings = collect_notice_strings(app, entry);
     let notice_rows = notice_strings.len().min(2) as u16;
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
-    let (hint_area, status_area, notice_area) = if has_queue {
+    let stacked = area.width < FOOTER_STACK_BELOW;
+    let chrome_rows = footer_base_rows(area.width);
+    let (chrome_area, notice_area) = if has_queue {
         let sections = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(chrome_rows),
             Constraint::Length(notice_rows),
         ])
         .split(area);
@@ -2236,37 +2284,61 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
                 sections[0],
             );
         }
-        (sections[1], sections[2], sections[3])
+        (sections[1], sections[2])
     } else {
         let sections = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(chrome_rows),
             Constraint::Length(notice_rows),
         ])
         .split(area);
-        (sections[0], sections[1], sections[2])
+        (sections[0], sections[1])
     };
-    frame.render_widget(
-        Paragraph::new(message)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(if app.confirmation.is_some() {
-                theme.warn
-            } else {
-                theme.muted
-            })),
-        hint_area,
-    );
-    if let Some(e) = entry {
-        let spans = build_status_spans(e, usize::from(status_area.width), theme);
-        frame.render_widget(Paragraph::new(Line::from(spans)), status_area);
+
+    let hint_style = Style::default().fg(if app.confirmation.is_some() {
+        theme.warn
     } else {
-        let summary = truncate_display_width(
-            &format!("{} saved sessions · Ctrl-P commands", app.entries.len()),
-            usize::from(status_area.width),
+        theme.muted
+    });
+    let status_spans = |width: u16| -> Vec<Span<'static>> {
+        if let Some(e) = entry {
+            build_status_spans(e, usize::from(width), theme)
+        } else {
+            vec![Span::styled(
+                truncate_display_width(
+                    &format!("{} saved sessions · Ctrl-P commands", app.entries.len()),
+                    usize::from(width),
+                ),
+                Style::default().fg(theme.muted),
+            )]
+        }
+    };
+
+    if stacked {
+        let rows =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(chrome_area);
+        frame.render_widget(
+            Paragraph::new(truncate_display_width(message, usize::from(rows[0].width)))
+                .style(hint_style),
+            rows[0],
         );
         frame.render_widget(
-            Paragraph::new(summary).style(Style::default().fg(theme.muted)),
-            status_area,
+            Paragraph::new(Line::from(status_spans(rows[1].width))),
+            rows[1],
+        );
+    } else {
+        let status = status_spans(chrome_area.width);
+        let status_width: usize = status.iter().map(|s| s.content.width()).sum();
+        let hint_budget = usize::from(chrome_area.width).saturating_sub(status_width + 1);
+        let hint = truncate_display_width(message, hint_budget);
+        let columns = Layout::horizontal([
+            Constraint::Length(u16::try_from(hint.width()).unwrap_or(u16::MAX)),
+            Constraint::Min(0),
+        ])
+        .split(chrome_area);
+        frame.render_widget(Paragraph::new(hint).style(hint_style), columns[0]);
+        frame.render_widget(
+            Paragraph::new(Line::from(status).alignment(Alignment::Right)),
+            columns[1],
         );
     }
 

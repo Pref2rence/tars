@@ -1378,10 +1378,10 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     std::fs::create_dir_all(&ws).unwrap();
     let server = Server::new().await;
     let mut app = app(dir.path());
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
     create(&mut app, &server.endpoint).await;
-    // "Ready · new session" notice is suppressed from footer notice lines so idle height stays 2.
-    assert_eq!(render::footer_base_height(&app), 2);
+    // "Ready · new session" notice is suppressed from footer notice lines so idle height stays 1.
+    assert_eq!(render::footer_base_height(&app), 1);
     app.entries[0].workspace_root = Some(ws.clone());
     app.entries[0].execution = "Running".into();
     app.entries[0]
@@ -3419,10 +3419,10 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     let mut app = app(dir.path());
     app.set_detected_terminal_dark(true);
     assert_eq!(app.theme(), Theme::dark());
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
 
     create(&mut app, &server.endpoint).await;
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
 
     let ctx = Context::from_blocks(vec![ContextBlock::new(
         causa::runtime::new_block_id(),
@@ -3484,11 +3484,11 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     app.event(key(KeyCode::Esc));
     app.entries[0].editor = crate::input::editor();
 
-    // Dynamic notice footer height (2 idle -> 3 with 1 notice -> 4 with 2 notices).
+    // Dynamic notice footer height (1 idle -> 2 with 1 notice -> 3 with 2 notices).
     app.notice = "Notice one".into();
-    assert_eq!(render::footer_base_height(&app), 3);
+    assert_eq!(render::footer_base_height(&app), 2);
     app.entries[0].notice = "Notice two".into();
-    assert_eq!(render::footer_base_height(&app), 4);
+    assert_eq!(render::footer_base_height(&app), 3);
     app.notice.clear();
     app.entries[0].notice.clear();
 
