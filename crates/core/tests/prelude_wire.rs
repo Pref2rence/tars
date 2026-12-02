@@ -466,7 +466,7 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
         ">0 -> 0 skills must unbind load_skill via ToolChange"
     );
 
-    // Turn 9: switch permission mode at runtime -> only update:env emitted
+    // Turn 9: switch permission mode at runtime -> update:env + S1 permission-mode reminder emitted
     session
         .set_permission_mode(PermissionMode::AcceptEdits)
         .unwrap();
@@ -474,12 +474,20 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
     run_turn(&session, "t9", "turn 9").await;
     let blocks_t9 = session.read_materials().unwrap().context.blocks().to_vec();
     let added_t9 = &blocks_t9[blocks_t8.len()..];
-    assert_eq!(added_t9.len(), 3);
+    assert_eq!(added_t9.len(), 4);
     assert_eq!(
         added_t9[0].meta().source.as_deref(),
         Some(DynamicSection::Env.update_source())
     );
     assert!(text_of(&added_t9[0]).contains("permission_mode: accept-edits"));
+    assert_eq!(
+        added_t9[2].meta().source.as_deref(),
+        Some(tars_core::SYSTEM_REMINDER_SOURCE)
+    );
+    assert!(
+        text_of(&added_t9[2]).contains("[permission-mode]")
+            && text_of(&added_t9[2]).contains("accept-edits")
+    );
 
     // Close, modify AGENTS.md while closed, and reopen (read-only: zero writes / zero updates!).
     host.close(&session.target(), tars_core::application::ClosePolicy::Save)
@@ -678,7 +686,9 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
             .is_some_and(tars_core::prelude::is_prelude_update_source)
     }));
 
-    // Turn 3 with unchanged state must append 0 update blocks
+    // Turn 3 with unchanged state must append 0 prelude update blocks (only the
+    // user input, 1 S5 post-compaction reminder for non-default `accept-edits`
+    // mode, and the assistant reply).
     let before_t3_len = blocks.len();
     let w3 = session
         .submit(SubmitRequest {
@@ -697,7 +707,30 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
     ));
     session.wait_saved().await.unwrap();
     let after_t3 = session.read_materials().unwrap().context.blocks().to_vec();
-    assert_eq!(after_t3.len(), before_t3_len + 2);
+    let added_t3 = &after_t3[before_t3_len..];
+    assert!(
+        !added_t3.iter().any(|b| {
+            b.meta()
+                .source
+                .as_deref()
+                .is_some_and(tars_core::prelude::is_prelude_update_source)
+        }),
+        "Turn 3 with unchanged state must append 0 prelude update blocks"
+    );
+    assert_eq!(
+        added_t3
+            .iter()
+            .filter(|b| {
+                b.meta()
+                    .source
+                    .as_deref()
+                    .is_some_and(tars_core::is_system_reminder_source)
+            })
+            .count(),
+        1,
+        "Turn 3 after manual compact in accept-edits mode emits 1 post-compaction reminder"
+    );
+    assert_eq!(after_t3.len(), before_t3_len + 3);
 
     // Check Anthropic wire body of Turn 3: static system[last] cache_control intact, dynamic prefix has folded values
     let raw_bodies = fixture.raw_requests.lock().unwrap();

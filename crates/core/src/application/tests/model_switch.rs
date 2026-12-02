@@ -438,9 +438,13 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
     let recorded = calls.lock().unwrap();
     let trim_call = recorded.last().unwrap();
     assert_eq!(trim_call.model, "transient-small");
+    // Full pre-reply context has 4 history blocks + 1 submitted input + 1 ToolChange + 1 S3
+    // `[model-change]` reminder (= 7 blocks); transient trim drops the oldest 2 blocks -> 5.
+    let total_context_blocks = transient.read_materials().unwrap().context.blocks().len();
     assert!(
-        trim_call.frame_blocks < 5,
-        "expected transient trim to drop blocks, got {}",
+        trim_call.frame_blocks < total_context_blocks - 1,
+        "expected transient trim to drop blocks from {} pre-reply blocks, got {}",
+        total_context_blocks - 1,
         trim_call.frame_blocks
     );
 }

@@ -557,6 +557,10 @@ impl SessionCoordinator {
         self.background_tasks.active_finite_count()
     }
 
+    pub(crate) fn background_tasks(&self) -> Arc<BackgroundTaskRegistry> {
+        self.background_tasks.clone()
+    }
+
     pub(crate) fn active_background_tasks(&self) -> usize {
         self.background_tasks.active_background_count()
     }
@@ -3462,6 +3466,7 @@ impl SessionCoordinator {
             .with_approval_origin(ApprovalOrigin::new(agent_id, &agent_name, operation_id))
             .with_shared_approvals(self.approvals.clone())
             .with_background_shells(self.background_shells.clone())
+            .with_background_tasks(self.background_tasks.clone())
             .with_storage(storage)
             .with_credentials_path(self.host.credentials_path())
             .with_compaction(history, None, None)

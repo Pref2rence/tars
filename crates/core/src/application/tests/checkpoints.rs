@@ -670,6 +670,7 @@ async fn rewind_rejects_busy_and_save_blocked_states_and_supports_transient_sess
         .unwrap()
         .work;
     finished(&transient, &tw).await;
+    until(|| transient.status().active_work.is_none()).await;
     let t_points = transient.list_rewind_points().unwrap();
     assert_eq!(t_points.len(), 1);
     assert_eq!(transient.workspace_diff().await.unwrap().files.len(), 1);

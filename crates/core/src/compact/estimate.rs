@@ -137,7 +137,8 @@ pub struct ContextBreakdown {
     pub instructions_tokens: u64,
     /// Tokens from skill/agent catalogs and standalone promoted skills.
     pub skills_agents_tokens: u64,
-    /// Tokens from dynamic environment (`<env>`) prelude blocks.
+    /// Tokens from dynamic environment (`<env>`) prelude blocks and runtime
+    /// `<system-reminder>` notices.
     pub env_tokens: u64,
     /// Tokens from compaction summary briefs.
     pub briefs_tokens: u64,
@@ -215,6 +216,9 @@ fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
                 bytes[2] = bytes[2].saturating_add(block_bytes);
             }
             Some(PRELUDE_ENV_SOURCE | "tars:prelude:update:env") => {
+                bytes[3] = bytes[3].saturating_add(block_bytes);
+            }
+            Some(source) if crate::is_system_reminder_source(source) => {
                 bytes[3] = bytes[3].saturating_add(block_bytes);
             }
             Some(source) if source == SUMMARY_SOURCE => {

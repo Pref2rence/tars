@@ -2113,6 +2113,9 @@ impl ManagedSession {
             runtime.rollback_record(&record.record_id);
             return Err(error);
         }
+        if let Some(reminder) = state.owner.as_ref().and_then(|o| o.reminder_runtime()) {
+            reminder.note_full_compaction();
+        }
         drop(state);
         drop(guard);
         Ok(CompactionOutcome {

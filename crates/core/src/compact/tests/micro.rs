@@ -1709,3 +1709,225 @@ fn find_files_micro_compact_formats_compact_tool_label() {
     assert!(stub_text(7).contains("find_files pattern=\"*.toml\" ("));
     assert!(stub_text(9).contains("find_files (~"));
 }
+
+fn system_reminder_block(body: &str) -> ContextBlock {
+    ContextBlock::new(
+        BlockId::new(uuid::Uuid::now_v7()),
+        BlockContent::text(
+            Role::User,
+            format!("<system-reminder>\n[permission-mode]\n{body}\n</system-reminder>"),
+        ),
+        BlockMeta::from_source(crate::SYSTEM_REMINDER_SOURCE),
+    )
+}
+
+#[test]
+fn sr07_micro_compact_never_triggers_solely_for_stale_reminders() {
+    let blocks = vec![
+        sys_block("sys"),
+        user_block("turn 1"),
+        system_reminder_block(&token_sized_text(6_000, "huge stale reminder")),
+        ContextBlock::text(
+            BlockId::new(uuid::Uuid::now_v7()),
+            Role::Assistant,
+            "acknowledged",
+        ),
+        user_block(&token_sized_text(4_000, "tail")),
+    ];
+    let context = Context::from_blocks(blocks).unwrap();
+    let est_before = estimate_bytes(context_bytes(&context));
+    assert!(
+        plan(
+            context.blocks(),
+            Some(20_000),
+            70,
+            &HashSet::new(),
+            est_before,
+            HistoryTrigger::Auto,
+            permissive_cold_gate(),
+        )
+        .is_none(),
+        "micro-compact must never trigger solely to remove stale system reminders"
+    );
+}
+
+#[test]
+fn sr07_micro_compact_piggybacks_stale_reminder_removal_and_expands_cleanly() {
+    let call = read_call("src/lib.rs", Some(1), Some(200));
+    let res = read_result(
+        &call,
+        ToolResultStatus::Succeeded,
+        "src/lib.rs",
+        1,
+        Some(200),
+        &token_sized_text(5_000, "fn main() {}"),
+    );
+    let stale_after_res = system_reminder_block("stale reminder right after tool result");
+    let stale_isolated = system_reminder_block("stale reminder before next user turn");
+    let blocks = vec![
+        sys_block("sys"),
+        user_block("turn 1"),
+        call,
+        res,
+        stale_after_res.clone(),
+        ContextBlock::text(
+            BlockId::new(uuid::Uuid::now_v7()),
+            Role::Assistant,
+            "done inspecting",
+        ),
+        stale_isolated.clone(),
+        user_block(&token_sized_text(4_000, "tail")),
+    ];
+    let mut context = Context::from_blocks(blocks.clone()).unwrap();
+    let est_before = estimate_bytes(context_bytes(&context));
+
+    let micro_plan = plan(
+        context.blocks(),
+        Some(20_000),
+        70,
+        &HashSet::new(),
+        est_before,
+        HistoryTrigger::Auto,
+        permissive_cold_gate(),
+    )
+    .expect("triggered ToolResult micro-compact must succeed");
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = HistoryStore::new(temp.path(), "conv-sr07", Vec::new());
+    let entry = store
+        .commit_rewrite(&mut context, micro_plan.rewrite)
+        .expect("commit_rewrite must validate non-empty inserted_ids and apply cleanly");
+
+    // Both stale reminders were removed from the live Context.
+    assert!(
+        !context.blocks().iter().any(|b| b
+            .meta()
+            .source
+            .as_deref()
+            .is_some_and(crate::is_system_reminder_source)),
+        "stale system reminders in head_end..scan_end must be piggyback-removed"
+    );
+
+    // History expansion recovers the exact original blocks including both stale reminders.
+    let expanded = expand_conversation(context.blocks(), &[entry], None, |id| store.read(id));
+    assert!(
+        expanded.unreadable_records.is_empty(),
+        "unexpected unreadable records: {:?}",
+        expanded.unreadable_records
+    );
+    let expanded_ids: Vec<BlockId> = expanded.blocks.iter().map(|b| b.block.id()).collect();
+    let original_ids: Vec<BlockId> = blocks.iter().map(ContextBlock::id).collect();
+    assert_eq!(expanded_ids, original_ids);
+}
+
+#[test]
+fn sr07_micro_compact_protects_sealed_thinking_across_mid_turn_system_reminder() {
+    let old_call = read_call("old.rs", Some(1), Some(100));
+    let old_res = read_result(
+        &old_call,
+        ToolResultStatus::Succeeded,
+        "old.rs",
+        1,
+        Some(100),
+        &token_sized_text(5_000, "old file content"),
+    );
+    let active_call_1 = read_call("a.rs", Some(1), Some(10));
+    let active_res_1 = read_result(
+        &active_call_1,
+        ToolResultStatus::Succeeded,
+        "a.rs",
+        1,
+        Some(10),
+        "short a",
+    );
+    let active_call_2 = read_call("b.rs", Some(1), Some(10));
+    let active_res_2 = read_result(
+        &active_call_2,
+        ToolResultStatus::Succeeded,
+        "b.rs",
+        1,
+        Some(10),
+        "short b",
+    );
+
+    // Active tool loop has sealed thinking in round 0, then a mid-turn
+    // `<system-reminder>` synthetic User block, then round 1 ToolCall+ToolResult.
+    let blocks = vec![
+        sys_block("sys"),
+        user_block("earlier turn"),
+        old_call,
+        old_res,
+        ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::Assistant, "done"),
+        user_block("current turn"),
+        thinking_only_block("active loop thought"),
+        active_call_1,
+        active_res_1,
+        system_reminder_block("mid-turn mode change"),
+        active_call_2,
+        active_res_2,
+    ];
+    let context = Context::from_blocks(blocks).unwrap();
+    let est_before = estimate_bytes(context_bytes(&context));
+
+    assert!(
+        plan(
+            context.blocks(),
+            Some(20_000),
+            70,
+            &HashSet::new(),
+            est_before,
+            HistoryTrigger::Auto,
+            permissive_cold_gate(),
+        )
+        .is_none(),
+        "mid-turn <system-reminder> must not hide earlier sealed thinking in the active tool loop"
+    );
+}
+
+#[test]
+fn sr07_full_compact_and_trim_frame_do_not_protect_stale_system_reminders() {
+    let stale_reminder = system_reminder_block(&token_sized_text(400, "old reminder"));
+    let current_input = user_block("current question");
+    let blocks = vec![
+        sys_block("sys"),
+        user_block(&token_sized_text(400, "old user")),
+        stale_reminder.clone(),
+        ContextBlock::text(
+            BlockId::new(uuid::Uuid::now_v7()),
+            Role::Assistant,
+            token_sized_text(400, "old assistant"),
+        ),
+        current_input.clone(),
+    ];
+    let protected: HashSet<BlockId> = std::iter::once(current_input.id()).collect();
+
+    // Full compact: `protected_positions` never protects `tars:system-reminder`.
+    let head = segment::head_end(&blocks);
+    let prot_pos = segment::protected_positions(&blocks, head, blocks.len() - 1, &protected);
+    assert!(
+        !prot_pos.contains(&2),
+        "full compact must not protect stale tars:system-reminder blocks"
+    );
+
+    // Temporary trim_frame drops stale `tars:system-reminder` in the trimmed prefix.
+    let est_before = segment::blocks_estimate(&blocks);
+    let outcome = super::super::trim::trim_frame(&blocks, 600, Some(100), est_before, &protected)
+        .expect("trim_frame should trim oversized frame");
+    assert!(outcome.trimmed);
+    assert!(
+        !outcome
+            .frame
+            .blocks
+            .iter()
+            .any(|b| b.id() == stale_reminder.id()),
+        "trim_frame must drop stale tars:system-reminder blocks in the trimmed interval"
+    );
+    assert!(
+        outcome
+            .frame
+            .blocks
+            .iter()
+            .any(|b| b.id() == current_input.id()),
+        "trim_frame must still keep protected current input"
+    );
+}

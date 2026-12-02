@@ -357,11 +357,12 @@ fn history_blocks(output: &Output) -> Vec<tars_core::compact::ExpandedBlock> {
         .collect()
 }
 
-/// Flags for sessions that compact: a 10,000-token window with a 5,000-token
-/// trigger line, safely above twice the initial prelude (~780 tokens including
-/// `<available_agents>`) plus `recall` and collaboration tool declarations
-/// (~1,140 tokens) that every persistent session carries.
-const COMPACTING: [&str; 4] = ["--context-window", "10000", "--auto-compact", "50"];
+/// Flags for sessions that compact: a 12,000-token window with a 6,000-token
+/// trigger line, safely above twice the initial prelude (~930 tokens including
+/// `BASE_HOST_CONTRACT` runtime reminder rules and `<env>`) plus `recall` and
+/// collaboration tool declarations (~1,630 tokens) that every persistent
+/// session carries.
+const COMPACTING: [&str; 4] = ["--context-window", "12000", "--auto-compact", "50"];
 
 /// Run one work that stays under the trigger line and answer it.
 ///
@@ -376,9 +377,9 @@ fn seed(fixture: &Fixture, store: &Path, id: &str, input: &str) {
     assert!(output.status.success(), "{output:?}");
 }
 
-/// Input that brings a seeded session over its trigger line, about 1,200 tokens.
+/// Input that brings a seeded session over its trigger line, about 1,400 tokens.
 fn crossing_input() -> String {
-    "y".repeat(3_600)
+    "y".repeat(4_200)
 }
 
 #[test]
@@ -596,15 +597,16 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
     assert_eq!(inserted.len(), 2);
     let summary_block = inserted[1].clone();
     let blocks = saved["context"]["blocks"].as_array().unwrap();
-    assert_eq!(blocks.len(), 6);
+    assert_eq!(blocks.len(), 7);
     assert_eq!(blocks[0]["meta"]["source"], "tars:prelude:base");
-    assert_eq!(blocks[1]["meta"]["source"], "tars:prelude:env");
-    assert_eq!(blocks[2]["content"]["shape"], "tool_change");
-    assert_eq!(blocks[3]["meta"]["source"], "tars:compaction");
-    assert_eq!(blocks[3]["id"], summary_block);
-    assert_eq!(blocks[4]["content"]["value"]["role"], "user");
-    assert!(!inserted.contains(&blocks[4]["id"]));
-    assert_eq!(blocks[5]["content"]["value"]["role"], "assistant");
+    assert_eq!(blocks[1]["meta"]["source"], "tars:prelude:agents");
+    assert_eq!(blocks[2]["meta"]["source"], "tars:prelude:env");
+    assert_eq!(blocks[3]["content"]["shape"], "tool_change");
+    assert_eq!(blocks[4]["meta"]["source"], "tars:compaction");
+    assert_eq!(blocks[4]["id"], summary_block);
+    assert_eq!(blocks[5]["content"]["value"]["role"], "user");
+    assert!(!inserted.contains(&blocks[5]["id"]));
+    assert_eq!(blocks[6]["content"]["value"]["role"], "assistant");
 
     let history_output = cli()
         .args([
@@ -620,19 +622,16 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
         .unwrap();
     assert!(history_output.status.success(), "{history_output:?}");
     let blocks = history_blocks(&history_output);
-    // Initial prelude (2 original; `<available_agents>` trimmed by tight window budget),
-    // then seeded request, declaration and answer summarized; the current request and its answer as they are.
-    assert_eq!(blocks.len(), 7);
+    // Initial prelude (3 original: base, agents, env), then seeded request,
+    // declaration and answer summarized; the current request and its answer as they are.
+    assert_eq!(blocks.len(), 8);
     let record_id = history[0]["id"]
         .as_str()
         .or_else(|| history[0]["record_id"].as_str())
         .unwrap();
     assert_eq!(blocks[0].status, tars_core::compact::BlockStatus::Original);
     assert_eq!(blocks[1].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(
-        blocks[2].status,
-        tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
-    );
+    assert_eq!(blocks[2].status, tars_core::compact::BlockStatus::Original);
     assert_eq!(
         blocks[3].status,
         tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
@@ -641,8 +640,12 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
         blocks[4].status,
         tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
     );
-    assert_eq!(blocks[5].status, tars_core::compact::BlockStatus::Original);
+    assert_eq!(
+        blocks[5].status,
+        tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
+    );
     assert_eq!(blocks[6].status, tars_core::compact::BlockStatus::Original);
+    assert_eq!(blocks[7].status, tars_core::compact::BlockStatus::Original);
 
     let last = cli()
         .args([
@@ -692,8 +695,8 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
     assert!(show.status.success(), "{show:?}");
     let shown = report(&show);
     assert_eq!(shown["history_records"], 1);
-    assert_eq!(shown["block_count"], 6);
-    assert_eq!(shown["context_window"], 10000);
+    assert_eq!(shown["block_count"], 7);
+    assert_eq!(shown["context_window"], 12000);
     assert_eq!(shown["auto_compact"], true);
     assert_eq!(shown["compact_threshold"], 50);
     assert!(shown["context_estimate_tokens"].as_u64().unwrap() > 0);
@@ -738,8 +741,8 @@ fn export_and_import_carry_only_the_current_context_after_compaction() {
         .unwrap();
     assert!(export.status.success(), "{export:?}");
     let material = tars_core::material::load(&exported).unwrap();
-    // Prelude (2: base, env), declaration, brief, the kept request and its answer.
-    assert_eq!(material.blocks().len(), 6);
+    // Prelude (3: base, agents, env), declaration, brief, the kept request and its answer.
+    assert_eq!(material.blocks().len(), 7);
     let serialized = serde_json::to_string(&material).unwrap();
     assert!(serialized.contains("Goal: finish the export fixture"));
     assert!(!serialized.contains(&"x".repeat(20)));
@@ -755,7 +758,7 @@ fn export_and_import_carry_only_the_current_context_after_compaction() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        7
     );
     assert!(
         imported_record
@@ -1169,7 +1172,7 @@ fn test_be05_cli_history_prints_expanded_conversation_and_deleting_record_exits_
         .lines()
         .filter(|l| !l.trim().is_empty())
         .collect();
-    assert_eq!(lines.len(), 7);
+    assert_eq!(lines.len(), 8);
     for line in &lines {
         let block_json: Value = serde_json::from_str(line).expect("valid JSON line");
         assert!(block_json.get("status").is_some());
@@ -1213,17 +1216,17 @@ fn test_be05_cli_history_prints_expanded_conversation_and_deleting_record_exits_
     // The inserted blocks of the missing record stand in for its originals:
     // the declaration and the brief. The untouched round-0 request and
     // assistant reply remain original.
-    assert_eq!(broken_lines.len(), 6, "{broken_lines:?}");
-    for line in &broken_lines[..2] {
+    assert_eq!(broken_lines.len(), 7, "{broken_lines:?}");
+    for line in &broken_lines[..3] {
         let block: Value = serde_json::from_str(line).unwrap();
         assert_eq!(block["status"], "original");
     }
-    for line in &broken_lines[2..4] {
+    for line in &broken_lines[3..5] {
         let block: Value = serde_json::from_str(line).unwrap();
         assert_eq!(block["status"], "unreadable");
         assert_eq!(block["record_id"], rec_id);
     }
-    for line in &broken_lines[4..6] {
+    for line in &broken_lines[5..7] {
         let block: Value = serde_json::from_str(line).unwrap();
         assert_eq!(block["status"], "original");
     }

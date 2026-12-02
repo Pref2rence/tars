@@ -3642,3 +3642,33 @@ fn estimate_context_breakdown_classifies_all_eight_categories_including_sealed_a
             + breakdown.media_tokens
     );
 }
+
+#[test]
+fn estimate_context_breakdown_counts_system_reminders_in_env_bucket_not_conversation() {
+    use super::estimate::estimate_context_breakdown;
+
+    let ctx = Context::from_blocks(vec![
+        ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[permission-mode]\nPermission mode switched.\n</system-reminder>",
+            ),
+            BlockMeta::from_source(crate::SYSTEM_REMINDER_SOURCE),
+        ),
+        ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[lsp:diagnostics]\nsrc/main.rs: warning\n</system-reminder>",
+            ),
+            BlockMeta::from_source("tars:system-reminder:lsp"),
+        ),
+    ])
+    .unwrap();
+
+    let breakdown = estimate_context_breakdown(&ctx, None, Some(128_000), true, 70);
+    assert!(breakdown.env_tokens > 0);
+    assert_eq!(breakdown.conversation_tokens, 0);
+    assert_eq!(breakdown.total_estimated_tokens, breakdown.env_tokens);
+}

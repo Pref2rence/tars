@@ -103,18 +103,7 @@ pub(crate) fn plan(
         .last()
         .is_some_and(|block| matches!(block.content(), BlockContent::ToolResult(_)))
     {
-        let loop_start = blocks
-            .iter()
-            .rposition(|block| {
-                matches!(
-                    block.content(),
-                    BlockContent::Message {
-                        role: Role::User,
-                        ..
-                    }
-                )
-            })
-            .map_or(0, |index| index + 1);
+        let loop_start = sealed::active_tool_loop_start(blocks);
         if blocks[loop_start..].iter().any(sealed::has_sealed) {
             return None;
         }
@@ -185,15 +174,201 @@ pub(crate) fn plan(
         return None;
     }
 
-    let first_edited = candidates[0].0;
+    let first_tool_idx = candidates[0].0;
     let cleared_results = candidates.len();
-    let replacements: Vec<PlannedReplacement> = candidates
-        .into_iter()
-        .map(|(idx, stub)| PlannedReplacement {
-            range: idx..idx + 1,
-            with: vec![stub],
+
+    // Piggyback removal of stale `tars:system-reminder*` blocks in `head_end..scan_end`.
+    // If removing an earlier reminder before `first_tool_idx` would shift `first_edited`
+    // earlier and fail the warm-cache suffix gate, retry with reminders restricted to
+    // `first_tool_idx..scan_end` so the needed ToolResult micro-compaction still succeeds.
+    let full_replacements = build_replacements_with_piggyback_reminders(
+        blocks,
+        bounds.head_end,
+        scan_end,
+        &bounds.protected,
+        &candidates,
+        bounds.head_end,
+    );
+    let full_first_edited = full_replacements[0].range.start;
+    if let Some(plan) = finalize_micro_plan(
+        blocks,
+        &record_id,
+        trigger,
+        estimate_before,
+        gate,
+        full_replacements,
+        cleared_results,
+    ) {
+        return Some(plan);
+    }
+
+    if full_first_edited < first_tool_idx {
+        let suffix_replacements = build_replacements_with_piggyback_reminders(
+            blocks,
+            bounds.head_end,
+            scan_end,
+            &bounds.protected,
+            &candidates,
+            first_tool_idx,
+        );
+        return finalize_micro_plan(
+            blocks,
+            &record_id,
+            trigger,
+            estimate_before,
+            gate,
+            suffix_replacements,
+            cleared_results,
+        );
+    }
+
+    None
+}
+
+fn is_assistant_turn_block(block: &ContextBlock) -> bool {
+    matches!(
+        block.content(),
+        BlockContent::Message {
+            role: Role::Assistant,
+            ..
+        } | BlockContent::ToolCall(_)
+    )
+}
+
+fn is_system_block(block: &ContextBlock) -> bool {
+    matches!(
+        block.content(),
+        BlockContent::Message {
+            role: Role::System,
+            ..
+        }
+    )
+}
+
+fn is_removable_stale_reminder(
+    blocks: &[ContextBlock],
+    idx: usize,
+    removed: &HashSet<usize>,
+) -> bool {
+    if !blocks[idx]
+        .meta()
+        .source
+        .as_deref()
+        .is_some_and(crate::is_system_reminder_source)
+    {
+        return false;
+    }
+
+    let prev = (0..idx)
+        .rev()
+        .find(|&pos| {
+            !removed.contains(&pos) && !matches!(blocks[pos].content(), BlockContent::ToolChange(_))
         })
-        .collect();
+        .map(|pos| &blocks[pos]);
+
+    let next = (idx + 1..blocks.len())
+        .find(|&pos| {
+            !removed.contains(&pos) && !matches!(blocks[pos].content(), BlockContent::ToolChange(_))
+        })
+        .map(|pos| &blocks[pos]);
+
+    if next.is_some_and(is_assistant_turn_block)
+        && (prev.is_none()
+            || prev.is_some_and(|block| is_assistant_turn_block(block) || is_system_block(block)))
+    {
+        return false;
+    }
+    true
+}
+
+fn build_replacements_with_piggyback_reminders(
+    blocks: &[ContextBlock],
+    head_end: usize,
+    scan_end: usize,
+    protected: &[usize],
+    candidates: &[(usize, ContextBlock)],
+    reminder_start: usize,
+) -> Vec<PlannedReplacement> {
+    let candidate_indices: HashSet<usize> = candidates.iter().map(|(idx, _)| *idx).collect();
+    let mut removable_reminders = HashSet::new();
+    for idx in reminder_start..scan_end {
+        if protected.contains(&idx) || candidate_indices.contains(&idx) {
+            continue;
+        }
+        if is_removable_stale_reminder(blocks, idx, &removable_reminders) {
+            removable_reminders.insert(idx);
+        }
+    }
+
+    let scan_from = reminder_start.min(candidates[0].0);
+    let mut out: Vec<PlannedReplacement> = Vec::new();
+    let mut candidate_iter = candidates.iter().peekable();
+    let mut leading_reminder_start: Option<usize> = None;
+
+    for idx in scan_from..scan_end {
+        if let Some(&&(cand_idx, ref stub)) = candidate_iter.peek()
+            && cand_idx == idx
+        {
+            candidate_iter.next();
+            let start = leading_reminder_start.take().unwrap_or(idx);
+            out.push(PlannedReplacement {
+                range: start..idx + 1,
+                with: vec![stub.clone()],
+            });
+            continue;
+        }
+
+        if removable_reminders.contains(&idx) {
+            // Extend an immediately preceding replacement (e.g. a folded
+            // ToolResult stub or an anchored block).
+            if let Some(last) = out.last_mut()
+                && last.range.end == idx
+            {
+                last.range.end = idx + 1;
+                continue;
+            }
+            if leading_reminder_start.is_some() {
+                continue;
+            }
+            // Anchor to `blocks[idx - 1]` (matching `sealed::strip_after`) so
+            // `inserted_ids` stays non-empty and expansion restores all originals.
+            if idx > head_end
+                && !protected.contains(&(idx - 1))
+                && !sealed::has_sealed(&blocks[idx - 1])
+                && out.last().is_none_or(|last| last.range.end < idx)
+            {
+                out.push(PlannedReplacement {
+                    range: idx - 1..idx + 1,
+                    with: vec![blocks[idx - 1].clone()],
+                });
+                continue;
+            }
+            // Fold a contiguous leading run of reminders directly into the
+            // immediately following ToolResult candidate.
+            if candidate_iter
+                .peek()
+                .is_some_and(|&&(c, _)| (idx + 1..c).all(|mid| removable_reminders.contains(&mid)))
+            {
+                leading_reminder_start = Some(idx);
+            }
+        } else {
+            leading_reminder_start = None;
+        }
+    }
+
+    out
+}
+
+fn finalize_micro_plan(
+    blocks: &[ContextBlock],
+    record_id: &str,
+    trigger: HistoryTrigger,
+    estimate_before: u64,
+    gate: MicroCompactGate,
+    replacements: Vec<PlannedReplacement>,
+    cleared_results: usize,
+) -> Option<MicroCompactPlan> {
+    let first_edited = replacements.first()?.range.start;
     let replacements = sealed::strip_after(blocks, first_edited, replacements);
 
     let (removed_bytes, inserted_bytes) = sealed::replaced_bytes(blocks, &replacements);
@@ -220,7 +395,7 @@ pub(crate) fn plan(
 
     Some(MicroCompactPlan {
         rewrite: Rewrite {
-            record_id,
+            record_id: record_id.to_owned(),
             trigger,
             kind: RewriteKind::MicroCompact,
             estimate_before,

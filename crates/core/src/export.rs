@@ -22,7 +22,8 @@ pub struct MarkdownExportOptions {
     pub agent_label: Option<String>,
     /// Optional export timestamp in Unix epoch milliseconds, formatted as UTC.
     pub exported_at_ms: Option<u64>,
-    /// Whether to include internal `tars:prelude:*` prompt-injection blocks.
+    /// Whether to include internal `tars:prelude:*` prompt-injection blocks
+    /// and host-injected `tars:system-reminder*` runtime notices.
     pub include_prelude: bool,
 }
 
@@ -56,7 +57,8 @@ pub fn safe_backtick_fence(content: &str) -> String {
 /// Render an [`ExpandedConversation`] as sanitized GitHub-Flavored Markdown.
 ///
 /// Internal `ToolChange` declarations and (unless `options.include_prelude` is `true`)
-/// `tars:prelude:*` prompt-injection blocks are omitted. Untrusted text undergoes
+/// `tars:prelude:*` prompt-injection blocks and `tars:system-reminder*` runtime
+/// notices are omitted. Untrusted text undergoes
 /// line-ending normalization (`\r\n` / `\r` -> `\n`) and control/BiDi escaping while
 /// preserving valid UTF-8, CJK characters, emoji, and newlines. Tool payloads use
 /// dynamic backtick fences so nested code blocks cannot break the Markdown structure.
@@ -114,7 +116,7 @@ pub fn render_conversation_markdown(
     }
 
     for expanded_block in &expanded.blocks {
-        if !options.include_prelude && is_prelude_block(expanded_block) {
+        if !options.include_prelude && is_default_omitted_host_block(expanded_block) {
             continue;
         }
         render_expanded_block(&mut out, expanded_block);
@@ -147,13 +149,15 @@ pub fn save_markdown_new(path: &Path, markdown: &str) -> Result<(), ExportError>
     })
 }
 
-fn is_prelude_block(expanded_block: &ExpandedBlock) -> bool {
+fn is_default_omitted_host_block(expanded_block: &ExpandedBlock) -> bool {
     expanded_block
         .block
         .meta()
         .source
         .as_deref()
-        .is_some_and(|source| source.starts_with(PRELUDE_SOURCE_PREFIX))
+        .is_some_and(|source| {
+            source.starts_with(PRELUDE_SOURCE_PREFIX) || crate::is_system_reminder_source(source)
+        })
 }
 
 fn render_expanded_block(out: &mut String, expanded_block: &ExpandedBlock) {
@@ -172,9 +176,11 @@ fn render_expanded_block(out: &mut String, expanded_block: &ExpandedBlock) {
             if rendered_parts.is_empty() {
                 return;
             }
-            let is_summary = expanded_block.block.meta().source.as_deref() == Some(SUMMARY_SOURCE);
-            let title = if is_summary {
+            let source = expanded_block.block.meta().source.as_deref();
+            let title = if source == Some(SUMMARY_SOURCE) {
                 "Context Summary"
+            } else if source.is_some_and(crate::is_system_reminder_source) {
+                "System Reminder"
             } else {
                 match role {
                     Role::User => "User",
@@ -530,6 +536,60 @@ mod tests {
         assert!(with_prelude.contains("## System\n\nBASE CONTRACT\n"));
         assert!(with_prelude.contains("## User\n\n<env>secret</env>\n"));
         assert!(with_prelude.contains("## User\n\nHello TARS\n"));
+    }
+
+    #[test]
+    fn omits_system_reminders_by_default_and_renders_system_reminder_heading_when_included() {
+        let id = ConversationId::from("01936b12-0000-7000-8000-000000000011");
+        let expanded = ExpandedConversation {
+            blocks: vec![
+                msg_block(
+                    Role::User,
+                    vec![ContentPart::Text(TextPayload::new(
+                        "<system-reminder>\n[permission-mode]\nMode switched\x1b[31m.\n</system-reminder>",
+                    ))],
+                    Some(crate::SYSTEM_REMINDER_SOURCE),
+                    BlockStatus::Original,
+                ),
+                msg_block(
+                    Role::User,
+                    vec![ContentPart::Text(TextPayload::new(
+                        "<system-reminder>\n[lsp:diagnostics]\nsrc/lib.rs: error\n</system-reminder>",
+                    ))],
+                    Some("tars:system-reminder:lsp"),
+                    BlockStatus::Original,
+                ),
+                msg_block(
+                    Role::User,
+                    vec![ContentPart::Text(TextPayload::new("Real user question"))],
+                    Some("user"),
+                    BlockStatus::Original,
+                ),
+            ],
+            unreadable_records: Vec::new(),
+        };
+
+        let default_md =
+            render_conversation_markdown(&id, &expanded, &MarkdownExportOptions::default());
+        assert!(!default_md.contains("System Reminder"));
+        assert!(!default_md.contains("permission-mode"));
+        assert!(!default_md.contains("lsp:diagnostics"));
+        assert!(default_md.contains("## User\n\nReal user question\n"));
+
+        let with_prelude = render_conversation_markdown(
+            &id,
+            &expanded,
+            &MarkdownExportOptions {
+                include_prelude: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(with_prelude.matches("## System Reminder").count(), 2);
+        assert_eq!(with_prelude.matches("## User").count(), 1);
+        assert!(with_prelude.contains("Mode switched\\x1b[31m."));
+        assert!(!with_prelude.contains('\x1b'));
+        assert!(with_prelude.contains("lsp:diagnostics"));
+        assert!(with_prelude.contains("## User\n\nReal user question\n"));
     }
 
     #[test]

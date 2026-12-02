@@ -993,6 +993,39 @@ fn read_subdir_instructions_tolerant(
     }
 }
 
+/// Safely read a subdirectory's `AGENTS.md` (or fallback `CLAUDE.md`) strictly
+/// inside `workspace_root`, reusing the prelude's canonicalization, symlink
+/// escape rejection, and bounded UTF-8 file read.
+///
+/// Returns `Some((file_name, raw_text))` when a non-empty regular UTF-8 file
+/// exists inside `workspace_root`, or `None` when absent, unreadable, invalid
+/// UTF-8, oversized, or escaping `workspace_root`.
+pub(crate) fn read_subdir_instruction_file_raw(
+    workspace_root: &Path,
+    rel_dir: &Path,
+) -> Option<(&'static str, String)> {
+    if rel_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let canon_root = fs::canonicalize(workspace_root).ok()?;
+    let candidate_dir = canon_root.join(rel_dir);
+    let canon_dir = fs::canonicalize(&candidate_dir).ok()?;
+    if !canon_dir.starts_with(&canon_root) || canon_dir == canon_root {
+        return None;
+    }
+    let (file_name, candidate_file) = select_dir_instruction_candidate(&canon_dir).ok()??;
+    let canon_file = fs::canonicalize(&candidate_file).ok()?;
+    if !canon_file.starts_with(&canon_root) {
+        return None;
+    }
+    let text = read_text_file(&canon_file).ok()?;
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some((file_name, text))
+    }
+}
+
 fn select_dir_instruction_candidate(
     canon_dir: &Path,
 ) -> Result<Option<(&'static str, PathBuf)>, (PathBuf, FileReadFailure)> {

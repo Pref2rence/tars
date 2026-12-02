@@ -1,5 +1,5 @@
 use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
-use crate::compact::preparer::{CompactionPreparer, InboxOnlyPreparer, TransientTrimPreparer};
+use crate::compact::preparer::{CompactionPreparer, ReminderPreparer, TransientTrimPreparer};
 use crate::compact::{CompactionRuntime, ProtectedInputs};
 use crate::definition::{
     CredentialRef, DefinitionError, RenderOptions, SessionDefinition, SessionModelOverride,
@@ -275,6 +275,8 @@ pub(crate) struct SessionResources {
     pub(crate) reasoning_effort_override: Option<Arc<std::sync::RwLock<Option<String>>>>,
     /// Shared per-session background shell registry bound into `WorkspaceTools`.
     pub(crate) background_shells: Option<Arc<crate::tools::BackgroundShellRegistry>>,
+    /// Shared per-session supervised background task registry for S5 reminders.
+    pub(crate) background_tasks: Option<Arc<crate::events::BackgroundTaskRegistry>>,
     /// Whether the built-in `ask_user` interactive clarification tool is enabled.
     pub(crate) ask_user_enabled: bool,
     /// Test-only command sandbox probe result injected into the real assembly
@@ -313,6 +315,7 @@ impl SessionResources {
             discovered_instruction_dirs: None,
             reasoning_effort_override: None,
             background_shells: None,
+            background_tasks: None,
             ask_user_enabled: false,
             #[cfg(test)]
             gateway_override: None,
@@ -432,6 +435,15 @@ impl SessionResources {
         registry: Arc<crate::tools::BackgroundShellRegistry>,
     ) -> Self {
         self.background_shells = Some(registry);
+        self
+    }
+
+    /// Attach the shared session supervised background task registry.
+    pub(crate) fn with_background_tasks(
+        mut self,
+        registry: Arc<crate::events::BackgroundTaskRegistry>,
+    ) -> Self {
+        self.background_tasks = Some(registry);
         self
     }
 
@@ -557,6 +569,7 @@ pub(crate) fn assemble(
         discovered_instruction_dirs,
         reasoning_effort_override,
         background_shells,
+        background_tasks,
         ask_user_enabled,
         model_override,
         #[cfg(test)]
@@ -576,6 +589,7 @@ pub(crate) fn assemble(
     let normalized_override = model_override.and_then(|cfg| cfg.normalized_against(definition));
     let effective_definition = definition.with_model_override(normalized_override.as_ref());
     let effective_agent_id = agent_id.unwrap_or_else(|| conversation_id.as_str().to_owned());
+    let background_shells_for_reminder = background_shells.clone();
     let command_settings = definition.effective_command_settings();
     let mut command_status = None;
     let workspace_tools = if definition.tools.is_empty() {
@@ -869,19 +883,34 @@ pub(crate) fn assemble(
     let approval_origin_slot = Arc::new(std::sync::Mutex::new(approval_origin));
     let approval_origin_for_work = approval_origin_slot.clone();
     let extra_tools_for_work = extra_tools;
-    let subdir_instructions_processor = discovered_instruction_dirs
-        .as_ref()
-        .zip(definition.workspace_root.as_deref())
-        .and_then(|(dirs, root)| {
-            crate::prelude::SubdirInstructionsProcessor::new(root, dirs.clone())
-        })
-        .map(Arc::new);
     let discovered_instruction_dirs = discovered_instruction_dirs
         .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())));
+    let subdir_instructions_processor = definition
+        .workspace_root
+        .as_deref()
+        .and_then(|root| {
+            crate::prelude::SubdirInstructionsProcessor::new(
+                root,
+                discovered_instruction_dirs.clone(),
+            )
+        })
+        .map(Arc::new);
     let reasoning_effort_slot =
         reasoning_effort_override.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(None)));
     let reasoning_effort_for_work = reasoning_effort_slot.clone();
     let model_slot_for_work = runtime_model_slot.clone();
+    let reminder_runtime = Arc::new(crate::reminder::ReminderRuntime::from_session_handles(
+        current_mode,
+        permissions.clone(),
+        definition.workspace_root.clone(),
+        discovered_instruction_dirs.clone(),
+        runtime_model_slot.clone(),
+        reasoning_effort_slot.clone(),
+        background_shells_for_reminder,
+        background_tasks,
+        Some(effective_agent_id.clone()),
+    ));
+    let reminder_for_work = reminder_runtime.clone();
     let session = Session::new_with_tools(
         conversation_id,
         context,
@@ -898,6 +927,7 @@ pub(crate) fn assemble(
             let skill_registry_for_work = skill_registry_for_work.clone();
             let loaded_skills_for_work = loaded_skills_for_work.clone();
             let inbox_for_work = inbox_for_work.clone();
+            let reminder_for_work = reminder_for_work.clone();
             let approval_origin_for_work = approval_origin_for_work.clone();
             let extra_tools_for_work = extra_tools_for_work.clone();
             let subdir_instructions_for_work = subdir_instructions_processor.clone();
@@ -908,6 +938,11 @@ pub(crate) fn assemble(
                 .read()
                 .expect("reasoning_effort lock")
                 .clone();
+            let work_model_fp = crate::reminder::ModelFingerprint::from_definition(
+                &effective_def,
+                runtime_effort.clone(),
+            );
+            reminder_for_work.set_work_model_fingerprint(Some(work_model_fp));
             let effective_effort =
                 runtime_effort.or_else(|| effective_def.reasoning_effort.clone());
             options.generation.extra_body = effective_def.extra_body.clone();
@@ -1044,6 +1079,7 @@ pub(crate) fn assemble(
             if let Some(processor) = subdir_instructions_for_work {
                 after.push(processor);
             }
+            after.push(reminder_for_work.tool_call_counter_processor());
             async move {
                 let executor = ToolExecutor::new(tools, {
                     let mut options = ToolExecutorOptions::default();
@@ -1064,7 +1100,8 @@ pub(crate) fn assemble(
                 let mut options = options;
                 if let Some(runtime) = compact_for_work {
                     let mut preparer = CompactionPreparer::new(runtime, reporter_for_compaction)
-                        .with_loaded_skills(loaded_skills_for_work);
+                        .with_loaded_skills(loaded_skills_for_work)
+                        .with_reminder(reminder_for_work);
                     if let Some(inbox) = inbox_for_work {
                         preparer = preparer.with_inbox(inbox);
                     }
@@ -1079,14 +1116,18 @@ pub(crate) fn assemble(
                         protected,
                         reporter_for_compaction,
                     )
-                    .with_loaded_skills(loaded_skills_for_work);
+                    .with_loaded_skills(loaded_skills_for_work)
+                    .with_reminder(reminder_for_work);
                     if let Some(inbox) = inbox_for_work {
                         preparer = preparer.with_inbox(inbox);
                     }
                     options = options.with_preparer(Arc::new(preparer));
-                } else if let Some(inbox) = inbox_for_work {
-                    let preparer =
-                        InboxOnlyPreparer::new(inbox).with_loaded_skills(loaded_skills_for_work);
+                } else {
+                    let mut preparer = ReminderPreparer::new(reminder_for_work)
+                        .with_loaded_skills(loaded_skills_for_work);
+                    if let Some(inbox) = inbox_for_work {
+                        preparer = preparer.with_inbox(inbox);
+                    }
                     options = options.with_preparer(Arc::new(preparer));
                 }
                 Ok((
@@ -1104,6 +1145,7 @@ pub(crate) fn assemble(
     .with_discovered_instruction_dirs(discovered_instruction_dirs)
     .with_reasoning_effort_override(reasoning_effort_slot)
     .with_runtime_model_slot(runtime_model_slot)
+    .with_reminder_runtime(reminder_runtime)
     .with_usage_tracker(usage);
     let session = match mcp {
         Some(mcp) => session.with_mcp(mcp),

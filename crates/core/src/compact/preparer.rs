@@ -15,6 +15,7 @@ use super::estimate::{self, UsageTracker};
 use super::runtime::CompactionRuntime;
 use super::trim::{ProtectedInputs, trim_frame};
 use crate::events::{InboxDrainHandle, TASK_NOTIFICATION_SOURCE};
+use crate::reminder::ReminderRuntime;
 use crate::session::ToolReporter;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, Context, ContextBlock, ContextFrame,
@@ -28,6 +29,7 @@ pub(crate) struct CompactionPreparer {
     reporter: ToolReporter,
     loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
+    reminder: Option<Arc<ReminderRuntime>>,
 }
 
 impl CompactionPreparer {
@@ -38,6 +40,7 @@ impl CompactionPreparer {
             reporter,
             loaded_skills: None,
             inbox: None,
+            reminder: None,
         }
     }
 
@@ -55,6 +58,13 @@ impl CompactionPreparer {
     /// are appended strictly after compaction evaluation.
     pub(crate) fn with_inbox(mut self, inbox: Arc<InboxDrainHandle>) -> Self {
         self.inbox = Some(inbox);
+        self
+    }
+
+    /// Attach the session's reminder runtime so delta `<system-reminder>` blocks
+    /// are evaluated after compaction and inbox delivery.
+    pub(crate) fn with_reminder(mut self, reminder: Arc<ReminderRuntime>) -> Self {
+        self.reminder = Some(reminder);
         self
     }
 
@@ -145,6 +155,9 @@ impl ContextPreparer for CompactionPreparer {
                             (rewrite.estimate_before, rewrite.estimate_after);
                         match self.runtime.commit_rewrite(context, rewrite) {
                             Ok(entry) => {
+                                if let Some(reminder) = &self.reminder {
+                                    reminder.note_full_compaction();
+                                }
                                 self.report(
                                     round,
                                     CompactionProgress::Finished {
@@ -191,10 +204,14 @@ impl ContextPreparer for CompactionPreparer {
                 );
             }
         }
-        if let Some(loaded) = &self.loaded_skills {
-            loaded.sync_from_context(context.blocks());
-        }
-        append_inbox_notification(context, self.inbox.as_deref())?;
+        finalize_prepared_context(
+            context,
+            self.loaded_skills.as_deref(),
+            self.inbox.as_deref(),
+            self.reminder.as_deref(),
+            round,
+            self.runtime.window(),
+        )?;
         Ok(self.finish_frame(context, round))
     }
 }
@@ -208,6 +225,7 @@ pub(crate) struct TransientTrimPreparer {
     reporter: ToolReporter,
     loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
+    reminder: Option<Arc<ReminderRuntime>>,
 }
 
 impl TransientTrimPreparer {
@@ -228,6 +246,7 @@ impl TransientTrimPreparer {
             reporter,
             loaded_skills: None,
             inbox: None,
+            reminder: None,
         }
     }
 
@@ -247,6 +266,13 @@ impl TransientTrimPreparer {
         self.inbox = Some(inbox);
         self
     }
+
+    /// Attach the session's reminder runtime so delta `<system-reminder>` blocks
+    /// are evaluated before frame trimming.
+    pub(crate) fn with_reminder(mut self, reminder: Arc<ReminderRuntime>) -> Self {
+        self.reminder = Some(reminder);
+        self
+    }
 }
 
 #[async_trait::async_trait]
@@ -257,10 +283,14 @@ impl ContextPreparer for TransientTrimPreparer {
         round: &RoundInfo<'_>,
         _control: &CallControl,
     ) -> Result<ContextFrame, PrepareError> {
-        if let Some(loaded) = &self.loaded_skills {
-            loaded.sync_from_context(context.blocks());
-        }
-        append_inbox_notification(context, self.inbox.as_deref())?;
+        finalize_prepared_context(
+            context,
+            self.loaded_skills.as_deref(),
+            self.inbox.as_deref(),
+            self.reminder.as_deref(),
+            round,
+            Some(self.window),
+        )?;
         let bytes = estimate::context_bytes(context);
         let estimate_tokens = self.usage.estimate(bytes);
         let protected = self.protected.snapshot();
@@ -336,6 +366,25 @@ impl CompactionPreparer {
     }
 }
 
+fn finalize_prepared_context(
+    context: &mut Context,
+    loaded_skills: Option<&crate::skills::LoadedSkillsState>,
+    inbox: Option<&InboxDrainHandle>,
+    reminder: Option<&ReminderRuntime>,
+    round: &RoundInfo<'_>,
+    context_window: Option<u64>,
+) -> Result<(), PrepareError> {
+    if let Some(loaded) = loaded_skills {
+        loaded.sync_from_context(context.blocks());
+    }
+    append_inbox_notification(context, inbox)?;
+    if let Some(reminder) = reminder {
+        let effective_window = context_window.or_else(|| reminder.live_context_window());
+        reminder.evaluate_and_append(context, round.invocation_id.round_id.0, effective_window)?;
+    }
+    Ok(())
+}
+
 fn append_inbox_notification(
     context: &mut Context,
     inbox: Option<&InboxDrainHandle>,
@@ -360,21 +409,31 @@ fn append_inbox_notification(
     }
 }
 
-/// Lightweight per-work preparer that injects mid-turn `<task-notification>` envelopes
-/// and keeps `loaded_skills` synchronized when neither compaction nor transient
-/// frame trimming is active.
-pub(crate) struct InboxOnlyPreparer {
-    inbox: Arc<InboxDrainHandle>,
+/// Lightweight per-work preparer that evaluates `<system-reminder>` deltas,
+/// drains optional mid-turn `<task-notification>` envelopes, and keeps
+/// `loaded_skills` synchronized when neither compaction nor transient frame
+/// trimming is active.
+pub(crate) struct ReminderPreparer {
+    reminder: Arc<ReminderRuntime>,
+    inbox: Option<Arc<InboxDrainHandle>>,
     loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
 }
 
-impl InboxOnlyPreparer {
-    /// Construct a lightweight preparer backed by `inbox`.
-    pub(crate) fn new(inbox: Arc<InboxDrainHandle>) -> Self {
+impl ReminderPreparer {
+    /// Construct a lightweight preparer backed by `reminder`.
+    pub(crate) fn new(reminder: Arc<ReminderRuntime>) -> Self {
         Self {
-            inbox,
+            reminder,
+            inbox: None,
             loaded_skills: None,
         }
+    }
+
+    /// Attach the per-work inbox drain handle so queued task notifications
+    /// are appended before reminder evaluation.
+    pub(crate) fn with_inbox(mut self, inbox: Arc<InboxDrainHandle>) -> Self {
+        self.inbox = Some(inbox);
+        self
     }
 
     /// Attach the session's loaded-skills view so round transitions stay synchronized.
@@ -388,17 +447,21 @@ impl InboxOnlyPreparer {
 }
 
 #[async_trait::async_trait]
-impl ContextPreparer for InboxOnlyPreparer {
+impl ContextPreparer for ReminderPreparer {
     async fn prepare(
         &self,
         context: &mut Context,
-        _round: &RoundInfo<'_>,
+        round: &RoundInfo<'_>,
         _control: &CallControl,
     ) -> Result<ContextFrame, PrepareError> {
-        if let Some(loaded) = &self.loaded_skills {
-            loaded.sync_from_context(context.blocks());
-        }
-        append_inbox_notification(context, Some(&self.inbox))?;
+        finalize_prepared_context(
+            context,
+            self.loaded_skills.as_deref(),
+            self.inbox.as_deref(),
+            Some(&self.reminder),
+            round,
+            None,
+        )?;
         Ok(context.frame())
     }
 }

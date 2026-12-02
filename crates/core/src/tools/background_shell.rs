@@ -779,11 +779,18 @@ impl BackgroundShellRegistry {
 
     /// Snapshot all tracked background shell entries in creation order.
     pub(crate) fn list(&self) -> Vec<BackgroundShellInfo> {
+        self.list_for_owner(None)
+    }
+
+    /// Snapshot tracked background shell entries in creation order, optionally
+    /// filtered to a single owning agent.
+    pub(crate) fn list_for_owner(&self, owner_agent_id: Option<&str>) -> Vec<BackgroundShellInfo> {
         let state = self.state.lock().expect("background shell registry lock");
         state
             .order
             .iter()
             .filter_map(|id| state.entries.get(id))
+            .filter(|record| owner_agent_id.is_none_or(|owner| record.owner_agent_id == owner))
             .map(snapshot_record)
             .collect()
     }

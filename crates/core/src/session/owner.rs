@@ -257,6 +257,7 @@ impl Session {
                 progress: tokio::sync::broadcast::channel(super::progress::PROGRESS_CAPACITY).0,
                 compaction: None,
                 protected_inputs: None,
+                reminder_runtime: None,
                 usage: Arc::new(crate::usage::UsageHub::new()),
                 preview_reset_slot: None,
             }),
@@ -316,6 +317,22 @@ impl Session {
             .expect("attach protected inputs before cloning handles")
             .protected_inputs = Some(inputs);
         self
+    }
+
+    /// Attach the session-wide reminder runtime before any handle is cloned.
+    pub(crate) fn with_reminder_runtime(
+        mut self,
+        runtime: Arc<crate::reminder::ReminderRuntime>,
+    ) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("attach reminder runtime before cloning handles")
+            .reminder_runtime = Some(runtime);
+        self
+    }
+
+    /// The session's reminder runtime, when assembled through the host path.
+    pub(crate) fn reminder_runtime(&self) -> Option<Arc<crate::reminder::ReminderRuntime>> {
+        self.shared.reminder_runtime.clone()
     }
 
     /// The session's compaction runtime, when history can be kept.

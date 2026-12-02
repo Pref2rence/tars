@@ -45,6 +45,29 @@ pub(crate) fn without_sealed(block: &ContextBlock) -> Option<ContextBlock> {
     })
 }
 
+/// Start index of the active tool loop: one past the last non-synthetic
+/// `Role::User` message so mid-turn `<system-reminder>` or
+/// `<task-notification>` blocks do not hide earlier sealed items in the same
+/// tool round.
+pub(crate) fn active_tool_loop_start(blocks: &[ContextBlock]) -> usize {
+    blocks
+        .iter()
+        .rposition(|block| {
+            matches!(
+                block.content(),
+                BlockContent::Message {
+                    role: Role::User,
+                    ..
+                }
+            ) && !block
+                .meta()
+                .source
+                .as_deref()
+                .is_some_and(crate::is_synthetic_user_source)
+        })
+        .map_or(0, |index| index + 1)
+}
+
 /// Start of the retained tail once the open tool round is kept out of it.
 ///
 /// While the Context ends on tool results, the replies since the last user
@@ -61,18 +84,7 @@ pub(crate) fn tail_start_outside_open_loop(blocks: &[ContextBlock], k: usize) ->
     {
         return k;
     }
-    let loop_start = blocks
-        .iter()
-        .rposition(|block| {
-            matches!(
-                block.content(),
-                BlockContent::Message {
-                    role: Role::User,
-                    ..
-                }
-            )
-        })
-        .map_or(0, |index| index + 1);
+    let loop_start = active_tool_loop_start(blocks);
     let Some(last_sealed) = (k.max(loop_start)..blocks.len())
         .rev()
         .find(|&index| has_sealed(&blocks[index]))

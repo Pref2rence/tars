@@ -3846,10 +3846,7 @@ fn collect_assistant_replies_from_blocks(blocks: &[causa::kernel::ContextBlock])
     let mut replies = Vec::new();
     for block in blocks {
         if let Some(source) = block.meta().source.as_deref()
-            && (source == tars_core::compact::SUMMARY_SOURCE
-                || tars_core::prelude::is_any_prelude_source(source)
-                || source == tars_core::skills::SKILL_SOURCE
-                || source == tars_core::events::TASK_NOTIFICATION_SOURCE)
+            && tars_core::is_synthetic_user_source(source)
         {
             continue;
         }
@@ -3901,6 +3898,7 @@ fn is_assistant_role_header(header: &str) -> bool {
         || clean.starts_with("Prelude update")
         || clean.starts_with("Skill")
         || clean.starts_with("Task notification")
+        || clean.starts_with("System reminder")
     {
         return false;
     }
@@ -4142,5 +4140,49 @@ mod tests {
         let warning = super::export_warning(false);
         assert!(warning.contains("64 MiB"));
         assert!(warning.contains("cannot import"));
+    }
+
+    #[test]
+    fn collect_assistant_replies_skips_system_reminders_in_blocks_and_transcript() {
+        use causa::kernel::{BlockContent, BlockMeta, ContextBlock, Role};
+
+        let blocks = vec![
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::text(
+                    Role::User,
+                    "<system-reminder>\n[permission-mode]\nMode changed.\n</system-reminder>",
+                ),
+                BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+            ),
+            // Even a hypothetical assistant-role block tagged as system-reminder is skipped.
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::text(Role::Assistant, "synthetic reminder body"),
+                BlockMeta::from_source("tars:system-reminder:lsp"),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::text(Role::Assistant, "Real assistant reply"),
+                BlockMeta::from_source("assistant"),
+            ),
+        ];
+
+        assert_eq!(
+            super::collect_assistant_replies_from_blocks(&blocks),
+            vec!["Real assistant reply".to_owned()]
+        );
+
+        let expanded = crate::transcript::Transcript::from_history_blocks(&[
+            blocks[0].clone(),
+            blocks[2].clone(),
+        ]);
+        assert_eq!(
+            super::collect_assistant_replies_from_transcript(&expanded),
+            vec!["Real assistant reply".to_owned()]
+        );
+        assert!(!super::is_assistant_role_header(
+            "● System reminder · tars:system-reminder"
+        ));
     }
 }

@@ -432,6 +432,32 @@ impl Transcript {
                 index += 1;
                 continue;
             }
+            if collapse_prelude
+                && block
+                    .meta()
+                    .source
+                    .as_deref()
+                    .is_some_and(tars_core::is_system_reminder_source)
+                && let BlockContent::Message { parts, .. } = block.content()
+            {
+                let mut raw = String::new();
+                for part in parts {
+                    if let ContentPart::Text(value) = part {
+                        raw.push_str(&value.0);
+                    }
+                }
+                let kinds = tars_core::reminder::extract_reminder_kinds(&raw);
+                let notice = if kinds.is_empty() {
+                    "● System reminder · folded".to_owned()
+                } else {
+                    format!("● System reminder ({}) · folded", kinds.join(", "))
+                };
+                text.push_str(&notice);
+                text.push_str("\n\n");
+                segments.push(TranscriptSegment::MutedNotice(display(&notice)));
+                index += 1;
+                continue;
+            }
             let is_summary =
                 block.meta().source.as_deref() == Some(tars_core::compact::SUMMARY_SOURCE);
             if is_summary && let BlockContent::Message { parts, .. } = block.content() {
@@ -562,6 +588,12 @@ impl Transcript {
                 }
                 Some(source) if source == tars_core::events::TASK_NOTIFICATION_SOURCE => {
                     let header = format!("● Task notification · {source}");
+                    text.push_str(&header);
+                    text.push('\n');
+                    segments.push(TranscriptSegment::RoleHeader(display(&header)));
+                }
+                Some(source) if tars_core::is_system_reminder_source(source) => {
+                    let header = format!("● System reminder · {source}");
                     text.push_str(&header);
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
@@ -3835,5 +3867,97 @@ mod tests {
             .filter(|l| !l.is_empty())
             .collect();
         assert_eq!(non_empty, vec!["●", "Visible answer"]);
+    }
+
+    #[test]
+    fn sr09_system_reminder_renders_folded_muted_notice_and_expanded_header_never_user_bubble() {
+        use super::TranscriptSegment;
+        use causa::kernel::{BlockMeta, Role};
+
+        let single_kind = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[permission-mode]\nMode switched to accept-edits\x1b[31m.\n</system-reminder>",
+            ),
+            BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+        );
+        let multi_kind = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[permission-mode]\nRevoked.\n\n[budget-limit]\nFinal round.\n</system-reminder>",
+            ),
+            BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+        );
+        let kindless_scoped = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\nplain reminder without header\n</system-reminder>",
+            ),
+            BlockMeta::from_source("tars:system-reminder:lsp"),
+        );
+        let real_user = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "Hello TARS"),
+            BlockMeta::from_source("user"),
+        );
+        let ctx = Context::from_blocks(vec![single_kind, multi_kind, kindless_scoped, real_user])
+            .unwrap();
+
+        // 1. Default collapsed view (`collapse_prelude = true`).
+        let folded = Transcript::from_materials(&ctx, &[]);
+        assert_eq!(
+            folded.segments,
+            vec![
+                TranscriptSegment::MutedNotice(
+                    "● System reminder (permission-mode) · folded".into()
+                ),
+                TranscriptSegment::MutedNotice(
+                    "● System reminder (permission-mode, budget-limit) · folded".into()
+                ),
+                TranscriptSegment::MutedNotice("● System reminder · folded".into()),
+                TranscriptSegment::UserHeader,
+                TranscriptSegment::PlainBody("Hello TARS".into()),
+            ]
+        );
+        assert!(!folded.text.contains("Mode switched"));
+        assert!(!folded.text.contains("plain reminder without header"));
+        assert_eq!(
+            folded
+                .segments
+                .iter()
+                .filter(|seg| matches!(seg, TranscriptSegment::UserHeader))
+                .count(),
+            1
+        );
+
+        // 2. Expanded view (`collapse_prelude = false`): RoleHeader + escaped PlainBody, never UserHeader.
+        let expanded = Transcript::build(ctx.blocks(), true, false);
+        assert_eq!(
+            expanded
+                .segments
+                .iter()
+                .filter(|seg| matches!(seg, TranscriptSegment::UserHeader))
+                .count(),
+            1,
+            "system reminders must never render as `❯ You` UserHeader"
+        );
+        assert!(expanded.segments.contains(&TranscriptSegment::RoleHeader(
+            "● System reminder · tars:system-reminder".into()
+        )));
+        assert!(expanded.segments.contains(&TranscriptSegment::RoleHeader(
+            "● System reminder · tars:system-reminder:lsp".into()
+        )));
+        assert!(expanded.segments.iter().any(|seg| matches!(
+            seg,
+            TranscriptSegment::PlainBody(body)
+                if body.contains("Mode switched to accept-edits\\x1b[31m.") && !body.contains('\x1b')
+        )));
+        assert!(!expanded.segments.iter().any(|seg| matches!(
+            seg,
+            TranscriptSegment::MarkdownBody(body) if body.contains("Mode switched")
+        )));
     }
 }

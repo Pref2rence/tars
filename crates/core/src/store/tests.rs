@@ -798,6 +798,22 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
             ),
             BlockMeta::from_source(crate::skills::SKILL_SOURCE),
         ),
+        ContextBlock::new(
+            new_block_id(),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[permission-mode]\nMode switched to accept-edits.\n</system-reminder>",
+            ),
+            BlockMeta::from_source(crate::SYSTEM_REMINDER_SOURCE),
+        ),
+        ContextBlock::new(
+            new_block_id(),
+            BlockContent::text(
+                Role::User,
+                "<system-reminder>\n[lsp:diagnostics]\nsrc/lib.rs: error\n</system-reminder>",
+            ),
+            BlockMeta::from_source("tars:system-reminder:lsp"),
+        ),
     ])
     .unwrap();
 

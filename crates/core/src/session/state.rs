@@ -27,6 +27,7 @@ pub(super) struct Shared {
     pub progress: broadcast::Sender<Arc<WorkProgress>>,
     pub compaction: Option<Arc<crate::compact::CompactionRuntime>>,
     pub protected_inputs: Option<Arc<crate::compact::ProtectedInputs>>,
+    pub reminder_runtime: Option<Arc<crate::reminder::ReminderRuntime>>,
     pub usage: Arc<crate::usage::UsageHub>,
     pub preview_reset_slot: Option<Arc<Mutex<Option<crate::assembly::StreamRetryHook>>>>,
 }

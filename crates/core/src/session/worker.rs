@@ -91,6 +91,12 @@ async fn run(shared: Arc<Shared>, record: Arc<Record>, context: Context) -> Retu
     if let Some(max_rounds) = record.max_model_rounds_override {
         options.limits.max_model_rounds = options.limits.max_model_rounds.min(max_rounds);
     }
+    if let Some(reminder) = &shared.reminder_runtime {
+        reminder.begin_work(
+            options.limits.max_model_rounds,
+            options.limits.max_tool_calls,
+        );
+    }
     options.observer = Some(super::progress::observer(
         shared.progress.clone(),
         record.work.clone(),

@@ -1246,21 +1246,41 @@ async fn prompts_and_materials_unaffected_by_mode_switch_wm17() {
     {
         let requests = fixture.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        for req in requests.iter() {
-            let req_str = req.to_string();
-            for forbidden in [
-                "read-only",
-                "accept-edits",
-                "full-access",
-                "PermissionMode",
-                "PermissionView",
-            ] {
-                assert!(
-                    !req_str.contains(forbidden),
-                    "model request leaked permission term \"{forbidden}\": {req_str}"
-                );
-            }
+        // Turn 1 (no mode transition): zero permission terms emitted.
+        let req0_str = requests[0].to_string();
+        for forbidden in [
+            "read-only",
+            "accept-edits",
+            "full-access",
+            "PermissionMode",
+            "PermissionView",
+        ] {
+            assert!(
+                !req0_str.contains(forbidden),
+                "initial model request leaked permission term \"{forbidden}\": {req0_str}"
+            );
         }
+
+        // Turn 2 (after switching ask -> accept-edits): appends a delta `<system-reminder>`
+        // without rewriting earlier messages or leaking internal Rust type names.
+        let req1_str = requests[1].to_string();
+        for forbidden in [
+            "read-only",
+            "full-access",
+            "PermissionMode",
+            "PermissionView",
+        ] {
+            assert!(
+                !req1_str.contains(forbidden),
+                "post-switch model request leaked unexpected permission term \"{forbidden}\": {req1_str}"
+            );
+        }
+        assert!(
+            req1_str.contains("<system-reminder>")
+                && req1_str.contains("[permission-mode]")
+                && req1_str.contains("accept-edits"),
+            "post-switch model request must carry delta permission-mode reminder: {req1_str}"
+        );
     }
 
     host.close(&session.target(), ClosePolicy::DiscardLocal)

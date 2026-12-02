@@ -332,15 +332,15 @@ impl RecordMetadata {
     }
 }
 
-/// Content parts of the first real user message block, skipping prelude and compaction blocks.
+/// Content parts of the first real user message block, skipping synthetic host blocks.
 fn first_user_parts(context: &Context) -> Option<&[causa::kernel::ContentPart]> {
     context.blocks().iter().find_map(|block| {
-        if block.meta().source.as_deref().is_some_and(|source| {
-            source.starts_with(crate::prelude::PRELUDE_SOURCE_PREFIX)
-                || source == crate::compact::SUMMARY_SOURCE
-                || source == crate::skills::SKILL_SOURCE
-                || source == crate::events::TASK_NOTIFICATION_SOURCE
-        }) {
+        if block
+            .meta()
+            .source
+            .as_deref()
+            .is_some_and(crate::is_synthetic_user_source)
+        {
             return None;
         }
         match block.content() {
