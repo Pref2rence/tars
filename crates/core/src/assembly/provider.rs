@@ -707,7 +707,8 @@ pub(crate) fn assemble(
                 search,
             ),
         }
-        .with_storage(root, storage.as_deref());
+        .with_storage(root, storage.as_deref())
+        .with_media_vault(media_vault.clone());
         if let Some(registry) = background_shells {
             workspace_tools =
                 workspace_tools.with_background_shells(registry, effective_agent_id.clone());

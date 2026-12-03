@@ -1361,3 +1361,58 @@ return {
     assert_eq!(out["explicitTruncated"], false);
     assert_eq!(out["hasMaxCap"], false);
 }
+
+#[tokio::test]
+async fn rf02_run_code_subcall_rejects_workspace_image_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut png = vec![0x42; 32];
+    png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(root.join("shot.png"), &png).unwrap();
+
+    let ws = crate::workspace::Workspace::open(&root).unwrap();
+    let vault = Arc::new(crate::media::MediaVault::new());
+    let wt = WorkspaceTools::new(ws, WorkspaceToolLimits::default(), ToolResources::new(8))
+        .with_media_vault(Some(vault.clone()));
+    let settings = CodeExecutionSettings::default();
+    let host = SubcallHost::new(
+        settings,
+        BuiltinBindings::from_session(&[WorkspaceTool::ReadFile], false),
+        Some(wt),
+        None,
+    );
+
+    let call = make_call(
+        "run_code",
+        json!({
+            "code": r#"
+let errMsg = null;
+try {
+  await read_file({ path: "shot.png" });
+} catch (err) {
+  errMsg = String(err && err.message ? err.message : err);
+}
+return { errMsg };
+"#
+        }),
+    );
+    let reporter = test_reporter(std::slice::from_ref(&call));
+    let tool = RunCodeTool::new(host, settings, reporter.clone());
+    let payload = tool
+        .execute(
+            &call,
+            &CallControl::new(CancellationToken::new(), None),
+            None,
+        )
+        .await;
+    reporter.drain().await;
+    assert_eq!(payload.status, ToolResultStatus::Succeeded);
+    let out: Value =
+        serde_json::from_str(payload.output.content["output"].as_str().unwrap()).unwrap();
+    let err_msg = out["errMsg"].as_str().unwrap();
+    assert!(
+        err_msg.contains("run_code") && err_msg.contains("read_file"),
+        "{err_msg}"
+    );
+    assert!(vault.is_empty());
+}

@@ -27,6 +27,7 @@ pub(super) async fn initialize(
         restored_operations,
         restored_pending_events,
         restored_checkpoints,
+        restored_child_vaults,
     ) = if persistent {
         let store = host
             .store
@@ -94,7 +95,18 @@ pub(super) async fn initialize(
         let media_vault = entry.media_vault.clone();
         let writer_for_media = writer.clone();
         let record_for_media = record.clone();
-        saving::io(host, move || {
+        let restored_child_vaults = saving::io(host, move || {
+            let map_media_err = |err: crate::media::MediaError| {
+                crate::store::StoreError::References(Arc::new(
+                    crate::material::MaterialError::ReferenceUnavailable {
+                        block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            err.to_string(),
+                        ),
+                    },
+                ))
+            };
             crate::compact::history::cleanup_records(store.root(), &id, &history)?;
             crate::compact::history::cleanup_artifacts(
                 store.root(),
@@ -102,6 +114,7 @@ pub(super) async fn initialize(
                 &history,
                 saved_context.as_ref(),
             )?;
+            let mut child_vaults = HashMap::new();
             for (agent_id, hist, ctx) in &extra_cleanups {
                 crate::compact::history::cleanup_records_for_agent(
                     store.root(),
@@ -116,26 +129,29 @@ pub(super) async fn initialize(
                     hist,
                     ctx.as_ref(),
                 )?;
+                if let Some(ctx) = ctx {
+                    let blobs =
+                        writer_for_media.load_agent_managed_media_blobs(agent_id, ctx, hist)?;
+                    if !blobs.is_empty() {
+                        let child_vault = Arc::new(crate::media::MediaVault::new());
+                        for (reference, bytes) in blobs {
+                            child_vault
+                                .load_verified_blob(&reference, bytes)
+                                .map_err(map_media_err)?;
+                        }
+                        child_vaults.insert(agent_id.clone(), child_vault);
+                    }
+                }
             }
             if let Some(rec) = &record_for_media {
                 let blobs = writer_for_media.load_managed_media_blobs(rec)?;
                 for (reference, bytes) in blobs {
                     media_vault
                         .load_verified_blob(&reference, bytes)
-                        .map_err(|err| {
-                            crate::store::StoreError::References(Arc::new(
-                                crate::material::MaterialError::ReferenceUnavailable {
-                                    block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
-                                    source: std::io::Error::new(
-                                        std::io::ErrorKind::InvalidData,
-                                        err.to_string(),
-                                    ),
-                                },
-                            ))
-                        })?;
+                        .map_err(map_media_err)?;
                 }
             }
-            Ok(())
+            Ok(child_vaults)
         })
         .await?;
         (
@@ -144,9 +160,17 @@ pub(super) async fn initialize(
             restored_operations,
             restored_pending_events,
             restored_checkpoints,
+            restored_child_vaults,
         )
     } else {
-        (None, Vec::new(), Vec::new(), HashMap::new(), Vec::new())
+        (
+            None,
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            Vec::new(),
+            HashMap::new(),
+        )
     };
     let (
         definition,
@@ -441,6 +465,7 @@ pub(super) async fn initialize(
         entry.background_shells.clone(),
         entry_unit,
         restored_agents,
+        restored_child_vaults,
         restored_operations,
         restored_pending_events,
         coord_command_rules,

@@ -112,6 +112,7 @@ pub(crate) struct AgentMaterialUpdate {
     pub(crate) context_json: String,
     pub(crate) history_index_json: String,
     pub(crate) usage_json: Option<String>,
+    pub(crate) media_blobs: Vec<crate::media::ManagedMediaBlob>,
 }
 
 /// Terminal state and archived result update for an operation.
@@ -186,7 +187,7 @@ fn validate_agent_materials(
     context_json: &str,
     history_index_json: &str,
     usage_json: Option<&str>,
-) -> Result<(), StoreError> {
+) -> Result<Context, StoreError> {
     if let Some(def_json) = definition_json {
         let definition: SessionDefinition = serde_json::from_str(def_json)?;
         definition
@@ -203,7 +204,7 @@ fn validate_agent_materials(
         let usage: WireSessionUsage = serde_json::from_str(usage_raw)?;
         usage.validate()?;
     }
-    Ok(())
+    Ok(context)
 }
 
 fn decode_agent_row(row: &Row<'_>) -> Result<StoredAgentRow, StoreError> {
@@ -681,7 +682,7 @@ impl Writer {
                     limit: MAX_RECORD_BYTES,
                 });
             }
-            validate_agent_materials(
+            let _ = validate_agent_materials(
                 Some(&agent.definition_json),
                 &agent.context_json,
                 &agent.history_index_json,
@@ -942,7 +943,7 @@ impl Writer {
         }
 
         let mut total_bytes = 0usize;
-        if let Some(agent_upd) = &req.agent_update {
+        let parsed_agent_context = if let Some(agent_upd) = &req.agent_update {
             canonical_uuid(&agent_upd.agent_id)?;
             let agent_bytes = agent_upd.context_json.len()
                 + agent_upd.history_index_json.len()
@@ -952,14 +953,17 @@ impl Writer {
                     limit: MAX_RECORD_BYTES,
                 });
             }
-            validate_agent_materials(
+            let ctx = validate_agent_materials(
                 None,
                 &agent_upd.context_json,
                 &agent_upd.history_index_json,
                 agent_upd.usage_json.as_deref(),
             )?;
             total_bytes += agent_bytes;
-        }
+            Some(ctx)
+        } else {
+            None
+        };
         if let Some(op_upd) = &req.operation_update {
             canonical_uuid(&op_upd.operation_id)?;
             if !op_upd.status.is_terminal() {
@@ -1136,6 +1140,15 @@ impl Writer {
                         expected: Some(upd.expected_material_revision),
                         actual: None,
                     });
+                }
+                if let Some(ctx) = &parsed_agent_context {
+                    super::sqlite::persist_and_verify_media_in_tx(
+                        &conn,
+                        self.session_id(),
+                        &upd.agent_id,
+                        ctx,
+                        &upd.media_blobs,
+                    )?;
                 }
                 Some(next_mat)
             } else {

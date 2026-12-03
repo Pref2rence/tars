@@ -301,6 +301,7 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
             context_json: updated_ctx_json.clone(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: Some(OperationTerminalUpdate {
             operation_id: op_id.clone(),
@@ -418,6 +419,7 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
             context_json: serde_json::to_string(&context_with_text(Role::Assistant, "v2")).unwrap(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: Some(OperationTerminalUpdate {
             operation_id: op_id.clone(),
@@ -447,6 +449,7 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
                 .unwrap(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: None,
         new_events: Vec::new(),
@@ -694,6 +697,7 @@ fn idempotent_retry_and_conflict_on_confirm_and_reply_faults_for_admit_and_outbo
                     .unwrap(),
                 history_index_json: "[]".into(),
                 usage_json: None,
+                media_blobs: Vec::new(),
             }),
             operation_update: Some(OperationTerminalUpdate {
                 operation_id: op_id.clone(),
@@ -887,6 +891,7 @@ fn outbox_rejects_cross_agent_or_missing_event_ids() {
             context_json: serde_json::to_string(&Context::new()).unwrap(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: None,
         new_events: Vec::new(),
@@ -908,6 +913,7 @@ fn outbox_rejects_cross_agent_or_missing_event_ids() {
             context_json: serde_json::to_string(&Context::new()).unwrap(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: None,
         new_events: Vec::new(),
@@ -1099,6 +1105,7 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
             context_json: "not-json".into(),
             history_index_json: "[]".into(),
             usage_json: None,
+            media_blobs: Vec::new(),
         }),
         operation_update: None,
         new_events: Vec::new(),
@@ -1175,6 +1182,7 @@ fn reopened_writer_retries_late_terminal_outbox_with_same_or_newer_timestamp() {
                 .unwrap(),
                 history_index_json: "[]".into(),
                 usage_json: None,
+                media_blobs: Vec::new(),
             }),
             operation_update: Some(OperationTerminalUpdate {
                 operation_id: op_id.clone(),

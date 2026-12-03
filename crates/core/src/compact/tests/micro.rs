@@ -1931,3 +1931,133 @@ fn sr07_full_compact_and_trim_frame_do_not_protect_stale_system_reminders() {
         "trim_frame must still keep protected current input"
     );
 }
+
+fn read_image_result(call: &ContextBlock, path: &str, ref_suffix: &str) -> ContextBlock {
+    let mut payload = ToolResultPayload::new(
+        call.id(),
+        ToolResultStatus::Succeeded,
+        ToolOutput::new(json!({
+            "path": path,
+            "kind": "image",
+            "media_type": "image/png",
+            "size_bytes": 1024,
+            "reference": format!("media:sha256:{ref_suffix}"),
+            "truncated": false,
+        })),
+    );
+    payload.media = vec![MediaRef::new(
+        "image/png",
+        format!("media:sha256:{ref_suffix}"),
+    )];
+    ContextBlock::new(
+        BlockId::new(uuid::Uuid::now_v7()),
+        BlockContent::ToolResult(payload),
+        BlockMeta::default(),
+    )
+}
+
+#[test]
+fn rf05_micro_compact_retains_two_newest_media_results_and_folds_older_and_superseded_images() {
+    let sys = sys_block("system prelude");
+    let u1 = user_block("inspect workspace images");
+
+    // 5 image reads; r0 (a.png, later superseded by r3), r1 (b.png), r2 (c.png) are aged outside
+    // the newest 2 (r3 a.png reread, r4 d.png in tail). Folding 3 old images saves ~2,900 tokens >= 2,000.
+    let c0 = read_call("a.png", None, None);
+    let r0 = read_image_result(
+        &c0,
+        "a.png",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    );
+    let c1 = read_call("b.png", None, None);
+    let r1 = read_image_result(
+        &c1,
+        "b.png",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+    );
+    let c2 = read_call("c.png", None, None);
+    let r2 = read_image_result(
+        &c2,
+        "c.png",
+        "2222222222222222222222222222222222222222222222222222222222222222",
+    );
+    let c3 = read_call("a.png", None, None);
+    let r3 = read_image_result(
+        &c3,
+        "a.png",
+        "3333333333333333333333333333333333333333333333333333333333333333",
+    );
+    let tail_user = user_block(&token_sized_text(1_200, "tail-context"));
+    let c4 = read_call("d.png", None, None);
+    let r4 = read_image_result(
+        &c4,
+        "d.png",
+        "4444444444444444444444444444444444444444444444444444444444444444",
+    );
+
+    let context = Context::from_blocks(vec![
+        sys,
+        u1,
+        c0,
+        r0.clone(),
+        c1,
+        r1.clone(),
+        c2,
+        r2.clone(),
+        c3,
+        r3.clone(),
+        tail_user,
+        c4,
+        r4.clone(),
+    ])
+    .unwrap();
+    let est_before = estimate_bytes(context_bytes(&context));
+
+    // window = 20_000, threshold = 70 -> trigger_line = 14_000, retained_tail_budget ≈ 3_475 -> tail_user + c4 + r4 stay in k..
+    let plan_out = plan(
+        context.blocks(),
+        Some(20_000),
+        70,
+        &HashSet::new(),
+        est_before,
+        HistoryTrigger::Auto,
+        MicroCompactGate::Hot {
+            trigger_line: 14_000,
+            window: 20_000,
+            max_tokens: Some(1_000),
+            cache_is_cold: true,
+        },
+    )
+    .expect("older and superseded image results outside newest 2 should fold");
+
+    assert_eq!(plan_out.cleared_results, 3);
+    assert_eq!(plan_out.rewrite.replacements.len(), 3);
+    assert_eq!(plan_out.rewrite.replacements[0].range, 3..4); // r0
+    assert_eq!(plan_out.rewrite.replacements[1].range, 5..6); // r1
+    assert_eq!(plan_out.rewrite.replacements[2].range, 7..8); // r2
+
+    let BlockContent::ToolResult(stub0) = plan_out.rewrite.replacements[0].with[0].content() else {
+        panic!("expected ToolResult");
+    };
+    assert!(stub0.media.is_empty(), "folded stub must clear media");
+    let stub0_text = stub0.output.content.as_str().unwrap();
+    assert!(stub0_text.contains("reread/edited later"), "{stub0_text}");
+    assert!(
+        stub0_text.contains("media attachment(s) omitted"),
+        "{stub0_text}"
+    );
+
+    let BlockContent::ToolResult(stub1) = plan_out.rewrite.replacements[1].with[0].content() else {
+        panic!("expected ToolResult");
+    };
+    assert!(stub1.media.is_empty(), "folded stub must clear media");
+    assert!(
+        stub1
+            .output
+            .content
+            .as_str()
+            .unwrap()
+            .contains("media attachment(s) omitted")
+    );
+    assert!(plan_out.rewrite.estimate_after <= est_before - 2_000);
+}

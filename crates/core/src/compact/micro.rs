@@ -42,6 +42,9 @@ pub(crate) const MIN_COLD_SAVINGS_TOKENS: u64 = 4_000;
 /// Minimum net savings share denominator (`saved_tokens * 4 >= estimate_before`).
 pub(crate) const MIN_COLD_SAVINGS_SHARE_DENOM: u64 = 4;
 
+/// Number of newest media-carrying `ToolResult` blocks kept unfolded during micro-compaction.
+pub(crate) const RETAINED_RECENT_TOOL_MEDIA: usize = 2;
+
 /// Maximum Unicode scalar values kept in a sanitized tool name or argument snippet.
 const MAX_LABEL_SNIPPET_CHARS: usize = 64;
 
@@ -127,6 +130,17 @@ pub(crate) fn plan(
         })
         .collect();
 
+    let protected_recent_media: HashSet<usize> = blocks
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(idx, block)| match block.content() {
+            BlockContent::ToolResult(payload) if !payload.media.is_empty() => Some(idx),
+            _ => None,
+        })
+        .take(RETAINED_RECENT_TOOL_MEDIA)
+        .collect();
+
     let record_id = super::history::new_record_id();
     let mut candidates: Vec<(usize, ContextBlock)> = Vec::new();
 
@@ -138,7 +152,9 @@ pub(crate) fn plan(
         let BlockContent::ToolResult(payload) = orig_block.content() else {
             continue;
         };
-        if crate::skills::is_skill_tool_output(&payload.output) || !payload.media.is_empty() {
+        if crate::skills::is_skill_tool_output(&payload.output)
+            || (!payload.media.is_empty() && protected_recent_media.contains(&idx))
+        {
             continue;
         }
 
@@ -496,17 +512,23 @@ fn build_stub_block(
         }
     };
 
+    let media_note = if payload.media.is_empty() {
+        String::new()
+    } else {
+        format!(", {} media attachment(s) omitted", payload.media.len())
+    };
     let stub_text = if superseded {
         format!(
-            "[cleared superseded tool_result: {tool_label} (~{original_tokens} tokens, reread/edited later); full output: recall id={recall_id}]"
+            "[cleared superseded tool_result: {tool_label} (~{original_tokens} tokens{media_note}, reread/edited later); full output: recall id={recall_id}]"
         )
     } else {
         format!(
-            "[cleared tool_result: {tool_label} (~{original_tokens} tokens); full output: recall id={recall_id}]"
+            "[cleared tool_result: {tool_label} (~{original_tokens} tokens{media_note}); full output: recall id={recall_id}]"
         )
     };
 
     let mut stub_payload = payload.clone();
+    stub_payload.media.clear();
     stub_payload.output.truncation = Truncation::Middle;
     let meta = stub_payload
         .output
@@ -568,16 +590,19 @@ fn is_superseded_read(
                 return true;
             }
         } else if tool_name == WorkspaceTool::ReadFile.name()
-            && let (Some((e_start, e_end)), Some((l_start, l_end))) = (
-                earlier_range,
-                extract_line_range(&later_payload.output.content),
-            )
             && extract_tool_path(later_call, &later_payload.output.content).as_deref()
                 == Some(earlier_path.as_str())
-            && l_start <= e_start
-            && l_end >= e_end
         {
-            return true;
+            if let (Some((e_start, e_end)), Some((l_start, l_end))) = (
+                earlier_range,
+                extract_line_range(&later_payload.output.content),
+            ) {
+                if l_start <= e_start && l_end >= e_end {
+                    return true;
+                }
+            } else if !earlier_payload.media.is_empty() && !later_payload.media.is_empty() {
+                return true;
+            }
         }
     }
     false

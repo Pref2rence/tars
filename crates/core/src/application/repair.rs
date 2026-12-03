@@ -10,8 +10,8 @@ pub use types::{
     RepairWriteWarning,
 };
 
-pub(crate) use inspect::{admission_check, admission_check_with_media};
-pub(super) use inspect::{diagnose, inspect_original_batch};
+pub(crate) use inspect::admission_check_with_media;
+pub(super) use inspect::{diagnose_with_media, inspect_original_batch};
 pub(super) use plan::{build_repair_plan, source_check};
 
 #[cfg(test)]

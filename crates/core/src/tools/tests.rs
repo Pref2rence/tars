@@ -764,3 +764,207 @@ async fn absolute_paths_inside_workspace_normalize_while_outside_and_escapes_fai
         assert_eq!(symlink_read.status, ToolResultStatus::Rejected);
     }
 }
+
+#[tokio::test]
+async fn rf01_rf02_read_file_supports_raster_images_and_isolates_observations_and_ranges() {
+    use base64::Engine as _;
+    use causa::providers::MediaResolver;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workspace = Workspace::open(&root).unwrap();
+    let vault = Arc::new(crate::media::MediaVault::new());
+    let shared = WorkspaceTools::new(
+        workspace,
+        WorkspaceToolLimits::default(),
+        ToolResources::new(16),
+    )
+    .with_media_vault(Some(vault.clone()));
+
+    let mut png = vec![0x2a; 48];
+    png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    let jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01,
+    ];
+    let gif = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec();
+    let webp = b"RIFF\x10\x00\x00\x00WEBPVP8 \x00\x00\x00\x00".to_vec();
+
+    std::fs::create_dir_all(root.join("assets")).unwrap();
+    std::fs::write(root.join("assets/shot.png"), &png).unwrap();
+    // Renamed extension still matches JPEG via magic bytes.
+    std::fs::write(root.join("assets/renamed.txt"), &jpeg).unwrap();
+    std::fs::write(root.join("assets/anim.gif"), &gif).unwrap();
+    std::fs::write(root.join("assets/photo.webp"), &webp).unwrap();
+    // UTF-8 .svg and text file masquerading with `.png` extension stay UTF-8 text reads.
+    std::fs::write(root.join("assets/icon.svg"), "<svg>ok</svg>\n").unwrap();
+    std::fs::write(root.join("assets/fake.png"), "not really a png\n").unwrap();
+    // Corrupt binary, empty file, and > 5 MiB oversized image fail closed.
+    std::fs::write(root.join("assets/corrupt.png"), [0x00, 0xff, 0x00, 0x01]).unwrap();
+    std::fs::write(root.join("assets/empty.png"), []).unwrap();
+    let mut big_png = vec![0x11; crate::media::MAX_IMAGE_BYTES + 1];
+    big_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    std::fs::write(root.join("assets/too_big.png"), &big_png).unwrap();
+
+    // 1. Supported raster images succeed with metadata JSON + MediaRef, accepting workspace-internal abs path & start_line=1.
+    for (rel_or_abs, expected_mime, raw) in [
+        (
+            root.join("assets/shot.png").to_string_lossy().into_owned(),
+            "image/png",
+            png.as_slice(),
+        ),
+        (
+            "assets/renamed.txt".to_owned(),
+            "image/jpeg",
+            jpeg.as_slice(),
+        ),
+        ("assets/anim.gif".to_owned(), "image/gif", gif.as_slice()),
+        (
+            "assets/photo.webp".to_owned(),
+            "image/webp",
+            webp.as_slice(),
+        ),
+    ] {
+        let res = invoke(
+            &shared,
+            WorkspaceTool::ReadFile,
+            json!({ "path": rel_or_abs, "start_line": 1, "max_lines": 50 }),
+        )
+        .await;
+        assert_eq!(
+            res.status,
+            ToolResultStatus::Succeeded,
+            "{:?}",
+            res.output.content
+        );
+        assert_eq!(res.output.content["kind"], "image");
+        assert_eq!(res.output.content["media_type"], expected_mime);
+        assert_eq!(res.output.content["size_bytes"], raw.len());
+        assert_eq!(res.output.content["truncated"], false);
+        assert_eq!(res.media.len(), 1);
+        let media_ref = &res.media[0];
+        assert_eq!(media_ref.media_type, expected_mime);
+        // Host absolute directory must not leak into MediaRef.name.
+        assert!(!media_ref.name.as_deref().unwrap().contains('/'));
+        let resolved = vault
+            .resolve(media_ref)
+            .expect("vault must resolve read image");
+        let causa::providers::MediaSource::Inline { data_base64 } = resolved.source else {
+            panic!("expected inline payload");
+        };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data_base64)
+                .unwrap(),
+            raw
+        );
+    }
+    assert_eq!(vault.len(), 4);
+
+    // 2. Reading identical image again deduplicates by content hash.
+    let reread = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/renamed.txt"}),
+    )
+    .await;
+    assert_eq!(reread.status, ToolResultStatus::Succeeded);
+    assert_eq!(vault.len(), 4);
+
+    // 3. `start_line > 1` is rejected on image files.
+    let bad_range = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({ "path": "assets/shot.png", "start_line": 2 }),
+    )
+    .await;
+    assert_eq!(bad_range.status, ToolResultStatus::Rejected);
+
+    // 4. Image reads must NEVER populate text `observations` (edit_file / write_file remain blocked).
+    assert!(shared.observations().lock().unwrap().is_empty());
+    let edit_img = invoke(
+        &shared,
+        WorkspaceTool::EditFile,
+        json!({
+            "path": "assets/shot.png",
+            "edits": [{ "old_text": "a", "new_text": "b" }]
+        }),
+    )
+    .await;
+    assert_eq!(edit_img.status, ToolResultStatus::Rejected);
+    let overwrite_img = invoke(
+        &shared,
+        WorkspaceTool::WriteFile,
+        json!({ "path": "assets/shot.png", "content": "replaced" }),
+    )
+    .await;
+    assert_eq!(overwrite_img.status, ToolResultStatus::Rejected);
+
+    // 5. UTF-8 SVG and spoofed `.png` text still read as text.
+    let svg = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/icon.svg"}),
+    )
+    .await;
+    assert_eq!(svg.status, ToolResultStatus::Succeeded);
+    assert!(svg.media.is_empty());
+    assert_eq!(svg.output.content["text"], "<svg>ok</svg>\n");
+
+    let fake_txt = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/fake.png"}),
+    )
+    .await;
+    assert_eq!(fake_txt.status, ToolResultStatus::Succeeded);
+    assert!(fake_txt.media.is_empty());
+    assert_eq!(fake_txt.output.content["text"], "not really a png\n");
+
+    // 6. Corrupt binary and oversized PNG fail closed without inserting into vault.
+    let corrupt = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/corrupt.png"}),
+    )
+    .await;
+    assert_eq!(corrupt.status, ToolResultStatus::Failed);
+    let too_big = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/too_big.png"}),
+    )
+    .await;
+    assert_eq!(too_big.status, ToolResultStatus::Failed);
+    assert_eq!(vault.len(), 4);
+
+    // 7. Empty `.png` stays harmless text (0 bytes, empty text, no media).
+    let empty_png = invoke(
+        &shared,
+        WorkspaceTool::ReadFile,
+        json!({"path": "assets/empty.png"}),
+    )
+    .await;
+    assert_eq!(empty_png.status, ToolResultStatus::Succeeded);
+    assert!(empty_png.media.is_empty());
+
+    // 8. Session media quota (64 MiB) rejection fails closed cleanly.
+    let mut quota_img = vec![0u8; crate::media::MAX_IMAGE_BYTES];
+    quota_img[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    for idx in 0..13usize {
+        quota_img[8] = idx as u8;
+        let name = format!("assets/q_{idx}.png");
+        std::fs::write(root.join(&name), &quota_img).unwrap();
+        let out = invoke(&shared, WorkspaceTool::ReadFile, json!({"path": name})).await;
+        if idx < 12 {
+            assert_eq!(out.status, ToolResultStatus::Succeeded, "idx={idx}");
+        } else {
+            assert_eq!(out.status, ToolResultStatus::Failed);
+            assert!(
+                out.output.content["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("quota")
+            );
+        }
+    }
+}

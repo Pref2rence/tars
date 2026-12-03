@@ -216,15 +216,6 @@ pub(super) fn render(
     res.map_err(|error| bounded(&error.to_string(), 512))
 }
 
-pub(in crate::application) fn diagnose(
-    context: &Context,
-    history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
-    definition: &SessionDefinition,
-) -> RepairDiagnosis {
-    diagnose_frame(context, history, artifacts, None, definition, false)
-}
-
 pub(in crate::application) fn diagnose_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
@@ -276,14 +267,6 @@ pub(super) fn candidate_check_with_media(
     } else {
         Err(RepairError::Materials(diagnosis))
     }
-}
-
-pub(crate) fn admission_check(
-    context: &Context,
-    history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
-) -> Result<(), RepairError> {
-    admission_check_with_media(context, history, artifacts, None)
 }
 
 pub(crate) fn admission_check_with_media(

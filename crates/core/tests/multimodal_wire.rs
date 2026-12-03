@@ -18,10 +18,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tars_core::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
-use tars_core::definition::{
-    CredentialRef, McpApproval, McpServerConfig, Provider, SessionDefinition,
+use tars_core::application::{
+    ClosePolicy, MessageAgentRequest, PreparedCreate, SessionHost, SpawnAgentOutcome, text_input,
 };
+use tars_core::definition::{
+    CredentialRef, McpApproval, McpServerConfig, Provider, SessionDefinition, WorkspaceTool,
+};
+use tars_core::events::{OnParentComplete, OperationExecutionMode, OperationStatus};
 use tars_core::material::{load, load_with_media};
 use tars_core::media::{MAX_IMAGE_BYTES, MediaError, prepare_image_from_path};
 use tars_core::permission::PermissionMode;
@@ -1133,4 +1136,292 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
     .unwrap();
     assert!(host.open(fork_id).await.is_err());
     assert_eq!(fixture.request_count(), count_before_tamper);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rf03_read_file_image_across_three_protocols_transient_reopen_fork_and_export() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace_dir = temp
+        .path()
+        .join("workspace")
+        .canonicalize()
+        .unwrap_or_else(|_| {
+            fs::create_dir_all(temp.path().join("workspace")).unwrap();
+            temp.path().join("workspace").canonicalize().unwrap()
+        });
+    let png_bytes_data = png_bytes(256, 0x33);
+    write_file(&workspace_dir, "diagram.png", &png_bytes_data);
+
+    // 1. Transient session (`tars run` path without persistent SQLite store) across all 3 protocols.
+    for (name, provider) in PROTOCOLS {
+        let host = SessionHost::new(None);
+        let fixture = WireFixture::new(
+            provider,
+            vec![
+                WireReply::ToolCall {
+                    name: "read_file".into(),
+                    arguments: json!({ "path": "diagram.png" }),
+                },
+                WireReply::Answer("saw transient workspace image"),
+            ],
+        );
+        let mut def = base_definition(provider, &fixture.endpoint);
+        def.workspace_root = Some(workspace_dir.clone());
+        def.tools = vec![WorkspaceTool::ReadFile];
+
+        let session = host
+            .create(PreparedCreate::prepare_transient(def, None).unwrap())
+            .await
+            .unwrap();
+        let work = session
+            .submit(SubmitRequest {
+                request_key: format!("rf03-tr-{name}"),
+                blocks: vec![text_input("inspect diagram.png")],
+            })
+            .unwrap()
+            .work;
+        let obs = session.wait(&work, Duration::from_secs(15)).await.unwrap();
+        assert!(matches!(obs.state, WorkState::Finished(_)), "{name}");
+
+        let bodies = fixture.bodies();
+        assert_eq!(bodies.len(), 2, "{name}");
+        let images = extract_tool_result_image_bytes(provider, &bodies[1]);
+        assert_eq!(
+            images,
+            vec![("image/png".to_owned(), png_bytes_data.clone())],
+            "{name}: transient read_file image must serialize to native wire payload"
+        );
+        host.close(&session.target(), ClosePolicy::DiscardLocal)
+            .await
+            .unwrap();
+    }
+
+    // 2. Persistent session across all 3 protocols + reopen persistence + fork + sidecar export.
+    for (name, provider) in PROTOCOLS {
+        let store = temp.path().join(format!("rf03-store-{name}"));
+        let host = SessionHost::new(Some(store.clone()));
+        let fixture = WireFixture::new(
+            provider,
+            vec![
+                WireReply::ToolCall {
+                    name: "read_file".into(),
+                    arguments: json!({ "path": "diagram.png" }),
+                },
+                WireReply::Answer("saw workspace image"),
+                WireReply::Answer("still visible after reopen"),
+                WireReply::Answer("still visible in fork"),
+            ],
+        );
+        let mut def = base_definition(provider, &fixture.endpoint);
+        def.workspace_root = Some(workspace_dir.clone());
+        def.tools = vec![WorkspaceTool::ReadFile];
+
+        let session = host
+            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+            .await
+            .unwrap();
+        let session_id = session.target().conversation_id().clone();
+        let w1 = session
+            .submit(SubmitRequest {
+                request_key: format!("rf03-p1-{name}"),
+                blocks: vec![text_input("inspect diagram.png")],
+            })
+            .unwrap()
+            .work;
+        let obs1 = session.wait(&w1, Duration::from_secs(15)).await.unwrap();
+        assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
+        session.wait_saved().await.unwrap();
+        host.close(&session.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+
+        // Reopen and run another turn -> SQLite preloads the ToolResult.media BLOB.
+        let reopened = host.open(session_id.clone()).await.unwrap();
+        let w2 = reopened
+            .submit(SubmitRequest {
+                request_key: format!("rf03-p2-{name}"),
+                blocks: vec![text_input("follow-up question")],
+            })
+            .unwrap()
+            .work;
+        let obs2 = reopened.wait(&w2, Duration::from_secs(15)).await.unwrap();
+        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
+        reopened.wait_saved().await.unwrap();
+
+        // Fork, delete source, run turn in fork, export materials with sidecar.
+        let fork_id = host
+            .fork(session_id.clone(), Some(format!("rf03-fork-{name}")))
+            .await
+            .unwrap();
+        host.close(&reopened.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+        host.delete(session_id).await.unwrap();
+
+        let forked = host.open(fork_id.clone()).await.unwrap();
+        let w3 = forked
+            .submit(SubmitRequest {
+                request_key: format!("rf03-p3-{name}"),
+                blocks: vec![text_input("fork follow-up")],
+            })
+            .unwrap()
+            .work;
+        let obs3 = forked.wait(&w3, Duration::from_secs(15)).await.unwrap();
+        assert!(matches!(obs3.state, WorkState::Finished(_)), "{name}");
+        forked.wait_saved().await.unwrap();
+
+        let bodies = fixture.bodies();
+        assert_eq!(bodies.len(), 4, "{name}");
+        for (idx, body) in bodies.iter().enumerate().skip(1) {
+            assert_eq!(
+                extract_tool_result_image_bytes(provider, body),
+                vec![("image/png".to_owned(), png_bytes_data.clone())],
+                "{name} request {idx}: missing native wire image"
+            );
+        }
+
+        host.close(&forked.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+        let export_path = temp.path().join(format!("rf03-export-{name}.json"));
+        let exported = host
+            .export_session_materials(&fork_id, &export_path)
+            .await
+            .unwrap();
+        assert_eq!(exported.media_count, 1, "{name}");
+        let (_ctx, blobs) = load_with_media(&export_path).unwrap();
+        assert_eq!(blobs.len(), 1);
+        assert_eq!(blobs.values().next().unwrap(), &png_bytes_data);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join("workspace")).unwrap();
+    let workspace_dir = temp.path().join("workspace").canonicalize().unwrap();
+    let chart_png = png_bytes(192, 0x5c);
+    write_file(&workspace_dir, "chart.png", &chart_png);
+
+    for (name, provider) in PROTOCOLS {
+        let store = temp.path().join(format!("rf04-store-{name}"));
+        let host = SessionHost::new(Some(store.clone()));
+        let fixture = WireFixture::new(
+            provider,
+            vec![
+                // 0: Parent delegates to reusable `general` child.
+                WireReply::ToolCall {
+                    name: "spawn_agent".into(),
+                    arguments: json!({
+                        "agent": "general",
+                        "prompt": "read chart.png and describe it",
+                        "reusable": true
+                    }),
+                },
+                // 1: Child calls `read_file("chart.png")`.
+                WireReply::ToolCall {
+                    name: "read_file".into(),
+                    arguments: json!({ "path": "chart.png" }),
+                },
+                // 2: Child observes chart.png natively and answers.
+                WireReply::Answer("child saw chart.png"),
+                // 3: Parent finishes after child returns.
+                WireReply::Answer("parent done"),
+                // 4: After reopen, follow-up message to child STILL carries chart.png.
+                WireReply::Answer("child still sees chart.png after reopen"),
+            ],
+        );
+
+        let mut def = base_definition(provider, &fixture.endpoint);
+        def.workspace_root = Some(workspace_dir.clone());
+        def.tools = vec![WorkspaceTool::ReadFile];
+        def.prelude.agents_enabled = true;
+
+        let session = host
+            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+            .await
+            .unwrap();
+        let session_id = session.target().conversation_id().clone();
+        let w1 = session
+            .submit(SubmitRequest {
+                request_key: format!("rf04-p1-{name}"),
+                blocks: vec![text_input("delegate inspecting chart.png")],
+            })
+            .unwrap()
+            .work;
+        let obs1 = session.wait(&w1, Duration::from_secs(20)).await.unwrap();
+        assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
+        session.wait_saved().await.unwrap();
+
+        let child_id = session
+            .list_agents()
+            .into_iter()
+            .find(|a| a.agent_id != session_id.as_str())
+            .expect("child agent registered")
+            .agent_id;
+
+        host.close(&session.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+
+        // Reopen persistent session and message the same reusable child agent.
+        let reopened = host.open(session_id.clone()).await.unwrap();
+        let outcome = reopened
+            .message_agent(MessageAgentRequest {
+                caller_agent_id: session_id.as_str().to_owned(),
+                caller_operation_id: None,
+                source_block_id: None,
+                target_agent_id: child_id.clone(),
+                prompt: "confirm chart.png is still visible".into(),
+                execution_mode: OperationExecutionMode::Sync,
+                on_parent_complete: OnParentComplete::Continue,
+                timeout_secs: Some(15),
+                max_rounds: Some(2),
+                coalesce_key: None,
+            })
+            .await
+            .unwrap();
+        match outcome {
+            SpawnAgentOutcome::Completed(op) => {
+                assert_eq!(
+                    op.status,
+                    OperationStatus::Completed,
+                    "{name}: {:?}",
+                    op.error
+                );
+            }
+            SpawnAgentOutcome::Background(_) => panic!("expected sync completion"),
+        }
+
+        let bodies = fixture.bodies();
+        assert_eq!(bodies.len(), 5, "{name}");
+        assert_eq!(
+            extract_tool_result_image_bytes(provider, &bodies[2]),
+            vec![("image/png".to_owned(), chart_png.clone())],
+            "{name}: child turn 2 must send real image bytes, not placeholder"
+        );
+        assert_eq!(
+            extract_tool_result_image_bytes(provider, &bodies[4]),
+            vec![("image/png".to_owned(), chart_png.clone())],
+            "{name}: reopened child must preload image blob from SQLite artifacts"
+        );
+
+        host.close(&reopened.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+
+        // Deleting the child agent's SQLite artifact row fails closed on reopen.
+        let db = rusqlite::Connection::open(store.join("tars.db")).unwrap();
+        let deleted = db
+            .execute(
+                "DELETE FROM artifacts WHERE session_id = ?1 AND agent_id = ?2",
+                rusqlite::params![session_id.as_str(), &child_id],
+            )
+            .unwrap();
+        assert_eq!(deleted, 1, "{name}: expected child artifact row in SQLite");
+        assert!(
+            host.open(session_id).await.is_err(),
+            "{name}: missing child blob must fail closed"
+        );
+    }
 }

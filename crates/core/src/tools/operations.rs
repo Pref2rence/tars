@@ -50,7 +50,9 @@ pub(crate) enum OperationError {
     Access(#[from] WorkspaceError),
     #[error("{0}")]
     Control(#[from] ControlError),
-    #[error("file content is binary or invalid UTF-8")]
+    #[error(
+        "file content is binary or invalid UTF-8 (supported image formats: PNG, JPEG, GIF, WebP)"
+    )]
     UnsupportedContent,
     #[error("{0}")]
     Rejected(String),
@@ -85,9 +87,17 @@ pub(crate) fn run(
     #[cfg(unix)]
     match params {
         Params::List(p) => list(workspace, p, limits, control),
-        Params::Read(p) => {
-            read_with_default_lines(workspace, p, limits, observations, 1000, control)
-        }
+        Params::Read(p) => read_with_default_lines(
+            workspace,
+            p,
+            limits,
+            observations,
+            1000,
+            None,
+            false,
+            control,
+        )
+        .map(|(content, _)| content),
         Params::Search(_) => Err(OperationError::Rejected(
             "search_text must use the sandboxed search executor".into(),
         )),
@@ -132,27 +142,34 @@ pub(crate) fn run(
 
 /// Execute a read-only filesystem operation (`list_directory`, `read_file`, or
 /// `find_files`) with an explicit default line cap for `read_file`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_readonly(
     workspace: &Workspace,
     params: &Params,
     limits: &WorkspaceToolLimits,
     observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
     default_read_lines: usize,
+    media_vault: Option<&crate::media::MediaVault>,
+    allow_media: bool,
     control: &OperationControl,
-) -> Result<Value, OperationError> {
+) -> Result<(Value, Vec<causa::kernel::MediaRef>), OperationError> {
     control.check()?;
     #[cfg(unix)]
     match params {
-        Params::List(p) => list(workspace, p, limits, control),
+        Params::List(p) => list(workspace, p, limits, control).map(|v| (v, Vec::new())),
         Params::Read(p) => read_with_default_lines(
             workspace,
             p,
             limits,
             observations,
             default_read_lines,
+            media_vault,
+            allow_media,
             control,
         ),
-        Params::Find(p) => super::find::find_files(workspace, p, limits, control),
+        Params::Find(p) => {
+            super::find::find_files(workspace, p, limits, control).map(|v| (v, Vec::new()))
+        }
         _ => Err(OperationError::Rejected(
             "only read-only filesystem operations are allowed".into(),
         )),
@@ -165,6 +182,8 @@ pub(crate) fn run_readonly(
             limits,
             observations,
             default_read_lines,
+            media_vault,
+            allow_media,
             control,
         );
         Err(WorkspaceError::UnsupportedPlatform.into())
@@ -259,13 +278,13 @@ fn list(
     Ok(output)
 }
 
-fn bounded_text(
-    mut file: std::fs::File,
+fn read_bounded_chunks(
+    file: &mut std::fs::File,
+    bytes: &mut Vec<u8>,
     max_bytes: usize,
     control: &OperationControl,
     scanned: &mut usize,
-) -> Result<(String, usize, bool), OperationError> {
-    let mut bytes = Vec::with_capacity(max_bytes.min(8192));
+) -> Result<bool, OperationError> {
     let mut buffer = [0_u8; 8192];
     let mut eof = false;
     while bytes.len() < max_bytes {
@@ -286,6 +305,20 @@ fn bounded_text(
         bytes.extend_from_slice(&buffer[..count]);
     }
     control.check()?;
+    Ok(eof)
+}
+
+fn bounded_text_from_prefix(
+    mut file: std::fs::File,
+    mut bytes: Vec<u8>,
+    mut eof: bool,
+    max_bytes: usize,
+    control: &OperationControl,
+    scanned: &mut usize,
+) -> Result<(String, usize, bool), OperationError> {
+    if !eof && bytes.len() < max_bytes {
+        eof = read_bounded_chunks(&mut file, &mut bytes, max_bytes, control, scanned)?;
+    }
     let count = bytes.len();
     if bytes.contains(&0) {
         return Err(OperationError::UnsupportedContent);
@@ -315,19 +348,109 @@ pub(crate) fn json_escaped_len(ch: char) -> usize {
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn read_image_response(
+    mut file: std::fs::File,
+    stat: &rustix::fs::Stat,
+    mut bytes: Vec<u8>,
+    eof: bool,
+    p: &ReadParams,
+    detected_mime: &'static str,
+    media_vault: Option<&crate::media::MediaVault>,
+    allow_media: bool,
+    control: &OperationControl,
+    scanned: &mut usize,
+) -> Result<(Value, Vec<causa::kernel::MediaRef>), OperationError> {
+    if !allow_media {
+        return Err(OperationError::Rejected(format!(
+            "read_file cannot return image '{}' ({detected_mime}) inside run_code; call read_file directly instead",
+            p.path
+        )));
+    }
+    if p.start_line.is_some_and(|start| start > 1) {
+        return Err(OperationError::Rejected(
+            "start_line > 1 is only valid for text files; omit start_line to view an image".into(),
+        ));
+    }
+    let Some(vault) = media_vault else {
+        return Err(OperationError::Failed(
+            "media vault is not available for image reading".into(),
+        ));
+    };
+    let declared_size = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+    if declared_size > crate::media::MAX_IMAGE_BYTES as u64 {
+        return Err(OperationError::Failed(
+            crate::media::MediaError::FileTooLarge {
+                size_bytes: declared_size,
+                max_bytes: crate::media::MAX_IMAGE_BYTES,
+            }
+            .to_string(),
+        ));
+    }
+    if !eof {
+        let cap = crate::media::MAX_IMAGE_BYTES + 1;
+        read_bounded_chunks(&mut file, &mut bytes, cap, control, scanned)?;
+    }
+    let prepared = crate::media::prepare_image_from_bytes(bytes, Some(&p.path))
+        .map_err(|err| OperationError::Failed(err.to_string()))?;
+    let media_ref = vault
+        .insert_one(&prepared)
+        .map_err(|err| OperationError::Failed(err.to_string()))?;
+    let output = json!({
+        "path": p.path,
+        "kind": "image",
+        "media_type": prepared.media_type,
+        "size_bytes": prepared.size_bytes,
+        "reference": prepared.reference,
+        "truncated": false,
+    });
+    Ok((output, vec![media_ref]))
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn read_with_default_lines(
     workspace: &Workspace,
     p: &ReadParams,
     limits: &WorkspaceToolLimits,
     observations: &Mutex<HashMap<FileIdentity, FileVersion>>,
     default_max_lines: usize,
+    media_vault: Option<&crate::media::MediaVault>,
+    allow_media: bool,
     control: &OperationControl,
-) -> Result<Value, OperationError> {
-    let file = workspace.file(&p.path)?;
+) -> Result<(Value, Vec<causa::kernel::MediaRef>), OperationError> {
+    let mut file = workspace.file(&p.path)?;
     let stat = rustix::fs::fstat(&file).map_err(crate::workspace::map_errno)?;
     let mut scanned = 0;
-    let (text, _, scan_limited) =
-        bounded_text(file, limits.max_file_scan_bytes, control, &mut scanned)?;
+    let probe_limit = limits.max_file_scan_bytes.min(12);
+    let mut probe = Vec::with_capacity(probe_limit);
+    let probe_eof = if probe_limit > 0 {
+        read_bounded_chunks(&mut file, &mut probe, probe_limit, control, &mut scanned)?
+    } else {
+        false
+    };
+    if let Some(detected_mime) = crate::media::detect_image_mime(&probe) {
+        return read_image_response(
+            file,
+            &stat,
+            probe,
+            probe_eof,
+            p,
+            detected_mime,
+            media_vault,
+            allow_media,
+            control,
+            &mut scanned,
+        );
+    }
+    let (text, _, scan_limited) = bounded_text_from_prefix(
+        file,
+        probe,
+        probe_eof,
+        limits.max_file_scan_bytes,
+        control,
+        &mut scanned,
+    )?;
     let version = FileVersion::from_stat_and_content(&stat, text.as_bytes());
     let start = p.start_line.unwrap_or(1);
     let max_lines = p.max_lines.unwrap_or(default_max_lines);
@@ -376,7 +499,7 @@ fn read_with_default_lines(
             .unwrap()
             .insert(version.identity(), version);
     }
-    Ok(output)
+    Ok((output, Vec::new()))
 }
 
 /// Refuse writes into version-control metadata in every permission mode.

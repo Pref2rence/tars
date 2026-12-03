@@ -159,7 +159,7 @@ impl SessionStore {
             }
             return Ok(Vec::new());
         };
-        load_managed_media_blobs_from_conn(&conn, id, id, record)
+        load_managed_media_blobs_from_conn(&conn, id, id, &record.context, &record.history)
     }
 
     #[cfg(test)]
@@ -624,8 +624,20 @@ impl Writer {
         &self,
         record: &SavedSessionRecord,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        self.load_agent_managed_media_blobs(&self.id, &record.context, &record.history)
+    }
+
+    /// Read all managed `media:sha256:*` blobs referenced by one agent's `context`
+    /// and `history_records`, failing closed if any blob is missing.
+    pub(crate) fn load_agent_managed_media_blobs(
+        &self,
+        agent_id: &str,
+        context: &Context,
+        history: &[crate::compact::HistoryRecordEntry],
+    ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        canonical_uuid(agent_id)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
-        load_managed_media_blobs_from_conn(&conn, &self.id, &self.id, record)
+        load_managed_media_blobs_from_conn(&conn, &self.id, agent_id, context, history)
     }
 
     #[allow(dead_code)]
@@ -782,7 +794,13 @@ impl Writer {
             )?;
         }
         upsert_session_and_entry_agent(&conn, &operation.record, &serialized)?;
-        persist_and_verify_media_in_tx(&conn, &self.id, &operation.record.context, media_blobs)?;
+        persist_and_verify_media_in_tx(
+            &conn,
+            &self.id,
+            &self.id,
+            &operation.record.context,
+            media_blobs,
+        )?;
         super::checkpoints::persist_checkpoints_in_tx(&conn, &self.id, &self.id, checkpoints)?;
         super::multi_agent::mark_events_consumed_in_tx(
             &conn,
@@ -1376,9 +1394,10 @@ fn missing_media_error(block_id: BlockId, reference: &str) -> StoreError {
     ))
 }
 
-fn persist_and_verify_media_in_tx(
+pub(super) fn persist_and_verify_media_in_tx(
     conn: &Connection,
     session_id: &str,
+    agent_id: &str,
     context: &Context,
     media_blobs: &[(String, Arc<[u8]>)],
 ) -> Result<(), StoreError> {
@@ -1391,7 +1410,7 @@ fn persist_and_verify_media_in_tx(
         conn.execute(
             "INSERT OR IGNORE INTO artifacts (session_id, agent_id, artifact_id, content)
              VALUES (?1, ?2, ?3, ?4)",
-            params![session_id, session_id, reference, bytes.as_ref()],
+            params![session_id, agent_id, reference, bytes.as_ref()],
         )?;
     }
     let mut required = BTreeMap::new();
@@ -1401,7 +1420,7 @@ fn persist_and_verify_media_in_tx(
             .query_row(
                 "SELECT 1 FROM artifacts
                  WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![session_id, session_id, reference],
+                params![session_id, agent_id, reference],
                 |row| row.get(0),
             )
             .optional()?;
@@ -1416,11 +1435,12 @@ fn load_managed_media_blobs_from_conn(
     conn: &Connection,
     session_id: &str,
     agent_id: &str,
-    record: &SavedSessionRecord,
+    context: &Context,
+    history: &[crate::compact::HistoryRecordEntry],
 ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
     let mut refs = BTreeMap::new();
-    collect_blocks_managed_media_block_ids(record.context.blocks(), &mut refs);
-    for entry in &record.history {
+    collect_blocks_managed_media_block_ids(context.blocks(), &mut refs);
+    for entry in history {
         let row: Option<(i64, String)> = conn
             .query_row(
                 "SELECT length(CAST(document_json AS BLOB)), document_json

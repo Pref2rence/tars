@@ -24,10 +24,42 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
-/// Serialized size of the current material, used as the estimator's base.
+/// Heuristic token estimate per image/media attachment before upstream usage is measured.
+pub(crate) const ESTIMATED_MEDIA_TOKENS: u64 = 1_000;
+
+/// Byte equivalent per media attachment aligned with [`estimate_bytes`].
+pub(crate) const ESTIMATED_MEDIA_BYTES: u64 = ESTIMATED_MEDIA_TOKENS * 3;
+
+/// Number of media attachments carried by `block` (`ContentPart::Media` or `ToolResult.media`).
+pub(crate) fn block_media_count(block: &ContextBlock) -> u64 {
+    match block.content() {
+        BlockContent::ToolResult(result) => u64::try_from(result.media.len()).unwrap_or(u64::MAX),
+        BlockContent::Message { parts, .. } => u64::try_from(
+            parts
+                .iter()
+                .filter(|part| matches!(part, ContentPart::Media(_)))
+                .count(),
+        )
+        .unwrap_or(u64::MAX),
+        BlockContent::ToolCall(_) | BlockContent::ToolChange(_) => 0,
+    }
+}
+
+/// Estimated byte equivalent contributed by media attachments across `context`.
+pub(crate) fn context_media_bytes(context: &Context) -> u64 {
+    context.blocks().iter().fold(0u64, |total, block| {
+        total.saturating_add(block_media_count(block).saturating_mul(ESTIMATED_MEDIA_BYTES))
+    })
+}
+
+/// Serialized size of the current material plus media heuristics, used as the estimator's base.
 pub(crate) fn context_bytes(context: &Context) -> u64 {
     serde_json::to_vec(context)
-        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .map(|bytes| {
+            u64::try_from(bytes.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(context_media_bytes(context))
+        })
         .unwrap_or(u64::MAX)
 }
 
@@ -179,14 +211,17 @@ fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
             if result.media.is_empty() {
                 bytes[6] = bytes[6].saturating_add(block_bytes);
             } else {
-                let media_bytes = result
+                let ref_bytes = result
                     .media
                     .iter()
                     .map(serialized_bytes)
                     .fold(0u64, u64::saturating_add)
                     .min(block_bytes);
-                bytes[7] = bytes[7].saturating_add(media_bytes);
-                bytes[6] = bytes[6].saturating_add(block_bytes - media_bytes);
+                let media_equiv = u64::try_from(result.media.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(ESTIMATED_MEDIA_BYTES);
+                bytes[7] = bytes[7].saturating_add(media_equiv);
+                bytes[6] = bytes[6].saturating_add(block_bytes - ref_bytes);
             }
         }
         BlockContent::Message { parts, .. } => match block.meta().source.as_deref() {
@@ -225,17 +260,24 @@ fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
                 bytes[4] = bytes[4].saturating_add(block_bytes);
             }
             _ => {
-                if !parts.is_empty() && parts.iter().all(|p| matches!(p, ContentPart::Media(_))) {
-                    bytes[7] = bytes[7].saturating_add(block_bytes);
+                let media_count = parts
+                    .iter()
+                    .filter(|p| matches!(p, ContentPart::Media(_)))
+                    .count();
+                let media_equiv = u64::try_from(media_count)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(ESTIMATED_MEDIA_BYTES);
+                if !parts.is_empty() && media_count == parts.len() {
+                    bytes[7] = bytes[7].saturating_add(media_equiv);
                 } else {
-                    let media_bytes = parts
+                    let ref_bytes = parts
                         .iter()
                         .filter(|p| matches!(p, ContentPart::Media(_)))
                         .map(serialized_bytes)
                         .fold(0u64, u64::saturating_add)
                         .min(block_bytes);
-                    bytes[7] = bytes[7].saturating_add(media_bytes);
-                    bytes[5] = bytes[5].saturating_add(block_bytes - media_bytes);
+                    bytes[7] = bytes[7].saturating_add(media_equiv);
+                    bytes[5] = bytes[5].saturating_add(block_bytes - ref_bytes);
                 }
             }
         },

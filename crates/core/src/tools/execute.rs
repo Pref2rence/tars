@@ -219,6 +219,7 @@ pub struct WorkspaceTools {
     background_shells: Arc<super::BackgroundShellRegistry>,
     owner_agent_id: Option<String>,
     protected_storage: Option<ProtectedStorage>,
+    media_vault: Option<Arc<crate::media::MediaVault>>,
     pub(super) local: Arc<Semaphore>,
     host: Arc<ToolResources>,
     counters: Arc<Counters>,
@@ -279,6 +280,15 @@ impl WorkspaceTools {
             Arc::get_mut(&mut self).expect("WorkspaceTools is uniquely owned during construction");
         inner.background_shells = registry;
         inner.owner_agent_id = Some(owner_agent_id);
+        self
+    }
+    pub(crate) fn with_media_vault(
+        mut self: Arc<Self>,
+        media_vault: Option<Arc<crate::media::MediaVault>>,
+    ) -> Arc<Self> {
+        Arc::get_mut(&mut self)
+            .expect("WorkspaceTools is uniquely owned during construction")
+            .media_vault = media_vault;
         self
     }
     pub(crate) fn observations(&self) -> &Mutex<HashMap<FileIdentity, FileVersion>> {
@@ -405,6 +415,7 @@ impl WorkspaceTools {
             background_shells: Arc::new(super::BackgroundShellRegistry::new()),
             owner_agent_id: None,
             protected_storage: None,
+            media_vault: None,
             host,
             counters: Arc::new(Counters::default()),
             observations: Mutex::new(HashMap::new()),
@@ -560,17 +571,23 @@ impl WorkspaceTools {
                     .saturating_mul(2)
                     .min(budget)
                     .max(self.limits.max_output_bytes);
-                self.execute_fs_readonly_with_limits(
-                    params,
-                    subcall_limits,
-                    usize::MAX,
-                    control,
-                    None,
-                )
-                .await
+                let (status, content, _) = self
+                    .execute_fs_readonly_with_limits(
+                        params,
+                        subcall_limits,
+                        usize::MAX,
+                        false,
+                        control,
+                        None,
+                    )
+                    .await;
+                (status, content)
             }
             Params::List(_) | Params::Read(_) | Params::Find(_) => {
-                self.execute_fs_readonly_inner(params, control, None).await
+                let (status, content, _) = self
+                    .execute_fs_readonly_inner(params, false, control, None)
+                    .await;
+                (status, content)
             }
             _ => (
                 ToolResultStatus::Rejected,
@@ -661,11 +678,23 @@ impl WorkspaceTools {
     async fn execute_fs_readonly_inner(
         self: &Arc<Self>,
         params: Params,
+        allow_media: bool,
         control: &CallControl,
         reporter: Option<(&ToolReporter, &ToolCallContext)>,
-    ) -> (ToolResultStatus, serde_json::Value) {
-        self.execute_fs_readonly_with_limits(params, self.limits.clone(), 1000, control, reporter)
-            .await
+    ) -> (
+        ToolResultStatus,
+        serde_json::Value,
+        Vec<causa::kernel::MediaRef>,
+    ) {
+        self.execute_fs_readonly_with_limits(
+            params,
+            self.limits.clone(),
+            1000,
+            allow_media,
+            control,
+            reporter,
+        )
+        .await
     }
 
     async fn execute_fs_readonly_with_limits(
@@ -673,9 +702,14 @@ impl WorkspaceTools {
         params: Params,
         effective_limits: WorkspaceToolLimits,
         default_read_lines: usize,
+        allow_media: bool,
         control: &CallControl,
         reporter: Option<(&ToolReporter, &ToolCallContext)>,
-    ) -> (ToolResultStatus, serde_json::Value) {
+    ) -> (
+        ToolResultStatus,
+        serde_json::Value,
+        Vec<causa::kernel::MediaRef>,
+    ) {
         let control = control.with_timeout(Duration::from_secs(effective_limits.call_timeout_secs));
         if let Some((reporter, call)) = reporter {
             reporter.waiting(call);
@@ -704,10 +738,12 @@ impl WorkspaceTools {
             permits = acquire => permits,
         };
         let Some((host, local)) = permits else {
-            return stopped_content(&control);
+            let (status, content) = stopped_content(&control);
+            return (status, content, Vec::new());
         };
         if control.check().is_err() {
-            return stopped_content(&control);
+            let (status, content) = stopped_content(&control);
+            return (status, content, Vec::new());
         }
         let dropstop = CancellationToken::new();
         let _cancel = CancelOnDrop(dropstop.clone());
@@ -722,7 +758,8 @@ impl WorkspaceTools {
         let max_output_bytes = effective_limits.max_output_bytes;
         let run_blocking = move || {
             if worker_control.check().is_err() {
-                return stopped_content(&worker_control.call);
+                let (status, content) = stopped_content(&worker_control.call);
+                return (status, content, Vec::new());
             }
             let guard = OperationGuard {
                 counters: shared.counters.clone(),
@@ -744,23 +781,27 @@ impl WorkspaceTools {
                 &effective_limits,
                 &shared.observations,
                 default_read_lines,
+                shared.media_vault.as_deref(),
+                allow_media,
                 &worker_control,
             );
-            let (status, mut content) = match output {
-                Ok(content) => (ToolResultStatus::Succeeded, content),
+            let (status, mut content, mut media) = match output {
+                Ok((content, media)) => (ToolResultStatus::Succeeded, content, media),
                 Err(error) => (
                     error.status(),
                     serde_json::json!({ "error": error.to_string() }),
+                    Vec::new(),
                 ),
             };
             if let Some((_, ref c)) = reporter_owned {
-                let probe = result(c, status.clone(), content.clone());
+                let probe = result_with_media(c, status.clone(), content.clone(), media.clone());
                 if serde_json::to_vec(&probe).map_or(true, |bytes| bytes.len() > max_output_bytes) {
                     content = serde_json::json!({
                         "truncated": true,
                         "complete": false,
                         "limit_reason": "output_bytes"
                     });
+                    media.clear();
                 }
             } else if serde_json::to_vec(&content)
                 .map_or(true, |bytes| bytes.len() > max_output_bytes)
@@ -770,6 +811,7 @@ impl WorkspaceTools {
                     "complete": false,
                     "limit_reason": "output_bytes"
                 });
+                media.clear();
             }
             #[cfg(test)]
             if let Some(gate) = shared.gate.lock().expect("gate lock").clone() {
@@ -778,7 +820,7 @@ impl WorkspaceTools {
             if let Some((ref r, ref c)) = reporter_owned {
                 r.returned(c, status.clone());
             }
-            (status, content)
+            (status, content, media)
         };
         let worker = match reporter {
             Some((r, _)) => r.spawn_blocking(run_blocking),
@@ -789,6 +831,7 @@ impl WorkspaceTools {
             Err(_) => (
                 ToolResultStatus::Failed,
                 serde_json::json!({ "error": "filesystem worker failed" }),
+                Vec::new(),
             ),
         }
     }
@@ -814,6 +857,15 @@ pub(crate) fn result(
     content: serde_json::Value,
 ) -> ToolResultPayload {
     ToolResultPayload::new(call.call_block_id, status, ToolOutput::new(content))
+}
+
+pub(crate) fn result_with_media(
+    call: &ToolCallContext,
+    status: ToolResultStatus,
+    content: serde_json::Value,
+    media: Vec<causa::kernel::MediaRef>,
+) -> ToolResultPayload {
+    ToolResultPayload::new(call.call_block_id, status, ToolOutput::new(content)).with_media(media)
 }
 
 fn stopped_content(control: &CallControl) -> (ToolResultStatus, serde_json::Value) {
@@ -1282,7 +1334,7 @@ pub(crate) fn workspace_tool_definition(
             json!({"path":{"type":"string","maxLength":4096,"description":"Workspace-relative directory or absolute path inside the workspace."},"limit":{"type":"integer","minimum":1,"maximum":limits.max_directory_entries}}),
         ),
         WorkspaceTool::ReadFile => (
-            "Read UTF-8 lines from a workspace file (relative path or absolute path inside the workspace; default 1000 lines, max 2000; 1-based).".to_owned(),
+            "Read UTF-8 lines or view a raster image (PNG, JPEG, GIF, WebP) from a workspace file (relative path or absolute path inside the workspace; text defaults to 1000 lines, max 2000, 1-based).".to_owned(),
             json!({"path":{"type":"string","maxLength":4096,"description":"Workspace-relative file or absolute path inside the workspace."},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1,"maximum":2000}}),
         ),
         WorkspaceTool::SearchText => (
@@ -1559,11 +1611,11 @@ impl Tool for WorkspaceToolImpl {
                 if self.kind == WorkspaceTool::SearchText {
                     return self.execute_search(call, control, params).await;
                 }
-                let (status, content) = self
+                let (status, content, media) = self
                     .shared
-                    .execute_fs_readonly_inner(params, control, Some((&self.reporter, call)))
+                    .execute_fs_readonly_inner(params, true, control, Some((&self.reporter, call)))
                     .await;
-                return result(call, status, content);
+                return result_with_media(call, status, content, media);
             }
         };
 

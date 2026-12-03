@@ -107,6 +107,12 @@ impl MediaVault {
         Ok(refs)
     }
 
+    /// Insert a single prepared image if session quotas allow.
+    pub fn insert_one(&self, image: &PreparedImage) -> Result<MediaRef, MediaError> {
+        let mut refs = self.insert_batch(std::slice::from_ref(image))?;
+        Ok(refs.pop().expect("single prepared image yields one ref"))
+    }
+
     /// Atomically insert a batch of prepared images and return `(refs, newly_added_keys)`.
     ///
     /// If a later admission step fails, callers can pass `newly_added_keys` to

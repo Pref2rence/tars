@@ -58,10 +58,18 @@ pub(crate) const SKILL_PROTECTION_SHARE: u64 = 4;
 /// The chain is merged once it holds more briefs than this.
 pub(crate) const MAX_CHAIN_BRIEFS: usize = 8;
 
-/// Serialized size of one block, the unit every estimate here is built from.
+/// Serialized size of one block plus heuristic media equivalent bytes,
+/// matching [`estimate::context_bytes`](super::estimate::context_bytes).
 pub(crate) fn block_bytes(block: &ContextBlock) -> u64 {
     serde_json::to_vec(block)
-        .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        .map(|bytes| {
+            u64::try_from(bytes.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(
+                    estimate::block_media_count(block)
+                        .saturating_mul(estimate::ESTIMATED_MEDIA_BYTES),
+                )
+        })
         .unwrap_or(u64::MAX)
 }
 

@@ -323,6 +323,7 @@ impl SessionCoordinator {
         background_shells: Arc<BackgroundShellRegistry>,
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow>,
+        mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
         restored_operations: Vec<StoredOperationRow>,
         restored_pending_events: HashMap<String, Vec<InboxEvent>>,
         command_rules: CommandRuleSet,
@@ -414,7 +415,7 @@ impl SessionCoordinator {
                 role_prompt,
                 created_at_ms: row.created_at_ms,
             };
-            let unit = AgentUnit::new(
+            let mut unit = AgentUnit::new(
                 &session_id,
                 descriptor,
                 depth,
@@ -426,6 +427,12 @@ impl SessionCoordinator {
                 confirmed_work_count,
                 store_root.as_deref(),
             );
+            if let Some(vault) = restored_child_vaults.remove(&row.agent_id) {
+                if let Some(store) = &unit.history_store {
+                    vault.bind_history_store(store.clone());
+                }
+                unit.media_vault = vault;
+            }
             agent_order.push(row.agent_id.clone());
             agents.insert(row.agent_id, unit);
         }
@@ -2273,7 +2280,7 @@ impl SessionCoordinator {
             });
         }
 
-        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, next_gen) = {
+        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let mut state = self.state.lock().expect("coord lock");
@@ -2306,6 +2313,11 @@ impl SessionCoordinator {
                 .replace(0..len, blocks)
                 .commit()
                 .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+            let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
+            let media_blobs = unit
+                .media_vault
+                .snapshot_blobs_for_refs(&media_refs)
+                .map_err(ApplicationError::from)?;
             let next_gen = unit
                 .generation
                 .checked_add(1)
@@ -2334,6 +2346,7 @@ impl SessionCoordinator {
                 candidate,
                 history_json,
                 usage_json,
+                media_blobs,
                 next_gen,
             )
         };
@@ -2348,6 +2361,7 @@ impl SessionCoordinator {
                 candidate,
                 history_json,
                 usage_json,
+                media_blobs,
             );
         }
         Ok(AgentMaterialVersion {
@@ -2409,10 +2423,11 @@ impl SessionCoordinator {
             .and_then(|o| o.compaction())
             .and_then(|c| c.history());
         let artifacts = owner_history.as_deref().or(unit.history_store.as_deref());
-        let diagnosis = repair::diagnose(
+        let diagnosis = repair::diagnose_with_media(
             &unit.context,
             &unit.history,
             artifacts,
+            Some(&unit.media_vault),
             &unit.descriptor.definition,
         );
         Ok(AgentRepairInspection {
@@ -2484,7 +2499,7 @@ impl SessionCoordinator {
             &unit.context,
             &unit.history,
             artifacts,
-            None,
+            Some(&unit.media_vault),
             &unit.descriptor.definition,
             unit.owner.as_ref(),
             &mode,
@@ -2528,7 +2543,7 @@ impl SessionCoordinator {
             });
         }
 
-        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, next_gen) = {
+        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let mut state = self.state.lock().expect("coord lock");
@@ -2570,6 +2585,11 @@ impl SessionCoordinator {
                 .checked_add(1)
                 .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
             let candidate = plan.candidate;
+            let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
+            let media_blobs = unit
+                .media_vault
+                .snapshot_blobs_for_refs(&media_refs)
+                .map_err(ApplicationError::from)?;
             if let Some(owner) = &mut unit.owner {
                 owner.with_context(|ctx| *ctx = candidate.clone())?;
             }
@@ -2594,6 +2614,7 @@ impl SessionCoordinator {
                 candidate,
                 history_json,
                 usage_json,
+                media_blobs,
                 next_gen,
             )
         };
@@ -2608,6 +2629,7 @@ impl SessionCoordinator {
                 candidate,
                 history_json,
                 usage_json,
+                media_blobs,
             );
         }
         Ok(AgentMaterialVersion {
@@ -2797,6 +2819,7 @@ impl SessionCoordinator {
         state.active_tasks.insert(op_id_for_map, handle);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_child_material_save(
         self: &Arc<Self>,
         writer: Arc<crate::store::Writer>,
@@ -2805,6 +2828,7 @@ impl SessionCoordinator {
         candidate: Context,
         history_index_json: String,
         usage_json: Option<String>,
+        media_blobs: Vec<crate::media::ManagedMediaBlob>,
     ) {
         let coord = self.clone();
         tokio::spawn(async move {
@@ -2836,6 +2860,7 @@ impl SessionCoordinator {
                     context_json,
                     history_index_json,
                     usage_json,
+                    media_blobs,
                 }),
                 operation_update: None,
                 new_events: Vec::new(),
@@ -3406,6 +3431,7 @@ impl SessionCoordinator {
             effective_mode,
             can_delegate,
             active_op_slot,
+            media_vault,
         ) = {
             let entry_state = entry.lock();
             let entry_mode = entry_state
@@ -3440,6 +3466,7 @@ impl SessionCoordinator {
                 mode,
                 can_delegate,
                 unit.active_op_slot.clone(),
+                unit.media_vault.clone(),
             )
         };
 
@@ -3473,6 +3500,7 @@ impl SessionCoordinator {
             .with_usage(Some(usage))
             .with_command_rules(command_rules)
             .with_workspace_rules_backend(workspace_rules_backend)
+            .with_media_vault(media_vault.clone())
             .with_ask_user_enabled(self.agent_permits_ask_user(entry, agent_id))
             .persistent(self.persistent);
         if let Some(tools) = self.host.external_tools.clone() {
@@ -3520,6 +3548,11 @@ impl SessionCoordinator {
             true,
         ) {
             Ok(assembled) => {
+                if let Some(history_store) =
+                    assembled.session.compaction().and_then(|c| c.history())
+                {
+                    media_vault.bind_history_store(history_store);
+                }
                 let mut state = self.state.lock().expect("coord lock");
                 if let Some(unit) = state.agents.get_mut(agent_id) {
                     unit.handle = Some(assembled.session.handle());
@@ -3644,12 +3677,13 @@ impl SessionCoordinator {
         if let Some(writer) = writer_for_outbox {
             let _writer_guard = self.writer_gate.lock().await;
             let expected_session_revision = entry.lock().revision.unwrap_or(0);
-            let expected_material_revision = {
+            let (expected_material_revision, media_vault) = {
                 let state = self.state.lock().expect("coord lock");
-                state
-                    .agents
-                    .get(target_agent_id)
-                    .map_or(0, |u| u.material_revision)
+                let unit = state.agents.get(target_agent_id);
+                (
+                    unit.map_or(0, |u| u.material_revision),
+                    unit.map(|u| u.media_vault.clone()),
+                )
             };
             let agent_update = if let Some((ctx, hist, usage)) = &updated_materials {
                 let context_json = serde_json::to_string(ctx).unwrap_or_else(|_| "{}".into());
@@ -3659,12 +3693,18 @@ impl SessionCoordinator {
                 let usage_json = (!wire_usage.is_empty())
                     .then(|| serde_json::to_string(&wire_usage).ok())
                     .flatten();
+                let media_refs = crate::media::collect_context_managed_media_refs(ctx);
+                let media_blobs = media_vault
+                    .as_ref()
+                    .and_then(|vault| vault.snapshot_blobs_for_refs(&media_refs).ok())
+                    .unwrap_or_default();
                 Some(AgentMaterialUpdate {
                     agent_id: target_agent_id.to_owned(),
                     expected_material_revision,
                     context_json,
                     history_index_json,
                     usage_json,
+                    media_blobs,
                 })
             } else {
                 None

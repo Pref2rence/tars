@@ -36,6 +36,7 @@ pub(crate) struct AgentUnit {
     /// Authoritative mirror of pending `agent_events` targeting this agent.
     pub(crate) pending_events: Vec<InboxEvent>,
     pub(crate) history_store: Option<Arc<HistoryStore>>,
+    pub(crate) media_vault: Arc<crate::media::MediaVault>,
 }
 
 impl AgentUnit {
@@ -64,6 +65,10 @@ impl AgentUnit {
                 history.clone(),
             ))
         });
+        let media_vault = Arc::new(crate::media::MediaVault::new());
+        if let Some(store) = &history_store {
+            media_vault.bind_history_store(store.clone());
+        }
         Self {
             descriptor,
             depth,
@@ -86,6 +91,7 @@ impl AgentUnit {
             confirmed_work_count,
             pending_events,
             history_store,
+            media_vault,
         }
     }
 
@@ -122,8 +128,13 @@ impl AgentUnit {
             .and_then(|owner| owner.compaction())
             .and_then(|runtime| runtime.history());
         let artifacts = owner_history.as_deref().or(self.history_store.as_deref());
-        crate::application::repair::admission_check(&self.context, &self.history, artifacts)
-            .is_err()
+        crate::application::repair::admission_check_with_media(
+            &self.context,
+            &self.history,
+            artifacts,
+            Some(&self.media_vault),
+        )
+        .is_err()
     }
 
     /// Update the live approval origin on the assembled [`Session`] when starting an operation.

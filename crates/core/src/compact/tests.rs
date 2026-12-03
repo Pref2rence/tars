@@ -3672,3 +3672,97 @@ fn estimate_context_breakdown_counts_system_reminders_in_env_bucket_not_conversa
     assert_eq!(breakdown.conversation_tokens, 0);
     assert_eq!(breakdown.total_estimated_tokens, breakdown.env_tokens);
 }
+
+#[test]
+fn rf05_media_estimate_uses_1000_tokens_and_cancels_after_upstream_usage() {
+    use super::estimate::{ESTIMATED_MEDIA_TOKENS, estimate_context_breakdown};
+    use causa::kernel::MediaRef;
+
+    let base_block = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "hello");
+    let base_ctx = Context::from_blocks(vec![base_block.clone()]).unwrap();
+
+    let img_block = ContextBlock::new(
+        BlockId::new(uuid::Uuid::now_v7()),
+        BlockContent::Message {
+            role: Role::User,
+            parts: vec![ContentPart::Media(MediaRef::new(
+                "image/png",
+                "media:sha256:0000000000000000000000000000000000000000000000000000000000000001",
+            ))],
+        },
+        BlockMeta::from_source("user"),
+    );
+    let call_id = BlockId::new(uuid::Uuid::now_v7());
+    let call_block = ContextBlock::new(
+        call_id,
+        BlockContent::ToolCall(ToolCallPayload::new(
+            "read_file",
+            serde_json::json!({ "path": "shot.png" }),
+        )),
+        BlockMeta::default(),
+    );
+    let mut tool_res_payload = ToolResultPayload::new(
+        call_id,
+        ToolResultStatus::Succeeded,
+        ToolOutput::new(serde_json::json!({ "path": "shot.png", "kind": "image" })),
+    );
+    tool_res_payload.media = vec![MediaRef::new(
+        "image/png",
+        "media:sha256:0000000000000000000000000000000000000000000000000000000000000002",
+    )];
+    let tool_res_block = ContextBlock::new(
+        BlockId::new(uuid::Uuid::now_v7()),
+        BlockContent::ToolResult(tool_res_payload),
+        BlockMeta::default(),
+    );
+    let media_ctx =
+        Context::from_blocks(vec![base_block, img_block, call_block, tool_res_block]).unwrap();
+
+    // 1. Category breakdown counts exactly 1,000 tokens per media item (2 items = 2,000).
+    let breakdown = estimate_context_breakdown(&media_ctx, None, Some(200_000), true, 70);
+    assert_eq!(breakdown.media_tokens, 2 * ESTIMATED_MEDIA_TOKENS);
+    assert_eq!(
+        breakdown.total_estimated_tokens,
+        breakdown.system_prelude_tokens
+            + breakdown.instructions_tokens
+            + breakdown.skills_agents_tokens
+            + breakdown.env_tokens
+            + breakdown.briefs_tokens
+            + breakdown.conversation_tokens
+            + breakdown.tool_tokens
+            + breakdown.media_tokens
+    );
+
+    // 2. Unseen images add ~1,000 tokens each before server response arrives,
+    //    then cancel out cleanly once server usage is paired with `last_prepare_bytes`.
+    let tracker = UsageTracker::default();
+    let prepared_bytes = context_bytes(&base_ctx);
+    tracker.note_prepare_bytes(prepared_bytes);
+    let mut output = ModelOutput::new(
+        ModelResponse {
+            items: vec![causa::kernel::ModelItem::text("ok")],
+        },
+        ModelStopReason::EndTurn,
+    );
+    output.usage = Some(causa::kernel::ModelUsage::new(500, 10));
+    tracker.record_output(&output);
+
+    let est_before_sending_two_images = tracker.estimate(context_bytes(&media_ctx));
+    assert!(est_before_sending_two_images >= 500 + 2 * ESTIMATED_MEDIA_TOKENS);
+
+    // Send `media_ctx` -> server reports true 2,400 prompt tokens. Next round sees exact 2,400 (no double-count).
+    tracker.note_prepare_bytes(context_bytes(&media_ctx));
+    let mut output_with_imgs = ModelOutput::new(
+        ModelResponse {
+            items: vec![causa::kernel::ModelItem::text("saw images")],
+        },
+        ModelStopReason::EndTurn,
+    );
+    output_with_imgs.usage = Some(causa::kernel::ModelUsage::new(2_400, 15));
+    tracker.record_output(&output_with_imgs);
+    assert_eq!(tracker.estimate(context_bytes(&media_ctx)), 2_400);
+
+    // After reset (e.g. reopen / compaction), fallback estimate retains 1,000 tokens per image.
+    tracker.reset();
+    assert!(tracker.estimate(context_bytes(&media_ctx)) >= 2 * ESTIMATED_MEDIA_TOKENS);
+}
