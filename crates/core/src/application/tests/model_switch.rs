@@ -435,6 +435,7 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
         .await
         .unwrap();
     assert!(matches!(obs.state, WorkState::Finished(_)));
+    transient.wait_settled().await.unwrap();
     let recorded = calls.lock().unwrap();
     let trim_call = recorded.last().unwrap();
     assert_eq!(trim_call.model, "transient-small");
