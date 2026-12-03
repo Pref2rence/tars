@@ -176,11 +176,12 @@ impl App {
         let (definition, inherited_profile) = if let Some(entry) = self.entries.get(self.selected)
             && let Some(session) = entry.session.as_ref()
         {
-            let current_def = session
+            let mut current_def = session
                 .effective_definition()
                 .unwrap_or_else(|| session.definition());
             if entry.config_generation == self.provider_config_generation {
                 let profile = session.active_profile().or_else(|| entry.profile.clone());
+                self.apply_remembered_reasoning_effort(&mut current_def);
                 (current_def, profile)
             } else if let Some(preset) = self.options.preset.clone() {
                 let workspace_root = current_def
@@ -204,7 +205,12 @@ impl App {
                 ) {
                     Ok(mut definition) => {
                         definition.permission_mode = current_def.permission_mode;
-                        definition.reasoning_effort = current_def.reasoning_effort.clone();
+                        if definition.model == current_def.model
+                            && definition.reasoning_effort.is_none()
+                        {
+                            definition.reasoning_effort = current_def.reasoning_effort.clone();
+                        }
+                        self.apply_remembered_reasoning_effort(&mut definition);
                         let profile =
                             self.options.profile.clone().or_else(|| {
                                 self.options.config.default_profile().map(str::to_owned)
@@ -283,6 +289,59 @@ impl App {
         }
     }
 
+    pub(super) fn apply_remembered_reasoning_effort(
+        &self,
+        definition: &mut tars_core::definition::SessionDefinition,
+    ) {
+        if self.options.no_config || definition.reasoning_effort.is_some() {
+            return;
+        }
+        if let Some(remembered) = self
+            .model_reasoning_preferences
+            .get(definition.model.trim())
+            && let Ok(valid) = tars_core::definition::validate_effort_for_model(
+                remembered,
+                definition.enabled_reasoning_efforts.as_deref(),
+            )
+        {
+            definition.reasoning_effort = Some(valid);
+        }
+    }
+
+    pub(super) fn persist_model_reasoning_preference(
+        &mut self,
+        model: String,
+        effort: Option<String>,
+    ) {
+        let model = model.trim().to_owned();
+        if model.is_empty() || model.chars().any(char::is_control) {
+            return;
+        }
+        match effort {
+            Some(val) => {
+                self.model_reasoning_preferences
+                    .insert(model.clone(), val.clone());
+                let host = self.host.clone();
+                if self.capacity() && tokio::runtime::Handle::try_current().is_ok() {
+                    self.spawn_job(None, super::jobs::JobKind::ModelPreference, async move {
+                        let _ = host.record_model_reasoning_effort(model, val).await;
+                        Message::ModelPreferenceRecorded
+                    });
+                }
+            }
+            None => {
+                self.model_reasoning_preferences.remove(&model);
+                let host = self.host.clone();
+                if self.capacity() && tokio::runtime::Handle::try_current().is_ok() {
+                    self.spawn_job(None, super::jobs::JobKind::ModelPreference, async move {
+                        let _ = host.clear_model_reasoning_effort(model).await;
+                        Message::ModelPreferenceRecorded
+                    });
+                }
+            }
+        }
+    }
+
     pub(super) fn resolve_preset_definition(
         &self,
         profile: Option<&str>,
@@ -290,7 +349,7 @@ impl App {
         workspace_root: Option<PathBuf>,
         tools: Option<Vec<tars_core::definition::WorkspaceTool>>,
     ) -> Result<tars_core::definition::SessionDefinition, String> {
-        if self.options.config.preset(profile).ok().flatten().is_some() {
+        let mut definition = if self.options.config.preset(profile).ok().flatten().is_some() {
             self.options
                 .config
                 .definition(
@@ -303,15 +362,17 @@ impl App {
                         ..Default::default()
                     },
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?
         } else {
             let mut definition = preset.clone();
             definition.workspace_root = workspace_root;
             if let Some(tools) = tools {
                 definition.tools = tools;
             }
-            Ok(definition)
-        }
+            definition
+        };
+        self.apply_remembered_reasoning_effort(&mut definition);
+        Ok(definition)
     }
 
     pub(super) fn create_default_startup_session(&mut self) {
@@ -437,7 +498,7 @@ impl App {
             let current_effective_def = session
                 .effective_definition()
                 .unwrap_or_else(|| session.definition());
-            let resolved_def = match self.options.config.definition(
+            let mut resolved_def = match self.options.config.definition(
                 Some(trimmed),
                 tars_core::config::DefinitionOverrides {
                     model: explicit_model.clone(),
@@ -460,6 +521,7 @@ impl App {
                     return;
                 }
             };
+            self.apply_remembered_reasoning_effort(&mut resolved_def);
             let target = tars_core::definition::ModelSwitchTarget::from_definition(
                 Some(trimmed.to_owned()),
                 &resolved_def,
@@ -578,7 +640,7 @@ impl App {
             .or_else(|| base_def.workspace_root.clone())
             .or_else(|| std::env::current_dir().ok());
         let needs_tools = base_def.tools.is_empty() && workspace_root.is_some();
-        let definition = if base_def.workspace_root != workspace_root || needs_tools {
+        let mut definition = if base_def.workspace_root != workspace_root || needs_tools {
             let tools = needs_tools.then(|| self.default_workspace_tools());
             match self.options.config.definition(
                 Some(trimmed),
@@ -603,6 +665,7 @@ impl App {
         } else {
             base_def
         };
+        self.apply_remembered_reasoning_effort(&mut definition);
         match self
             .prepare_and_open_definition_with_profile(definition.clone(), Some(trimmed.to_owned()))
         {
@@ -641,7 +704,8 @@ impl App {
         let generation = self.list_generation;
         let host = self.host.clone();
         self.spawn_job(None, super::jobs::JobKind::List, async move {
-            Message::Listed(generation, host.list().await)
+            let (listed, prefs) = tokio::join!(host.list(), host.list_model_reasoning_efforts());
+            Message::ListedWithPreferences(generation, listed, prefs.unwrap_or_default())
         });
     }
     pub(super) fn open(&mut self) {

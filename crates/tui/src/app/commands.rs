@@ -1309,9 +1309,14 @@ impl App {
             self.dirty = true;
             return;
         }
+        let active_model = session
+            .effective_definition()
+            .unwrap_or_else(|| session.definition())
+            .model;
         if trimmed.eq_ignore_ascii_case("default") {
             match session.set_reasoning_effort(None) {
-                Ok(_effective) => {
+                Ok(effective) => {
+                    self.persist_model_reasoning_preference(active_model, effective);
                     self.clear_active_notice();
                 }
                 Err(error) => {
@@ -1322,7 +1327,8 @@ impl App {
             return;
         }
         match session.set_reasoning_effort(Some(trimmed.to_owned())) {
-            Ok(_effective) => {
+            Ok(effective) => {
+                self.persist_model_reasoning_preference(active_model, effective);
                 self.clear_active_notice();
             }
             Err(error) => {

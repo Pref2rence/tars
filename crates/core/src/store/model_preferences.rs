@@ -68,6 +68,60 @@ impl SessionStore {
         .optional()
         .map_err(Into::into)
     }
+
+    /// Remove any remembered interactive reasoning effort preference for `model`.
+    ///
+    /// No-ops cleanly when `<store_root>/tars.db` does not exist yet or is below v8.
+    pub(crate) fn clear_model_reasoning_effort(&self, model: &str) -> Result<(), StoreError> {
+        let model = model.trim();
+        if model.is_empty() || model.chars().any(char::is_control) {
+            return Ok(());
+        }
+        let Some(ro_conn) = schema::open_read_only(self.db_path())? else {
+            return Ok(());
+        };
+        if schema::read_user_version(&ro_conn)? < 8 {
+            return Ok(());
+        }
+        drop(ro_conn);
+
+        let conn = schema::open_read_write(self.db_path())?;
+        let tx = schema::ImmediateTx::begin(&conn)?;
+        conn.execute(
+            "DELETE FROM model_reasoning_preferences WHERE model = ?1",
+            params![model],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// List all recorded per-model interactive reasoning effort preferences (`model -> effort`).
+    ///
+    /// Never creates `<store_root>/tars.db` when absent and returns an empty map
+    /// for schema v1–v7 databases.
+    pub(crate) fn list_model_reasoning_efforts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, StoreError> {
+        let Some(conn) = schema::open_read_only(self.db_path())? else {
+            return Ok(std::collections::BTreeMap::new());
+        };
+        if schema::read_user_version(&conn)? < 8 {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT model, reasoning_effort
+             FROM model_reasoning_preferences",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut out = std::collections::BTreeMap::new();
+        for row in rows {
+            let (model, effort) = row?;
+            out.insert(model, effort);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

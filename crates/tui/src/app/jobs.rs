@@ -82,6 +82,11 @@ pub(super) enum Message {
         Result<SaveStatus, String>,
     ),
     Listed(u64, Result<Vec<SessionListing>, ApplicationError>),
+    ListedWithPreferences(
+        u64,
+        Result<Vec<SessionListing>, ApplicationError>,
+        std::collections::BTreeMap<String, String>,
+    ),
     Opened(Key, Result<ManagedSession, ApplicationError>),
     WorkspaceRulesTrusted(Key, Result<usize, ApplicationError>),
     WorkspaceAgentsTrusted(Key, Result<usize, ApplicationError>),
@@ -174,6 +179,8 @@ pub(super) enum Message {
     },
     /// Persisting a submitted prompt in SQLite prompt history finished.
     PromptHistoryRecorded,
+    /// Persisting or clearing a per-model reasoning effort preference finished.
+    ModelPreferenceRecorded,
     /// Explicit `!` / `!!` user shell command execution finished or handed off to background.
     UserShellFinished(
         Key,
@@ -265,6 +272,8 @@ pub(super) enum JobKind {
     LoadPromptHistory,
     /// Persisting a submitted prompt into SQLite prompt history.
     RecordPromptHistory,
+    /// Persisting or clearing a per-model reasoning effort preference.
+    ModelPreference,
     /// Executing an explicit `!` / `!!` user shell command.
     RunUserShell,
     /// Loading workspace `/diff` report.
@@ -400,6 +409,17 @@ pub(super) fn close_label(outcome: &CloseOutcome) -> String {
 impl App {
     pub(super) fn complete(&mut self, message: Message) {
         self.dirty = true;
+        let message = match message {
+            Message::ListedWithPreferences(generation, result, prefs) => {
+                for (model, effort) in prefs {
+                    self.model_reasoning_preferences
+                        .entry(model)
+                        .or_insert(effort);
+                }
+                Message::Listed(generation, result)
+            }
+            other => other,
+        };
         match message {
             Message::RepairInspected(key, request, result) => {
                 self.repair_inspected(key, request, result)
@@ -615,6 +635,9 @@ impl App {
                         }
                     }
                 }
+            }
+            Message::ListedWithPreferences(_, _, _) => {
+                unreachable!("ListedWithPreferences unwrapped before dispatch")
             }
             Message::Opened(key, result) => {
                 let now = self.clock.now();
@@ -1294,7 +1317,7 @@ impl App {
             } => {
                 self.on_prompt_history_loaded(seq, workspace_root, result);
             }
-            Message::PromptHistoryRecorded => {}
+            Message::PromptHistoryRecorded | Message::ModelPreferenceRecorded => {}
             Message::UserShellFinished(key, cmd, silent, result) => {
                 let view_width = self.view_width;
                 let theme = self.theme();
@@ -1941,7 +1964,8 @@ impl App {
                         | JobKind::SaveProvider
                         | JobKind::SaveMcpServer
                         | JobKind::LoadPromptHistory
-                        | JobKind::RecordPromptHistory => {
+                        | JobKind::RecordPromptHistory
+                        | JobKind::ModelPreference => {
                             unreachable!("handled before the entry lookup")
                         }
                         JobKind::Materials | JobKind::AgentMaterials => {

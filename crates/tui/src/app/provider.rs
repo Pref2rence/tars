@@ -61,7 +61,7 @@ pub(crate) enum ProviderFieldKind {
 }
 
 /// Number of configurable slots per model in [`ProviderWizardStep::ConfigureModels`].
-pub(crate) const MODEL_CONFIG_SLOT_COUNT: usize = 3;
+pub(crate) const MODEL_CONFIG_SLOT_COUNT: usize = 4;
 
 /// Per-model draft values edited in [`ProviderWizardStep::ConfigureModels`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +71,8 @@ pub(crate) struct ModelLimitsDraft {
     /// Ordered toggle flags matching [`tars_core::definition::STANDARD_REASONING_EFFORTS`]
     /// (`["low", "medium", "high", "xhigh", "max"]`). Defaults to all enabled.
     pub(crate) efforts: [bool; 5],
+    /// Optional explicit per-model `default_reasoning_effort` (`None` = `auto`).
+    pub(crate) default_reasoning_effort: Option<String>,
 }
 
 impl Default for ModelLimitsDraft {
@@ -79,6 +81,7 @@ impl Default for ModelLimitsDraft {
             max_output_tokens: String::new(),
             context_window: String::new(),
             efforts: [true; 5],
+            default_reasoning_effort: None,
         }
     }
 }
@@ -109,6 +112,47 @@ impl ModelLimitsDraft {
             None
         } else {
             Some(self.enabled_effort_names())
+        }
+    }
+
+    pub(crate) fn default_choices(&self) -> Vec<Option<String>> {
+        let mut choices = Vec::with_capacity(7);
+        choices.push(None);
+        choices.push(Some("off".to_owned()));
+        for name in self.enabled_effort_names() {
+            choices.push(Some(name));
+        }
+        choices
+    }
+
+    pub(crate) fn cycle_default_effort(&mut self, forward: bool) {
+        let choices = self.default_choices();
+        let current_idx = choices
+            .iter()
+            .position(|c| match (c, &self.default_reasoning_effort) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            })
+            .unwrap_or(0);
+        let next_idx = if forward {
+            (current_idx + 1) % choices.len()
+        } else {
+            (current_idx + choices.len() - 1) % choices.len()
+        };
+        self.default_reasoning_effort = choices[next_idx].clone();
+    }
+
+    pub(crate) fn prune_default_effort(&mut self) {
+        let Some(current) = self.default_reasoning_effort.as_deref() else {
+            return;
+        };
+        if current.eq_ignore_ascii_case("off") || current.eq_ignore_ascii_case("none") {
+            return;
+        }
+        let allowed = self.enabled_effort_names();
+        if !allowed.iter().any(|val| val.eq_ignore_ascii_case(current)) {
+            self.default_reasoning_effort = None;
         }
     }
 
@@ -250,12 +294,16 @@ impl ProviderWizardState {
             let efforts = ModelLimitsDraft::efforts_from_profile(
                 &profile.effective_reasoning_efforts(&model_id),
             );
+            let default_reasoning_effort = profile
+                .limits_for(&model_id)
+                .and_then(|limits| limits.default_reasoning_effort.clone());
             self.model_limit_drafts.insert(
                 model_id,
                 ModelLimitsDraft {
                     max_output_tokens,
                     context_window,
                     efforts,
+                    default_reasoning_effort,
                 },
             );
         }
@@ -855,15 +903,20 @@ fn validate_model_limit_drafts(
         })?;
 
         let reasoning_efforts = draft.and_then(ModelLimitsDraft::to_reasoning_efforts_option);
+        let default_reasoning_effort = draft.and_then(|d| d.default_reasoning_effort.clone());
 
-        if max_output_tokens.is_some() || context_window.is_some() || reasoning_efforts.is_some() {
+        if max_output_tokens.is_some()
+            || context_window.is_some()
+            || reasoning_efforts.is_some()
+            || default_reasoning_effort.is_some()
+        {
             result.insert(
                 model_id.clone(),
                 ModelLimits {
                     max_output_tokens,
                     context_window,
                     reasoning_efforts,
-                    default_reasoning_effort: None,
+                    default_reasoning_effort,
                 },
             );
         }
@@ -1197,15 +1250,39 @@ impl App {
                         wizard.notice.clear();
                     }
                     KeyCode::Left if no_ctrl_alt => {
-                        if matches!(wizard.focused_model_slot_target(), Some((_, 2))) {
-                            wizard.effort_cursor = (wizard.effort_cursor + 4) % 5;
-                            wizard.notice.clear();
+                        if let Some((model_id, slot)) = wizard.focused_model_slot_target() {
+                            match slot {
+                                2 => {
+                                    wizard.effort_cursor = (wizard.effort_cursor + 4) % 5;
+                                    wizard.notice.clear();
+                                }
+                                3 => {
+                                    let draft =
+                                        wizard.model_limit_drafts.entry(model_id).or_default();
+                                    draft.cycle_default_effort(false);
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     KeyCode::Right if no_ctrl_alt => {
-                        if matches!(wizard.focused_model_slot_target(), Some((_, 2))) {
-                            wizard.effort_cursor = (wizard.effort_cursor + 1) % 5;
-                            wizard.notice.clear();
+                        if let Some((model_id, slot)) = wizard.focused_model_slot_target() {
+                            match slot {
+                                2 => {
+                                    wizard.effort_cursor = (wizard.effort_cursor + 1) % 5;
+                                    wizard.notice.clear();
+                                }
+                                3 => {
+                                    let draft =
+                                        wizard.model_limit_drafts.entry(model_id).or_default();
+                                    draft.cycle_default_effort(true);
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     KeyCode::Backspace => {
@@ -1217,6 +1294,9 @@ impl App {
                                 }
                                 1 => {
                                     draft.context_window.pop();
+                                }
+                                3 => {
+                                    draft.default_reasoning_effort = None;
                                 }
                                 _ => {}
                             }
@@ -1249,18 +1329,31 @@ impl App {
                                         ' ' => {
                                             let idx = wizard.effort_cursor;
                                             draft.efforts[idx] = !draft.efforts[idx];
+                                            draft.prune_default_effort();
                                         }
                                         '1'..='5' => {
                                             let idx = (c as usize) - ('1' as usize);
                                             wizard.effort_cursor = idx;
                                             draft.efforts[idx] = !draft.efforts[idx];
+                                            draft.prune_default_effort();
                                         }
                                         'a' | 'A' => {
                                             draft.efforts = [true; 5];
                                         }
                                         'n' | 'N' => {
                                             draft.efforts = [false; 5];
+                                            draft.prune_default_effort();
                                         }
+                                        _ => {}
+                                    }
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                3 => {
+                                    match c {
+                                        'h' | 'H' => draft.cycle_default_effort(false),
+                                        'l' | 'L' | ' ' => draft.cycle_default_effort(true),
+                                        'd' | 'D' | '0' => draft.default_reasoning_effort = None,
                                         _ => {}
                                     }
                                     wizard.error.clear();

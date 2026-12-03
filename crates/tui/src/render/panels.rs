@@ -2683,7 +2683,7 @@ fn provider_wizard(
             ])];
             if !ultra_compact {
                 header_lines.push(Line::styled(
-                    "Set max_output_tokens, context_window, and enabled thinking efforts per model",
+                    "Set max_output_tokens, context_window, thinking efforts, and default effort per model",
                     Style::default().fg(theme.muted),
                 ));
             }
@@ -2701,8 +2701,8 @@ fn provider_wizard(
                 let effort_cursor = wizard.effort_cursor.min(4);
                 let is_anthropic = wizard.provider == tars_core::definition::Provider::Anthropic;
 
-                let active_card_lines = if body_area.height >= 4 {
-                    4usize
+                let active_card_lines = if body_area.height >= 5 {
+                    5usize
                 } else if body_area.height >= 2 {
                     2usize
                 } else {
@@ -2741,6 +2741,7 @@ fn provider_wizard(
                     let max_val = draft.map_or("", |d| d.max_output_tokens.as_str());
                     let ctx_val = draft.map_or("", |d| d.context_window.as_str());
                     let efforts = draft.map_or([true; 5], |d| d.efforts);
+                    let default_effort = draft.and_then(|d| d.default_reasoning_effort.as_deref());
 
                     if !is_model_active && model_count >= 2 {
                         let max_summary = if max_val.is_empty() { "unset" } else { max_val };
@@ -2749,6 +2750,9 @@ fn provider_wizard(
                             || "all".to_owned(),
                             crate::app::provider::ModelLimitsDraft::summary_efforts,
                         );
+                        let def_suffix = default_effort
+                            .map(|d| format!(" · def {d}"))
+                            .unwrap_or_default();
                         body_lines.push(Line::from(super::surface::truncate_spans_display_width(
                             vec![
                                 Span::styled(
@@ -2757,7 +2761,7 @@ fn provider_wizard(
                                 ),
                                 Span::styled(
                                     format!(
-                                        " · max {max_summary} · ctx {ctx_summary} · think {think_summary}"
+                                        " · max {max_summary} · ctx {ctx_summary} · think {think_summary}{def_suffix}"
                                     ),
                                     Style::default().fg(theme.muted),
                                 ),
@@ -2829,7 +2833,7 @@ fn provider_wizard(
                         "Context window (optional)"
                     };
 
-                    if active_card_lines == 4 {
+                    if active_card_lines == 5 {
                         body_lines.push(render_limit_line(max_label, max_val, active_slot == 0));
                         body_lines.push(render_limit_line(ctx_label, ctx_val, active_slot == 1));
                         body_lines.push(render_effort_chips_line(
@@ -2839,15 +2843,29 @@ fn provider_wizard(
                             max_item_width,
                             theme,
                         ));
+                        body_lines.push(render_default_effort_line(
+                            default_effort,
+                            active_slot == 3,
+                            max_item_width,
+                            compact,
+                            theme,
+                        ));
                     } else {
                         match active_slot {
                             0 => body_lines.push(render_limit_line(max_label, max_val, true)),
                             1 => body_lines.push(render_limit_line(ctx_label, ctx_val, true)),
-                            _ => body_lines.push(render_effort_chips_line(
+                            2 => body_lines.push(render_effort_chips_line(
                                 efforts,
                                 effort_cursor,
                                 true,
                                 max_item_width,
+                                theme,
+                            )),
+                            _ => body_lines.push(render_default_effort_line(
+                                default_effort,
+                                true,
+                                max_item_width,
+                                compact,
                                 theme,
                             )),
                         }
@@ -2872,6 +2890,12 @@ fn provider_wizard(
                     "Space/1-5/←→ toggle · a/n all/none · Ctrl-A sync · Enter save"
                 } else {
                     "Space/1-5/←→ toggle · a all · n none · Ctrl-A sync all · Enter save · Esc back"
+                }
+            } else if active_slot_is_default_effort(wizard) {
+                if compact {
+                    "←→/Space cycle · d auto · Ctrl-A sync · Enter save"
+                } else {
+                    "←→/Space cycle default · d auto · PgUp/PgDn model · Ctrl-A sync all · Enter save · Esc back"
                 }
             } else if compact {
                 "Tab/↑↓ field · PgUp/Dn model · Ctrl-A sync · Enter save · Esc"
@@ -3263,6 +3287,57 @@ fn mask_kv_for_display(raw: &str) -> String {
 fn active_slot_is_effort(wizard: &ProviderWizardState) -> bool {
     !wizard.pending_models.is_empty()
         && wizard.model_config_cursor % crate::app::provider::MODEL_CONFIG_SLOT_COUNT == 2
+}
+
+fn active_slot_is_default_effort(wizard: &ProviderWizardState) -> bool {
+    !wizard.pending_models.is_empty()
+        && wizard.model_config_cursor % crate::app::provider::MODEL_CONFIG_SLOT_COUNT == 3
+}
+
+fn render_default_effort_line(
+    default_effort: Option<&str>,
+    focused: bool,
+    max_width: usize,
+    compact: bool,
+    theme: &Theme,
+) -> Line<'static> {
+    let prefix = if compact { "  " } else { "│ " };
+    let label = if compact {
+        "Default: "
+    } else {
+        "Default effort: "
+    };
+    let label_style = if focused {
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    let val_text = default_effort.unwrap_or("auto");
+    let val_style = if focused {
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+    } else if default_effort.is_some() {
+        Style::default().fg(theme.primary)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    let mut spans = vec![
+        Span::styled(prefix.to_owned(), Style::default().fg(theme.accent)),
+        Span::styled(label.to_owned(), label_style),
+        Span::styled(format!("< {val_text} >"), val_style),
+    ];
+    if !compact && default_effort.is_none() {
+        spans.push(Span::styled(
+            " (profile or last used)".to_owned(),
+            Style::default().fg(theme.muted),
+        ));
+    }
+    Line::from(super::surface::truncate_spans_display_width(
+        spans, max_width, theme,
+    ))
 }
 
 fn render_effort_chips_line(

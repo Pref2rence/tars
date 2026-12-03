@@ -53,6 +53,7 @@ max_tool_calls = 64
 # max_output_tokens = 16384
 # context_window = 400000
 # reasoning_efforts = ["low", "medium", "high", "xhigh", "max"]  # omit for all 5; [] = off/default only
+# default_reasoning_effort = "high"  # optional fixed default for this model (off | low | ... | max)
 # Model calls per round when the provider fails transiently or rate-limits. Default 1 (no retry).
 # max_model_attempts = 3
 # Initial permission mode for a new session: read-only | ask | accept-edits | full-access.

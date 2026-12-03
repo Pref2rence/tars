@@ -1568,6 +1568,8 @@ pub(crate) struct App {
     pub(super) notified_workspace_trust: HashSet<(String, u64, VisibleWorkspaceTrustKind)>,
     /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
     pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
+    /// Remembered interactive `reasoning_effort` preferences keyed by model identifier.
+    pub(crate) model_reasoning_preferences: std::collections::BTreeMap<String, String>,
     /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
     pub(crate) provider_config_generation: u64,
     /// Configured or runtime-selected TUI theme mode (`auto`, `dark`, `light`, `high-contrast`).
@@ -1670,6 +1672,7 @@ impl App {
             notification_sink: None,
             notified_workspace_trust: HashSet::new(),
             custom_commands: tars_core::commands::CommandDiscovery::default(),
+            model_reasoning_preferences: std::collections::BTreeMap::new(),
             provider_config_generation: 0,
             theme_mode,
             detected_terminal_dark: true,

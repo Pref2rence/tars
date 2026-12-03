@@ -1097,12 +1097,13 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
     // then clear and save!
     app.event(key(KeyCode::Tab)); // gpt-5.4 context_window
     app.event(key(KeyCode::Tab)); // gpt-5.4 thinking efforts
+    app.event(key(KeyCode::Tab)); // gpt-5.4 default reasoning effort
     app.event(key(KeyCode::Tab)); // custom-discovered-256k max_output_tokens
     app.event(key(KeyCode::Char('0')));
     app.event(key(KeyCode::Enter));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
-        assert_eq!(wizard.model_config_cursor, 3);
+        assert_eq!(wizard.model_config_cursor, 4);
         assert!(
             wizard.error.contains("custom-discovered-256k"),
             "{}",
@@ -1614,4 +1615,278 @@ async fn pe01_pe03_pe04_step4_effort_chips_accordion_sync_narrow_and_effort_comp
         "{}",
         app.entries[0].notice
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = ModelsDiscoveryServer::start().await;
+
+    let mut app = app_with_config(dir.path(), None);
+    run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom preset
+    }
+    app.event(key(KeyCode::Enter)); // Step 2
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(Event::Paste(server.endpoint.clone()));
+    app.event(key(KeyCode::Tab)); // ProfileName
+    app.event(Event::Paste("-ab".into()));
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-ab".into()));
+    app.event(key(KeyCode::Enter)); // Step 3
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+    )
+    .await;
+
+    // Select `gpt-5.4` (static default_reasoning_effort = "high") and `gpt-5-mini` (auto / None).
+    app.event(key(KeyCode::Char(' '))); // gpt-5.4
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Char(' '))); // gpt-5-mini
+    app.event(key(KeyCode::Enter)); // Step 4
+
+    // Move to `gpt-5.4` Slot 2 (`Thinking`), disable `xhigh`, then move to Slot 3 (`Default effort`).
+    app.event(key(KeyCode::Tab)); // Slot 1: Context window
+    app.event(key(KeyCode::Tab)); // Slot 2: Thinking
+    app.event(key(KeyCode::Char('4'))); // Toggle xhigh off
+    app.event(key(KeyCode::Tab)); // Slot 3: Default effort
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.focused_model_slot_target(), Some(("gpt-5.4".into(), 3)));
+    }
+    let step4_screen = screen(&app);
+    assert!(step4_screen.contains("Default effort:"), "{step4_screen}");
+    assert!(step4_screen.contains("< auto >"), "{step4_screen}");
+
+    // Cycle Default effort: auto -> off -> low -> medium -> high (skips disabled xhigh!).
+    app.event(key(KeyCode::Right)); // off
+    app.event(key(KeyCode::Right)); // low
+    app.event(key(KeyCode::Right)); // medium
+    app.event(key(KeyCode::Right)); // high
+    app.event(key(KeyCode::Right)); // max
+    app.event(key(KeyCode::Left)); // high
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(
+            w.model_limit_drafts["gpt-5.4"]
+                .default_reasoning_effort
+                .as_deref(),
+            Some("high")
+        );
+    }
+
+    // Save config -> `gpt-5.4` persists `default_reasoning_effort = "high"`, `gpt-5-mini` stays None.
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+    until(&mut app, |a| {
+        a.entries.len() == 1 && a.entries[0].session.is_some()
+    })
+    .await;
+
+    let profile = &app.options.config.model_profiles()["custom-ab"];
+    assert_eq!(
+        profile
+            .effective_default_reasoning_effort("gpt-5.4")
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(
+        profile.effective_default_reasoning_effort("gpt-5-mini"),
+        None
+    );
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("high")
+    );
+
+    // Switch to `gpt-5-mini` (unconfigured default -> starts None), set `/effort xhigh` to record
+    // SQLite memory, then switch back to `gpt-5.4` (gets static `high`) and again to `gpt-5-mini`
+    // (automatically gets remembered `xhigh`!).
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
+    run_command(&mut app, "model custom-ab:gpt-5-mini");
+    assert_eq!(
+        app.entries[0].session.as_ref().unwrap().reasoning_effort(),
+        None
+    );
+    app.event(Event::Paste("/effort xhigh".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| {
+        a.jobs.is_empty()
+            && matches!(
+                a.entries[0].session.as_ref().unwrap().status().save,
+                tars_core::application::SaveStatus::Saved { .. }
+            )
+    })
+    .await;
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("xhigh")
+    );
+
+    run_command(&mut app, "model custom-ab:gpt-5.4");
+    assert_eq!(app.notice, "");
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("high")
+    );
+    // Even if SQLite has a record for `gpt-5.4`, explicit `default_reasoning_effort = "high"` wins.
+    app.event(Event::Paste("/effort low".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| {
+        a.jobs.is_empty()
+            && matches!(
+                a.entries[0].session.as_ref().unwrap().status().save,
+                tars_core::application::SaveStatus::Saved { .. }
+            )
+    })
+    .await;
+
+    run_command(&mut app, "model custom-ab:gpt-5-mini");
+    assert_eq!(app.notice, "");
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("xhigh")
+    );
+    run_command(&mut app, "model custom-ab:gpt-5.4");
+    assert_eq!(app.notice, "");
+    until(&mut app, |a| {
+        matches!(
+            a.entries[0].session.as_ref().unwrap().status().save,
+            tars_core::application::SaveStatus::Saved { .. }
+        )
+    })
+    .await;
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("high")
+    );
+
+    // `/new` also reuses `gpt-5-mini`'s remembered `xhigh` on a fresh App instance reading SQLite.
+    app.quitting = true;
+    until(&mut app, |a| a.done).await;
+
+    let reloaded_cfg = Config::load(ConfigSource::File(dir.path().join("config.toml"))).unwrap();
+    let reloaded_preset = reloaded_cfg.preset(None).unwrap();
+    let reloaded_profile = reloaded_cfg.default_profile().map(str::to_owned);
+    let mut reopened = app_with_config(dir.path(), None);
+    reopened.options.config = Arc::new(reloaded_cfg);
+    reopened.options.profile = reloaded_profile;
+    reopened.options.preset = reloaded_preset;
+    reopened.list();
+    until(&mut reopened, |a| {
+        !a.listing && !a.entries.is_empty() && a.entries.iter().any(|e| e.session.is_some())
+    })
+    .await;
+    assert_eq!(
+        reopened
+            .model_reasoning_preferences
+            .get("gpt-5-mini")
+            .map(String::as_str),
+        Some("xhigh")
+    );
+    run_command(&mut reopened, "model custom-ab:gpt-5-mini");
+    assert_eq!(reopened.notice, "");
+    assert_eq!(
+        reopened.entries[reopened.selected]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("xhigh")
+    );
+    // Starting `/new` (`F2`) keeps `gpt-5-mini` with its remembered `xhigh`.
+    reopened.event(key(KeyCode::F(2)));
+    until(&mut reopened, |a| {
+        a.entries
+            .get(a.selected)
+            .and_then(|e| e.session.as_ref())
+            .is_some_and(|s| s.definition().model == "gpt-5-mini")
+    })
+    .await;
+    assert_eq!(
+        reopened.entries[reopened.selected]
+            .session
+            .as_ref()
+            .unwrap()
+            .reasoning_effort()
+            .as_deref(),
+        Some("xhigh")
+    );
+
+    // Reopening `/provider` seeds `gpt-5.4`'s `default_reasoning_effort`, and disabling `high` prunes it to auto.
+    run_command(&mut reopened, "provider");
+    reopened.event(key(KeyCode::Enter)); // Edit custom-ab Step 2
+    reopened.event(key(KeyCode::Enter)); // Step 3
+    until(
+        &mut reopened,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+    )
+    .await;
+    reopened.event(key(KeyCode::Enter)); // Step 4
+    if let Some(Panel::Provider(w)) = &reopened.panel {
+        assert_eq!(
+            w.model_limit_drafts["gpt-5.4"]
+                .default_reasoning_effort
+                .as_deref(),
+            Some("high")
+        );
+    }
+    reopened.event(key(KeyCode::Tab)); // Slot 1
+    reopened.event(key(KeyCode::Tab)); // Slot 2
+    reopened.event(key(KeyCode::Char('3'))); // Disable `high` -> auto-prunes default_reasoning_effort to None!
+    if let Some(Panel::Provider(w)) = &reopened.panel {
+        assert_eq!(
+            w.model_limit_drafts["gpt-5.4"].default_reasoning_effort,
+            None
+        );
+    }
+    reopened.quitting = true;
+    until(&mut reopened, |a| a.done).await;
 }

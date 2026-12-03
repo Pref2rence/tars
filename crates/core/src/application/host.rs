@@ -949,6 +949,44 @@ impl SessionHost {
         .await
     }
 
+    /// Remove any remembered interactive reasoning effort preference for `model`
+    /// from SQLite (`model_reasoning_preferences`).
+    ///
+    /// No-ops and returns `Ok(())` when this host has no persistent store (`store = None`).
+    pub async fn clear_model_reasoning_effort(
+        &self,
+        model: String,
+    ) -> Result<(), ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(());
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .clear_model_reasoning_effort(&model)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
+    /// Load all remembered interactive reasoning effort preferences (`model -> effort`)
+    /// from SQLite (`model_reasoning_preferences`).
+    ///
+    /// Returns an empty map when this host has no persistent store (`store = None`),
+    /// when `<store_root>/tars.db` does not exist yet, or on schema v1–v7.
+    pub async fn list_model_reasoning_efforts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(std::collections::BTreeMap::new());
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .list_model_reasoning_efforts()
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
     /// Fork a cleanly idle, saved session into a physically isolated new session (`WF03`).
     ///
     /// When `source_id` is open in this host, refuses if it is busy, compacting,
