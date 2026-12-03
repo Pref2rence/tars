@@ -1,6 +1,6 @@
 use crossterm::{
     cursor::Show,
-    event::{DisableBracketedPaste, EnableBracketedPaste},
+    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
     execute,
 };
 use ratatui::DefaultTerminal;
@@ -40,7 +40,12 @@ pub(crate) fn terminal_restore_allowed() -> bool {
 }
 
 fn restore() {
-    let _ = execute!(io::stdout(), DisableBracketedPaste, Show);
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        Show
+    );
     let _ = ratatui::try_restore();
 }
 
@@ -49,6 +54,7 @@ pub(crate) fn suspend_for_external_editor() -> io::Result<()> {
     execute!(
         io::stdout(),
         DisableBracketedPaste,
+        DisableMouseCapture,
         crossterm::terminal::LeaveAlternateScreen,
         Show
     )?;
@@ -63,6 +69,7 @@ pub(crate) fn resume_after_external_editor(terminal: &mut DefaultTerminal) -> io
         io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
         EnableBracketedPaste,
+        EnableMouseCapture,
         crossterm::cursor::Hide
     );
     let flush = io::stdout().flush();
@@ -115,7 +122,7 @@ impl Screen {
             }
         };
         let screen = Self { terminal };
-        execute!(io::stdout(), EnableBracketedPaste)?;
+        execute!(io::stdout(), EnableBracketedPaste, EnableMouseCapture)?;
         let original = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if terminal_restore_allowed() {

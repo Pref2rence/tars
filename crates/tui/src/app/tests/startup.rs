@@ -355,8 +355,10 @@ async fn missing_managed_rg_asks_and_a_confirmed_download_enters_ready() {
     app.begin_startup();
     until(&mut app, asking).await;
     let splash = screen(&app);
+    // The content column may wrap or pad the question; compare words.
+    let splash_words = splash.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        splash.contains(
+        splash_words.contains(
             "Download ripgrep 15.2.0 (about 2 MB from github.com/BurntSushi/ripgrep) and install it for search? [y/N]"
         ),
         "{splash}"

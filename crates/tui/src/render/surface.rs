@@ -1,8 +1,9 @@
 use super::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
 use crate::app::{App, Confirmation, Entry};
+use crate::transcript::RowHit;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
@@ -19,10 +20,23 @@ pub(crate) fn header_height(height: u16) -> u16 {
     if height <= 14 { 1 } else { 2 }
 }
 
+/// Below this content-column width there is not enough room for a key hint and
+/// the session status on one line, so the footer falls back to two rows.
+const FOOTER_STACK_BELOW: u16 = 56;
+
+fn footer_base_rows(width: u16) -> u16 {
+    if width < FOOTER_STACK_BELOW { 2 } else { 1 }
+}
+
+#[cfg(test)]
 pub(crate) fn footer_base_height(app: &App) -> u16 {
+    footer_base_height_for(app, u16::MAX)
+}
+
+fn footer_base_height_for(app: &App, width: u16) -> u16 {
     let entry = app.entries.get(app.selected);
     let notice_rows = collect_notice_strings(app, entry).len().min(2) as u16;
-    2 + notice_rows
+    footer_base_rows(width) + notice_rows
 }
 
 fn has_inline_confirm(app: &App) -> bool {
@@ -224,7 +238,7 @@ struct LayoutHeights {
 
 fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let header = header_height(height);
-    let footer_base = footer_base_height(app);
+    let footer_base = footer_base_height_for(app, width);
     if has_inline_confirm(app) {
         let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
         let avail = height.saturating_sub(header + footer_base + queue_bar);
@@ -259,7 +273,9 @@ fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let extra_bars =
         attachment_bar + queue_bar + find_bar + history_bar + activity_bar + scroll_bar;
 
-    let cells = usize::from(width.saturating_sub(10).max(1));
+    // `width` is already the inset content column; the editor area loses the
+    // rounded border (2) and the prompt gutter (4) inside it.
+    let cells = usize::from(width.saturating_sub(6).max(1));
     let rows = app
         .active_editor()
         .lines()
@@ -643,11 +659,15 @@ pub(crate) fn highlight_line_matches(
     }
 }
 
+/// The content column: [`transcript_width`] wide, with a 2-cell margin on each
+/// side. Every surface that belongs to the conversation uses it, so the
+/// transcript, composer, footer and cards share one left edge and fill the
+/// terminal horizontally.
 pub(super) fn inset(area: Rect) -> Rect {
     Rect::new(
         area.x.saturating_add(2),
         area.y,
-        area.width.saturating_sub(4),
+        transcript_width(area.width),
         area.height,
     )
 }
@@ -1022,6 +1042,8 @@ fn build_child_progress_lines(
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
+    app.transcript_hit_rect.set(Rect::default());
+    app.transcript_hits.replace(Vec::new());
     if let Some(startup) = &app.startup {
         super::splash::draw(frame, startup, &theme);
         return;
@@ -1047,7 +1069,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     let body = inset(area);
     let inline_confirm = has_inline_confirm(app);
-    let heights = layout_heights(app, area.width, area.height);
+    let heights = layout_heights(app, body.width, area.height);
     let regions = Layout::vertical([
         Constraint::Length(heights.header),
         if inline_confirm {
@@ -1129,6 +1151,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let start = viewport.start;
             let sticky = viewport.sticky;
             let mut lines = Vec::with_capacity(height);
+            let mut hits: Vec<Option<RowHit>> = Vec::with_capacity(height);
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
@@ -1157,6 +1180,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     ),
                     Span::raw(&text[tail..]),
                 ]));
+                hits.push(None);
             } else if sticky {
                 lines.push(Line::styled(
                     if viewport.reserved == 1 && entry.preview.warning().is_some() {
@@ -1172,10 +1196,12 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         },
                     ),
                 ));
+                hits.push(None);
                 if let Some(warning) = entry.preview.warning()
                     && lines.len() < viewport.reserved
                 {
                     lines.push(Line::styled(warning, Style::default().fg(theme.warn)));
+                    hits.push(None);
                 }
             }
             let tool_lines =
@@ -1222,6 +1248,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             line.clone()
                         };
                         lines.push(rendered);
+                        hits.push(entry.history_rows.as_ref().and_then(|rows| rows.hit(index)));
                     }
                 } else if index < committed {
                     if let Some(line) = entry
@@ -1242,16 +1269,24 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             line.clone()
                         };
                         lines.push(rendered);
+                        hits.push(
+                            entry
+                                .rows
+                                .as_ref()
+                                .and_then(|rows| rows.hit(index - history)),
+                        );
                     }
                 } else if show_live_root && index < error_start {
                     if let Some(line) =
                         user_shell_card_line(&entry.user_shell_cards, index - user_shell_start)
                     {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && index < preview_start {
                     if let Some(line) = entry.last_turn_error_lines.get(index - error_start) {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && index < tools_start {
                     let offset = index - preview_start;
@@ -1268,14 +1303,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         crate::preview::PreviewLineKind::Body => Style::default(),
                     };
                     lines.push(Line::styled(text, style));
+                    hits.push(None);
                 } else if show_live_root && index < child_start {
                     if let Some(line) = tool_lines.get(index - tools_start) {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && let Some(line) = child_lines.get(index - child_start) {
                     lines.push(line.clone());
+                    hits.push(None);
                 }
             }
+            app.transcript_hit_rect.set(regions[1]);
+            app.transcript_hits.replace(hits);
             if entry.viewed_agent_id.is_some() && entry.transcript.text.is_empty() {
                 let label = entry
                     .viewed_agent_label
@@ -1454,6 +1494,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color));
+        let block = match composer_badge(app, entry, usize::from(regions[7].width)) {
+            Some(badge) => block.title_bottom(
+                Line::from(Span::styled(badge, Style::default().fg(theme.muted)))
+                    .alignment(Alignment::Right),
+            ),
+            None => block,
+        };
         let inner = block.inner(regions[7]);
         frame.render_widget(block, regions[7]);
         let (prompt_glyph, prompt_style) = if app.shell_mode && commands_query.is_none() {
@@ -2102,6 +2149,33 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
         .collect()
 }
 
+/// Model and permission mode shown as a legend on the composer's bottom border.
+///
+/// This is the only place the mode appears during normal work: the footer keeps
+/// its single row of key hints, and the header keeps identity/context.
+fn composer_badge(app: &App, entry: Option<&Entry>, max_width: usize) -> Option<String> {
+    if max_width < 16 {
+        return None;
+    }
+    let raw_model = entry
+        .map(|e| e.model.as_str())
+        .or_else(|| app.options.preset.as_ref().map(|p| p.model.as_str()))?;
+    let model = crate::transcript::display_single_line(raw_model);
+    let mode = entry
+        .and_then(|e| e.session.as_ref())
+        .and_then(|s| s.permission_mode())
+        .map(|(m, _)| m.as_str());
+    let suffix = mode.map(|m| format!(" · {m}")).unwrap_or_default();
+    let budget = max_width.saturating_sub(2 + suffix.width());
+    if budget < 8 {
+        return None;
+    }
+    Some(format!(
+        " {}{suffix} ",
+        truncate_display_width(&model, budget)
+    ))
+}
+
 fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {
     let entry = app.entries.get(app.selected);
     let show_esc_interrupt = entry.is_some_and(|e| {
@@ -2186,11 +2260,12 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
     let notice_strings = collect_notice_strings(app, entry);
     let notice_rows = notice_strings.len().min(2) as u16;
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
-    let (hint_area, status_area, notice_area) = if has_queue {
+    let stacked = area.width < FOOTER_STACK_BELOW;
+    let chrome_rows = footer_base_rows(area.width);
+    let (chrome_area, notice_area) = if has_queue {
         let sections = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(chrome_rows),
             Constraint::Length(notice_rows),
         ])
         .split(area);
@@ -2222,37 +2297,61 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
                 sections[0],
             );
         }
-        (sections[1], sections[2], sections[3])
+        (sections[1], sections[2])
     } else {
         let sections = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(chrome_rows),
             Constraint::Length(notice_rows),
         ])
         .split(area);
-        (sections[0], sections[1], sections[2])
+        (sections[0], sections[1])
     };
-    frame.render_widget(
-        Paragraph::new(message)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(if app.confirmation.is_some() {
-                theme.warn
-            } else {
-                theme.muted
-            })),
-        hint_area,
-    );
-    if let Some(e) = entry {
-        let spans = build_status_spans(e, usize::from(status_area.width), theme);
-        frame.render_widget(Paragraph::new(Line::from(spans)), status_area);
+
+    let hint_style = Style::default().fg(if app.confirmation.is_some() {
+        theme.warn
     } else {
-        let summary = truncate_display_width(
-            &format!("{} saved sessions · Ctrl-P commands", app.entries.len()),
-            usize::from(status_area.width),
+        theme.muted
+    });
+    let status_spans = |width: u16| -> Vec<Span<'static>> {
+        if let Some(e) = entry {
+            build_status_spans(e, usize::from(width), theme)
+        } else {
+            vec![Span::styled(
+                truncate_display_width(
+                    &format!("{} saved sessions · Ctrl-P commands", app.entries.len()),
+                    usize::from(width),
+                ),
+                Style::default().fg(theme.muted),
+            )]
+        }
+    };
+
+    if stacked {
+        let rows =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(chrome_area);
+        frame.render_widget(
+            Paragraph::new(truncate_display_width(message, usize::from(rows[0].width)))
+                .style(hint_style),
+            rows[0],
         );
         frame.render_widget(
-            Paragraph::new(summary).style(Style::default().fg(theme.muted)),
-            status_area,
+            Paragraph::new(Line::from(status_spans(rows[1].width))),
+            rows[1],
+        );
+    } else {
+        let status = status_spans(chrome_area.width);
+        let status_width: usize = status.iter().map(|s| s.content.width()).sum();
+        let hint_budget = usize::from(chrome_area.width).saturating_sub(status_width + 1);
+        let hint = truncate_display_width(message, hint_budget);
+        let columns = Layout::horizontal([
+            Constraint::Length(u16::try_from(hint.width()).unwrap_or(u16::MAX)),
+            Constraint::Min(0),
+        ])
+        .split(chrome_area);
+        frame.render_widget(Paragraph::new(hint).style(hint_style), columns[0]);
+        frame.render_widget(
+            Paragraph::new(Line::from(status).alignment(Alignment::Right)),
+            columns[1],
         );
     }
 
@@ -2298,8 +2397,23 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
 #[cfg(test)]
 mod tests {
     use super::super::theme::Theme;
-    use super::{context_label, context_label_color};
+    use super::{context_label, context_label_color, inset, transcript_width};
+    use ratatui::layout::Rect;
     use tars_core::application::ContextUsage;
+
+    #[test]
+    fn content_column_fills_the_terminal_width() {
+        assert_eq!(transcript_width(80), 76);
+        assert_eq!(transcript_width(120), 116);
+        assert_eq!(transcript_width(150), 146);
+
+        let wide = inset(Rect::new(0, 0, 150, 40));
+        assert_eq!((wide.x, wide.width), (2, 146));
+        let narrow = inset(Rect::new(0, 0, 80, 24));
+        assert_eq!((narrow.x, narrow.width), (2, 76));
+        let offset = inset(Rect::new(10, 5, 150, 40));
+        assert_eq!((offset.x, offset.y, offset.width), (12, 5, 146));
+    }
 
     #[test]
     fn context_label_reports_percent_estimate_and_auto_off() {

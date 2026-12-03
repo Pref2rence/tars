@@ -858,7 +858,6 @@ async fn wf08_external_editor_guards_history_reset_and_failure_preservation() {
 #[tokio::test]
 async fn wf08_ctrl_g_with_real_subprocess_editor_script() {
     use crate::input::editor::{EditorCommand, edit_prompt_with_command};
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -871,13 +870,11 @@ async fn wf08_ctrl_g_with_real_subprocess_editor_script() {
         "#!/bin/sh\nprintf 'hello from subprocess editor\\nline 2\\n' > \"$1\"\n",
     )
     .unwrap();
-    let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script_path, perms).unwrap();
 
+    // Run via /bin/sh to avoid Linux ETXTBSY when sibling test threads fork.
     let cmd = EditorCommand {
-        program: script_path.to_string_lossy().into_owned(),
-        args: Vec::new(),
+        program: "/bin/sh".into(),
+        args: vec![script_path.to_string_lossy().into_owned()],
     };
 
     app.event(Event::Paste("initial draft".into()));
@@ -894,12 +891,9 @@ async fn wf08_ctrl_g_with_real_subprocess_editor_script() {
     // Non-zero exit script leaves draft untouched.
     let fail_script = dir.path().join("fail_editor.sh");
     std::fs::write(&fail_script, "#!/bin/sh\nexit 2\n").unwrap();
-    let mut perms = std::fs::metadata(&fail_script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&fail_script, perms).unwrap();
     let fail_cmd = EditorCommand {
-        program: fail_script.to_string_lossy().into_owned(),
-        args: Vec::new(),
+        program: "/bin/sh".into(),
+        args: vec![fail_script.to_string_lossy().into_owned()],
     };
 
     app.event(ctrl('g'));

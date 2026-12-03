@@ -86,6 +86,26 @@ impl ToolView {
         self.corrected = true;
     }
 
+    /// Drop calls already represented by committed materials (paired or unpaired).
+    ///
+    /// Material views arrive after each committed tool round and at turn end;
+    /// removing those calls keeps the live strip from duplicating transcript
+    /// cards, including the cancelled/unpaired case.
+    pub fn retain_calls_not_in(
+        &mut self,
+        committed: &std::collections::HashSet<causa::kernel::BlockId>,
+    ) {
+        let mut index = 0;
+        while index < self.calls.len() {
+            if committed.contains(&self.calls[index].call_block_id) {
+                self.calls.remove(index);
+                self.timings.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
     pub fn has_active_calls(&self) -> bool {
         self.calls
             .iter()
@@ -150,59 +170,41 @@ impl ToolView {
             );
 
             let (glyph, glyph_color, phase_label, is_active) = match call.phase {
-                ToolPhase::Waiting => (spinner, theme.accent, "Waiting", true),
-                ToolPhase::Running => (spinner, theme.accent, "Running", true),
-                ToolPhase::Returned if call.operation_not_started => (
+                ToolPhase::Waiting | ToolPhase::Running => (spinner, theme.accent, None, true),
+                ToolPhase::Returned | ToolPhase::Committed if call.operation_not_started => (
                     theme::TOOL_WARN_GLYPH,
                     theme.warn,
-                    "Not executed · Pending material commit",
+                    Some("not executed"),
                     false,
                 ),
-                ToolPhase::Returned if call.status == Some(ToolResultStatus::UnknownOutcome) => (
-                    theme::TOOL_WARN_GLYPH,
-                    theme.warn,
-                    "Execution result unknown · Pending material commit",
-                    false,
-                ),
-                ToolPhase::Returned => {
+                ToolPhase::Returned | ToolPhase::Committed
+                    if call.status == Some(ToolResultStatus::UnknownOutcome) =>
+                {
+                    (
+                        theme::TOOL_WARN_GLYPH,
+                        theme.warn,
+                        Some("result unknown"),
+                        false,
+                    )
+                }
+                ToolPhase::Returned | ToolPhase::Committed => {
                     let (g, c) = terminal_status_glyph(&call.status, theme);
-                    (g, c, "Returned · Pending material commit", false)
+                    (g, c, friendly_status_label(&call.status), false)
                 }
-                ToolPhase::Committed if call.operation_not_started => (
+                ToolPhase::NotStarted => (
                     theme::TOOL_WARN_GLYPH,
                     theme.warn,
-                    "Committed · Not executed",
+                    Some("not executed"),
                     false,
                 ),
-                ToolPhase::Committed if call.status == Some(ToolResultStatus::UnknownOutcome) => (
-                    theme::TOOL_WARN_GLYPH,
-                    theme.warn,
-                    "Committed · Execution result unknown",
-                    false,
-                ),
-                ToolPhase::Committed => {
-                    let (g, c) = terminal_status_glyph(&call.status, theme);
-                    (g, c, "Committed", false)
-                }
-                ToolPhase::NotStarted => {
-                    (theme::TOOL_WARN_GLYPH, theme.warn, "Not executed", false)
-                }
                 ToolPhase::Unknown => (
                     theme::TOOL_WARN_GLYPH,
                     theme.warn,
-                    "Execution result unknown",
+                    Some("result unknown"),
                     false,
                 ),
             };
 
-            let status = call
-                .status
-                .as_ref()
-                .filter(|status| {
-                    !call.operation_not_started || **status != ToolResultStatus::UnknownOutcome
-                })
-                .map(|s| format!(" · {s:?}"))
-                .unwrap_or_default();
             let provenance = call
                 .permission_decision
                 .as_ref()
@@ -217,29 +219,35 @@ impl ToolView {
             if let Some(target) = target
                 && !target.is_empty()
             {
-                spans.push(Span::raw(format!("  {target}")));
-            }
-            if is_active {
                 spans.push(Span::styled(
-                    format!(" · {phase_label}"),
-                    Style::default().fg(theme.accent),
-                ));
-                spans.push(Span::styled(
-                    format!(" · {elapsed_str}{provenance}"),
+                    format!("  {target}"),
                     Style::default().fg(theme.muted),
                 ));
+            }
+            let meta_color = if glyph_color == theme.err {
+                theme.err
+            } else if glyph_color == theme.warn {
+                theme.warn
             } else {
-                let meta_color = if glyph_color == theme.err {
-                    theme.err
-                } else if glyph_color == theme.warn {
-                    theme.warn
-                } else {
-                    theme.muted
-                };
+                theme.muted
+            };
+            if let Some(label) = phase_label {
                 spans.push(Span::styled(
-                    format!(" · {phase_label}{status} · {elapsed_str}{provenance}"),
+                    format!(" · {label}"),
                     Style::default().fg(meta_color),
                 ));
+            }
+            // Success speaks for itself: no phase label and no `0.0s`.
+            // Problems and active work keep the timing; rule provenance is
+            // always kept so an allowed/denied rule stays visible.
+            if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
+                spans.push(Span::styled(
+                    format!(" · {elapsed_str}"),
+                    Style::default().fg(theme.muted),
+                ));
+            }
+            if !provenance.is_empty() {
+                spans.push(Span::styled(provenance, Style::default().fg(theme.muted)));
             }
             lines.push(Line::from(spans));
         }
@@ -263,6 +271,17 @@ impl ToolView {
                     .collect::<String>()
             })
             .collect()
+    }
+}
+
+fn friendly_status_label(status: &Option<ToolResultStatus>) -> Option<&'static str> {
+    match status {
+        Some(ToolResultStatus::Succeeded) | None => None,
+        Some(ToolResultStatus::Failed) => Some("failed"),
+        Some(ToolResultStatus::Rejected) => Some("rejected"),
+        Some(ToolResultStatus::Cancelled) => Some("cancelled"),
+        Some(ToolResultStatus::TimedOut) => Some("timed out"),
+        Some(ToolResultStatus::UnknownOutcome) => Some("result unknown"),
     }
 }
 

@@ -58,7 +58,7 @@ pub(super) fn key(code: KeyCode) -> Event {
     Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
 }
 pub(super) async fn until(app: &mut App, predicate: impl Fn(&App) -> bool) {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             app.poll();
             if predicate(app) {

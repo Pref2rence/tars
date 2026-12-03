@@ -88,6 +88,10 @@ impl App {
         }
     }
     pub(super) fn event(&mut self, event: Event) {
+        if let Event::Mouse(mouse) = event {
+            self.mouse_event(mouse);
+            return;
+        }
         self.dirty = true;
         if self.startup.is_some() {
             self.startup_event(event);
@@ -907,6 +911,134 @@ enum TrustPromptKind {
 }
 
 impl App {
+    /// Mouse events never touch the prompt editor. The wheel scrolls the
+    /// conversation (or one expanded thinking block's bounded body), and a left
+    /// click on a `◇ Thought` header toggles that block.
+    fn mouse_event(&mut self, mouse: crossterm::event::MouseEvent) {
+        if self.startup.is_some()
+            || self.quitting
+            || self.panel.is_some()
+            || self.confirmation.is_some()
+            || self.folder_trust.is_some()
+        {
+            return;
+        }
+        let hit = self.thinking_hit_at(mouse.column, mouse.row);
+        match mouse.kind {
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                if let Some(hit) = hit
+                    && hit.header
+                {
+                    self.toggle_thinking_block(hit.block_id);
+                }
+            }
+            crossterm::event::MouseEventKind::ScrollUp => self.mouse_wheel(hit, -3),
+            crossterm::event::MouseEventKind::ScrollDown => self.mouse_wheel(hit, 3),
+            _ => {}
+        }
+    }
+
+    /// Resolve a terminal cell to the thinking row drawn there in the last frame.
+    fn thinking_hit_at(&self, column: u16, row: u16) -> Option<crate::transcript::RowHit> {
+        let rect = self.transcript_hit_rect.get();
+        if rect.width == 0
+            || rect.height == 0
+            || column < rect.x
+            || column >= rect.x.saturating_add(rect.width)
+            || row < rect.y
+            || row >= rect.y.saturating_add(rect.height)
+        {
+            return None;
+        }
+        let index = usize::from(row - rect.y);
+        self.transcript_hits.borrow().get(index).copied().flatten()
+    }
+
+    fn mouse_wheel(&mut self, hit: Option<crate::transcript::RowHit>, lines: isize) {
+        if let Some(hit) = hit {
+            let Some(entry) = self.entries.get_mut(self.selected) else {
+                return;
+            };
+            if entry.front_prompt_kind().is_some() {
+                return;
+            }
+            if entry.thinking.is_open(hit.block_id) {
+                let total = entry
+                    .rows
+                    .as_ref()
+                    .and_then(|rows| rows.thinking_total(hit.block_id))
+                    .or_else(|| {
+                        entry
+                            .history_rows
+                            .as_ref()
+                            .and_then(|rows| rows.thinking_total(hit.block_id))
+                    })
+                    .unwrap_or(0);
+                entry.thinking.scroll_by(hit.block_id, lines, total);
+                self.rebuild_thinking_rows();
+                return;
+            }
+        }
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        if entry.front_prompt_kind().is_some() {
+            return;
+        }
+        if lines < 0 {
+            scroll_up_lines(entry, self.viewport_height, 3, true);
+        } else {
+            scroll_down_lines(entry, self.viewport_height, 3);
+        }
+        self.dirty = true;
+    }
+
+    fn toggle_thinking_block(&mut self, block_id: causa::kernel::BlockId) {
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        if entry.front_prompt_kind().is_some() {
+            return;
+        }
+        entry.thinking.toggle(block_id);
+        self.rebuild_thinking_rows();
+    }
+
+    /// Rebuild the selected entry's cached rows after a thinking toggle or
+    /// internal scroll, keeping the reading position anchored.
+    fn rebuild_thinking_rows(&mut self) {
+        let width = self.view_width;
+        if width == 0 {
+            return;
+        }
+        let theme = self.theme();
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        entry.capture_scroll_anchor();
+        if entry.rows.is_some() && entry.transcript.text.len() <= 64 * 1024 {
+            entry.rows = Some(crate::transcript::Rows::wrap_with_thinking(
+                entry.transcript.clone(),
+                width,
+                &theme,
+                &entry.thinking,
+            ));
+        }
+        if entry.history_rows.is_some()
+            && let Some(history) = entry.history.display()
+            && history.text.len() <= 64 * 1024
+        {
+            entry.history_rows = Some(crate::transcript::Rows::wrap_with_thinking(
+                history,
+                width,
+                &theme,
+                &entry.thinking,
+            ));
+        }
+        entry.restore_scroll_anchor();
+        self.dirty = true;
+    }
+
     fn history_search_key(&mut self, key: crossterm::event::KeyEvent) {
         if input::control(key, 'f') {
             self.open_find(None);

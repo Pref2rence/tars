@@ -976,10 +976,24 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     // `/help` documents Ctrl-O / F6.
     run_command(&mut app, "help");
     app.event(key(KeyCode::Down));
-    let help_screen = screen(&app);
+    // Help text wraps across rows at most widths; walk the viewport and compare
+    // words so the assertion tests the documented shortcut, not its cell
+    // position.
+    let mut help_text = String::new();
+    let mut found = false;
+    for _ in 0..40 {
+        help_text.push(' ');
+        help_text.push_str(&screen(&app));
+        let words = help_text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.contains("Ctrl-O / F6 / /tools") {
+            found = true;
+            break;
+        }
+        app.event(key(KeyCode::Down));
+    }
     assert!(
-        help_screen.contains("Ctrl-O / F6 / /tools"),
-        "{help_screen}"
+        found,
+        "help did not document Ctrl-O / F6 / /tools: {help_text}"
     );
 }
 
@@ -1034,8 +1048,8 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(text_f0.contains("Read  src/lib.rs:1-10"), "{text_f0}");
-    assert!(text_f0.contains("Waiting"), "{text_f0}");
     assert!(text_f0.contains("1.2s"), "{text_f0}");
+    assert!(!text_f0.contains("Waiting"), "{text_f0}");
     assert!(!text_f0.contains(&read_id.0.to_string()), "{text_f0}");
 
     // Transitioning to Running preserves started_at (`t0`).
@@ -1051,7 +1065,8 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         running_text.starts_with(theme::SPINNER_FRAMES[2]),
         "{running_text}"
     );
-    assert!(running_text.contains("Running · 2.5s"), "{running_text}");
+    assert!(running_text.contains("· 2.5s"), "{running_text}");
+    assert!(!running_text.contains("Running"), "{running_text}");
 
     // Committed freezes elapsed time at `t2` even when queried later at `t3`.
     read_call.phase = ToolPhase::Committed;
@@ -1069,11 +1084,13 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert!(
-        committed_text.contains("2.5s"),
-        "elapsed should freeze on commit: {committed_text}"
+    assert_eq!(
+        committed_text,
+        format!("{} Read  src/lib.rs:1-10", theme::TOOL_DONE_GLYPH),
+        "successful calls carry no phase word, status, or elapsed"
     );
-    assert!(!committed_text.contains("7.5s"), "{committed_text}");
+    assert!(!committed_text.contains("Committed"), "{committed_text}");
+    assert!(!committed_text.contains("Succeeded"), "{committed_text}");
 
     // Failed tool with provenance renders ERR glyph/color + friendly Bash title.
     let bash_call = ToolProgress {
@@ -1364,10 +1381,10 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     std::fs::create_dir_all(&ws).unwrap();
     let server = Server::new().await;
     let mut app = app(dir.path());
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
     create(&mut app, &server.endpoint).await;
-    // "Ready · new session" notice is suppressed from footer notice lines so idle height stays 2.
-    assert_eq!(render::footer_base_height(&app), 2);
+    // "Ready · new session" notice is suppressed from footer notice lines so idle height stays 1.
+    assert_eq!(render::footer_base_height(&app), 1);
     app.entries[0].workspace_root = Some(ws.clone());
     app.entries[0].execution = "Running".into();
     app.entries[0]
@@ -2025,8 +2042,7 @@ async fn cc09_copy_command_modes_child_agent_fallback_errors_and_tab_completion(
     let mut closed_entry = Entry::new("closed-fallback-id-123456".into(), "fixture".into());
     closed_entry.transcript = Arc::new(Transcript {
         segments: vec![
-            TranscriptSegment::UserHeader,
-            TranscriptSegment::PlainBody("user prompt".into()),
+            TranscriptSegment::UserTurn("user prompt".into()),
             TranscriptSegment::RoleHeader("● assistant".into()),
             TranscriptSegment::MarkdownBody("Part one before media".into()),
             TranscriptSegment::PlainBody("[media image/png shot.png (media:sha256:0000)]".into()),
@@ -3405,10 +3421,10 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     let mut app = app(dir.path());
     app.set_detected_terminal_dark(true);
     assert_eq!(app.theme(), Theme::dark());
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
 
     create(&mut app, &server.endpoint).await;
-    assert_eq!(render::footer_base_height(&app), 2);
+    assert_eq!(render::footer_base_height(&app), 1);
 
     let ctx = Context::from_blocks(vec![ContextBlock::new(
         causa::runtime::new_block_id(),
@@ -3470,11 +3486,11 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     app.event(key(KeyCode::Esc));
     app.entries[0].editor = crate::input::editor();
 
-    // Dynamic notice footer height (2 idle -> 3 with 1 notice -> 4 with 2 notices).
+    // Dynamic notice footer height (1 idle -> 2 with 1 notice -> 3 with 2 notices).
     app.notice = "Notice one".into();
-    assert_eq!(render::footer_base_height(&app), 3);
+    assert_eq!(render::footer_base_height(&app), 2);
     app.entries[0].notice = "Notice two".into();
-    assert_eq!(render::footer_base_height(&app), 4);
+    assert_eq!(render::footer_base_height(&app), 3);
     app.notice.clear();
     app.entries[0].notice.clear();
 
