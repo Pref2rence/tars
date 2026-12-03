@@ -948,6 +948,8 @@ pub(crate) struct Entry {
     pub(super) progress: Option<super::progress::ProgressFeed>,
     pub rows: Option<Rows>,
     pub scroll: Option<usize>,
+    /// Per-conversation disclosure and internal scroll state for persisted thinking blocks.
+    pub(crate) thinking: crate::transcript::ThinkingState,
     pub(crate) has_unread_output: bool,
     pub(super) material_version: Option<MaterialVersion>,
     pub(super) requested_material_version: Option<MaterialVersion>,
@@ -1035,6 +1037,7 @@ impl Entry {
             progress: None,
             rows: None,
             scroll: None,
+            thinking: crate::transcript::ThinkingState::default(),
             has_unread_output: false,
             material_version: None,
             requested_material_version: None,
@@ -1479,6 +1482,10 @@ pub(crate) struct App {
     pub(super) listing: bool,
     pub(super) view_width: u16,
     pub(super) view_height: u16,
+    /// Screen rectangle of the last drawn conversation area, for mouse hit testing.
+    pub(crate) transcript_hit_rect: std::cell::Cell<ratatui::layout::Rect>,
+    /// One thinking hit per conversation row last drawn, parallel to the screen rows.
+    pub(crate) transcript_hits: std::cell::RefCell<Vec<Option<crate::transcript::RowHit>>>,
     pub(crate) too_small: bool,
     pub(super) dirty: bool,
     pub(super) done: bool,
@@ -1611,6 +1618,8 @@ impl App {
             listing: false,
             view_width: 80,
             view_height: 24,
+            transcript_hit_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
+            transcript_hits: std::cell::RefCell::new(Vec::new()),
             too_small: false,
             dirty: true,
             done: false,
@@ -1689,7 +1698,12 @@ impl App {
         for entry in &mut self.entries {
             if entry.rows.is_some() {
                 if entry.transcript.text.len() <= 64 * 1024 && width > 0 {
-                    entry.rows = Some(Rows::wrap(entry.transcript.clone(), width, &theme));
+                    entry.rows = Some(Rows::wrap_with_thinking(
+                        entry.transcript.clone(),
+                        width,
+                        &theme,
+                        &entry.thinking,
+                    ));
                 } else {
                     entry.rows = None;
                 }
@@ -1697,7 +1711,12 @@ impl App {
             if entry.history_rows.is_some() {
                 if let Some(history) = entry.history.display() {
                     if history.text.len() <= 64 * 1024 && width > 0 {
-                        entry.history_rows = Some(Rows::wrap(history, width, &theme));
+                        entry.history_rows = Some(Rows::wrap_with_thinking(
+                            history,
+                            width,
+                            &theme,
+                            &entry.thinking,
+                        ));
                     } else {
                         entry.history_rows = None;
                     }

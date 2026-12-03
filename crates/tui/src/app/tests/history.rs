@@ -129,7 +129,7 @@ async fn opening_reads_no_record_and_top_scroll_loads_one_without_shifting_rows(
 async fn a_short_current_context_loads_records_only_until_the_screen_is_full() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    // Six spans: four fill the 44-row conversation, two stay unread.
+    // Six spans: three fill the 44-row conversation, three stay unread.
     let spans: Vec<causa::kernel::Context> = (0..6)
         .map(|index| lines_context(&format!("history span {index}"), 8))
         .collect();
@@ -143,23 +143,29 @@ async fn a_short_current_context_loads_records_only_until_the_screen_is_full() {
     until(&mut app, |app| {
         !app.entries[0].history.loading()
             && !app.entries[0].wrapping
-            && app.entries[0].history.earlier() == 2
+            && app.entries[0].history.earlier() == 3
     })
     .await;
 
-    assert_eq!(app.entries[0].record_reads, 4);
-    assert_eq!(app.entries[0].history.earlier(), 2);
+    assert_eq!(app.entries[0].record_reads, 3);
+    assert_eq!(app.entries[0].history.earlier(), 3);
     assert!(screen(&app).contains("current line 0"));
 
     // A top scroll loads only one more, and the full screen stops auto-fill.
     app.entries[0].scroll = Some(0);
     app.event(key(KeyCode::PageUp));
-    settle_load(&mut app, 5).await;
-    assert_eq!(app.entries[0].history.earlier(), 1);
+    settle_load(&mut app, 4).await;
+    assert_eq!(app.entries[0].history.earlier(), 2);
     app.entries[0].scroll = Some(0);
     let view = screen(&app);
-    assert!(view.contains("↑ 1 earlier record"), "{view}");
+    assert!(view.contains("↑ 2 earlier records"), "{view}");
 
+    app.entries[0].scroll = Some(0);
+    app.event(key(KeyCode::PageUp));
+    settle_load(&mut app, 5).await;
+    assert_eq!(app.entries[0].history.earlier(), 1);
+
+    app.entries[0].scroll = Some(0);
     app.event(key(KeyCode::PageUp));
     settle_load(&mut app, 6).await;
     assert_eq!(app.entries[0].history.earlier(), 0);

@@ -14,6 +14,8 @@ mod repair;
 mod startup;
 mod streaming;
 
+mod thinking;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tools;
 

@@ -1,4 +1,4 @@
-use causa::kernel::{BlockContent, ContentPart, Context, ContextBlock};
+use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock, SealedPart};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -116,12 +116,249 @@ impl ToolCardData {
 /// unparsed plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TranscriptSegment {
-    UserHeader,
+    /// One accepted user turn, rendered as a filled block rather than a header row.
+    UserTurn(String),
+    /// Assistant boundary kept for copy/export semantics; renders no marker row.
+    AssistantHeader,
+    /// Folded sentence for a batch of successful tool calls.
+    Activity(ToolActivity),
     RoleHeader(String),
     MutedNotice(String),
     MarkdownBody(String),
     PlainBody(String),
     ToolCard(ToolCardData),
+    /// One persisted model-thinking item, folded to a single clickable header by default.
+    Thinking(ThinkingSegment),
+}
+
+/// Which kind of sealed thinking item produced a [`ThinkingSegment`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThinkingKind {
+    /// Visible reasoning text was recovered from the sealed item.
+    Text,
+    /// Anthropic `redacted_thinking`: only the encrypted payload exists.
+    Redacted,
+    /// OpenAI Responses reasoning encrypted without a visible summary.
+    Encrypted,
+}
+
+/// One persisted thinking item recovered from a sealed wire item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThinkingSegment {
+    pub(crate) block_id: BlockId,
+    pub(crate) body: String,
+    pub(crate) kind: ThinkingKind,
+}
+
+/// Maximum body rows rendered for one expanded thinking block before it scrolls
+/// inside the block instead of growing the conversation.
+pub(crate) const MAX_THINKING_ROWS: usize = 12;
+
+/// Per-conversation UI state for persisted thinking blocks: which ones are open
+/// and how far their bounded body has been scrolled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ThinkingState {
+    open: std::collections::HashSet<BlockId>,
+    scroll: std::collections::HashMap<BlockId, usize>,
+}
+
+impl ThinkingState {
+    pub(crate) fn is_open(&self, block_id: BlockId) -> bool {
+        self.open.contains(&block_id)
+    }
+
+    pub(crate) fn scroll(&self, block_id: BlockId) -> usize {
+        self.scroll.get(&block_id).copied().unwrap_or(0)
+    }
+
+    /// Flip one block's disclosure state.
+    pub(crate) fn toggle(&mut self, block_id: BlockId) {
+        if !self.open.remove(&block_id) {
+            self.open.insert(block_id);
+        }
+    }
+
+    /// Scroll one expanded block's bounded body by `delta` rows, clamped so the
+    /// last window stays full.
+    pub(crate) fn scroll_by(&mut self, block_id: BlockId, delta: isize, total_rows: usize) {
+        let current = self.scroll(block_id);
+        let max_start = total_rows.saturating_sub(MAX_THINKING_ROWS);
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs())
+        } else {
+            current.saturating_add(delta as usize).min(max_start)
+        };
+        if next == 0 {
+            self.scroll.remove(&block_id);
+        } else {
+            self.scroll.insert(block_id, next);
+        }
+    }
+}
+
+/// One screen row belonging to a persisted thinking block, used for mouse clicks
+/// and wheel routing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowHit {
+    pub(crate) block_id: BlockId,
+    pub(crate) header: bool,
+}
+
+/// Recover a displayable thinking item from a sealed wire part.
+///
+/// Only known protocol shapes are interpreted; unknown formats and unknown item
+/// types stay invisible rather than printing raw JSON into the conversation.
+pub(crate) fn extract_thinking(block_id: BlockId, sealed: &SealedPart) -> Option<ThinkingSegment> {
+    let item = &sealed.item;
+    match sealed.format.as_str() {
+        "anthropic_messages" => match item.get("type").and_then(serde_json::Value::as_str) {
+            Some("thinking") => {
+                let body = display(
+                    item.get("thinking")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                );
+                (!body.trim().is_empty()).then_some(ThinkingSegment {
+                    block_id,
+                    body,
+                    kind: ThinkingKind::Text,
+                })
+            }
+            Some("redacted_thinking") => Some(ThinkingSegment {
+                block_id,
+                body: String::new(),
+                kind: ThinkingKind::Redacted,
+            }),
+            _ => None,
+        },
+        "openai_chat_completions" => {
+            let body = display(
+                item.get("reasoning_content")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default(),
+            );
+            (!body.trim().is_empty()).then_some(ThinkingSegment {
+                block_id,
+                body,
+                kind: ThinkingKind::Text,
+            })
+        }
+        "openai_responses" => {
+            if item.get("type").and_then(serde_json::Value::as_str) != Some("reasoning") {
+                return None;
+            }
+            let mut body = String::new();
+            if let Some(summary) = item.get("summary").and_then(serde_json::Value::as_array) {
+                for part in summary {
+                    if part.get("type").and_then(serde_json::Value::as_str) == Some("summary_text")
+                        && let Some(text) = part.get("text").and_then(serde_json::Value::as_str)
+                    {
+                        push_thinking_text(&mut body, text);
+                    }
+                }
+            }
+            if body.trim().is_empty()
+                && let Some(content) = item.get("content").and_then(serde_json::Value::as_array)
+            {
+                for part in content {
+                    if part.get("type").and_then(serde_json::Value::as_str)
+                        == Some("reasoning_text")
+                        && let Some(text) = part.get("text").and_then(serde_json::Value::as_str)
+                    {
+                        push_thinking_text(&mut body, text);
+                    }
+                }
+            }
+            let body = display(&body);
+            if !body.trim().is_empty() {
+                Some(ThinkingSegment {
+                    block_id,
+                    body,
+                    kind: ThinkingKind::Text,
+                })
+            } else if item
+                .get("encrypted_content")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+            {
+                Some(ThinkingSegment {
+                    block_id,
+                    body: String::new(),
+                    kind: ThinkingKind::Encrypted,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn push_thinking_text(body: &mut String, text: &str) {
+    if !body.is_empty() {
+        body.push_str("\n\n");
+    }
+    body.push_str(text);
+}
+
+/// One category count in a folded activity sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ActivityPart {
+    pub(crate) verb: &'static str,
+    pub(crate) count: usize,
+    pub(crate) noun: &'static str,
+}
+
+/// Folded summary of one contiguous batch of successful tool cards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ToolActivity {
+    pub(crate) parts: Vec<ActivityPart>,
+}
+
+impl ToolActivity {
+    fn from_cards(cards: &[TranscriptSegment]) -> Self {
+        let mut counts = [0usize; 7];
+        for segment in cards {
+            let TranscriptSegment::ToolCard(card) = segment else {
+                continue;
+            };
+            let category = match card.title.as_str() {
+                "Read" => 0,
+                "Find" | "Search" | "List" => 1,
+                "Edit" | "Write" => 2,
+                "Bash" => 3,
+                "Code" => 4,
+                "ask_user" => 5,
+                _ => 6,
+            };
+            counts[category] += 1;
+        }
+        const SPECS: [(&str, &str, &str); 7] = [
+            ("Explored", "file", "files"),
+            ("Searched", "search", "searches"),
+            ("Edited", "file", "files"),
+            ("Ran", "command", "commands"),
+            ("Ran", "code snippet", "code snippets"),
+            ("Asked", "question", "questions"),
+            ("Used", "tool", "tools"),
+        ];
+        Self {
+            parts: counts
+                .iter()
+                .enumerate()
+                .filter(|(_, count)| **count > 0)
+                .map(|(index, count)| ActivityPart {
+                    verb: SPECS[index].0,
+                    count: *count,
+                    noun: if *count == 1 {
+                        SPECS[index].1
+                    } else {
+                        SPECS[index].2
+                    },
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -138,6 +375,11 @@ pub(crate) struct Transcript {
     pub summary: Option<String>,
     /// Range of blocks in the Context that form the history run.
     pub history_range: Range<usize>,
+    /// Tool call block IDs already represented in this transcript, paired or not.
+    ///
+    /// The live tool strip uses this set to drop calls that material cards now
+    /// show, so a completed turn never renders the same call twice.
+    pub committed_tool_calls: std::collections::HashSet<causa::kernel::BlockId>,
 }
 
 impl Transcript {
@@ -234,6 +476,7 @@ impl Transcript {
         let tail = Self::build(current_part, true, true);
         head.text.push_str(&tail.text);
         head.segments.extend(tail.segments);
+        head.committed_tool_calls.extend(tail.committed_tool_calls);
         head.tool_details.extend(tail.tool_details);
         head.tool_detail_meta.extend(tail.tool_detail_meta);
         head.tool_artifacts.extend(tail.tool_artifacts);
@@ -258,7 +501,12 @@ impl Transcript {
     /// True when no conversation turn has been recorded yet (the transcript is
     /// empty or contains only folded session-prelude notices).
     pub(crate) fn is_conversation_empty(&self) -> bool {
-        if self.text.is_empty() {
+        if self.text.is_empty()
+            && !self
+                .segments
+                .iter()
+                .any(|segment| matches!(segment, TranscriptSegment::Thinking(_)))
+        {
             return true;
         }
         !self.segments.is_empty()
@@ -289,7 +537,6 @@ impl Transcript {
         }
         let mut next_segments = self.segments.clone();
         next_text.push_str("❯ You\n");
-        next_segments.push(TranscriptSegment::UserHeader);
         let mut body = String::new();
         if let Some(t) = text.filter(|v| !v.trim().is_empty()) {
             next_text.push_str(t);
@@ -305,9 +552,7 @@ impl Transcript {
             body.push_str(&badge);
         }
         next_text.push_str("\n\n");
-        if !body.is_empty() {
-            next_segments.push(TranscriptSegment::PlainBody(display(&body)));
-        }
+        next_segments.push(TranscriptSegment::UserTurn(display(&body)));
         Self {
             text: tars_core::permission::escape_untrusted_text(&next_text).replace('\t', "    "),
             segments: next_segments,
@@ -316,6 +561,7 @@ impl Transcript {
             tool_artifacts: self.tool_artifacts.clone(),
             summary: self.summary.clone(),
             history_range: self.history_range.clone(),
+            committed_tool_calls: self.committed_tool_calls.clone(),
         }
     }
 
@@ -336,6 +582,14 @@ impl Transcript {
                     .push(idx);
             }
         }
+        let committed_tool_calls: std::collections::HashSet<_> = blocks
+            .iter()
+            .filter_map(|block| match block.content() {
+                BlockContent::ToolCall(_) => Some(block.id()),
+                BlockContent::ToolResult(result) => Some(result.call_block_id),
+                _ => None,
+            })
+            .collect();
         let mut consumed_results = vec![false; blocks.len()];
         let mut index = 0;
         while index < blocks.len() {
@@ -528,13 +782,30 @@ impl Transcript {
                 index += 1;
                 continue;
             }
+            let text_before_block = text.len();
+            let mut thinking_parts: Vec<Option<ThinkingSegment>> = Vec::new();
             match block.content() {
-                BlockContent::Message { parts, .. } => {
-                    let has_renderable_part = parts.iter().any(|part| match part {
-                        ContentPart::Text(value) => !value.0.trim().is_empty(),
-                        ContentPart::Media(_) => true,
-                        ContentPart::Sealed(_) => false,
-                    });
+                BlockContent::Message { role, parts } => {
+                    if *role == causa::kernel::Role::Assistant {
+                        thinking_parts = parts
+                            .iter()
+                            .map(|part| match part {
+                                ContentPart::Sealed(sealed) => extract_thinking(block.id(), sealed),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    let has_renderable_part =
+                        parts
+                            .iter()
+                            .enumerate()
+                            .any(|(part_index, part)| match part {
+                                ContentPart::Text(value) => !value.0.trim().is_empty(),
+                                ContentPart::Media(_) => true,
+                                ContentPart::Sealed(_) => {
+                                    thinking_parts.get(part_index).is_some_and(Option::is_some)
+                                }
+                            });
                     if !is_summary
                         && matches!(block.meta().source.as_deref(), None | Some("assistant"))
                         && !has_renderable_part
@@ -549,14 +820,28 @@ impl Transcript {
                 }
                 BlockContent::ToolCall(_) | BlockContent::ToolResult(_) => {}
             }
+            let is_user_turn = matches!(block.meta().source.as_deref(), Some("user"));
+            let is_assistant_role = matches!(
+                block.content(),
+                BlockContent::Message {
+                    role: causa::kernel::Role::Assistant,
+                    ..
+                }
+            );
             match block.meta().source.as_deref() {
                 Some("user") => {
+                    // The plain-text projection keeps a speaker marker for copy/export;
+                    // the rendered transcript draws the turn as a filled block instead.
                     text.push_str("❯ You\n");
-                    segments.push(TranscriptSegment::UserHeader);
                 }
                 Some(_) if is_summary => {
                     text.push_str("● Context summary\n");
                     segments.push(TranscriptSegment::RoleHeader("● Context summary".into()));
+                }
+                Some("assistant") if is_assistant_role => {
+                    // Assistant bodies carry no marker row; the boundary is kept for
+                    // copy/export and blank-line separation only.
+                    segments.push(TranscriptSegment::AssistantHeader);
                 }
                 Some(source) if tars_core::prelude::is_prelude_prefix_source(source) => {
                     let section = source
@@ -604,6 +889,9 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
+                None if is_assistant_role => {
+                    segments.push(TranscriptSegment::AssistantHeader);
+                }
                 None => {
                     text.push_str("●\n");
                     segments.push(TranscriptSegment::RoleHeader("●".into()));
@@ -615,7 +903,7 @@ impl Transcript {
                     if is_markdown {
                         let mut md_buf = String::new();
                         let mut last_was_media = false;
-                        for part in parts {
+                        for (part_index, part) in parts.iter().enumerate() {
                             match part {
                                 ContentPart::Text(value) => {
                                     if last_was_media
@@ -642,7 +930,17 @@ impl Transcript {
                                     segments.push(TranscriptSegment::PlainBody(badge));
                                     last_was_media = true;
                                 }
-                                ContentPart::Sealed(_) => {}
+                                ContentPart::Sealed(_) => {
+                                    if let Some(Some(thinking)) = thinking_parts.get(part_index) {
+                                        if !md_buf.is_empty() {
+                                            segments.push(TranscriptSegment::MarkdownBody(
+                                                display(&std::mem::take(&mut md_buf)),
+                                            ));
+                                        }
+                                        segments
+                                            .push(TranscriptSegment::Thinking(thinking.clone()));
+                                    }
+                                }
                             }
                         }
                         if !md_buf.is_empty() {
@@ -675,7 +973,9 @@ impl Transcript {
                                 ContentPart::Sealed(_) => {}
                             }
                         }
-                        if !plain_buf.is_empty() {
+                        if is_user_turn {
+                            segments.push(TranscriptSegment::UserTurn(display(&plain_buf)));
+                        } else if !plain_buf.is_empty() {
                             segments.push(TranscriptSegment::PlainBody(display(&plain_buf)));
                         }
                     }
@@ -684,9 +984,12 @@ impl Transcript {
                 | BlockContent::ToolResult(_)
                 | BlockContent::ToolChange(_) => {}
             }
-            text.push_str("\n\n");
+            if text.len() > text_before_block || thinking_parts.is_empty() {
+                text.push_str("\n\n");
+            }
             index += 1;
         }
+        collapse_successful_tool_runs(&mut segments);
         // Provider text is content, never a stream of terminal control commands.
         // The same escaping as confirmation panels keeps bidi controls and line
         // separators visible without changing ordinary text or newlines.
@@ -699,6 +1002,7 @@ impl Transcript {
             tool_artifacts,
             summary: summary_text,
             history_range: 0..0,
+            committed_tool_calls,
         }
     }
 }
@@ -1858,6 +2162,12 @@ pub(crate) struct Rows {
     pub width: u16,
     pub theme: crate::render::theme::Theme,
     pub lines: Vec<Line<'static>>,
+    /// One entry per rendered line: the thinking block it belongs to, if any.
+    pub(crate) hits: Vec<Option<RowHit>>,
+    /// Wrapped body row count for each expanded thinking block.
+    pub(crate) thinking_totals: std::collections::HashMap<BlockId, usize>,
+    /// Snapshot of the disclosure/scroll state this wrap was built from.
+    pub(crate) thinking: ThinkingState,
 }
 impl Rows {
     pub fn len(&self) -> usize {
@@ -1873,6 +2183,16 @@ impl Rows {
         self.lines.get(index)
     }
 
+    /// The thinking block owning a rendered row, if any.
+    pub(crate) fn hit(&self, index: usize) -> Option<RowHit> {
+        self.hits.get(index).copied().flatten()
+    }
+
+    /// Wrapped body row count for one expanded thinking block.
+    pub(crate) fn thinking_total(&self, block_id: BlockId) -> Option<usize> {
+        self.thinking_totals.get(&block_id).copied()
+    }
+
     pub fn row_text(&self, index: usize) -> Option<String> {
         let line = self.lines.get(index)?;
         let mut out = String::new();
@@ -1883,25 +2203,43 @@ impl Rows {
     }
 
     // Run on the blocking pool on new materials/width/theme, never for every frame.
+    #[cfg(test)]
     pub fn wrap(
         transcript: Arc<Transcript>,
         width: u16,
         theme: &crate::render::theme::Theme,
     ) -> Self {
-        let lines = if transcript.segments.is_empty() {
-            if transcript.text.is_empty() {
+        Self::wrap_with_thinking(transcript, width, theme, &ThinkingState::default())
+    }
+
+    /// Wrap with the conversation's thinking disclosure state: collapsed blocks
+    /// occupy one header row, expanded blocks show at most [`MAX_THINKING_ROWS`]
+    /// body rows and scroll inside that bounded window.
+    pub fn wrap_with_thinking(
+        transcript: Arc<Transcript>,
+        width: u16,
+        theme: &crate::render::theme::Theme,
+        thinking: &ThinkingState,
+    ) -> Self {
+        let (lines, hits, thinking_totals) = if transcript.segments.is_empty() {
+            let lines = if transcript.text.is_empty() {
                 Vec::new()
             } else {
                 wrap_legacy_text(&transcript.text, width, theme)
-            }
+            };
+            let hits = vec![None; lines.len()];
+            (lines, hits, std::collections::HashMap::new())
         } else {
-            wrap_segments(&transcript.segments, width, theme)
+            wrap_segments(&transcript.segments, width, theme, thinking)
         };
         Self {
             transcript,
             width,
             theme: *theme,
             lines,
+            hits,
+            thinking_totals,
+            thinking: thinking.clone(),
         }
     }
 }
@@ -1910,29 +2248,59 @@ fn wrap_segments(
     segments: &[TranscriptSegment],
     width: u16,
     theme: &crate::render::theme::Theme,
-) -> Vec<Line<'static>> {
+    thinking: &ThinkingState,
+) -> (
+    Vec<Line<'static>>,
+    Vec<Option<RowHit>>,
+    std::collections::HashMap<BlockId, usize>,
+) {
     let max_width = usize::from(width.max(1));
-    let user_header_style = Style::default()
-        .fg(theme.accent)
-        .add_modifier(Modifier::BOLD);
     let muted_style = Style::default().fg(theme.muted);
     let mut out = Vec::new();
+    let mut hits: Vec<Option<RowHit>> = Vec::new();
+    let mut thinking_totals = std::collections::HashMap::new();
 
     for (idx, segment) in segments.iter().enumerate() {
+        if let TranscriptSegment::Thinking(item) = segment {
+            let start = out.len();
+            let (header_rows, body_rows) = wrap_thinking(
+                item,
+                max_width,
+                theme,
+                thinking,
+                &mut out,
+                &mut thinking_totals,
+            );
+            if header_rows > 0 && matches!(item.kind, ThinkingKind::Text) && !item.body.is_empty() {
+                hits.resize(start + header_rows + body_rows, None);
+                for hit in &mut hits[start..start + header_rows] {
+                    *hit = Some(RowHit {
+                        block_id: item.block_id,
+                        header: true,
+                    });
+                }
+                for hit in &mut hits[start + header_rows..start + header_rows + body_rows] {
+                    *hit = Some(RowHit {
+                        block_id: item.block_id,
+                        header: false,
+                    });
+                }
+            }
+            continue;
+        }
         let next_is_body = matches!(
             segments.get(idx + 1),
             Some(TranscriptSegment::PlainBody(_) | TranscriptSegment::MarkdownBody(_))
         );
         match segment {
-            TranscriptSegment::UserHeader => {
-                out.extend(crate::markdown::wrap_styled_line(
-                    Line::from(vec![Span::styled("❯ You", user_header_style)]),
-                    max_width,
-                    &[],
-                ));
-                if !next_is_body {
-                    push_blank_separator(&mut out);
-                }
+            TranscriptSegment::UserTurn(body) => {
+                wrap_user_turn(body, max_width, theme, &mut out);
+                push_blank_separator(&mut out);
+            }
+            TranscriptSegment::AssistantHeader => {}
+            TranscriptSegment::Activity(activity) => {
+                wrap_activity(activity, max_width, theme, &mut out);
+                push_blank_separator(&mut out);
             }
             TranscriptSegment::RoleHeader(header) => {
                 for line in header.split('\n') {
@@ -1976,9 +2344,67 @@ fn wrap_segments(
                     push_blank_separator(&mut out);
                 }
             }
+            TranscriptSegment::Thinking(_) => unreachable!("thinking handled before the match"),
+        }
+        hits.resize(out.len(), None);
+    }
+    (out, hits, thinking_totals)
+}
+
+/// Wrap one persisted thinking block. Returns the header-row count (usually one,
+/// but the header may wrap on very narrow terminals) and the visible body rows.
+fn wrap_thinking(
+    item: &ThinkingSegment,
+    max_width: usize,
+    theme: &crate::render::theme::Theme,
+    thinking: &ThinkingState,
+    out: &mut Vec<Line<'static>>,
+    totals: &mut std::collections::HashMap<BlockId, usize>,
+) -> (usize, usize) {
+    let glyph = crate::render::theme::THINKING_GLYPH;
+    let open = thinking.is_open(item.block_id);
+    let mut body_rows: Vec<Line<'static>> = Vec::new();
+    if open && matches!(item.kind, ThinkingKind::Text) && !item.body.is_empty() {
+        let muted = Style::default().fg(theme.muted);
+        for raw in item.body.split('\n') {
+            let line = Line::from(Span::styled(format!("  {raw}"), muted));
+            body_rows.extend(crate::markdown::wrap_styled_line(
+                line,
+                max_width,
+                &[Span::raw("  ")],
+            ));
         }
     }
-    out
+    let total = body_rows.len();
+    totals.insert(item.block_id, total);
+    let max_start = total.saturating_sub(MAX_THINKING_ROWS);
+    let start = thinking.scroll(item.block_id).min(max_start);
+    let end = (start + MAX_THINKING_ROWS).min(total);
+
+    let mut header = match item.kind {
+        ThinkingKind::Text => {
+            format!("{glyph} Thought ({} chars)", item.body.chars().count())
+        }
+        ThinkingKind::Redacted => format!("{glyph} Thought (redacted)"),
+        ThinkingKind::Encrypted => format!("{glyph} Thought (encrypted)"),
+    };
+    if total > MAX_THINKING_ROWS {
+        header.push_str(&format!(" · {}-{}/{}", start + 1, end, total));
+    }
+    if matches!(item.kind, ThinkingKind::Text) && !item.body.is_empty() {
+        header.push_str(if open { "  ▾" } else { "  ▸" });
+    }
+    let header_start = out.len();
+    out.extend(crate::markdown::wrap_styled_line(
+        Line::from(Span::styled(header, Style::default().fg(theme.muted))),
+        max_width,
+        &[],
+    ));
+    let header_rows = out.len() - header_start;
+    out.extend(body_rows[start..end].iter().cloned());
+    let visible = end - start;
+    push_blank_separator(out);
+    (header_rows, visible)
 }
 
 fn wrap_tool_card(
@@ -2070,6 +2496,131 @@ fn push_blank_separator(lines: &mut Vec<Line<'static>>) {
     if !lines.is_empty() && !lines.last().is_some_and(is_blank_line) {
         lines.push(Line::default());
     }
+}
+
+/// Fold each contiguous batch of successful, rail-free tool cards into one
+/// activity sentence. Failures, warnings, unpaired calls, and cards with inline
+/// diffs/media stay as cards so problems and diffs remain visible.
+fn collapse_successful_tool_runs(segments: &mut Vec<TranscriptSegment>) {
+    let mut out = Vec::with_capacity(segments.len());
+    let mut index = 0;
+    while index < segments.len() {
+        if let TranscriptSegment::ToolCard(card) = &segments[index]
+            && card.tone == ToolCardTone::Ok
+            && card.rail_lines.is_empty()
+        {
+            let mut end = index + 1;
+            while end < segments.len() {
+                match &segments[end] {
+                    TranscriptSegment::ToolCard(next)
+                        if next.tone == ToolCardTone::Ok && next.rail_lines.is_empty() =>
+                    {
+                        end += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if end - index >= 2 {
+                out.push(TranscriptSegment::Activity(ToolActivity::from_cards(
+                    &segments[index..end],
+                )));
+                index = end;
+                continue;
+            }
+        }
+        out.push(segments[index].clone());
+        index += 1;
+    }
+    *segments = out;
+}
+
+fn wrap_activity(
+    activity: &ToolActivity,
+    max_width: usize,
+    theme: &crate::render::theme::Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    if activity.parts.is_empty() {
+        return;
+    }
+    let mut spans = vec![Span::styled("◆ ", Style::default().fg(theme.accent))];
+    for (index, part) in activity.parts.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(", ", Style::default().fg(theme.muted)));
+        } else {
+            // One shared verb leads the sentence: `Explored 2 files, 1 search`.
+            spans.push(Span::styled(part.verb, Style::default().fg(theme.primary)));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            part.count.to_string(),
+            Style::default().fg(theme.primary),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(part.noun, Style::default().fg(theme.muted)));
+    }
+    let continuation = [Span::styled("  ", Style::default())];
+    out.extend(crate::markdown::wrap_styled_line(
+        Line::from(spans),
+        max_width.max(1),
+        &continuation,
+    ));
+}
+
+/// Render one user turn as a full-width filled block.
+///
+/// Every row is padded with the `surface` background out to `width`, so the
+/// paragraph renderer paints a continuous block without a separate background
+/// pass. The first physical line carries an accent `›` gutter; wrapped
+/// continuations keep the same two-column gutter.
+fn wrap_user_turn(
+    body: &str,
+    width: usize,
+    theme: &crate::render::theme::Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    let width = width.max(1);
+    let bg = Style::default().bg(theme.surface);
+    if width < 6 {
+        // The TUI guards at 30x12, so this only protects direct Rows::wrap callers.
+        for raw in body.split('\n') {
+            wrap_grapheme_line(raw, width, bg, out);
+        }
+        return;
+    }
+
+    let text_style = Style::default().fg(theme.primary).bg(theme.surface);
+    let gutter_style = Style::default().fg(theme.accent).bg(theme.surface);
+    let pad = Line::from(Span::styled(" ".repeat(width), bg));
+    let content_width = width - 2; // one column of outer padding on each side
+    let continuation_prefix = [Span::styled("  ", bg)];
+
+    out.push(pad.clone());
+    for (line_index, raw) in body.split('\n').enumerate() {
+        let gutter = if line_index == 0 {
+            Span::styled("› ", gutter_style)
+        } else {
+            Span::styled("  ", bg)
+        };
+        let mut spans = vec![gutter];
+        if !raw.is_empty() {
+            spans.push(Span::styled(raw.to_owned(), text_style));
+        }
+        for line in crate::markdown::wrap_styled_line(
+            Line::from(spans),
+            content_width,
+            &continuation_prefix,
+        ) {
+            let used = line.width();
+            let fill = width.saturating_sub(used + 1);
+            let mut spans = Vec::with_capacity(line.spans.len() + 2);
+            spans.push(Span::styled(" ", bg));
+            spans.extend(line.spans);
+            spans.push(Span::styled(" ".repeat(fill), bg));
+            out.push(Line::from(spans));
+        }
+    }
+    out.push(pad);
 }
 
 fn wrap_plain_body(body: &str, max_width: usize, out: &mut Vec<Line<'static>>) {
@@ -2166,8 +2717,12 @@ fn legacy_conversation_style(text: &str, theme: &crate::render::theme::Theme) ->
 
 #[cfg(test)]
 mod tests {
-    use super::Transcript;
-    use causa::kernel::{BlockContent, Context, ContextBlock, Role};
+    use super::{
+        MAX_THINKING_ROWS, RowHit, Rows, ThinkingKind, ThinkingSegment, ThinkingState, Transcript,
+        TranscriptSegment,
+    };
+    use causa::kernel::{BlockContent, ContentPart, Context, ContextBlock, Role};
+    use std::sync::Arc;
 
     #[test]
     fn untrusted_text_escapes_controls_bidi_and_separators_but_keeps_unicode() {
@@ -2608,6 +3163,59 @@ mod tests {
     }
 
     #[test]
+    fn user_turn_block_fills_the_content_width_at_80_100_120_columns() {
+        use super::Rows;
+        use crate::render::theme::Theme;
+        use causa::kernel::BlockMeta;
+        use ratatui::{Terminal, backend::TestBackend, widgets::Paragraph};
+        use std::sync::Arc;
+
+        let user = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "hello TARS\nsecond line"),
+            BlockMeta::from_source("user"),
+        );
+        let context = Context::from_blocks(vec![user]).unwrap();
+        let transcript = Arc::new(Transcript::from_materials(&context, &[]));
+        let theme = Theme::dark();
+
+        for width in [80u16, 100, 120] {
+            let rows = Rows::wrap(transcript.clone(), width, &theme);
+            assert!(
+                !rows
+                    .lines
+                    .iter()
+                    .any(|l| l.spans.iter().any(|s| s.content == "❯ You")),
+                "{width}-column block must not render a user header"
+            );
+            for line in &rows.lines {
+                assert!(
+                    line.width() <= usize::from(width),
+                    "{width}-column row overflowed: {line:?}"
+                );
+            }
+
+            let height = u16::try_from(rows.lines.len()).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(Paragraph::new(rows.lines.clone()), frame.area());
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for row in [0usize, 1] {
+                for x in 0..usize::from(width) {
+                    assert_eq!(
+                        buffer.content()[row * usize::from(width) + x].bg,
+                        theme.surface,
+                        "{width}-column row {row} cell {x} is not filled"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn md05_segmented_isolation_parses_only_assistant_and_expanded_summary_bodies() {
         use super::{Rows, TranscriptSegment};
         use crate::render::theme::Theme;
@@ -2667,17 +3275,21 @@ mod tests {
             .filter(|s| matches!(s, TranscriptSegment::MarkdownBody(_)))
             .count();
         assert_eq!(md_count, 1, "{:?}", transcript.segments);
-        assert!(transcript.segments.contains(&TranscriptSegment::UserHeader));
         assert!(
             transcript
                 .segments
-                .contains(&TranscriptSegment::PlainBody(md_payload.to_owned()))
+                .contains(&TranscriptSegment::UserTurn(md_payload.to_owned()))
+        );
+        assert!(
+            !transcript
+                .segments
+                .iter()
+                .any(|s| matches!(s, TranscriptSegment::PlainBody(body) if body == md_payload))
         );
 
         let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
         let all_row_text: Vec<String> =
             (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
-
         // User/System/Tool lines must retain literal `#`, `**`, and ```` ```rust ```` with default style.
         let sys_line_idx = all_row_text
             .iter()
@@ -2693,48 +3305,66 @@ mod tests {
 
         let user_heading_idx = all_row_text
             .iter()
-            .position(|l| l == "# Heading")
-            .expect("user # Heading kept verbatim");
+            .position(|l| l.trim_end() == " › # Heading")
+            .expect("user # Heading kept verbatim inside the turn block");
+        let user_heading = rows.line(user_heading_idx).unwrap();
         assert!(
-            rows.line(user_heading_idx)
-                .unwrap()
+            user_heading
                 .spans
                 .iter()
-                .all(|s| s.style == ratatui::style::Style::default())
+                .all(|s| !s.style.add_modifier.contains(Modifier::BOLD)),
+            "user # Heading must not be parsed as Markdown"
+        );
+        assert!(
+            user_heading
+                .spans
+                .iter()
+                .any(|s| s.style.bg == Some(dark.surface))
         );
         let user_bold_idx = all_row_text
             .iter()
-            .position(|l| l == "**bold**")
+            .position(|l| l.trim_end() == "   **bold**")
             .expect("user **bold** kept verbatim");
         assert!(
             rows.line(user_bold_idx)
                 .unwrap()
                 .spans
                 .iter()
-                .all(|s| s.style == ratatui::style::Style::default())
+                .all(|s| !s.style.add_modifier.contains(Modifier::BOLD))
         );
-        assert!(all_row_text.iter().any(|l| l == "```rust"));
-        assert!(all_row_text.iter().any(|l| l == "| A | B |"));
+        assert!(all_row_text.iter().any(|l| l.trim_end() == "   ```rust"));
+        assert!(all_row_text.iter().any(|l| l.trim_end() == "   | A | B |"));
 
-        // User header uses ACCENT + BOLD; assistant header uses MUTED.
-        let user_hdr = rows
+        // The user turn is a filled surface block with an accent gutter; neither the
+        // user turn nor the assistant body renders a standalone marker row.
+        let user_gutter = rows
             .lines
             .iter()
-            .find(|l| l.spans.iter().any(|s| s.content == "❯ You"))
-            .unwrap();
-        assert!(user_hdr.spans.iter().any(|s| {
-            s.style.fg == Some(dark.accent) && s.style.add_modifier.contains(Modifier::BOLD)
-        }));
-        let asst_hdr = rows
-            .lines
-            .iter()
-            .find(|l| l.spans.iter().any(|s| s.content == "● assistant"))
+            .find(|l| l.spans.iter().any(|s| s.content == "› "))
             .unwrap();
         assert!(
-            asst_hdr
+            user_gutter
                 .spans
                 .iter()
-                .any(|s| s.style.fg == Some(dark.muted))
+                .any(|s| s.style.fg == Some(dark.accent))
+        );
+        assert!(
+            user_gutter
+                .spans
+                .iter()
+                .any(|s| s.style.bg == Some(dark.surface))
+        );
+        assert!(
+            !rows
+                .lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content == "❯ You"))
+        );
+        assert!(
+            !rows
+                .lines
+                .iter()
+                .any(|l| l.spans.iter().any(|s| s.content == "● assistant"))
         );
 
         // Assistant Markdown heading/bold/code/table are rendered with rich styles.
@@ -2791,7 +3421,7 @@ mod tests {
         assert_eq!(
             transcript.segments,
             vec![
-                TranscriptSegment::RoleHeader("● assistant".into()),
+                TranscriptSegment::AssistantHeader,
                 TranscriptSegment::MarkdownBody("# Chart\n\nSee image:".into()),
                 TranscriptSegment::PlainBody("[media image/png (img-1)]".into()),
                 TranscriptSegment::MarkdownBody("And **summary**.".into()),
@@ -3310,6 +3940,147 @@ mod tests {
                 .iter()
                 .any(|s| s.content == theme::RAIL_PREFIX && s.style.fg == Some(dark.muted))
         }));
+    }
+
+    #[test]
+    fn successful_tool_batch_folds_into_one_activity_sentence() {
+        use super::{Rows, ToolCardTone, TranscriptSegment};
+        use crate::render::theme;
+        use causa::kernel::{
+            BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
+        };
+        use std::sync::Arc;
+
+        let read_a = causa::runtime::new_block_id();
+        let read_b = causa::runtime::new_block_id();
+        let find = causa::runtime::new_block_id();
+        let failed = causa::runtime::new_block_id();
+        let blocks = vec![
+            ContextBlock::new(
+                read_a,
+                BlockContent::ToolCall(ToolCallPayload::new(
+                    "read_file",
+                    serde_json::json!({"path": "src/a.rs"}),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                read_b,
+                BlockContent::ToolCall(ToolCallPayload::new(
+                    "read_file",
+                    serde_json::json!({"path": "src/b.rs"}),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                find,
+                BlockContent::ToolCall(ToolCallPayload::new(
+                    "find_files",
+                    serde_json::json!({"pattern": "*.rs"}),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                failed,
+                BlockContent::ToolCall(ToolCallPayload::new(
+                    "run_command",
+                    serde_json::json!({"command": "false"}),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    read_a,
+                    ToolResultStatus::Succeeded,
+                    ToolOutput::new(serde_json::json!({"path": "src/a.rs", "text": "a\n"})),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    read_b,
+                    ToolResultStatus::Succeeded,
+                    ToolOutput::new(serde_json::json!({"path": "src/b.rs", "text": "b\n"})),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    find,
+                    ToolResultStatus::Succeeded,
+                    ToolOutput::new(serde_json::json!({"files": ["src/a.rs", "src/b.rs"]})),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    failed,
+                    ToolResultStatus::Failed,
+                    ToolOutput::new(serde_json::json!({"exit_code": 1})),
+                )),
+                BlockMeta::default(),
+            ),
+        ];
+        let context = Context::from_blocks(blocks).unwrap();
+        let transcript = Arc::new(Transcript::from_materials(&context, &[]));
+
+        let activity = transcript
+            .segments
+            .iter()
+            .find_map(|segment| match segment {
+                TranscriptSegment::Activity(activity) => Some(activity),
+                _ => None,
+            })
+            .expect("successful batch folds into one activity");
+        assert_eq!(activity.parts.len(), 2, "{activity:?}");
+        assert_eq!(activity.parts[0].verb, "Explored");
+        assert_eq!(activity.parts[0].count, 2);
+        assert_eq!(activity.parts[0].noun, "files");
+        assert_eq!(activity.parts[1].verb, "Searched");
+        assert_eq!(activity.parts[1].count, 1);
+        assert_eq!(activity.parts[1].noun, "search");
+
+        // A failed call in the same batch stays a card; only successes fold.
+        assert!(transcript.segments.iter().any(
+            |segment| matches!(segment, TranscriptSegment::ToolCard(card) if card.tone == ToolCardTone::Err)
+        ));
+        // The plain-text projection keeps per-call detail for copy/export.
+        assert!(transcript.text.contains("▸ Read  src/a.rs"));
+        assert!(transcript.text.contains("▸ Find  *.rs"));
+
+        let dark = theme::Theme::dark();
+        let rows = Rows::wrap(transcript, 80, &dark);
+        let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
+        assert!(
+            row_texts
+                .iter()
+                .any(|line| line == "◆ Explored 2 files, 1 search"),
+            "{row_texts:?}"
+        );
+        let line = rows
+            .lines
+            .iter()
+            .find(|line| line.spans.iter().any(|span| span.content == "Explored"))
+            .unwrap();
+        assert!(
+            line.spans
+                .iter()
+                .any(|span| span.content == "◆ " && span.style.fg == Some(dark.accent))
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|span| span.content == "Explored" && span.style.fg == Some(dark.primary))
+        );
+        assert!(
+            line.spans
+                .iter()
+                .any(|span| span.content.contains("files") && span.style.fg == Some(dark.muted))
+        );
     }
 
     #[test]
@@ -3857,7 +4628,7 @@ mod tests {
         assert_eq!(
             tr.segments,
             vec![
-                TranscriptSegment::RoleHeader("●".into()),
+                TranscriptSegment::AssistantHeader,
                 TranscriptSegment::MarkdownBody("Visible answer".into()),
             ]
         );
@@ -3866,7 +4637,7 @@ mod tests {
             .map(|i| rows.row_text(i).unwrap())
             .filter(|l| !l.is_empty())
             .collect();
-        assert_eq!(non_empty, vec!["●", "Visible answer"]);
+        assert_eq!(non_empty, vec!["Visible answer"]);
     }
 
     #[test]
@@ -3918,8 +4689,7 @@ mod tests {
                     "● System reminder (permission-mode, budget-limit) · folded".into()
                 ),
                 TranscriptSegment::MutedNotice("● System reminder · folded".into()),
-                TranscriptSegment::UserHeader,
-                TranscriptSegment::PlainBody("Hello TARS".into()),
+                TranscriptSegment::UserTurn("Hello TARS".into()),
             ]
         );
         assert!(!folded.text.contains("Mode switched"));
@@ -3928,21 +4698,21 @@ mod tests {
             folded
                 .segments
                 .iter()
-                .filter(|seg| matches!(seg, TranscriptSegment::UserHeader))
+                .filter(|seg| matches!(seg, TranscriptSegment::UserTurn(_)))
                 .count(),
             1
         );
 
-        // 2. Expanded view (`collapse_prelude = false`): RoleHeader + escaped PlainBody, never UserHeader.
+        // 2. Expanded view (`collapse_prelude = false`): RoleHeader + escaped PlainBody, never a user turn block.
         let expanded = Transcript::build(ctx.blocks(), true, false);
         assert_eq!(
             expanded
                 .segments
                 .iter()
-                .filter(|seg| matches!(seg, TranscriptSegment::UserHeader))
+                .filter(|seg| matches!(seg, TranscriptSegment::UserTurn(_)))
                 .count(),
             1,
-            "system reminders must never render as `❯ You` UserHeader"
+            "system reminders must never render as a user turn block"
         );
         assert!(expanded.segments.contains(&TranscriptSegment::RoleHeader(
             "● System reminder · tars:system-reminder".into()
@@ -3959,5 +4729,254 @@ mod tests {
             seg,
             TranscriptSegment::MarkdownBody(body) if body.contains("Mode switched")
         )));
+    }
+
+    #[test]
+    fn pt01_extracts_thinking_from_sealed_protocol_shapes_and_skips_residue() {
+        use causa::kernel::{BlockMeta, Role, SealedPart, TextPayload};
+        use serde_json::json;
+
+        fn assistant(parts: Vec<ContentPart>) -> ContextBlock {
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::Message {
+                    role: Role::Assistant,
+                    parts,
+                },
+                BlockMeta::from_source("assistant"),
+            )
+        }
+
+        let ctx = Context::from_blocks(vec![
+            assistant(vec![
+                ContentPart::Sealed(SealedPart::new(
+                    "anthropic_messages",
+                    json!({"type": "thinking", "thinking": "anthropic step", "signature": "sig"}),
+                )),
+                ContentPart::Sealed(SealedPart::new(
+                    "anthropic_messages",
+                    json!({"type": "redacted_thinking", "data": "ciphertext"}),
+                )),
+                ContentPart::Text(TextPayload::new("Answer A")),
+            ]),
+            assistant(vec![ContentPart::Sealed(SealedPart::new(
+                "openai_chat_completions",
+                json!({"reasoning_content": "chat step", "content": null}),
+            ))]),
+            assistant(vec![ContentPart::Sealed(SealedPart::new(
+                "openai_chat_completions",
+                json!({"content": null}),
+            ))]),
+            assistant(vec![ContentPart::Sealed(SealedPart::new(
+                "openai_responses",
+                json!({
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": "responses step"}],
+                    "encrypted_content": "opaque",
+                }),
+            ))]),
+            assistant(vec![ContentPart::Sealed(SealedPart::new(
+                "openai_responses",
+                json!({"type": "reasoning", "encrypted_content": "opaque"}),
+            ))]),
+            assistant(vec![ContentPart::Sealed(SealedPart::new(
+                "some_other_format",
+                json!({"thinking": "must stay invisible"}),
+            ))]),
+        ])
+        .unwrap();
+
+        let transcript = Transcript::from_materials(&ctx, &[]);
+        let thinking: Vec<&ThinkingSegment> = transcript
+            .segments
+            .iter()
+            .filter_map(|segment| match segment {
+                TranscriptSegment::Thinking(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(thinking.len(), 5, "{:?}", transcript.segments);
+        assert_eq!(thinking[0].kind, ThinkingKind::Text);
+        assert_eq!(thinking[0].body, "anthropic step");
+        assert_eq!(thinking[1].kind, ThinkingKind::Redacted);
+        assert!(thinking[1].body.is_empty());
+        assert_eq!(thinking[2].kind, ThinkingKind::Text);
+        assert_eq!(thinking[2].body, "chat step");
+        assert_eq!(thinking[3].kind, ThinkingKind::Text);
+        assert_eq!(thinking[3].body, "responses step");
+        assert_eq!(thinking[4].kind, ThinkingKind::Encrypted);
+        assert!(thinking[4].body.is_empty());
+        assert!(transcript.text.contains("Answer A"));
+        for hidden in [
+            "anthropic step",
+            "chat step",
+            "responses step",
+            "must stay invisible",
+        ] {
+            assert!(!transcript.text.contains(hidden), "{hidden}");
+        }
+        // The Chat `{"content": null}` residue and the unknown format produce no
+        // placeholder row or empty bullet.
+        assert_eq!(
+            transcript
+                .segments
+                .iter()
+                .filter(|segment| matches!(segment, TranscriptSegment::RoleHeader(_)))
+                .count(),
+            0,
+            "{:?}",
+            transcript.segments
+        );
+    }
+
+    #[test]
+    fn pt02_interleaved_rounds_keep_each_thinking_before_its_tool_round() {
+        use causa::kernel::{
+            BlockMeta, Role, SealedPart, TextPayload, ToolCallPayload, ToolOutput,
+            ToolResultPayload, ToolResultStatus,
+        };
+        use serde_json::json;
+
+        fn thinking(text: &str) -> ContentPart {
+            ContentPart::Sealed(SealedPart::new(
+                "anthropic_messages",
+                json!({"type": "thinking", "thinking": text}),
+            ))
+        }
+
+        let user = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(TextPayload::new("do it"))],
+            },
+            BlockMeta::from_source("user"),
+        );
+        let call_id = causa::runtime::new_block_id();
+        let first = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![thinking("round one")],
+            },
+            BlockMeta::from_source("assistant"),
+        );
+        let call = ContextBlock::new(
+            call_id,
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "read_file",
+                json!({"path": "notes.txt"}),
+            )),
+            BlockMeta::default(),
+        );
+        let result = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolResult(ToolResultPayload::new(
+                call_id,
+                ToolResultStatus::Succeeded,
+                ToolOutput::new(json!({"content": "ok"})),
+            )),
+            BlockMeta::default(),
+        );
+        let second = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![
+                    thinking("round two"),
+                    ContentPart::Text(TextPayload::new("final answer")),
+                ],
+            },
+            BlockMeta::from_source("assistant"),
+        );
+
+        let transcript = Transcript::from_materials(
+            &Context::from_blocks(vec![user, first, call, result, second]).unwrap(),
+            &[],
+        );
+        let position = |needle: &str| {
+            transcript
+                .segments
+                .iter()
+                .position(|segment| match segment {
+                    TranscriptSegment::Thinking(item) => item.body.contains(needle),
+                    TranscriptSegment::ToolCard(card) => card.title.contains(needle),
+                    TranscriptSegment::MarkdownBody(body) => body.contains(needle),
+                    _ => false,
+                })
+                .unwrap_or_else(|| panic!("missing {needle} in {:?}", transcript.segments))
+        };
+        let first_thinking = position("round one");
+        let tool_card = position("Read");
+        let second_thinking = position("round two");
+        let final_text = position("final answer");
+        assert!(
+            first_thinking < tool_card
+                && tool_card < second_thinking
+                && second_thinking < final_text,
+            "{first_thinking} {tool_card} {second_thinking} {final_text}: {:?}",
+            transcript.segments
+        );
+    }
+
+    #[test]
+    fn pt03_folded_header_expands_into_a_bounded_scrollable_block() {
+        let block_id = causa::runtime::new_block_id();
+        let body = (0..30)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let transcript = Arc::new(Transcript {
+            segments: vec![
+                TranscriptSegment::Thinking(ThinkingSegment {
+                    block_id,
+                    body,
+                    kind: ThinkingKind::Text,
+                }),
+                TranscriptSegment::MarkdownBody("answer".into()),
+            ],
+            ..Default::default()
+        });
+        let theme = crate::render::theme::Theme::dark();
+        let mut state = ThinkingState::default();
+
+        let rows = Rows::wrap_with_thinking(transcript.clone(), 80, &theme, &state);
+        let collapsed: Vec<String> = (0..rows.len())
+            .map(|index| rows.row_text(index).unwrap_or_default())
+            .collect();
+        assert!(collapsed[0].starts_with("◇ Thought ("));
+        assert!(collapsed[0].ends_with("▸"), "{}", collapsed[0]);
+        assert!(!collapsed.iter().any(|row| row.contains("line 0")));
+        assert_eq!(
+            rows.hit(0),
+            Some(RowHit {
+                block_id,
+                header: true
+            })
+        );
+        assert_eq!(rows.hit(rows.len() - 1), None, "separator stays untagged");
+
+        state.toggle(block_id);
+        let rows = Rows::wrap_with_thinking(transcript.clone(), 80, &theme, &state);
+        let expanded: Vec<String> = (0..rows.len())
+            .map(|index| rows.row_text(index).unwrap_or_default())
+            .collect();
+        assert!(expanded[0].contains("1-12/30"), "{}", expanded[0]);
+        assert!(expanded[0].ends_with("▾"), "{}", expanded[0]);
+        assert_eq!(rows.thinking_total(block_id), Some(30));
+        let visible: Vec<&String> = expanded
+            .iter()
+            .filter(|row| row.trim_start().starts_with("line "))
+            .collect();
+        assert_eq!(visible.len(), MAX_THINKING_ROWS);
+        assert!(visible[0].contains("line 0"));
+        assert!(rows.hit(0).unwrap().header);
+        assert!(!rows.hit(1).unwrap().header);
+
+        state.scroll_by(block_id, 6, 30);
+        let rows = Rows::wrap_with_thinking(transcript.clone(), 80, &theme, &state);
+        let scrolled = rows.row_text(0).unwrap_or_default();
+        assert!(scrolled.contains("7-18/30"), "{scrolled}");
+        assert!(rows.row_text(1).unwrap_or_default().contains("line 6"));
     }
 }

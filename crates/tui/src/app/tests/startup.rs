@@ -355,7 +355,7 @@ async fn missing_managed_rg_asks_and_a_confirmed_download_enters_ready() {
     app.begin_startup();
     until(&mut app, asking).await;
     let splash = screen(&app);
-    // The 100-cell content column may wrap or pad the question; compare words.
+    // The content column may wrap or pad the question; compare words.
     let splash_words = splash.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         splash_words.contains(

@@ -1,6 +1,6 @@
 use super::support::{Server, app, create_with_definition, ctrl, fixture_definition, key, until};
 use crate::render;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use tars_core::application::ClosePolicy;
 use tars_core::permission::PermissionMode;
 
@@ -90,6 +90,81 @@ async fn prompt_history_navigates_preserves_draft_dedups_and_respects_multiline_
     // Ordinary text edit clears history cursor.
     app.event(key(KeyCode::Char('!')));
     assert!(app.entries[app.selected].history_cursor.is_none());
+
+    let target = app.entries[app.selected].session.as_ref().unwrap().target();
+    app.host.close(&target, ClosePolicy::Save).await.unwrap();
+}
+
+#[tokio::test]
+async fn mouse_wheel_scrolls_transcript_without_recalling_prompt_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    server.release.add_permits(4);
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+
+    create_session(&mut app, &server.endpoint, None).await;
+
+    for prompt in ["first prompt", "second", "second", "line A\nline B"] {
+        app.event(Event::Paste(prompt.into()));
+        app.event(ctrl('s'));
+        until(&mut app, |a| {
+            a.entries[a.selected].execution == "Completed"
+                && a.entries[a.selected].session.as_ref().is_some_and(|s| {
+                    s.status().active_work.is_none()
+                        && matches!(
+                            s.status().save,
+                            tars_core::application::SaveStatus::Saved { .. }
+                        )
+                })
+        })
+        .await;
+    }
+
+    // A short viewport guarantees the transcript is scrollable after four turns.
+    app.viewport_height = 4;
+    let (end, editor_empty) = {
+        let entry = &app.entries[app.selected];
+        (
+            entry.viewport(app.viewport_height).end,
+            !entry.has_text_draft(),
+        )
+    };
+    assert!(end > 3, "transcript must be taller than the viewport");
+    assert!(editor_empty);
+
+    // Wheel scrolling moves the conversation and leaves the composer alone.
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }));
+    {
+        let entry = &app.entries[app.selected];
+        assert_eq!(entry.scroll, Some(end - 3));
+        assert!(!entry.has_text_draft());
+        assert!(entry.history_cursor.is_none());
+    }
+
+    // The Up arrow still recalls prompt history.
+    app.event(key(KeyCode::Up));
+    assert_eq!(
+        app.entries[app.selected].editor.lines(),
+        &["line A", "line B"]
+    );
+
+    // Wheel down returns toward the tail without touching the recalled draft.
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(
+        app.entries[app.selected].editor.lines(),
+        &["line A", "line B"]
+    );
 
     let target = app.entries[app.selected].session.as_ref().unwrap().target();
     app.host.close(&target, ClosePolicy::Save).await.unwrap();

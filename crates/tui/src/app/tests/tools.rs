@@ -110,8 +110,8 @@ fn bounded_tool_observations_are_identity_scoped_lagged_and_terminal_corrected()
     first.status = Some(ToolResultStatus::Failed);
     sender.send(event(first.clone())).unwrap();
     app.poll_progress();
-    assert!(screen(&app).contains("Returned"));
-    assert!(screen(&app).contains("Pending material commit"));
+    assert!(screen(&app).contains("failed"));
+    assert!(!screen(&app).contains("Pending material commit"));
     first.phase = ToolPhase::Committed;
     sender.send(event(first.clone())).unwrap();
     app.poll_progress();
@@ -141,8 +141,8 @@ fn bounded_tool_observations_are_identity_scoped_lagged_and_terminal_corrected()
         },
         app.clock.now(),
     );
-    assert!(screen(&app).contains("Execution result unknown"));
-    assert!(screen(&app).contains("Not executed"));
+    assert!(screen(&app).contains("result unknown"));
+    assert!(screen(&app).contains("not executed"));
     let mut stale = event(second.clone()).as_ref().clone();
     stale.work.turn_id = TurnId::new("oldwork");
     sender.send(Arc::new(stale)).unwrap();
@@ -485,4 +485,44 @@ async fn test_be17_tui_opens_with_zero_artifact_reads_and_tools_expands_on_deman
     app2.event(key(KeyCode::Esc));
     app2.event(ctrl('q'));
     until(&mut app2, |a| a.done).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_tool_turn_folds_into_activity_and_retires_live_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("recovery.rs"), "header\nfooter\n").unwrap();
+    let fixture = wire::Fixture::new("openai-chat", true);
+    let mut app = app(dir.path());
+    let mut def = fixture_definition("openai-chat", &fixture.endpoint);
+    def.workspace_root = Some(workspace.clone());
+    def.tools = tars_core::config::parse_tools("list_directory,read_file,search_text").unwrap();
+    create_with_definition(&mut app, def).await;
+    app.event(Event::Paste("Find recovery path".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| {
+        fixture.requests.lock().unwrap().len() == 3 && a.entries[0].tools.calls.len() == 2
+    })
+    .await;
+    fixture.finish();
+    until(&mut app, |a| {
+        a.entries[0].execution == "Completed"
+            && a.entries[0].rows.is_some()
+            && a.entries[0]
+                .transcript
+                .segments
+                .iter()
+                .any(|s| matches!(s, crate::transcript::TranscriptSegment::Activity(_)))
+    })
+    .await;
+
+    let view = screen(&app);
+    assert!(view.contains("◆ Explored 2 files"), "{view}");
+    assert!(!view.contains("Committed"), "{view}");
+    assert!(!view.contains("Succeeded"), "{view}");
+    assert!(
+        app.entries[0].tools.calls.is_empty(),
+        "live tool strip must retire calls already shown by materials"
+    );
 }

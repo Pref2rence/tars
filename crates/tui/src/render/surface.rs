@@ -1,5 +1,6 @@
 use super::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
 use crate::app::{App, Confirmation, Entry};
+use crate::transcript::RowHit;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -11,16 +12,8 @@ use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Widest content column, in terminal cells.
-///
-/// A 150-column terminal would otherwise wrap body text at 146 cells, which is
-/// far past the point where a reader can track a line back to its start. The
-/// measure is capped and the column is centered so the transcript, the composer
-/// and the footer share one left edge.
-pub(crate) const CONTENT_MAX: u16 = 100;
-
 pub(crate) fn transcript_width(width: u16) -> u16 {
-    width.saturating_sub(4).clamp(1, CONTENT_MAX)
+    width.saturating_sub(4).max(1)
 }
 
 pub(crate) fn header_height(height: u16) -> u16 {
@@ -37,7 +30,7 @@ fn footer_base_rows(width: u16) -> u16 {
 
 #[cfg(test)]
 pub(crate) fn footer_base_height(app: &App) -> u16 {
-    footer_base_height_for(app, CONTENT_MAX)
+    footer_base_height_for(app, u16::MAX)
 }
 
 fn footer_base_height_for(app: &App, width: u16) -> u16 {
@@ -666,15 +659,15 @@ pub(crate) fn highlight_line_matches(
     }
 }
 
-/// The centered content column: [`transcript_width`] wide, horizontally centered
-/// in `area`. Every surface that belongs to the conversation uses it, so the
-/// transcript, composer, footer and cards share one left edge.
+/// The content column: [`transcript_width`] wide, with a 2-cell margin on each
+/// side. Every surface that belongs to the conversation uses it, so the
+/// transcript, composer, footer and cards share one left edge and fill the
+/// terminal horizontally.
 pub(super) fn inset(area: Rect) -> Rect {
-    let width = transcript_width(area.width);
     Rect::new(
-        area.x.saturating_add(area.width.saturating_sub(width) / 2),
+        area.x.saturating_add(2),
         area.y,
-        width,
+        transcript_width(area.width),
         area.height,
     )
 }
@@ -1049,6 +1042,8 @@ fn build_child_progress_lines(
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
+    app.transcript_hit_rect.set(Rect::default());
+    app.transcript_hits.replace(Vec::new());
     if let Some(startup) = &app.startup {
         super::splash::draw(frame, startup, &theme);
         return;
@@ -1156,6 +1151,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let start = viewport.start;
             let sticky = viewport.sticky;
             let mut lines = Vec::with_capacity(height);
+            let mut hits: Vec<Option<RowHit>> = Vec::with_capacity(height);
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
@@ -1184,6 +1180,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     ),
                     Span::raw(&text[tail..]),
                 ]));
+                hits.push(None);
             } else if sticky {
                 lines.push(Line::styled(
                     if viewport.reserved == 1 && entry.preview.warning().is_some() {
@@ -1199,10 +1196,12 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         },
                     ),
                 ));
+                hits.push(None);
                 if let Some(warning) = entry.preview.warning()
                     && lines.len() < viewport.reserved
                 {
                     lines.push(Line::styled(warning, Style::default().fg(theme.warn)));
+                    hits.push(None);
                 }
             }
             let tool_lines =
@@ -1249,6 +1248,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             line.clone()
                         };
                         lines.push(rendered);
+                        hits.push(entry.history_rows.as_ref().and_then(|rows| rows.hit(index)));
                     }
                 } else if index < committed {
                     if let Some(line) = entry
@@ -1269,16 +1269,24 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             line.clone()
                         };
                         lines.push(rendered);
+                        hits.push(
+                            entry
+                                .rows
+                                .as_ref()
+                                .and_then(|rows| rows.hit(index - history)),
+                        );
                     }
                 } else if show_live_root && index < error_start {
                     if let Some(line) =
                         user_shell_card_line(&entry.user_shell_cards, index - user_shell_start)
                     {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && index < preview_start {
                     if let Some(line) = entry.last_turn_error_lines.get(index - error_start) {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && index < tools_start {
                     let offset = index - preview_start;
@@ -1295,14 +1303,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         crate::preview::PreviewLineKind::Body => Style::default(),
                     };
                     lines.push(Line::styled(text, style));
+                    hits.push(None);
                 } else if show_live_root && index < child_start {
                     if let Some(line) = tool_lines.get(index - tools_start) {
                         lines.push(line.clone());
+                        hits.push(None);
                     }
                 } else if show_live_root && let Some(line) = child_lines.get(index - child_start) {
                     lines.push(line.clone());
+                    hits.push(None);
                 }
             }
+            app.transcript_hit_rect.set(regions[1]);
+            app.transcript_hits.replace(hits);
             if entry.viewed_agent_id.is_some() && entry.transcript.text.is_empty() {
                 let label = entry
                     .viewed_agent_label
@@ -2389,17 +2402,17 @@ mod tests {
     use tars_core::application::ContextUsage;
 
     #[test]
-    fn content_column_is_capped_and_centered() {
+    fn content_column_fills_the_terminal_width() {
         assert_eq!(transcript_width(80), 76);
-        assert_eq!(transcript_width(120), 100);
-        assert_eq!(transcript_width(150), 100);
+        assert_eq!(transcript_width(120), 116);
+        assert_eq!(transcript_width(150), 146);
 
         let wide = inset(Rect::new(0, 0, 150, 40));
-        assert_eq!((wide.x, wide.width), (25, 100));
+        assert_eq!((wide.x, wide.width), (2, 146));
         let narrow = inset(Rect::new(0, 0, 80, 24));
         assert_eq!((narrow.x, narrow.width), (2, 76));
         let offset = inset(Rect::new(10, 5, 150, 40));
-        assert_eq!((offset.x, offset.y, offset.width), (35, 5, 100));
+        assert_eq!((offset.x, offset.y, offset.width), (12, 5, 146));
     }
 
     #[test]

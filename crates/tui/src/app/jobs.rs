@@ -779,6 +779,12 @@ impl App {
                     if let Ok((_, tools)) = &result {
                         entry.tools.reconcile(tools, now);
                     }
+                    // Drop any call the current transcript already shows; calls
+                    // whose material has not landed yet stay visible (with rule
+                    // provenance) until the next material view retires them.
+                    entry
+                        .tools
+                        .retain_calls_not_in(&entry.transcript.committed_tool_calls);
                     entry.clear_progress();
                     entry.approval_queue.clear();
                     entry.approval_reason = None;
@@ -919,6 +925,9 @@ impl App {
                             entry.material_retry_after = None;
                             entry.transcript = view.transcript;
                             entry.rows = None;
+                            entry
+                                .tools
+                                .retain_calls_not_in(&entry.transcript.committed_tool_calls);
                             if entry.notice.starts_with("Material view unavailable") {
                                 entry.notice.clear();
                             }
@@ -955,6 +964,9 @@ impl App {
                             }
                             entry.transcript = transcript;
                             entry.rows = None;
+                            entry
+                                .tools
+                                .retain_calls_not_in(&entry.transcript.committed_tool_calls);
                             if entry.notice.starts_with("Agent materials unavailable")
                                 || (entry.notice.starts_with("Child agent ")
                                     && entry
@@ -1074,7 +1086,8 @@ impl App {
                     entry.wrapping = false;
                     let accepted = Arc::ptr_eq(&rows.transcript, &entry.transcript)
                         && rows.width == width
-                        && rows.theme == theme;
+                        && rows.theme == theme
+                        && rows.thinking == entry.thinking;
                     if accepted {
                         entry.rows = Some(rows);
                     }
@@ -1086,6 +1099,7 @@ impl App {
                                 Arc::ptr_eq(&history_rows.transcript, display)
                             }) && history_rows.width == width
                                 && history_rows.theme == theme
+                                && history_rows.thinking == entry.thinking
                             {
                                 let added = history_rows.len().saturating_sub(previous);
                                 entry.history_rows = Some(history_rows);

@@ -976,9 +976,9 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     // `/help` documents Ctrl-O / F6.
     run_command(&mut app, "help");
     app.event(key(KeyCode::Down));
-    // A 100-cell content column wraps the help into more rows than before;
-    // walk the viewport and compare words so the assertion tests the documented
-    // shortcut, not its cell position.
+    // Help text wraps across rows at most widths; walk the viewport and compare
+    // words so the assertion tests the documented shortcut, not its cell
+    // position.
     let mut help_text = String::new();
     let mut found = false;
     for _ in 0..40 {
@@ -1048,8 +1048,8 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         .map(|s| s.content.as_ref())
         .collect();
     assert!(text_f0.contains("Read  src/lib.rs:1-10"), "{text_f0}");
-    assert!(text_f0.contains("Waiting"), "{text_f0}");
     assert!(text_f0.contains("1.2s"), "{text_f0}");
+    assert!(!text_f0.contains("Waiting"), "{text_f0}");
     assert!(!text_f0.contains(&read_id.0.to_string()), "{text_f0}");
 
     // Transitioning to Running preserves started_at (`t0`).
@@ -1065,7 +1065,8 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         running_text.starts_with(theme::SPINNER_FRAMES[2]),
         "{running_text}"
     );
-    assert!(running_text.contains("Running · 2.5s"), "{running_text}");
+    assert!(running_text.contains("· 2.5s"), "{running_text}");
+    assert!(!running_text.contains("Running"), "{running_text}");
 
     // Committed freezes elapsed time at `t2` even when queried later at `t3`.
     read_call.phase = ToolPhase::Committed;
@@ -1083,11 +1084,13 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert!(
-        committed_text.contains("2.5s"),
-        "elapsed should freeze on commit: {committed_text}"
+    assert_eq!(
+        committed_text,
+        format!("{} Read  src/lib.rs:1-10", theme::TOOL_DONE_GLYPH),
+        "successful calls carry no phase word, status, or elapsed"
     );
-    assert!(!committed_text.contains("7.5s"), "{committed_text}");
+    assert!(!committed_text.contains("Committed"), "{committed_text}");
+    assert!(!committed_text.contains("Succeeded"), "{committed_text}");
 
     // Failed tool with provenance renders ERR glyph/color + friendly Bash title.
     let bash_call = ToolProgress {
@@ -2039,8 +2042,7 @@ async fn cc09_copy_command_modes_child_agent_fallback_errors_and_tab_completion(
     let mut closed_entry = Entry::new("closed-fallback-id-123456".into(), "fixture".into());
     closed_entry.transcript = Arc::new(Transcript {
         segments: vec![
-            TranscriptSegment::UserHeader,
-            TranscriptSegment::PlainBody("user prompt".into()),
+            TranscriptSegment::UserTurn("user prompt".into()),
             TranscriptSegment::RoleHeader("● assistant".into()),
             TranscriptSegment::MarkdownBody("Part one before media".into()),
             TranscriptSegment::PlainBody("[media image/png shot.png (media:sha256:0000)]".into()),

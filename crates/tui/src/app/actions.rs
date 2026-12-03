@@ -1100,10 +1100,11 @@ impl App {
                         .with_appended_user_echo(echo_text, &media_refs),
                 );
                 if entry.transcript.text.len() <= 64 * 1024 && self.view_width > 0 {
-                    entry.rows = Some(Rows::wrap(
+                    entry.rows = Some(Rows::wrap_with_thinking(
                         entry.transcript.clone(),
                         self.view_width,
                         &theme,
+                        &entry.thinking,
                     ));
                 } else {
                     entry.rows = None;
@@ -2807,6 +2808,7 @@ impl App {
             let current_stale = entry.rows.as_ref().is_none_or(|rows| {
                 rows.width != width
                     || rows.theme != theme
+                    || rows.thinking != entry.thinking
                     || !Arc::ptr_eq(&rows.transcript, &entry.transcript)
             });
             let history_stale = match (&entry.history_rows, &history) {
@@ -2814,29 +2816,40 @@ impl App {
                 (Some(rows), Some(display)) => {
                     rows.width != width
                         || rows.theme != theme
+                        || rows.thinking != entry.thinking
                         || !Arc::ptr_eq(&rows.transcript, display)
                 }
                 _ => true,
             };
             if current_stale || history_stale {
                 entry.wrapping = true;
-                wrap_job = Some((entry.key.clone(), entry.transcript.clone(), history));
+                wrap_job = Some((
+                    entry.key.clone(),
+                    entry.transcript.clone(),
+                    history,
+                    entry.thinking.clone(),
+                ));
             }
         }
-        if let Some((key, transcript, history)) = wrap_job {
+        if let Some((key, transcript, history, thinking)) = wrap_job {
             let width = self.view_width;
             self.spawn_job(
                 Some(key.clone()),
                 super::jobs::JobKind::Wrapping,
                 async move {
-                    let rows = super::jobs::blocking(move || Rows::wrap(transcript, width, &theme))
-                        .await
-                        .expect("pure text layout");
+                    let current_thinking = thinking.clone();
+                    let rows = super::jobs::blocking(move || {
+                        Rows::wrap_with_thinking(transcript, width, &theme, &current_thinking)
+                    })
+                    .await
+                    .expect("pure text layout");
                     let history_rows = match history {
                         Some(history) => Some(
-                            super::jobs::blocking(move || Rows::wrap(history, width, &theme))
-                                .await
-                                .expect("pure text layout"),
+                            super::jobs::blocking(move || {
+                                Rows::wrap_with_thinking(history, width, &theme, &thinking)
+                            })
+                            .await
+                            .expect("pure text layout"),
                         ),
                         None => None,
                     };
@@ -3913,12 +3926,17 @@ fn collect_assistant_replies_from_transcript(
     let mut replies = Vec::new();
     let mut idx = 0;
     while idx < segments.len() {
-        let TranscriptSegment::RoleHeader(header) = &segments[idx] else {
-            idx += 1;
-            continue;
+        let (header_is_assistant, clean_empty) = match &segments[idx] {
+            TranscriptSegment::AssistantHeader => (true, true),
+            TranscriptSegment::RoleHeader(header) => (
+                is_assistant_role_header(header),
+                header.trim().trim_start_matches('●').trim().is_empty(),
+            ),
+            _ => {
+                idx += 1;
+                continue;
+            }
         };
-        let clean_empty = header.trim().trim_start_matches('●').trim().is_empty();
-        let header_is_assistant = is_assistant_role_header(header);
         idx += 1;
         let mut buf = String::new();
         let mut saw_markdown = false;
