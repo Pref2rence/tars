@@ -14,3 +14,6 @@
 
 # Local standalone benchmark workspace (extractable to its own repository)
 /benchmark/
+
+# Local AI assistant workspace state
+/.workbuddy-ai/
