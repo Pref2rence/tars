@@ -24,8 +24,10 @@ pub(crate) use mcp::{
 };
 pub use types::{
     CredentialRef, DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD,
-    ModelSwitchOutcome, ModelSwitchTarget, Provider, SessionDefinition, SessionModelOverride,
-    Temperature, apply_reasoning_effort, valid_credential_name, validate_reasoning_effort,
+    ModelSwitchOutcome, ModelSwitchTarget, Provider, STANDARD_REASONING_EFFORTS, SessionDefinition,
+    SessionModelOverride, Temperature, apply_reasoning_effort, canonical_reasoning_efforts,
+    is_all_standard_efforts, normalize_reasoning_efforts, valid_credential_name,
+    validate_effort_for_model, validate_reasoning_effort,
 };
 pub(crate) use types::{RenderOptions, limit_exceeds, min_limit};
 pub(crate) use types::{valid_environment_name, valid_http_endpoint};

@@ -161,8 +161,10 @@ fn is_known_session_option(flag: &str) -> bool {
             | "--max-model-rounds"
             | "--max-tool-calls"
             | "--load"
+            | "--max-output-tokens"
             | "--max-tokens"
             | "--reasoning-effort"
+            | "--effort"
             | "--extra-body"
             | "--render-options"
             | "--max-model-attempts"
@@ -247,7 +249,8 @@ impl SessionCommand {
                 escape_untrusted_text(command)
             )));
         }
-        let mut values = HashMap::new();
+        let mut values: HashMap<&'static str, &OsString> = HashMap::new();
+        let mut seen_flags: HashMap<&'static str, &'static str> = HashMap::new();
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
@@ -373,7 +376,15 @@ impl SessionCommand {
                     force = true;
                 }
                 "--store" | "--config" => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--skill-dir" if command == "create" => {
                     let value = args
@@ -394,8 +405,10 @@ impl SessionCommand {
                 | "--max-model-rounds"
                 | "--max-tool-calls"
                 | "--load"
+                | "--max-output-tokens"
                 | "--max-tokens"
                 | "--reasoning-effort"
+                | "--effort"
                 | "--extra-body"
                 | "--render-options"
                 | "--max-model-attempts"
@@ -413,10 +426,26 @@ impl SessionCommand {
                 | "--dynamic-context-file"
                     if command == "create" =>
                 {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) = configuration::canonical_and_raw_flag(flag)
+                        .expect("matched session create flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
-                "--input" if command == "run" => {
-                    insert(&mut values, flag, &mut args)?;
+                "--profile" | "--input" if command == "run" => {
+                    let (canonical, raw_flag) = configuration::canonical_and_raw_flag(flag)
+                        .expect("matched session run flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--image" if command == "run" => {
                     let value = args
@@ -428,31 +457,103 @@ impl SessionCommand {
                     images.push(PathBuf::from(value));
                 }
                 "--last" if matches!(command, "history" | "export-markdown") => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--agent" if matches!(command, "show" | "history" | "export-markdown") => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--output" if command == "export-markdown" => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--title" if matches!(command, "rename" | "fork") => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--permission-mode" if matches!(command, "create" | "run") => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--expected-revision" if command == "repair" => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--record" if command == "import-legacy" => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--recovery-dir" if matches!(command, "create" | "run" | "repair" | "compact") => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 "--checkpoint" | "--turn" | "--mode" if command == "rewind" => {
-                    insert(&mut values, flag, &mut args)?;
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched session flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 other if is_known_session_option(other) => {
                     return Err(CliError::argument(format!(
@@ -725,38 +826,14 @@ impl SessionCommand {
     }
 }
 
-fn insert<'a>(
-    values: &mut HashMap<&'a str, &'a OsString>,
-    flag: &'a str,
-    args: &mut std::slice::Iter<'a, OsString>,
-) -> Result<(), CliError> {
-    let value = args
-        .next()
-        .ok_or_else(|| CliError::argument(format!("option {flag} requires a value")))?;
-    if values.contains_key(flag) {
-        return Err(CliError::argument(format!("duplicate option: {flag}")));
-    }
-    if value.is_empty()
-        && !matches!(
-            flag,
-            "--tools" | "--mcp" | "--system" | "--dynamic-context" | "--title"
-        )
-    {
-        return Err(CliError::argument(format!(
-            "option {flag} must not be empty"
-        )));
-    }
-    values.insert(flag, value);
-    Ok(())
-}
-
 fn parse_export_materials(args: &[OsString]) -> Result<SessionCommand, CliError> {
     let is_session_mode = args
         .first()
         .and_then(|value| value.to_str())
         .is_some_and(|value| !value.starts_with('-'));
     if !is_session_mode {
-        let mut values = HashMap::new();
+        let mut values: HashMap<&'static str, &OsString> = HashMap::new();
+        let mut seen_flags: HashMap<&'static str, &'static str> = HashMap::new();
         let mut json = false;
         let mut options = args.iter();
         while let Some(flag) = options.next() {
@@ -768,7 +845,17 @@ fn parse_export_materials(args: &[OsString]) -> Result<SessionCommand, CliError>
                     }
                     json = true;
                 }
-                "--record" | "--output" => insert(&mut values, flag, &mut options)?,
+                "--record" | "--output" => {
+                    let (canonical, raw_flag) = configuration::canonical_and_raw_flag(flag)
+                        .expect("matched export-materials flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut options,
+                    )?;
+                }
                 other if is_known_session_option(other) => {
                     return Err(CliError::argument(format!(
                         "option {other} is not applicable to session export-materials"
@@ -803,7 +890,8 @@ fn parse_export_materials(args: &[OsString]) -> Result<SessionCommand, CliError>
         .filter(|value| !value.is_empty())
         .ok_or("conversation ID must be non-empty UTF-8")?
         .to_owned();
-    let mut values = HashMap::new();
+    let mut values: HashMap<&'static str, &OsString> = HashMap::new();
+    let mut seen_flags: HashMap<&'static str, &'static str> = HashMap::new();
     let mut json = false;
     let mut no_config = false;
     let mut positional_output: Option<PathBuf> = None;
@@ -823,7 +911,17 @@ fn parse_export_materials(args: &[OsString]) -> Result<SessionCommand, CliError>
                 }
                 no_config = true;
             }
-            "--store" | "--config" | "--output" => insert(&mut values, token, &mut options)?,
+            "--store" | "--config" | "--output" => {
+                let (canonical, raw_flag) = configuration::canonical_and_raw_flag(token)
+                    .expect("matched export-materials flag");
+                configuration::insert_option_value(
+                    &mut values,
+                    &mut seen_flags,
+                    canonical,
+                    raw_flag,
+                    &mut options,
+                )?;
+            }
             "--record" => return Err("--record cannot be combined with a conversation ID".into()),
             other if !other.starts_with('-') => {
                 if positional_output.is_some() {

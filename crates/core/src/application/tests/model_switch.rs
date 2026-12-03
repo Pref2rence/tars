@@ -82,8 +82,9 @@ fn anthropic_target(profile: Option<&str>, model: &str) -> ModelSwitchTarget {
         model: model.to_owned(),
         endpoint: None,
         credential: CredentialRef::Environment("TARS_UNUSED_FIXTURE".into()),
-        max_tokens: Some(4096),
+        max_output_tokens: Some(4096),
         reasoning_effort: Some("medium".into()),
+        enabled_reasoning_efforts: None,
         temperature: Some(Temperature::new(0.4).unwrap()),
         extra_body: serde_json::Map::new(),
         context_window: Some(200_000),
@@ -266,7 +267,7 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
     let mut base_def = definition();
     base_def.model = "gpt-4o-mini".into();
     base_def.context_window = Some(100_000);
-    base_def.max_tokens = Some(1024);
+    base_def.max_output_tokens = Some(1024);
 
     let initial_ctx = Context::from_blocks(vec![
         text_input("turn 1 ".to_owned() + &"x".repeat(300)),
@@ -427,7 +428,7 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
         SessionModelOverride::from_definition(None, &transient.definition());
     small_window_target.model = "transient-small".into();
     small_window_target.context_window = Some(400);
-    small_window_target.max_tokens = Some(100);
+    small_window_target.max_output_tokens = Some(100);
     assert!(transient.switch_model(small_window_target).unwrap().changed);
     let receipt = transient.submit(request("trim-turn")).unwrap();
     let obs = transient
@@ -466,7 +467,7 @@ async fn w3_03_cross_model_strips_sealed_resets_effort_noop_and_normalizes_back(
     let mut base_def = definition();
     base_def.provider = Provider::Anthropic;
     base_def.model = "claude-sonnet".into();
-    base_def.max_tokens = Some(2048);
+    base_def.max_output_tokens = Some(2048);
     base_def.reasoning_effort = Some("medium".into());
 
     let ctx = Context::from_blocks(vec![
@@ -521,8 +522,9 @@ async fn w3_03_cross_model_strips_sealed_resets_effort_noop_and_normalizes_back(
         model: "gpt-5".into(),
         endpoint: None,
         credential: CredentialRef::Environment("TARS_UNUSED_FIXTURE".into()),
-        max_tokens: Some(4096),
+        max_output_tokens: Some(4096),
         reasoning_effort: Some("low".into()),
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: serde_json::Map::new(),
         context_window: Some(128_000),

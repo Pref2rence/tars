@@ -22,8 +22,9 @@ Options:
   --api-key-env       Explicit credential environment variable (overrides credentials.toml; conflicts with --credential)
   --endpoint          Full HTTP endpoint override, including the path
   --timeout-secs      Work deadline, 1–86400 seconds (default 120)
-  --max-tokens        Output token limit per model call (no default; required by anthropic)
-  --reasoning-effort  Effort text sent as written, e.g. low, high (default: provider's)
+  --max-output-tokens Output token limit per model call (no default; required by anthropic; alias --max-tokens)
+  --reasoning-effort, --effort
+                      Reasoning effort (off | low | medium | high | xhigh | max | default)
   --extra-body        JSON object of further request fields, sent as written
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)
@@ -77,6 +78,7 @@ pub(super) struct RunOptions {
 impl RunOptions {
     pub fn parse(args: &[OsString]) -> Result<Self, CliError> {
         let mut values = HashMap::new();
+        let mut seen_flags = HashMap::new();
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
@@ -170,8 +172,10 @@ impl RunOptions {
                 | "--timeout-secs"
                 | "--config"
                 | "--profile"
+                | "--max-output-tokens"
                 | "--max-tokens"
                 | "--reasoning-effort"
+                | "--effort"
                 | "--extra-body"
                 | "--render-options"
                 | "--max-model-attempts"
@@ -183,20 +187,15 @@ impl RunOptions {
                 | "--system-file"
                 | "--dynamic-context"
                 | "--dynamic-context-file" => {
-                    let value = args.next().ok_or_else(|| {
-                        CliError::argument(format!("option {flag} requires a value"))
-                    })?;
-                    if values.contains_key(flag) {
-                        return Err(CliError::argument(format!("duplicate option: {flag}")));
-                    }
-                    if value.is_empty()
-                        && !matches!(flag, "--tools" | "--mcp" | "--system" | "--dynamic-context")
-                    {
-                        return Err(CliError::argument(format!(
-                            "option {flag} must not be empty"
-                        )));
-                    }
-                    values.insert(flag, value);
+                    let (canonical, raw_flag) =
+                        configuration::canonical_and_raw_flag(flag).expect("matched run flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut args,
+                    )?;
                 }
                 other => {
                     return Err(CliError::argument(format!(

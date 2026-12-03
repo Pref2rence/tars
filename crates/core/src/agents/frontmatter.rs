@@ -543,20 +543,26 @@ fn apply_model_field(
                 .map_err(|err| (AgentDiagnosticKind::InvalidModel, err.to_string()))?;
             cfg.temperature = Some(temp);
         }
-        "max_tokens" => {
+        "max_output_tokens" | "max_tokens" => {
+            if cfg.max_output_tokens.is_some() {
+                return Err((
+                    AgentDiagnosticKind::InvalidModel,
+                    "model.max_output_tokens and model.max_tokens cannot both be set".into(),
+                ));
+            }
             let parsed = value.trim().parse::<u32>().map_err(|_| {
                 (
                     AgentDiagnosticKind::InvalidModel,
-                    format!("invalid model.max_tokens: {value:?}"),
+                    format!("invalid model.{key}: {value:?}"),
                 )
             })?;
             if parsed == 0 {
                 return Err((
                     AgentDiagnosticKind::InvalidModel,
-                    "model.max_tokens must be positive".into(),
+                    format!("model.{key} must be positive"),
                 ));
             }
-            cfg.max_tokens = Some(parsed);
+            cfg.max_output_tokens = Some(parsed);
         }
         unknown => {
             return Err((

@@ -391,7 +391,10 @@ fn anthropic_without_an_output_limit_is_rejected_before_any_request() {
     let report = report(&output);
     assert_eq!(report["status"], "failed");
     assert!(
-        report["error"].as_str().unwrap().contains("max_tokens"),
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("max_output_tokens"),
         "{report}"
     );
     assert!(requests.recv_timeout(Duration::from_millis(300)).is_err());

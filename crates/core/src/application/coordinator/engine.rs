@@ -288,8 +288,9 @@ struct CanonicalModelOverride<'a> {
     model: Option<&'a str>,
     endpoint: Option<Option<&'a str>>,
     credential: Option<&'a crate::definition::CredentialRef>,
-    max_tokens: Option<Option<u32>>,
+    max_output_tokens: Option<Option<u32>>,
     reasoning_effort: Option<Option<&'a str>>,
+    enabled_reasoning_efforts: Option<Option<&'a [String]>>,
     temperature: Option<Option<crate::definition::Temperature>>,
     extra_body: Option<&'a serde_json::Map<String, serde_json::Value>>,
     context_window: Option<Option<u64>>,
@@ -5417,8 +5418,12 @@ fn canonical_narrowing_view(req: &ChildNarrowingRequest) -> CanonicalNarrowing<'
             model: m.model.as_deref(),
             endpoint: m.endpoint.as_ref().map(|e| e.as_deref()),
             credential: m.credential.as_ref(),
-            max_tokens: m.max_tokens,
+            max_output_tokens: m.max_output_tokens,
             reasoning_effort: m.reasoning_effort.as_ref().map(|r| r.as_deref()),
+            enabled_reasoning_efforts: m
+                .enabled_reasoning_efforts
+                .as_ref()
+                .map(|efforts| efforts.as_deref()),
             temperature: m.temperature,
             extra_body: m.extra_body.as_ref(),
             context_window: m.context_window,

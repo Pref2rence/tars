@@ -80,7 +80,7 @@ pub struct DefinitionOverrides {
     /// Explicit tool declaration limit.
     pub max_tool_calls: Option<u32>,
     /// Explicit output token limit per model call.
-    pub max_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
     /// Explicit model context window in tokens; None leaves it unknown.
     pub context_window: Option<u64>,
     /// Explicit initial automatic-compaction switch.
@@ -91,6 +91,8 @@ pub struct DefinitionOverrides {
     pub prompt_cache: Option<bool>,
     /// Explicit reasoning effort, sent to the provider as written.
     pub reasoning_effort: Option<String>,
+    /// Explicitly clear any profile default `reasoning_effort` (e.g. `--effort default`).
+    pub clear_reasoning_effort: bool,
     /// Explicit sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic).
     pub temperature: Option<f32>,
     /// Explicit extra request fields; replaces the preset's as a whole.
@@ -148,7 +150,8 @@ pub(super) struct Profile {
     capacity: Option<usize>,
     max_model_rounds: Option<u32>,
     max_tool_calls: Option<u32>,
-    max_tokens: Option<u32>,
+    #[serde(alias = "max_tokens")]
+    max_output_tokens: Option<u32>,
     context_window: Option<u64>,
     auto_compact: Option<bool>,
     compact_threshold: Option<u8>,
@@ -203,15 +206,19 @@ impl Profile {
             {
                 return Err(ConfigError::InvalidProfileModels(name.to_owned()));
             }
-            if limits.max_tokens == Some(0) {
+            if limits.max_output_tokens == Some(0) {
                 return Err(ConfigError::Definition(
-                    crate::definition::DefinitionError::InvalidMaxTokens,
+                    crate::definition::DefinitionError::InvalidMaxOutputTokens,
                 ));
             }
             if limits.context_window == Some(0) {
                 return Err(ConfigError::Definition(
                     crate::definition::DefinitionError::InvalidContextWindow,
                 ));
+            }
+            if let Some(efforts) = &limits.reasoning_efforts {
+                crate::definition::normalize_reasoning_efforts(efforts)
+                    .map_err(ConfigError::Definition)?;
             }
         }
         Ok(())
@@ -238,7 +245,16 @@ impl Profile {
         let model_limits = self
             .model_limits
             .iter()
-            .map(|(k, v)| (k.trim().to_owned(), v.clone()))
+            .map(|(k, v)| {
+                let mut normalized = v.clone();
+                if let Some(raw_efforts) = &v.reasoning_efforts
+                    && let Ok(canon) = crate::definition::normalize_reasoning_efforts(raw_efforts)
+                {
+                    normalized.reasoning_efforts =
+                        (!crate::definition::is_all_standard_efforts(&canon)).then_some(canon);
+                }
+                (k.trim().to_owned(), normalized)
+            })
             .collect();
         crate::agents::ModelProfile {
             name: name.to_owned(),
@@ -248,7 +264,7 @@ impl Profile {
             model_limits,
             endpoint: self.endpoint.clone(),
             credential,
-            max_tokens: self.max_tokens,
+            max_output_tokens: self.max_output_tokens,
             reasoning_effort: self.reasoning_effort.clone(),
             temperature: self.temperature.and_then(|t| Temperature::new(t).ok()),
             extra_body: self.extra_body.clone().unwrap_or_default(),
@@ -482,10 +498,23 @@ pub(super) fn resolve(
         .context_window
         .or_else(|| per_model_limits.and_then(|limits| limits.context_window))
         .or(profile.and_then(|p| p.context_window));
-    let max_tokens = options
-        .max_tokens
-        .or_else(|| per_model_limits.and_then(|limits| limits.max_tokens))
-        .or(profile.and_then(|p| p.max_tokens));
+    let max_output_tokens = options
+        .max_output_tokens
+        .or_else(|| per_model_limits.and_then(|limits| limits.max_output_tokens))
+        .or(profile.and_then(|p| p.max_output_tokens));
+    let enabled_reasoning_efforts = per_model_limits
+        .and_then(|limits| limits.reasoning_efforts.as_deref())
+        .map(crate::definition::normalize_reasoning_efforts)
+        .transpose()
+        .map_err(ConfigError::Definition)?
+        .filter(|efforts| !crate::definition::is_all_standard_efforts(efforts));
+    let reasoning_effort = if options.clear_reasoning_effort {
+        None
+    } else {
+        options
+            .reasoning_effort
+            .or_else(|| profile.and_then(|p| p.reasoning_effort.clone()))
+    };
     let definition = SessionDefinition {
         provider,
         model,
@@ -518,7 +547,7 @@ pub(super) fn resolve(
             .or(profile.and_then(|p| p.max_tool_calls)),
         // No default: an unset limit stays unset, and the Anthropic protocol
         // then rejects the request before it is sent.
-        max_tokens,
+        max_output_tokens,
         // Explicit override, per-model config, or profile config wins; unset stays None
         // (never inferred from model names), leaving automatic compaction inactive.
         context_window,
@@ -534,9 +563,8 @@ pub(super) fn resolve(
             .prompt_cache
             .or(profile.and_then(|p| p.prompt_cache))
             .unwrap_or(true),
-        reasoning_effort: options
-            .reasoning_effort
-            .or_else(|| profile.and_then(|p| p.reasoning_effort.clone())),
+        reasoning_effort,
+        enabled_reasoning_efforts,
         temperature,
         extra_body: options
             .extra_body

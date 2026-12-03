@@ -488,29 +488,28 @@ impl App {
                         entry.code_execution = eff.code_execution;
                         entry.updated_at_ms = session.updated_at_ms();
                         entry.config_generation = self.provider_config_generation;
+                        if outcome.changed {
+                            entry.notice.clear();
+                        }
                     }
                     self.options.profile = Some(trimmed.to_owned());
                     self.options.preset = profile_preset.or(Some(resolved_def));
-                    self.notice = if !outcome.changed {
-                        format!(
+                    if !outcome.changed {
+                        self.notice = format!(
                             "Already using profile {} ({}) in current session",
                             crate::transcript::display_single_line(trimmed),
                             crate::transcript::display_single_line(&outcome.current_model),
-                        )
-                    } else {
-                        let mut msg = format!(
-                            "Switched active session model to {} ({})",
+                        );
+                    } else if outcome.stripped_sealed_blocks > 0 {
+                        self.notice = format!(
+                            "Stripped {} incompatible thinking block(s) for {} ({})",
+                            outcome.stripped_sealed_blocks,
                             crate::transcript::display_single_line(trimmed),
                             crate::transcript::display_single_line(&outcome.current_model),
                         );
-                        if outcome.stripped_sealed_blocks > 0 {
-                            msg.push_str(&format!(
-                                " · stripped {} incompatible thinking block(s)",
-                                outcome.stripped_sealed_blocks
-                            ));
-                        }
-                        msg
-                    };
+                    } else {
+                        self.notice.clear();
+                    }
                 }
                 Err(error) => {
                     self.notice = match error {
@@ -607,7 +606,7 @@ impl App {
         match self
             .prepare_and_open_definition_with_profile(definition.clone(), Some(trimmed.to_owned()))
         {
-            Ok((id, model)) => {
+            Ok((_id, _model)) => {
                 let profile_preset = self
                     .options
                     .config
@@ -622,12 +621,7 @@ impl App {
                     .ok();
                 self.options.profile = Some(trimmed.to_owned());
                 self.options.preset = profile_preset.or(Some(definition));
-                let short_id = id.get(..8).unwrap_or(&id);
-                self.notice = format!(
-                    "Switched to profile {} ({}) in new session {short_id}",
-                    crate::transcript::display_single_line(trimmed),
-                    crate::transcript::display_single_line(&model),
-                );
+                self.notice.clear();
             }
             Err(error) => {
                 self.notice = format!(
@@ -1578,6 +1572,14 @@ impl App {
         }
     }
 
+    pub(super) fn clear_active_notice(&mut self) {
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.notice.clear();
+        } else {
+            self.notice.clear();
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some(entry) = self.entries.get_mut(self.selected) {
             if let Some(tok) = entry.user_shell_cancel.as_ref() {
@@ -2154,12 +2156,25 @@ impl App {
                 })
             },
         );
+        let effort_choices = self
+            .entries
+            .get(self.selected)
+            .and_then(|entry| entry.session.as_ref())
+            .map(|session| {
+                let mut choices = Vec::with_capacity(7);
+                choices.push("off".to_owned());
+                choices.extend(session.enabled_reasoning_efforts());
+                choices.push("default".to_owned());
+                choices
+            })
+            .unwrap_or_default();
         let ctx = input::CompletionContext {
             workspace_root: workspace_root.as_deref(),
             profile_names: &candidates,
             slash_commands: &slash_candidates,
             agent_candidates: &agent_candidates,
             resume_ids: &resume_ids,
+            effort_choices: &effort_choices,
         };
         if let Some(entry) = self.entries.get_mut(self.selected) {
             let result = input::complete_editor(&mut entry.editor, &ctx);
@@ -2578,7 +2593,7 @@ impl App {
             entry.has_unread_output = false;
             entry.scroll_anchor = None;
             entry.clear_history();
-            entry.notice = "Switched to main (entry) agent".into();
+            entry.notice.clear();
             self.dirty = true;
             self.clear_session_overlays();
             return;
@@ -3077,8 +3092,8 @@ impl App {
             return;
         };
         match session.set_permission_mode(mode) {
-            Ok((new_mode, _)) => {
-                self.notice = format!("Permission mode: {new_mode}");
+            Ok((_new_mode, _)) => {
+                self.notice.clear();
                 self.dirty = true;
             }
             Err(error) => {

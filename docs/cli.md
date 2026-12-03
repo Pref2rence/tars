@@ -58,10 +58,15 @@ tars -p --profile fast --output-format stream-json "Inspect the repo"
 # Persistent continuation (-c / --continue, or --resume <id|prefix|latest>)
 tars -p -c "Follow up on the previous turn"
 tars -p --resume "$SHORT_PREFIX" --store ./tars-data "Continue this session"
+
+# Reasoning effort override (`off | low | medium | high | xhigh | max | default`; works in both transient and -c/--resume)
+tars -p --effort high "Analyze edge cases carefully"
+tars -p -c --effort default "Follow up using the profile default effort"
 ```
 
 Key behaviors:
 - When `stdin` is piped (non-TTY) without `--input` or `--stdin`, `tars -p` reads `stdin` until EOF, merges it with any positional prompt (`"<prompt>\n\n<stdin>"`), and disables interactive stdio approval/clarification prompts so pipelines never hang.
+- `--reasoning-effort` (alias `--effort`) works across both transient `-p` runs and `-p -c` / `-p --resume` continuations (`default` clears any saved runtime override back to the profile default), validating against the model's `enabled_reasoning_efforts` (exiting `2` before sending requests when disallowed). Output token limits use `--max-output-tokens` (legacy alias `--max-tokens`; rejected if both are passed).
 - `tars -p`, `tars run`, and `tars session run` share `--json` (`--output-format json`), `--stream`, and `--stream-json` (`--output-format stream-json`).
 
 ## Explicit transient runs (`tars run`)

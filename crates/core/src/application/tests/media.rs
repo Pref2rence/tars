@@ -219,7 +219,7 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
 
     // Build an earlier conversation whose user block contains img_a, enough tokens to trigger auto-compact.
     let mut def = compacting_definition(Some(FIXTURE_WINDOW));
-    def.max_tokens = Some(1024);
+    def.max_output_tokens = Some(1024);
     let mut initial_blocks = earlier_conversation().blocks().to_vec();
     initial_blocks.insert(
         0,
@@ -337,7 +337,7 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
     .unwrap();
 
     let mut def = compacting_definition(Some(FIXTURE_WINDOW));
-    def.max_tokens = Some(1024);
+    def.max_output_tokens = Some(1024);
     let session = host
         .create(
             PreparedCreate::persistent(def, ctx)

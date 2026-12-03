@@ -143,17 +143,22 @@ pub struct SessionDefinition {
     #[serde(deserialize_with = "required_explicit_option")]
     pub max_tool_calls: Option<u32>,
     /// Upper bound on generated tokens per model call, or none to leave it to
-    /// the provider. A record saved before this field existed reads as none.
-    /// The Anthropic protocol requires a value; without one the request is
-    /// rejected before it is sent.
-    #[serde(default)]
-    pub max_tokens: Option<u32>,
+    /// the provider. A record saved before this field existed (or using the
+    /// legacy `max_tokens` key) reads cleanly. The Anthropic protocol requires
+    /// a value; without one the request is rejected before it is sent.
+    #[serde(default, alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
     /// Requested reasoning effort, or none for the provider default. The
     /// text is sent to the provider as written; TARS keeps no list of accepted
-    /// values, since they differ by model and server. A record saved before
-    /// this field existed reads as none.
+    /// values unless `enabled_reasoning_efforts` restricts the model. A record
+    /// saved before this field existed reads as none.
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Optional subset of standard thinking/reasoning efforts enabled for this
+    /// model (`["low", "medium", "high", "xhigh", "max"]`). `None` means all
+    /// standard efforts are enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_reasoning_efforts: Option<Vec<String>>,
     /// Sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic), or none for
     /// the provider default. A record saved before this field existed reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,8 +253,9 @@ impl SessionDefinition {
             &self.model,
             self.endpoint.as_deref(),
             &self.credential,
-            self.max_tokens,
+            self.max_output_tokens,
             self.reasoning_effort.as_deref(),
+            self.enabled_reasoning_efforts.as_deref(),
             self.temperature,
             self.context_window,
             self.max_model_attempts,
@@ -347,8 +353,9 @@ impl SessionDefinition {
         out.model = cfg.model.clone();
         out.endpoint = cfg.endpoint.clone();
         out.credential = cfg.credential.clone();
-        out.max_tokens = cfg.max_tokens;
+        out.max_output_tokens = cfg.max_output_tokens;
         out.reasoning_effort = cfg.reasoning_effort.clone();
+        out.enabled_reasoning_efforts = cfg.enabled_reasoning_efforts.clone();
         out.temperature = cfg.temperature;
         out.extra_body = cfg.extra_body.clone();
         out.context_window = cfg.context_window;
@@ -375,7 +382,7 @@ impl SessionDefinition {
             self.max_model_rounds.unwrap_or(u32::MAX),
             self.max_tool_calls.unwrap_or(u32::MAX),
         );
-        options.generation.max_tokens = self.max_tokens;
+        options.generation.max_tokens = self.max_output_tokens;
         options.generation.temperature = self.temperature.map(Temperature::as_f32);
         options.generation.extra_body = self.extra_body.clone();
         apply_reasoning_effort(
@@ -408,11 +415,14 @@ pub struct SessionModelOverride {
     /// Credential reference; resolving it is assembly's responsibility.
     pub credential: CredentialRef,
     /// Upper bound on generated tokens per model call, or none to leave it to the provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
     /// Requested reasoning effort, or none for the provider default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Optional subset of standard thinking/reasoning efforts enabled for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_reasoning_efforts: Option<Vec<String>>,
     /// Sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Temperature>,
@@ -462,8 +472,9 @@ impl SessionModelOverride {
             model: def.model.clone(),
             endpoint: def.endpoint.clone(),
             credential: def.credential.clone(),
-            max_tokens: def.max_tokens,
+            max_output_tokens: def.max_output_tokens,
             reasoning_effort: def.reasoning_effort.clone(),
+            enabled_reasoning_efforts: def.enabled_reasoning_efforts.clone(),
             temperature: def.temperature,
             extra_body: def.extra_body.clone(),
             context_window: def.context_window,
@@ -491,8 +502,11 @@ impl SessionModelOverride {
         let cfg = Self {
             profile: Some(profile.name.clone()),
             provider: profile.provider,
-            max_tokens: profile.effective_max_tokens(&model),
+            max_output_tokens: profile.effective_max_output_tokens(&model),
             context_window: profile.effective_context_window(&model),
+            enabled_reasoning_efforts: profile
+                .limits_for(&model)
+                .and_then(|limits| limits.reasoning_efforts.clone()),
             model,
             endpoint: profile.endpoint.clone(),
             credential: profile.credential.clone(),
@@ -519,8 +533,9 @@ impl SessionModelOverride {
             &self.model,
             self.endpoint.as_deref(),
             &self.credential,
-            self.max_tokens,
+            self.max_output_tokens,
             self.reasoning_effort.as_deref(),
+            self.enabled_reasoning_efforts.as_deref(),
             self.temperature,
             self.context_window,
             self.max_model_attempts,
@@ -529,14 +544,15 @@ impl SessionModelOverride {
         )
     }
 
-    /// Whether all 12 model, gateway, and generation fields match `base` (ignoring `profile`).
+    /// Whether all model, gateway, and generation fields match `base` (ignoring `profile`).
     pub fn same_model_fields_as(&self, base: &SessionDefinition) -> bool {
         self.provider == base.provider
             && self.model == base.model
             && self.endpoint == base.endpoint
             && self.credential == base.credential
-            && self.max_tokens == base.max_tokens
+            && self.max_output_tokens == base.max_output_tokens
             && self.reasoning_effort == base.reasoning_effort
+            && self.enabled_reasoning_efforts == base.enabled_reasoning_efforts
             && self.temperature == base.temperature
             && self.extra_body == base.extra_body
             && self.context_window == base.context_window
@@ -579,8 +595,9 @@ fn validate_model_fields(
     model: &str,
     endpoint: Option<&str>,
     credential: &CredentialRef,
-    max_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
     reasoning_effort: Option<&str>,
+    enabled_reasoning_efforts: Option<&[String]>,
     temperature: Option<Temperature>,
     context_window: Option<u64>,
     max_model_attempts: Option<u32>,
@@ -605,11 +622,14 @@ fn validate_model_fields(
     if endpoint.is_some_and(|ep| !valid_http_endpoint(ep)) {
         return Err(DefinitionError::InvalidEndpoint);
     }
-    if max_tokens == Some(0) {
-        return Err(DefinitionError::InvalidMaxTokens);
+    if max_output_tokens == Some(0) {
+        return Err(DefinitionError::InvalidMaxOutputTokens);
     }
+    let normalized_allowed = enabled_reasoning_efforts
+        .map(normalize_reasoning_efforts)
+        .transpose()?;
     if let Some(effort) = reasoning_effort {
-        validate_reasoning_effort(effort)?;
+        validate_effort_for_model(effort, normalized_allowed.as_deref())?;
     }
     if let Some(temp) = temperature
         && provider == Provider::Anthropic
@@ -625,6 +645,91 @@ fn validate_model_fields(
     }
     protocol_render_options_for(provider, render_options)?;
     Ok(())
+}
+
+/// Canonical ordered list of standard thinking/reasoning effort levels.
+pub const STANDARD_REASONING_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Validate and normalize a list of enabled thinking/reasoning effort levels.
+///
+/// Each entry must match one of [`STANDARD_REASONING_EFFORTS`] (case-insensitively)
+/// without control characters; duplicates are collapsed in canonical order.
+/// An empty slice is valid and means no toggleable thinking effort is enabled
+/// (only `"off"` / `"default"` remain available).
+pub fn normalize_reasoning_efforts(raw: &[String]) -> Result<Vec<String>, DefinitionError> {
+    let mut enabled = [false; STANDARD_REASONING_EFFORTS.len()];
+    for item in raw {
+        if item.chars().any(char::is_control) {
+            return Err(DefinitionError::InvalidReasoningEffort);
+        }
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            return Err(DefinitionError::InvalidReasoningEffort);
+        }
+        let Some(idx) = STANDARD_REASONING_EFFORTS
+            .iter()
+            .position(|std_level| std_level.eq_ignore_ascii_case(trimmed))
+        else {
+            return Err(DefinitionError::InvalidReasoningEffort);
+        };
+        enabled[idx] = true;
+    }
+    Ok(STANDARD_REASONING_EFFORTS
+        .iter()
+        .zip(enabled)
+        .filter(|&(_, on)| on)
+        .map(|(&level, _)| level.to_owned())
+        .collect())
+}
+
+/// Whether `efforts` contains every level in [`STANDARD_REASONING_EFFORTS`].
+pub fn is_all_standard_efforts(efforts: &[String]) -> bool {
+    efforts.len() == STANDARD_REASONING_EFFORTS.len()
+        && STANDARD_REASONING_EFFORTS
+            .iter()
+            .all(|std_level| efforts.iter().any(|e| e.eq_ignore_ascii_case(std_level)))
+}
+
+/// Resolve an optional model effort subset to the concrete list of enabled efforts.
+///
+/// `None` expands to all [`STANDARD_REASONING_EFFORTS`].
+pub fn canonical_reasoning_efforts(efforts: Option<&[String]>) -> Vec<String> {
+    match efforts {
+        Some(list) => list.to_vec(),
+        None => STANDARD_REASONING_EFFORTS
+            .iter()
+            .map(|level| (*level).to_owned())
+            .collect(),
+    }
+}
+
+/// Validate a requested `reasoning_effort` value against an optional enabled subset.
+///
+/// `"off"` and `"none"` are always accepted. When `enabled_efforts` is `None`,
+/// any non-blank value without control characters is accepted. When `Some(allowed)`
+/// is provided, any other effort must match one of `allowed` (case-insensitively)
+/// and is returned in canonical form.
+pub fn validate_effort_for_model(
+    raw: &str,
+    enabled_efforts: Option<&[String]>,
+) -> Result<String, DefinitionError> {
+    let trimmed = validate_reasoning_effort(raw)?;
+    if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(trimmed);
+    }
+    let Some(allowed) = enabled_efforts else {
+        return Ok(trimmed);
+    };
+    if let Some(matched) = allowed
+        .iter()
+        .find(|entry| entry.eq_ignore_ascii_case(&trimmed))
+    {
+        return Ok(matched.clone());
+    }
+    Err(DefinitionError::UnsupportedReasoningEffort {
+        effort: trimmed,
+        allowed: allowed.to_vec(),
+    })
 }
 
 /// Validate and normalize a `reasoning_effort` string.
@@ -754,8 +859,8 @@ pub enum DefinitionError {
     #[error("endpoint must be an absolute HTTP(S) URL without credentials, query or fragment")]
     InvalidEndpoint,
     /// A zero output limit can never produce a response.
-    #[error("max_tokens must be positive when set")]
-    InvalidMaxTokens,
+    #[error("max_output_tokens must be positive when set")]
+    InvalidMaxOutputTokens,
     /// Temperature is outside the provider-accepted finite range.
     #[error("temperature must be finite and within 0.0..=2.0 (or 0.0..=1.0 for Anthropic)")]
     InvalidTemperature,
@@ -794,9 +899,30 @@ pub enum DefinitionError {
     /// Reasoning effort is blank or contains control characters.
     #[error("reasoning_effort must not be blank or contain control characters")]
     InvalidReasoningEffort,
+    /// Requested reasoning effort is not enabled for the selected model.
+    #[error("{}", format_unsupported_effort(effort, allowed))]
+    UnsupportedReasoningEffort {
+        /// Requested effort value after trimming.
+        effort: String,
+        /// Enabled efforts configured for the target model.
+        allowed: Vec<String>,
+    },
     /// Profile name is blank or contains control characters.
     #[error("profile name must not be blank or contain control characters")]
     InvalidProfile,
+}
+
+fn format_unsupported_effort(effort: &str, allowed: &[String]) -> String {
+    if allowed.is_empty() {
+        format!(
+            "reasoning effort '{effort}' is not enabled for this model (only 'off' or 'default' allowed)"
+        )
+    } else {
+        format!(
+            "reasoning effort '{effort}' is not enabled for this model (enabled: {})",
+            allowed.join(", ")
+        )
+    }
 }
 
 /// Compare two optional ceilings where `None` represents unlimited (`None > Some(n)`).

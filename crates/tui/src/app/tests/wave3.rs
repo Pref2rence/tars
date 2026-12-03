@@ -252,12 +252,7 @@ api_key_env = "TARS_WAVE3_MISSING_SECRET_ENV"
     assert_eq!(app.entries.len(), 1);
     assert_eq!(app.selected, 0);
     assert_eq!(app.entries[0].id(), entry_id);
-    assert!(
-        app.notice
-            .contains("Switched active session model to claude (claude-sonnet)"),
-        "{}",
-        app.notice
-    );
+    assert!(app.notice.is_empty(), "{}", app.notice);
     assert_eq!(app.entries[0].model(), "claude-sonnet");
     assert_eq!(app.entries[0].profile(), Some("claude"));
     assert!(!app.entries[0].prompt_cache());
@@ -274,10 +269,14 @@ api_key_env = "TARS_WAVE3_MISSING_SECRET_ENV"
     assert_eq!(eff.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(session.active_profile().as_deref(), Some("claude"));
 
-    // Header & footer reflect `claude-sonnet` and new `effort:high` baseline.
+    // Header & composer legend reflect `ask · claude-sonnet · high` without `effort:` in footer.
     let main_screen = buf_text(&render_buf(&app, 110, 30));
-    assert!(main_screen.contains("claude-sonnet"), "{main_screen}");
-    assert!(main_screen.contains("effort:high"), "{main_screen}");
+    assert!(
+        main_screen.contains("ask · claude-sonnet · high"),
+        "{main_screen}"
+    );
+    assert!(!main_screen.contains("effort:"), "{main_screen}");
+    assert!(!main_screen.contains("Switched"), "{main_screen}");
 
     // `/effort` reflects `high (default)` (not override!).
     run_command(&mut app, "effort");

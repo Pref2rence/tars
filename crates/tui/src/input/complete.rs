@@ -22,6 +22,7 @@ pub(crate) struct CompletionContext<'a> {
     pub(crate) slash_commands: &'a [SlashCommandCandidate<'a>],
     pub(crate) agent_candidates: &'a [String],
     pub(crate) resume_ids: &'a [String],
+    pub(crate) effort_choices: &'a [String],
 }
 
 pub(crate) enum CompleteResult {
@@ -180,7 +181,10 @@ pub(crate) fn complete_slash_arg<'a>(
         ),
         "model" => ("model", complete_model_arg(arg_prefix, ctx.profile_names)),
         "copy" => ("copy", complete_copy_arg(arg_prefix)),
-        "effort" => ("effort", complete_effort_arg(arg_prefix)),
+        "effort" => (
+            "effort",
+            complete_effort_arg(arg_prefix, ctx.effort_choices),
+        ),
         "thinking" => ("thinking", complete_thinking_arg(arg_prefix)),
         "notify" => ("notify", complete_notify_arg(arg_prefix)),
         "theme" => ("theme", complete_theme_arg(arg_prefix)),
@@ -405,9 +409,17 @@ pub(crate) fn complete_copy_arg(arg_prefix: &str) -> ModelArgCompletion {
     }
 }
 
-pub(crate) fn complete_effort_arg(arg_prefix: &str) -> ModelArgCompletion {
-    const EFFORT_CHOICES: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "default"];
-    complete_fixed_subcommand("Effort", "effort", &EFFORT_CHOICES, arg_prefix)
+pub(crate) fn complete_effort_arg(
+    arg_prefix: &str,
+    effort_choices: &[String],
+) -> ModelArgCompletion {
+    const DEFAULT_EFFORT_CHOICES: [&str; 7] =
+        ["off", "low", "medium", "high", "xhigh", "max", "default"];
+    if effort_choices.is_empty() {
+        return complete_fixed_subcommand("Effort", "effort", &DEFAULT_EFFORT_CHOICES, arg_prefix);
+    }
+    let refs: Vec<&str> = effort_choices.iter().map(String::as_str).collect();
+    complete_fixed_subcommand("Effort", "effort", &refs, arg_prefix)
 }
 
 pub(crate) fn complete_thinking_arg(arg_prefix: &str) -> ModelArgCompletion {

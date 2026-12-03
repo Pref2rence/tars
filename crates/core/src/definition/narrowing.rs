@@ -23,9 +23,11 @@ pub struct ChildModelOverride {
     /// Override credential environment reference.
     pub credential: Option<CredentialRef>,
     /// Override generated token cap (`Some(None)` clears parent cap; `None` inherits parent).
-    pub max_tokens: Option<Option<u32>>,
+    pub max_output_tokens: Option<Option<u32>>,
     /// Override reasoning effort (`Some(None)` clears parent setting; `None` inherits parent).
     pub reasoning_effort: Option<Option<String>>,
+    /// Override enabled reasoning efforts (`Some(None)` resets to all standard levels; `None` inherits parent).
+    pub enabled_reasoning_efforts: Option<Option<Vec<String>>>,
     /// Override sampling temperature (`Some(None)` clears parent setting; `None` inherits parent).
     pub temperature: Option<Option<Temperature>>,
     /// Override extra top-level JSON request fields.
@@ -214,11 +216,14 @@ pub fn narrow_child_definition(
         if let Some(credential) = &model_override.credential {
             child.credential = credential.clone();
         }
-        if let Some(max_tokens) = model_override.max_tokens {
-            child.max_tokens = max_tokens;
+        if let Some(max_output_tokens) = model_override.max_output_tokens {
+            child.max_output_tokens = max_output_tokens;
         }
         if let Some(reasoning_effort) = &model_override.reasoning_effort {
             child.reasoning_effort = reasoning_effort.clone();
+        }
+        if let Some(enabled_efforts) = &model_override.enabled_reasoning_efforts {
+            child.enabled_reasoning_efforts = enabled_efforts.clone();
         }
         if let Some(temperature) = model_override.temperature {
             child.temperature = temperature;
@@ -501,8 +506,9 @@ mod tests {
             retained_work_capacity: 16,
             max_model_rounds: Some(8),
             max_tool_calls: Some(16),
-            max_tokens: Some(4096),
+            max_output_tokens: Some(4096),
             reasoning_effort: Some("medium".into()),
+            enabled_reasoning_efforts: None,
             temperature: None,
             extra_body: Default::default(),
             context_window: Some(64_000),
@@ -584,7 +590,7 @@ mod tests {
                 provider: Some(Provider::Anthropic),
                 model: Some("claude-sonnet".into()),
                 reasoning_effort: Some(Some("high".into())),
-                max_tokens: Some(Some(2048)),
+                max_output_tokens: Some(Some(2048)),
                 ..Default::default()
             }),
             workspace_root: Some(Some(child_subpath.clone())),
@@ -611,7 +617,7 @@ mod tests {
         assert_eq!(child.provider, Provider::Anthropic);
         assert_eq!(child.model, "claude-sonnet");
         assert_eq!(child.reasoning_effort.as_deref(), Some("high"));
-        assert_eq!(child.max_tokens, Some(2048));
+        assert_eq!(child.max_output_tokens, Some(2048));
         assert_eq!(child.workspace_root, Some(child_subpath));
         assert_eq!(
             child.tools,

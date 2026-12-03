@@ -196,19 +196,19 @@ fn generation_settings_come_from_the_preset_unless_overridden() {
     let preset = config
         .definition(None, DefinitionOverrides::default())
         .unwrap();
-    assert_eq!(preset.max_tokens, Some(4000));
+    assert_eq!(preset.max_output_tokens, Some(4000));
     assert_eq!(preset.reasoning_effort.as_deref(), Some("low"));
     assert!(preset.extra_body.is_empty());
     let overridden = config
         .definition(
             None,
             DefinitionOverrides {
-                max_tokens: Some(9000),
+                max_output_tokens: Some(9000),
                 ..Default::default()
             },
         )
         .unwrap();
-    assert_eq!(overridden.max_tokens, Some(9000));
+    assert_eq!(overridden.max_output_tokens, Some(9000));
 
     let unset = Config::load(ConfigSource::Disabled)
         .unwrap()
@@ -221,7 +221,7 @@ fn generation_settings_come_from_the_preset_unless_overridden() {
             },
         )
         .unwrap();
-    assert_eq!(unset.max_tokens, None);
+    assert_eq!(unset.max_output_tokens, None);
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ include_workspace_agents = true
         CredentialRef::Environment("TARS_MAIN_KEY".into())
     );
     assert_eq!(profiles["fast"].provider, Provider::Anthropic);
-    assert_eq!(profiles["fast"].max_tokens, Some(1024));
+    assert_eq!(profiles["fast"].max_output_tokens, Some(1024));
 
     // Reject Anthropic profile temperature > 1.0
     let bad_toml = cfg_dir.join("bad.toml");
@@ -2086,7 +2086,7 @@ context_window = 256000
         .definition(Some("known_no_window"), DefinitionOverrides::default())
         .unwrap();
     assert_eq!(primary.context_window, None);
-    assert_eq!(primary.max_tokens, None);
+    assert_eq!(primary.max_output_tokens, None);
 
     // 2. Per-model limits apply when that model is selected on the profile.
     let per_model = cfg
@@ -2098,7 +2098,7 @@ context_window = 256000
             },
         )
         .unwrap();
-    assert_eq!(per_model.max_tokens, Some(16_384));
+    assert_eq!(per_model.max_output_tokens, Some(16_384));
     assert_eq!(per_model.context_window, Some(128_000));
 
     // 3. Other models without model_limits on the same profile stay None.
@@ -2111,7 +2111,7 @@ context_window = 256000
             },
         )
         .unwrap();
-    assert_eq!(sibling_unset.max_tokens, None);
+    assert_eq!(sibling_unset.max_output_tokens, None);
     assert_eq!(sibling_unset.context_window, None);
 
     // 4. Per-model limits override legacy profile fallback, and CLI overrides win over both.
@@ -2121,7 +2121,7 @@ context_window = 256000
             DefinitionOverrides::default(),
         )
         .unwrap();
-    assert_eq!(fallback_primary.max_tokens, Some(8_192));
+    assert_eq!(fallback_primary.max_output_tokens, Some(8_192));
     assert_eq!(fallback_primary.context_window, Some(128_000));
 
     let mini_override = cfg
@@ -2133,7 +2133,7 @@ context_window = 256000
             },
         )
         .unwrap();
-    assert_eq!(mini_override.max_tokens, Some(4_096));
+    assert_eq!(mini_override.max_output_tokens, Some(4_096));
     assert_eq!(mini_override.context_window, Some(256_000));
 
     let explicit_override = cfg
@@ -2141,14 +2141,105 @@ context_window = 256000
             Some("with_profile_fallback"),
             DefinitionOverrides {
                 model: Some("gpt-5-mini".into()),
-                max_tokens: Some(2048),
+                max_output_tokens: Some(2048),
                 context_window: Some(64_000),
                 ..Default::default()
             },
         )
         .unwrap();
-    assert_eq!(explicit_override.max_tokens, Some(2_048));
+    assert_eq!(explicit_override.max_output_tokens, Some(2_048));
     assert_eq!(explicit_override.context_window, Some(64_000));
+}
+
+#[test]
+fn max_output_tokens_rejects_dual_keys_and_resolves_reasoning_efforts() {
+    let dir = tempfile::tempdir().unwrap();
+    let dual_profile = dir.path().join("dual_profile.toml");
+    std::fs::write(
+        &dual_profile,
+        r#"
+version = 1
+default_profile = "work"
+[profiles.work]
+provider = "openai-responses"
+model = "gpt-5.4"
+credential = "openai"
+max_tokens = 1024
+max_output_tokens = 2048
+"#,
+    )
+    .unwrap();
+    assert!(Config::load(ConfigSource::File(dual_profile)).is_err());
+
+    let dual_model = dir.path().join("dual_model.toml");
+    std::fs::write(
+        &dual_model,
+        r#"
+version = 1
+default_profile = "work"
+[profiles.work]
+provider = "openai-responses"
+model = "gpt-5.4"
+credential = "openai"
+[profiles.work.model_limits."gpt-5.4"]
+max_tokens = 1024
+max_output_tokens = 2048
+"#,
+    )
+    .unwrap();
+    assert!(Config::load(ConfigSource::File(dual_model)).is_err());
+
+    let efforts_cfg = dir.path().join("efforts.toml");
+    std::fs::write(
+        &efforts_cfg,
+        r#"
+version = 1
+default_profile = "work"
+[profiles.work]
+provider = "anthropic"
+model = "claude-sonnet-4-6"
+models = ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"]
+credential = "anthropic"
+[profiles.work.model_limits."claude-sonnet-4-6"]
+max_output_tokens = 8192
+reasoning_efforts = ["high", "low"]
+[profiles.work.model_limits."claude-opus-4-6"]
+max_output_tokens = 16384
+[profiles.work.model_limits."claude-haiku-4-5"]
+max_output_tokens = 4096
+reasoning_efforts = []
+"#,
+    )
+    .unwrap();
+    let cfg = Config::load(ConfigSource::File(efforts_cfg)).unwrap();
+    let sonnet = cfg
+        .definition(Some("work"), DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(sonnet.max_output_tokens, Some(8192));
+    assert_eq!(
+        sonnet.enabled_reasoning_efforts,
+        Some(vec!["low".to_owned(), "high".to_owned()])
+    );
+    let opus = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                model: Some("claude-opus-4-6".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(opus.enabled_reasoning_efforts, None);
+    let haiku = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                model: Some("claude-haiku-4-5".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(haiku.enabled_reasoning_efforts, Some(Vec::new()));
 }
 
 #[test]

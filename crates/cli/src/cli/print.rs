@@ -46,13 +46,14 @@ Output format options:
 
 Transient model & tool options (cannot be used with -c / --resume):
   --provider, --model, --profile, --credential, --api-key-env, --endpoint,
-  --timeout-secs, --max-tokens, --reasoning-effort, --extra-body,
+  --timeout-secs, --max-output-tokens (--max-tokens), --extra-body,
   --render-options, --max-model-attempts, --context-window, --auto-compact,
   --prompt-cache, --code-execution, --no-code-execution, --workspace, --tools,
   --command-network, --mcp, --system, --system-file, --dynamic-context,
   --dynamic-context-file, --skill-dir, --no-skills, --no-agents, --load, --save
 
 Common options:
+  --reasoning-effort, --effort  off | low | medium | high | xhigh | max | default
   --permission-mode   read-only | ask | accept-edits | full-access
   --config FILE       Shared TOML configuration file
   --no-config         Ignore global configuration (requires --store with -c/--resume)
@@ -119,8 +120,10 @@ fn takes_value(flag: &str) -> bool {
             | "--load"
             | "--save"
             | "--timeout-secs"
+            | "--max-output-tokens"
             | "--max-tokens"
             | "--reasoning-effort"
+            | "--effort"
             | "--extra-body"
             | "--render-options"
             | "--max-model-attempts"
@@ -175,6 +178,7 @@ pub(super) struct ResumePrintOptions {
     pub stdin: bool,
     pub images: Vec<PathBuf>,
     pub permission_mode: Option<PermissionMode>,
+    pub reasoning_effort: Option<String>,
     pub recovery_dir: PathBuf,
     pub output_format: OutputFormat,
 }
@@ -191,6 +195,7 @@ impl PrintCommand {
         let mut after_double_dash = false;
 
         let mut values: HashMap<&'static str, &OsString> = HashMap::new();
+        let mut seen_flags: HashMap<&'static str, &'static str> = HashMap::new();
         let mut skill_dirs = Vec::new();
         let mut images = Vec::new();
         let mut no_skills = false;
@@ -352,12 +357,27 @@ impl PrintCommand {
                     }
                     images.push(PathBuf::from(value));
                 }
-                "--config" | "--input" | "--permission-mode" => {
-                    insert_value(&mut values, static_common_flag(token), &mut iter)?;
+                "--config" | "--input" | "--permission-mode" | "--reasoning-effort"
+                | "--effort" => {
+                    let (canonical, raw_flag) = configuration::canonical_and_raw_flag(token)
+                        .expect("matched common print flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut iter,
+                    )?;
                 }
                 "--store" | "--recovery-dir" => {
                     let key = static_resume_only_flag(token);
-                    insert_value(&mut values, key, &mut iter)?;
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        key,
+                        key,
+                        &mut iter,
+                    )?;
                     resume_only_flags.push(key);
                 }
                 "--provider"
@@ -367,8 +387,8 @@ impl PrintCommand {
                 | "--api-key-env"
                 | "--endpoint"
                 | "--timeout-secs"
+                | "--max-output-tokens"
                 | "--max-tokens"
-                | "--reasoning-effort"
                 | "--extra-body"
                 | "--render-options"
                 | "--max-model-attempts"
@@ -385,9 +405,16 @@ impl PrintCommand {
                 | "--dynamic-context-file"
                 | "--load"
                 | "--save" => {
-                    let key = static_transient_only_flag(token);
-                    insert_value(&mut values, key, &mut iter)?;
-                    transient_only_flags.push(key);
+                    let (canonical, raw_flag) = configuration::canonical_and_raw_flag(token)
+                        .expect("matched transient print flag");
+                    configuration::insert_option_value(
+                        &mut values,
+                        &mut seen_flags,
+                        canonical,
+                        raw_flag,
+                        &mut iter,
+                    )?;
+                    transient_only_flags.push(raw_flag);
                 }
                 other if !other.starts_with('-') || other == "-" => {
                     record_positional(&mut positional_prompt, other)?;
@@ -481,6 +508,12 @@ impl PrintCommand {
                     })
                 })
                 .transpose()?;
+            let reasoning_effort = configuration::string(&values, "--reasoning-effort")?
+                .map(|value| {
+                    tars_core::definition::validate_reasoning_effort(&value)
+                        .map_err(|err| CliError::argument(err.to_string()))
+                })
+                .transpose()?;
             let recovery_dir = values
                 .get("--recovery-dir")
                 .map(PathBuf::from)
@@ -502,6 +535,7 @@ impl PrintCommand {
                 stdin,
                 images,
                 permission_mode,
+                reasoning_effort,
                 recovery_dir,
                 output_format,
             })));
@@ -549,71 +583,11 @@ fn record_positional(slot: &mut Option<String>, token: &str) -> Result<(), CliEr
     Ok(())
 }
 
-fn insert_value<'a>(
-    values: &mut HashMap<&'static str, &'a OsString>,
-    flag: &'static str,
-    args: &mut std::slice::Iter<'a, OsString>,
-) -> Result<(), CliError> {
-    let value = args
-        .next()
-        .ok_or_else(|| CliError::argument(format!("option {flag} requires a value")))?;
-    if values.contains_key(flag) {
-        return Err(CliError::argument(format!("duplicate option: {flag}")));
-    }
-    if value.is_empty() && !matches!(flag, "--tools" | "--mcp" | "--system" | "--dynamic-context") {
-        return Err(CliError::argument(format!(
-            "option {flag} must not be empty"
-        )));
-    }
-    values.insert(flag, value);
-    Ok(())
-}
-
-fn static_common_flag(token: &str) -> &'static str {
-    match token {
-        "--config" => "--config",
-        "--input" => "--input",
-        "--permission-mode" => "--permission-mode",
-        _ => unreachable!("unexpected common flag {token}"),
-    }
-}
-
 fn static_resume_only_flag(token: &str) -> &'static str {
     match token {
         "--store" => "--store",
         "--recovery-dir" => "--recovery-dir",
         _ => unreachable!("unexpected resume-only flag {token}"),
-    }
-}
-
-fn static_transient_only_flag(token: &str) -> &'static str {
-    match token {
-        "--provider" => "--provider",
-        "--model" => "--model",
-        "--profile" => "--profile",
-        "--credential" => "--credential",
-        "--api-key-env" => "--api-key-env",
-        "--endpoint" => "--endpoint",
-        "--timeout-secs" => "--timeout-secs",
-        "--max-tokens" => "--max-tokens",
-        "--reasoning-effort" => "--reasoning-effort",
-        "--extra-body" => "--extra-body",
-        "--render-options" => "--render-options",
-        "--max-model-attempts" => "--max-model-attempts",
-        "--context-window" => "--context-window",
-        "--auto-compact" => "--auto-compact",
-        "--prompt-cache" => "--prompt-cache",
-        "--workspace" => "--workspace",
-        "--tools" => "--tools",
-        "--command-network" => "--command-network",
-        "--mcp" => "--mcp",
-        "--system" => "--system",
-        "--system-file" => "--system-file",
-        "--dynamic-context" => "--dynamic-context",
-        "--dynamic-context-file" => "--dynamic-context-file",
-        "--load" => "--load",
-        "--save" => "--save",
-        _ => unreachable!("unexpected transient-only flag {token}"),
     }
 }
 
@@ -851,6 +825,7 @@ fn run_resume(opts: ResumePrintOptions) -> ExitCode {
             prepared_input.used_stdin_input,
             prepared_images,
             opts.permission_mode,
+            opts.reasoning_effort,
             opts.recovery_dir,
             opts.output_format,
         )

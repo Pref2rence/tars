@@ -52,7 +52,7 @@ fn spawn_agent_definition() -> ToolDefinition {
                         "id": { "type": "string", "minLength": 1 },
                         "reasoning_effort": { "type": "string", "minLength": 1 },
                         "temperature": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
-                        "max_tokens": { "type": "integer", "minimum": 1 }
+                        "max_output_tokens": { "type": "integer", "minimum": 1 }
                     },
                     "additionalProperties": false
                 },

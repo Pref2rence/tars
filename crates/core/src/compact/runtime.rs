@@ -167,7 +167,7 @@ impl CompactionRuntime {
             }),
             model_config: std::sync::RwLock::new(CompactionModelConfig {
                 window: definition.context_window,
-                max_tokens: definition.max_tokens,
+                max_tokens: definition.max_output_tokens,
                 prompt_cache: definition.prompt_cache,
                 gateway,
                 model: options.model,
@@ -204,7 +204,7 @@ impl CompactionRuntime {
                 .write()
                 .expect("compaction model config lock");
             cfg.window = effective_def.context_window;
-            cfg.max_tokens = effective_def.max_tokens;
+            cfg.max_tokens = effective_def.max_output_tokens;
             cfg.prompt_cache = effective_def.prompt_cache;
             cfg.gateway = summary_gateway;
             cfg.model = options.model;

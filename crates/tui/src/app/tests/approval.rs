@@ -581,7 +581,8 @@ async fn wm17_mode_switching_cycle_and_command() {
     create_test_session(&mut app, &fixture.endpoint, dir.path(), "ask").await;
 
     let view = screen(&app);
-    assert!(view.contains("mode ask"));
+    assert!(view.contains("ask · fixture-model"), "{view}");
+    assert!(!view.contains("mode ask"), "{view}");
 
     app.event(key(KeyCode::BackTab));
     assert_eq!(
@@ -594,8 +595,10 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::AcceptEdits
     );
-    assert!(screen(&app).contains("mode accept-edits"));
-    assert_eq!(app.notice, "Permission mode: accept-edits");
+    let view = screen(&app);
+    assert!(view.contains("accept-edits · fixture-model"), "{view}");
+    assert!(!view.contains("mode accept-edits"), "{view}");
+    assert!(app.notice.is_empty(), "{}", app.notice);
 
     app.event(key(KeyCode::BackTab));
     assert_eq!(
@@ -608,8 +611,10 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::ReadOnly
     );
-    assert!(screen(&app).contains("mode read-only"));
-    assert_eq!(app.notice, "Permission mode: read-only");
+    let view = screen(&app);
+    assert!(view.contains("read-only · fixture-model"), "{view}");
+    assert!(!view.contains("mode read-only"), "{view}");
+    assert!(app.notice.is_empty(), "{}", app.notice);
 
     app.event(key(KeyCode::BackTab));
     assert_eq!(
@@ -622,8 +627,10 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::Ask
     );
-    assert!(screen(&app).contains("mode ask"));
-    assert_eq!(app.notice, "Permission mode: ask");
+    let view = screen(&app);
+    assert!(view.contains("ask · fixture-model"), "{view}");
+    assert!(!view.contains("mode ask"), "{view}");
+    assert!(app.notice.is_empty(), "{}", app.notice);
 
     app.event(key(KeyCode::Char('/')));
     for c in "mode full-access".chars() {
@@ -640,7 +647,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::FullAccess
     );
-    assert!(screen(&app).contains("mode full-access"));
+    assert!(screen(&app).contains("full-access · fixture-model"));
 
     app.event(key(KeyCode::BackTab));
     assert_eq!(
@@ -653,7 +660,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::Ask
     );
-    assert!(screen(&app).contains("mode ask"));
+    assert!(screen(&app).contains("ask · fixture-model"));
 
     app.event(key(KeyCode::Char('/')));
     for c in "mode".chars() {

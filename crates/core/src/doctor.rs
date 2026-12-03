@@ -352,15 +352,15 @@ fn check_config(input: &DoctorInput<'_>, items: &mut Vec<DoctorItem>) -> Option<
                 ),
                 None,
             );
-            if def.provider == Provider::Anthropic && def.max_tokens.is_none() {
+            if def.provider == Provider::Anthropic && def.max_output_tokens.is_none() {
                 push_item(
                     items,
                     "config",
-                    "Anthropic max_tokens",
+                    "Anthropic max_output_tokens",
                     DoctorStatus::Fail,
-                    "Anthropic requests require a positive max_tokens setting",
+                    "Anthropic requests require a positive max_output_tokens setting",
                     Some(format!(
-                        "set `max_tokens = 4096` under [profiles.{name}] in config.toml"
+                        "set `max_output_tokens = 4096` under [profiles.{name}] in config.toml"
                     )),
                 );
             }

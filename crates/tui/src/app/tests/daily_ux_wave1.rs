@@ -468,7 +468,15 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
             .as_deref(),
         Some("high")
     );
-    assert!(screen(&app).contains("effort:high"), "{}", screen(&app));
+    assert!(
+        app.entries[0].notice.is_empty(),
+        "{}",
+        app.entries[0].notice
+    );
+    let view = screen(&app);
+    assert!(view.contains("ask · fixture-model · high"), "{view}");
+    assert!(!view.contains("effort:"), "{view}");
+    assert!(!view.contains("Reasoning effort set"), "{view}");
 
     // `/status` includes `Reasoning effort: high`.
     app.event(Event::Paste("/status".into()));
@@ -505,7 +513,14 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     // `/effort off` -> wire JSON has thinking: {"type": "disabled"} and no output_config.effort.
     app.event(Event::Paste("/effort off".into()));
     app.event(key(KeyCode::Enter));
-    assert!(screen(&app).contains("effort:off"), "{}", screen(&app));
+    assert!(
+        app.entries[0].notice.is_empty(),
+        "{}",
+        app.entries[0].notice
+    );
+    let off_view = screen(&app);
+    assert!(off_view.contains("ask · fixture-model · off"), "{off_view}");
+    assert!(!off_view.contains("effort:"), "{off_view}");
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
@@ -527,14 +542,28 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
         assert!(reqs[1].get("output_config").is_none());
     }
 
-    // `/effort default` clears override -> badge disappears.
+    // `/effort default` clears override -> effort disappears from composer badge without notice spam.
     app.event(Event::Paste("/effort default".into()));
     app.event(key(KeyCode::Enter));
     assert_eq!(
         app.entries[0].session.as_ref().unwrap().reasoning_effort(),
         None
     );
-    assert!(!screen(&app).contains("effort:"), "{}", screen(&app));
+    assert!(
+        app.entries[0].notice.is_empty(),
+        "{}",
+        app.entries[0].notice
+    );
+    let default_view = screen(&app);
+    assert!(
+        default_view.contains("ask · fixture-model "),
+        "{default_view}"
+    );
+    assert!(
+        !default_view.contains("ask · fixture-model · "),
+        "{default_view}"
+    );
+    assert!(!default_view.contains("effort:"), "{default_view}");
 
     // 2. `/thinking` toggle + Preview >6-row expansion & persistence across Preview::start.
     assert!(!app.show_thinking);

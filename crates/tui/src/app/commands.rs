@@ -98,7 +98,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("mode", "Show or change the permission mode"),
     (
         "effort",
-        "Show or change reasoning effort: off | low | medium | high | xhigh | default",
+        "Show or change reasoning effort: off | low | medium | high | xhigh | max | default",
     ),
     (
         "thinking",
@@ -1298,20 +1298,21 @@ impl App {
             } else {
                 "override"
             };
+            let mut choices = Vec::with_capacity(7);
+            choices.push("off".to_owned());
+            choices.extend(session.enabled_reasoning_efforts());
+            choices.push("default".to_owned());
+            let usage = choices.join(" | ");
             self.set_active_notice(format!(
-                "Reasoning effort: {current_label} ({source_note}) · /effort off | low | medium | high | xhigh | default"
+                "Reasoning effort: {current_label} ({source_note}) · /effort {usage}"
             ));
             self.dirty = true;
             return;
         }
         if trimmed.eq_ignore_ascii_case("default") {
             match session.set_reasoning_effort(None) {
-                Ok(effective) => {
-                    let label = effective
-                        .as_deref()
-                        .map(tars_core::permission::escape_untrusted_text)
-                        .unwrap_or_else(|| "unset".to_owned());
-                    self.set_active_notice(format!("Reasoning effort reset to default ({label})"));
+                Ok(_effective) => {
+                    self.clear_active_notice();
                 }
                 Err(error) => {
                     self.set_active_notice(format!("Failed to reset reasoning effort: {error}"));
@@ -1321,12 +1322,8 @@ impl App {
             return;
         }
         match session.set_reasoning_effort(Some(trimmed.to_owned())) {
-            Ok(effective) => {
-                let label = effective
-                    .as_deref()
-                    .map(tars_core::permission::escape_untrusted_text)
-                    .unwrap_or_else(|| "unset".to_owned());
-                self.set_active_notice(format!("Reasoning effort set to {label}"));
+            Ok(_effective) => {
+                self.clear_active_notice();
             }
             Err(error) => {
                 self.set_active_notice(format!("Failed to set reasoning effort: {error}"));
@@ -2094,12 +2091,25 @@ impl App {
                     let profile_names = self.model_completion_candidates();
                     let agent_candidates = self.agent_completion_candidates();
                     let resume_ids = self.resume_completion_ids();
+                    let effort_choices = self
+                        .entries
+                        .get(self.selected)
+                        .and_then(|entry| entry.session.as_ref())
+                        .map(|session| {
+                            let mut choices = Vec::with_capacity(7);
+                            choices.push("off".to_owned());
+                            choices.extend(session.enabled_reasoning_efforts());
+                            choices.push("default".to_owned());
+                            choices
+                        })
+                        .unwrap_or_default();
                     let ctx = input::CompletionContext {
                         workspace_root: workspace_root.as_deref(),
                         profile_names: &profile_names,
                         slash_commands: &[],
                         agent_candidates: &agent_candidates,
                         resume_ids: &resume_ids,
+                        effort_choices: &effort_choices,
                     };
                     if let Some((cmd, _, result)) = input::complete_slash_arg(clean, &ctx) {
                         apply_panel_subcommand_completion(

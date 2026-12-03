@@ -35,8 +35,8 @@ pub struct AgentModelConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Temperature>,
     /// Explicit per-call output token cap override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Validated agent preset discovered from built-in defaults or Markdown frontmatter.

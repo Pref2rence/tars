@@ -45,8 +45,9 @@ Options:
   --capacity          Retained work record count (default 256)
   --max-model-rounds  Per-work model call limit (default unlimited)
   --max-tool-calls    Per-work tool call limit (default unlimited)
-  --max-tokens        Output token limit per model call (no default; required by anthropic)
-  --reasoning-effort  Effort text sent as written, e.g. low, high (default: provider's)
+  --max-output-tokens Output token limit per model call (no default; required by anthropic; alias --max-tokens)
+  --reasoning-effort, --effort
+                      Thinking effort (`off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`)
   --extra-body        JSON object of further request fields, sent as written
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)
@@ -298,8 +299,9 @@ Create options:
   --capacity          Retained work record count (default 256; not a byte limit)
   --max-model-rounds  Per-work model call limit (default unlimited)
   --max-tool-calls    Per-work tool call limit (default unlimited)
-  --max-tokens        Output token limit per model call (no default; required by anthropic)
-  --reasoning-effort  Effort text sent as written, e.g. low, high (default: provider's)
+  --max-output-tokens Output token limit per model call (no default; required by anthropic; alias --max-tokens)
+  --reasoning-effort, --effort
+                      Thinking effort (`off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`)
   --extra-body   JSON object of further request fields, sent as written
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)

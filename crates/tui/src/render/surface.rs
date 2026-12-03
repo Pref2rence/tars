@@ -1494,11 +1494,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(border_color));
-        let block = match composer_badge(app, entry, usize::from(regions[7].width)) {
-            Some(badge) => block.title_bottom(
-                Line::from(Span::styled(badge, Style::default().fg(theme.muted)))
-                    .alignment(Alignment::Right),
-            ),
+        let block = match composer_badge(app, entry, usize::from(regions[7].width), &theme) {
+            Some(badge) => block.title_bottom(badge),
             None => block,
         };
         let inner = block.inner(regions[7]);
@@ -1948,77 +1945,54 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
 
 fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'static>> {
     let build = |compact: bool| -> Vec<Span<'static>> {
-        let exec_text = if e.execution == "No work in this instance" {
-            "Idle".to_owned()
-        } else {
-            e.execution.clone()
-        };
-        let exec_style = if e.execution.starts_with("Running") {
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.muted)
-        };
-
-        let (status_text, status_color) = if e.status.contains("BLOCKED") {
-            ("Save blocked".to_owned(), theme.warn)
-        } else if e.status.contains("unsaved") {
-            ("Unsaved".to_owned(), theme.muted)
-        } else if e.status.contains("saving") {
-            ("Saving".to_owned(), theme.muted)
-        } else if e.status.contains("saved") {
-            ("Saved".to_owned(), theme.muted)
-        } else if e.status.contains("temporary") {
-            ("Temporary".to_owned(), theme.muted)
-        } else if e.status.starts_with("Closed") || e.status.starts_with("Stored") {
-            ("Closed".to_owned(), theme.muted)
-        } else {
-            (e.status.clone(), theme.muted)
-        };
-
-        let mut spans = vec![
-            Span::styled(exec_text, exec_style),
-            Span::styled(" · ", Style::default().fg(theme.muted)),
-            Span::styled(status_text, Style::default().fg(status_color)),
-        ];
-        if let Some(b) = e.busy {
-            spans.push(Span::styled(
-                format!(" · {b}"),
-                Style::default().fg(theme.muted),
-            ));
-        }
-        if let Some((mode, _)) = e.session.as_ref().and_then(|s| s.permission_mode()) {
-            spans.push(Span::styled(" · mode ", Style::default().fg(theme.muted)));
-            let mode_style = match mode {
-                tars_core::permission::PermissionMode::FullAccess => Style::default()
-                    .fg(theme.full_access)
-                    .add_modifier(Modifier::BOLD),
-                tars_core::permission::PermissionMode::AcceptEdits => {
-                    Style::default().fg(theme.accent)
-                }
-                tars_core::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
-                tars_core::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
-            };
-            spans.push(Span::styled(mode.to_string(), mode_style));
-        }
-        if let Some(session) = e.session.as_ref()
-            && let Some(effort) = session.reasoning_effort()
-        {
-            let is_off = effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
-            let baseline = session
-                .effective_definition()
-                .unwrap_or_else(|| session.definition())
-                .reasoning_effort;
-            let is_override = Some(effort.as_str()) != baseline.as_deref();
-            if !is_off || is_override {
-                let escaped = tars_core::permission::escape_untrusted_text(&effort);
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let push_segment = |spans: &mut Vec<Span<'static>>, span: Span<'static>| {
+            if !spans.is_empty() {
                 spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-                spans.push(Span::styled(
-                    format!("effort:{escaped}"),
-                    Style::default().fg(theme.muted),
-                ));
             }
+            spans.push(span);
+        };
+
+        if e.execution != "No work in this instance" && !e.execution.is_empty() {
+            let exec_style = if e.execution.starts_with("Running") {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.muted)
+            };
+            push_segment(&mut spans, Span::styled(e.execution.clone(), exec_style));
+        }
+
+        let save_badge = if e.status.contains("BLOCKED") {
+            Some(("Save blocked".to_owned(), theme.warn))
+        } else if e.status.contains("unsaved") {
+            Some(("Unsaved".to_owned(), theme.muted))
+        } else if e.status.contains("saving") {
+            Some(("Saving".to_owned(), theme.muted))
+        } else if e.status.contains("saved") {
+            None
+        } else if e.status.contains("temporary") {
+            Some(("Temporary".to_owned(), theme.muted))
+        } else if e.status.starts_with("Closed") || e.status.starts_with("Stored") {
+            Some(("Closed".to_owned(), theme.muted))
+        } else if !e.status.is_empty() {
+            Some((e.status.clone(), theme.muted))
+        } else {
+            None
+        };
+        if let Some((status_text, status_color)) = save_badge {
+            push_segment(
+                &mut spans,
+                Span::styled(status_text, Style::default().fg(status_color)),
+            );
+        }
+
+        if let Some(b) = e.busy {
+            push_segment(
+                &mut spans,
+                Span::styled(b, Style::default().fg(theme.muted)),
+            );
         }
         let usage = e.session.as_ref().and_then(|s| s.context_usage());
         if let Some(mut label) = context_label(usage) {
@@ -2031,16 +2005,21 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
                 };
             }
             let ctx_color = context_label_color(usage, theme);
-            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-            spans.push(Span::styled(label, Style::default().fg(ctx_color)));
+            push_segment(
+                &mut spans,
+                Span::styled(label, Style::default().fg(ctx_color)),
+            );
         }
         if e.active_bg_count > 0 {
-            spans.push(Span::styled(
-                format!(" · bg {} running", e.active_bg_count),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
+            push_segment(
+                &mut spans,
+                Span::styled(
+                    format!("bg {} running", e.active_bg_count),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            );
         }
         if let Some(agent_id) = &e.viewed_agent_id {
             let name = e.viewed_agent_label.as_deref().unwrap_or(agent_id.as_str());
@@ -2050,12 +2029,15 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
             } else {
                 escaped_name
             };
-            spans.push(Span::styled(
-                format!(" · viewing agent: {display_name} (read-only)"),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
+            push_segment(
+                &mut spans,
+                Span::styled(
+                    format!("viewing agent: {display_name} (read-only)"),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            );
         }
         spans
     };
@@ -2149,11 +2131,27 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
         .collect()
 }
 
-/// Model and permission mode shown as a legend on the composer's bottom border.
+fn permission_mode_style(mode: tars_core::permission::PermissionMode, theme: &Theme) -> Style {
+    match mode {
+        tars_core::permission::PermissionMode::FullAccess => Style::default()
+            .fg(theme.full_access)
+            .add_modifier(Modifier::BOLD),
+        tars_core::permission::PermissionMode::AcceptEdits => Style::default().fg(theme.accent),
+        tars_core::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
+        tars_core::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
+    }
+}
+
+/// Permission mode, model, and reasoning effort shown as a legend on the composer's bottom border.
 ///
-/// This is the only place the mode appears during normal work: the footer keeps
-/// its single row of key hints, and the header keeps identity/context.
-fn composer_badge(app: &App, entry: Option<&Entry>, max_width: usize) -> Option<String> {
+/// This is the only place the mode and reasoning effort appear during normal
+/// work: the footer keeps its key hints and execution/context summary.
+fn composer_badge(
+    app: &App,
+    entry: Option<&Entry>,
+    max_width: usize,
+    theme: &Theme,
+) -> Option<Line<'static>> {
     if max_width < 16 {
         return None;
     }
@@ -2164,16 +2162,60 @@ fn composer_badge(app: &App, entry: Option<&Entry>, max_width: usize) -> Option<
     let mode = entry
         .and_then(|e| e.session.as_ref())
         .and_then(|s| s.permission_mode())
-        .map(|(m, _)| m.as_str());
-    let suffix = mode.map(|m| format!(" · {m}")).unwrap_or_default();
-    let budget = max_width.saturating_sub(2 + suffix.width());
+        .map(|(m, _)| m);
+    let effort = if let Some(e) = entry {
+        e.session.as_ref().and_then(|session| {
+            session.reasoning_effort().and_then(|effort| {
+                let is_off =
+                    effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
+                let baseline = session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition())
+                    .reasoning_effort;
+                let is_override = Some(effort.as_str()) != baseline.as_deref();
+                if !is_off || is_override {
+                    Some(crate::transcript::display_single_line(&effort))
+                } else {
+                    None
+                }
+            })
+        })
+    } else {
+        app.options
+            .preset
+            .as_ref()
+            .and_then(|p| p.reasoning_effort.as_deref())
+            .and_then(|effort| {
+                let is_off =
+                    effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
+                if !is_off {
+                    Some(crate::transcript::display_single_line(effort))
+                } else {
+                    None
+                }
+            })
+    };
+    let prefix_width = mode.map_or(0, |m| m.as_str().width() + 3);
+    let suffix = effort.map(|e| format!(" · {e}")).unwrap_or_default();
+    let budget = max_width.saturating_sub(2 + prefix_width + suffix.width());
     if budget < 8 {
         return None;
     }
-    Some(format!(
-        " {}{suffix} ",
-        truncate_display_width(&model, budget)
-    ))
+    let muted = Style::default().fg(theme.muted);
+    let mut spans = vec![Span::styled(" ", muted)];
+    if let Some(m) = mode {
+        spans.push(Span::styled(
+            m.as_str().to_owned(),
+            permission_mode_style(m, theme),
+        ));
+        spans.push(Span::styled(" · ", muted));
+    }
+    spans.push(Span::styled(truncate_display_width(&model, budget), muted));
+    if !suffix.is_empty() {
+        spans.push(Span::styled(suffix, muted));
+    }
+    spans.push(Span::styled(" ", muted));
+    Some(Line::from(spans).alignment(Alignment::Right))
 }
 
 fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {

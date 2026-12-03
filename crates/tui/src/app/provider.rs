@@ -47,7 +47,7 @@ pub(crate) enum ProviderWizardStep {
     Configure,
     /// Discover, filter, and multi-select models from the endpoint `/models` API.
     SelectModels,
-    /// Step 4: configure explicit `max_tokens` and `context_window` for each selected model.
+    /// Step 4: configure explicit `max_output_tokens`, `context_window`, and `reasoning_efforts`.
     ConfigureModels,
 }
 
@@ -60,12 +60,68 @@ pub(crate) enum ProviderFieldKind {
     ApiKey,
 }
 
+/// Number of configurable slots per model in [`ProviderWizardStep::ConfigureModels`].
+pub(crate) const MODEL_CONFIG_SLOT_COUNT: usize = 3;
+
 /// Per-model draft values edited in [`ProviderWizardStep::ConfigureModels`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModelLimitsDraft {
-    pub(crate) max_tokens: String,
+    pub(crate) max_output_tokens: String,
     pub(crate) context_window: String,
-    pub(crate) auto_max_tokens: bool,
+    /// Ordered toggle flags matching [`tars_core::definition::STANDARD_REASONING_EFFORTS`]
+    /// (`["low", "medium", "high", "xhigh", "max"]`). Defaults to all enabled.
+    pub(crate) efforts: [bool; 5],
+}
+
+impl Default for ModelLimitsDraft {
+    fn default() -> Self {
+        Self {
+            max_output_tokens: String::new(),
+            context_window: String::new(),
+            efforts: [true; 5],
+        }
+    }
+}
+
+impl ModelLimitsDraft {
+    pub(crate) fn efforts_from_profile(efforts: &[String]) -> [bool; 5] {
+        let mut flags = [false; 5];
+        for (idx, standard) in tars_core::definition::STANDARD_REASONING_EFFORTS
+            .iter()
+            .enumerate()
+        {
+            flags[idx] = efforts.iter().any(|val| val.eq_ignore_ascii_case(standard));
+        }
+        flags
+    }
+
+    pub(crate) fn enabled_effort_names(&self) -> Vec<String> {
+        tars_core::definition::STANDARD_REASONING_EFFORTS
+            .iter()
+            .enumerate()
+            .filter(|&(idx, _)| self.efforts[idx])
+            .map(|(_, name)| (*name).to_owned())
+            .collect()
+    }
+
+    pub(crate) fn to_reasoning_efforts_option(&self) -> Option<Vec<String>> {
+        if self.efforts.iter().all(|&enabled| enabled) {
+            None
+        } else {
+            Some(self.enabled_effort_names())
+        }
+    }
+
+    pub(crate) fn summary_efforts(&self) -> String {
+        let enabled = self.enabled_effort_names();
+        if enabled.len() == tars_core::definition::STANDARD_REASONING_EFFORTS.len() {
+            "all".to_owned()
+        } else if enabled.is_empty() {
+            "none".to_owned()
+        } else {
+            enabled.join(",")
+        }
+    }
 }
 
 /// Asynchronous `/models` fetch status in [`ProviderWizardStep::SelectModels`].
@@ -118,6 +174,8 @@ pub(crate) struct ProviderWizardState {
     pub(crate) pending_models: Vec<String>,
     pub(crate) model_limit_drafts: BTreeMap<String, ModelLimitsDraft>,
     pub(crate) model_config_cursor: usize,
+    pub(crate) effort_cursor: usize,
+    pub(crate) notice: String,
     pub(crate) fetch_generation: u64,
 }
 
@@ -159,6 +217,8 @@ impl ProviderWizardState {
             pending_models: Vec::new(),
             model_limit_drafts: BTreeMap::new(),
             model_config_cursor: 0,
+            effort_cursor: 0,
+            notice: String::new(),
             fetch_generation: 0,
         }
     }
@@ -179,20 +239,23 @@ impl ProviderWizardState {
 
     fn seed_limit_drafts_from_profile(&mut self, profile: &tars_core::config::ModelProfile) {
         for model_id in profile.available_models() {
-            let max_tokens = profile
-                .effective_max_tokens(&model_id)
+            let max_output_tokens = profile
+                .effective_max_output_tokens(&model_id)
                 .map(|v| v.to_string())
                 .unwrap_or_default();
             let context_window = profile
                 .effective_context_window(&model_id)
                 .map(|v| v.to_string())
                 .unwrap_or_default();
+            let efforts = ModelLimitsDraft::efforts_from_profile(
+                &profile.effective_reasoning_efforts(&model_id),
+            );
             self.model_limit_drafts.insert(
                 model_id,
                 ModelLimitsDraft {
-                    max_tokens,
+                    max_output_tokens,
                     context_window,
-                    auto_max_tokens: false,
+                    efforts,
                 },
             );
         }
@@ -324,19 +387,12 @@ impl ProviderWizardState {
     pub(crate) fn enter_step_4(&mut self, models: Vec<String>) {
         self.pending_models = models;
         for model_id in &self.pending_models {
-            let draft = self.model_limit_drafts.entry(model_id.clone()).or_default();
-            if self.provider == Provider::Anthropic {
-                if draft.max_tokens.trim().is_empty() {
-                    draft.max_tokens = "8192".to_owned();
-                    draft.auto_max_tokens = true;
-                }
-            } else if draft.auto_max_tokens {
-                draft.max_tokens.clear();
-                draft.auto_max_tokens = false;
-            }
+            self.model_limit_drafts.entry(model_id.clone()).or_default();
         }
         self.model_config_cursor = 0;
+        self.effort_cursor = 0;
         self.error.clear();
+        self.notice.clear();
         self.step = ProviderWizardStep::ConfigureModels;
     }
 
@@ -458,17 +514,6 @@ impl ProviderWizardState {
         };
         let next = PROTOCOLS[next_idx];
         self.provider = next;
-        for draft in self.model_limit_drafts.values_mut() {
-            if next == Provider::Anthropic {
-                if draft.max_tokens.trim().is_empty() {
-                    draft.max_tokens = "8192".to_owned();
-                    draft.auto_max_tokens = true;
-                }
-            } else if draft.auto_max_tokens {
-                draft.max_tokens.clear();
-                draft.auto_max_tokens = false;
-            }
-        }
     }
 
     pub(crate) fn paste_single_line(&mut self, text: &str) {
@@ -501,28 +546,31 @@ impl ProviderWizardState {
                 self.error.clear();
             }
             ProviderWizardStep::ConfigureModels => {
-                if let Some((model_id, is_ctx)) = self.focused_model_limit_target() {
+                if let Some((model_id, slot)) = self.focused_model_slot_target() {
                     let draft = self.model_limit_drafts.entry(model_id).or_default();
-                    if is_ctx {
-                        draft.context_window.push_str(&sanitized);
-                    } else {
-                        draft.max_tokens.push_str(&sanitized);
-                        draft.auto_max_tokens = false;
+                    match slot {
+                        0 => draft.max_output_tokens.push_str(&sanitized),
+                        1 => draft.context_window.push_str(&sanitized),
+                        _ => return,
                     }
                     self.error.clear();
+                    self.notice.clear();
                 }
             }
         }
     }
 
-    pub(crate) fn focused_model_limit_target(&self) -> Option<(String, bool)> {
+    pub(crate) fn focused_model_slot_target(&self) -> Option<(String, usize)> {
         if self.pending_models.is_empty() {
             return None;
         }
-        let total = self.pending_models.len() * 2;
+        let total = self.pending_models.len() * MODEL_CONFIG_SLOT_COUNT;
         let idx = self.model_config_cursor.min(total - 1);
-        let model_id = self.pending_models.get(idx / 2)?.clone();
-        Some((model_id, idx % 2 == 1))
+        let model_id = self
+            .pending_models
+            .get(idx / MODEL_CONFIG_SLOT_COUNT)?
+            .clone();
+        Some((model_id, idx % MODEL_CONFIG_SLOT_COUNT))
     }
 
     pub(crate) fn visible_model_candidates(&self) -> Vec<ModelCandidateRow> {
@@ -782,36 +830,39 @@ fn validate_model_limit_drafts(
     let mut result = BTreeMap::new();
     for (idx, model_id) in models.iter().enumerate() {
         let draft = wizard.model_limit_drafts.get(model_id);
-        let max_raw = draft.map_or("", |d| d.max_tokens.as_str());
+        let max_raw = draft.map_or("", |d| d.max_output_tokens.as_str());
         let ctx_raw = draft.map_or("", |d| d.context_window.as_str());
         let escaped = crate::transcript::display_single_line(model_id);
 
-        let max_tokens = parse_optional_positive_u32(max_raw).map_err(|()| {
+        let max_output_tokens = parse_optional_positive_u32(max_raw).map_err(|()| {
             (
-                idx * 2,
-                format!("Invalid max_tokens for '{escaped}': must be a positive integer"),
+                idx * MODEL_CONFIG_SLOT_COUNT,
+                format!("Invalid max_output_tokens for '{escaped}': must be a positive integer"),
             )
         })?;
-        if wizard.provider == Provider::Anthropic && max_tokens.is_none() {
+        if wizard.provider == Provider::Anthropic && max_output_tokens.is_none() {
             return Err((
-                idx * 2,
-                format!("Anthropic requires max_tokens for '{escaped}' (e.g. 8192)"),
+                idx * MODEL_CONFIG_SLOT_COUNT,
+                format!("Anthropic requires max_output_tokens for '{escaped}' (e.g. 8192)"),
             ));
         }
 
         let context_window = parse_optional_positive_u64(ctx_raw).map_err(|()| {
             (
-                idx * 2 + 1,
+                idx * MODEL_CONFIG_SLOT_COUNT + 1,
                 format!("Invalid context_window for '{escaped}': must be a positive integer"),
             )
         })?;
 
-        if max_tokens.is_some() || context_window.is_some() {
+        let reasoning_efforts = draft.and_then(ModelLimitsDraft::to_reasoning_efforts_option);
+
+        if max_output_tokens.is_some() || context_window.is_some() || reasoning_efforts.is_some() {
             result.insert(
                 model_id.clone(),
                 ModelLimits {
-                    max_tokens,
+                    max_output_tokens,
                     context_window,
+                    reasoning_efforts,
                 },
             );
         }
@@ -1080,44 +1131,142 @@ impl App {
                     self.confirm_provider_step_4();
                     return;
                 }
-                let total_fields = wizard.pending_models.len() * 2;
+                let model_count = wizard.pending_models.len();
+                let total_fields = model_count * MODEL_CONFIG_SLOT_COUNT;
                 if total_fields == 0 {
                     wizard.back_to_step_3();
                     self.panel = Some(Panel::Provider(wizard));
                     return;
                 }
                 wizard.model_config_cursor = wizard.model_config_cursor.min(total_fields - 1);
+                wizard.effort_cursor = wizard.effort_cursor.min(4);
+
+                if super::super::input::control(key, 'a') {
+                    if let Some((source_id, _)) = wizard.focused_model_slot_target() {
+                        let source = wizard
+                            .model_limit_drafts
+                            .get(&source_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        for model_id in &wizard.pending_models {
+                            wizard
+                                .model_limit_drafts
+                                .insert(model_id.clone(), source.clone());
+                        }
+                        wizard.error.clear();
+                        let escaped = crate::transcript::display_single_line(&source_id);
+                        wizard.notice = format!(
+                            "Applied settings from {escaped} to {} model(s)",
+                            model_count
+                        );
+                    }
+                    self.panel = Some(Panel::Provider(wizard));
+                    return;
+                }
+
+                if super::super::input::control(key, 'n') || key.code == KeyCode::PageDown {
+                    let cur_model = wizard.model_config_cursor / MODEL_CONFIG_SLOT_COUNT;
+                    let slot = wizard.model_config_cursor % MODEL_CONFIG_SLOT_COUNT;
+                    let next_model = (cur_model + 1) % model_count;
+                    wizard.model_config_cursor = next_model * MODEL_CONFIG_SLOT_COUNT + slot;
+                    wizard.notice.clear();
+                    self.panel = Some(Panel::Provider(wizard));
+                    return;
+                }
+
+                if super::super::input::control(key, 'p') || key.code == KeyCode::PageUp {
+                    let cur_model = wizard.model_config_cursor / MODEL_CONFIG_SLOT_COUNT;
+                    let slot = wizard.model_config_cursor % MODEL_CONFIG_SLOT_COUNT;
+                    let prev_model = (cur_model + model_count - 1) % model_count;
+                    wizard.model_config_cursor = prev_model * MODEL_CONFIG_SLOT_COUNT + slot;
+                    wizard.notice.clear();
+                    self.panel = Some(Panel::Provider(wizard));
+                    return;
+                }
+
                 match key.code {
                     KeyCode::Tab | KeyCode::Down => {
                         wizard.model_config_cursor =
                             (wizard.model_config_cursor + 1) % total_fields;
+                        wizard.notice.clear();
                     }
                     KeyCode::BackTab | KeyCode::Up => {
                         wizard.model_config_cursor =
                             (wizard.model_config_cursor + total_fields - 1) % total_fields;
+                        wizard.notice.clear();
+                    }
+                    KeyCode::Left if no_ctrl_alt => {
+                        if matches!(wizard.focused_model_slot_target(), Some((_, 2))) {
+                            wizard.effort_cursor = (wizard.effort_cursor + 4) % 5;
+                            wizard.notice.clear();
+                        }
+                    }
+                    KeyCode::Right if no_ctrl_alt => {
+                        if matches!(wizard.focused_model_slot_target(), Some((_, 2))) {
+                            wizard.effort_cursor = (wizard.effort_cursor + 1) % 5;
+                            wizard.notice.clear();
+                        }
                     }
                     KeyCode::Backspace => {
-                        if let Some((model_id, is_ctx)) = wizard.focused_model_limit_target() {
+                        if let Some((model_id, slot)) = wizard.focused_model_slot_target() {
                             let draft = wizard.model_limit_drafts.entry(model_id).or_default();
-                            if is_ctx {
-                                draft.context_window.pop();
-                            } else {
-                                draft.max_tokens.pop();
-                                draft.auto_max_tokens = false;
+                            match slot {
+                                0 => {
+                                    draft.max_output_tokens.pop();
+                                }
+                                1 => {
+                                    draft.context_window.pop();
+                                }
+                                _ => {}
                             }
                             wizard.error.clear();
+                            wizard.notice.clear();
                         }
                     }
                     KeyCode::Char(c) if no_ctrl_alt && !c.is_control() => {
-                        if let Some((model_id, is_ctx)) = wizard.focused_model_limit_target() {
+                        if let Some((model_id, slot)) = wizard.focused_model_slot_target() {
                             let draft = wizard.model_limit_drafts.entry(model_id).or_default();
-                            if is_ctx {
-                                draft.context_window.push(c);
-                            } else {
-                                draft.max_tokens.push(c);
-                                draft.auto_max_tokens = false;
+                            match slot {
+                                0 => {
+                                    draft.max_output_tokens.push(c);
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                1 => {
+                                    draft.context_window.push(c);
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                2 => {
+                                    match c {
+                                        'h' | 'H' => {
+                                            wizard.effort_cursor = (wizard.effort_cursor + 4) % 5;
+                                        }
+                                        'l' | 'L' => {
+                                            wizard.effort_cursor = (wizard.effort_cursor + 1) % 5;
+                                        }
+                                        ' ' => {
+                                            let idx = wizard.effort_cursor;
+                                            draft.efforts[idx] = !draft.efforts[idx];
+                                        }
+                                        '1'..='5' => {
+                                            let idx = (c as usize) - ('1' as usize);
+                                            wizard.effort_cursor = idx;
+                                            draft.efforts[idx] = !draft.efforts[idx];
+                                        }
+                                        'a' | 'A' => {
+                                            draft.efforts = [true; 5];
+                                        }
+                                        'n' | 'N' => {
+                                            draft.efforts = [false; 5];
+                                        }
+                                        _ => {}
+                                    }
+                                    wizard.error.clear();
+                                    wizard.notice.clear();
+                                }
+                                _ => {}
                             }
-                            wizard.error.clear();
                         }
                     }
                     _ => {}
@@ -1438,7 +1587,7 @@ impl App {
             models: normalized_models,
             credential: credential_name,
             endpoint: validated.endpoint,
-            max_tokens: None,
+            max_output_tokens: None,
             context_window: None,
             model_limits,
             clear_profile_limits: true,

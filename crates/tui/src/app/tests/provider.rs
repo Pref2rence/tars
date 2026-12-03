@@ -1060,14 +1060,15 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
         );
         for model in &wizard.pending_models {
             let draft = &wizard.model_limit_drafts[model];
-            assert_eq!(draft.max_tokens, "");
+            assert_eq!(draft.max_output_tokens, "");
             assert_eq!(draft.context_window, "");
+            assert_eq!(draft.efforts, [true; 5]);
         }
     } else {
         panic!("expected Step 4 ConfigureModels");
     }
 
-    // Set custom per-model values ONLY on `gpt-5.4` (`max_tokens = 32768`, `context_window = 400000`),
+    // Set custom per-model values ONLY on `gpt-5.4` (`max_output_tokens = 32768`, `context_window = 400000`),
     // leave `custom-discovered-256k` blank -> must NOT infer or prefill 262144!
     app.event(Event::Paste("32768".into()));
     app.event(key(KeyCode::Tab));
@@ -1082,22 +1083,26 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
     app.event(key(KeyCode::Enter));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
-        assert_eq!(wizard.model_limit_drafts["gpt-5.4"].max_tokens, "32768");
+        assert_eq!(
+            wizard.model_limit_drafts["gpt-5.4"].max_output_tokens,
+            "32768"
+        );
         assert_eq!(
             wizard.model_limit_drafts["gpt-5.4"].context_window,
             "400000"
         );
     }
 
-    // Confirm invalid `"0"` on `custom-discovered-256k` max_tokens fails inline and focuses that exact field,
-    // then clear and set distinct values (`16384`, `131072`) and save!
+    // Confirm invalid `"0"` on `custom-discovered-256k` max_output_tokens fails inline and focuses that exact field,
+    // then clear and save!
     app.event(key(KeyCode::Tab)); // gpt-5.4 context_window
-    app.event(key(KeyCode::Tab)); // custom-discovered-256k max_tokens
+    app.event(key(KeyCode::Tab)); // gpt-5.4 thinking efforts
+    app.event(key(KeyCode::Tab)); // custom-discovered-256k max_output_tokens
     app.event(key(KeyCode::Char('0')));
     app.event(key(KeyCode::Enter));
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
-        assert_eq!(wizard.model_config_cursor, 2);
+        assert_eq!(wizard.model_config_cursor, 3);
         assert!(
             wizard.error.contains("custom-discovered-256k"),
             "{}",
@@ -1111,13 +1116,16 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
 
     let saved_profile = &app.options.config.model_profiles()["custom-multi-limits"];
-    assert_eq!(saved_profile.effective_max_tokens("gpt-5.4"), Some(32_768));
+    assert_eq!(
+        saved_profile.effective_max_output_tokens("gpt-5.4"),
+        Some(32_768)
+    );
     assert_eq!(
         saved_profile.effective_context_window("gpt-5.4"),
         Some(400_000)
     );
     assert_eq!(
-        saved_profile.effective_max_tokens("custom-discovered-256k"),
+        saved_profile.effective_max_output_tokens("custom-discovered-256k"),
         None
     );
     assert_eq!(
@@ -1136,7 +1144,7 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
         )
         .unwrap();
     assert_eq!(def_unset.context_window, None);
-    assert_eq!(def_unset.max_tokens, None);
+    assert_eq!(def_unset.max_output_tokens, None);
 
     // 2. OpenAI preset flow: Step 2 -> Step 3 -> Step 4 leaves `gpt-5.4` context_window blank (no inference).
     run_command(&mut app, "provider");
@@ -1158,8 +1166,8 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
         None
     );
 
-    // 3. Anthropic preset defaults Max tokens to `"8192"` in Step 4 and leaves Context window blank,
-    //    and rejects clearing Max tokens before save.
+    // 3. Anthropic preset starts with blank Max output tokens and Context window in Step 4 (no 8192 prefill),
+    //    and rejects submitting empty max_output_tokens before save.
     run_command(&mut app, "provider");
     for _ in 0..2 {
         app.event(key(KeyCode::Down)); // `+ Add model provider`
@@ -1178,18 +1186,22 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
     if let Some(Panel::Provider(wizard)) = &app.panel {
         assert_eq!(wizard.step, ProviderWizardStep::ConfigureModels);
         let first = wizard.pending_models[0].clone();
-        assert_eq!(wizard.model_limit_drafts[&first].max_tokens, "8192");
+        assert_eq!(wizard.model_limit_drafts[&first].max_output_tokens, "");
         assert_eq!(wizard.model_limit_drafts[&first].context_window, "");
+        assert_eq!(wizard.model_limit_drafts[&first].efforts, [true; 5]);
     } else {
         panic!("expected Step 4 for Anthropic");
     }
-    // Clear `8192` -> rejected on Enter
-    for _ in 0..4 {
-        app.event(key(KeyCode::Backspace));
-    }
+    // Empty submit -> rejected on Enter
     app.event(key(KeyCode::Enter));
     if let Some(Panel::Provider(wizard)) = &app.panel {
-        assert!(wizard.error.contains("Anthropic requires max_tokens"));
+        assert!(
+            wizard
+                .error
+                .contains("Anthropic requires max_output_tokens"),
+            "{}",
+            wizard.error
+        );
     }
     // Type `4096` + Tab + `200000` -> saves per-model Anthropic limits!
     app.event(Event::Paste("4096".into()));
@@ -1199,7 +1211,7 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
     until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
     let ant = &app.options.config.model_profiles()["anthropic"];
     let ant_model = ant.model.clone();
-    assert_eq!(ant.effective_max_tokens(&ant_model), Some(4_096));
+    assert_eq!(ant.effective_max_output_tokens(&ant_model), Some(4_096));
     assert_eq!(ant.effective_context_window(&ant_model), Some(200_000));
     let _ = cfg_path;
     server_task.abort();
@@ -1245,7 +1257,7 @@ max_tokens = 1000000
             .as_ref()
             .unwrap()
             .definition()
-            .max_tokens,
+            .max_output_tokens,
         Some(1_000_000)
     );
     // Intentionally leave credential_store_cache as `Unknown` to test race-free immediate `Ctrl-S`.
@@ -1268,10 +1280,13 @@ max_tokens = 1000000
         assert_eq!(wizard.provider, Provider::OpenAiResponses);
         assert_eq!(wizard.endpoint, "https://api.commandcode.ai/v1/responses");
         assert_eq!(
-            wizard.model_limit_drafts["deepseek/deepseek-v4.1-flash"].max_tokens,
+            wizard.model_limit_drafts["deepseek/deepseek-v4.1-flash"].max_output_tokens,
             "1000000"
         );
-        assert_eq!(wizard.model_limit_drafts["gpt-5.4"].max_tokens, "1000000");
+        assert_eq!(
+            wizard.model_limit_drafts["gpt-5.4"].max_output_tokens,
+            "1000000"
+        );
         assert_eq!(
             wizard.selected_models,
             vec!["deepseek/deepseek-v4.1-flash", "gpt-5.4"]
@@ -1334,9 +1349,9 @@ max_tokens = 1000000
         .get("commandcode")
         .cloned()
         .expect("commandcode profile preserved");
-    assert_eq!(updated_profile.max_tokens, None);
+    assert_eq!(updated_profile.max_output_tokens, None);
     assert_eq!(
-        updated_profile.effective_max_tokens("deepseek/deepseek-v4.1-flash"),
+        updated_profile.effective_max_output_tokens("deepseek/deepseek-v4.1-flash"),
         Some(16_384)
     );
     assert_eq!(
@@ -1344,7 +1359,7 @@ max_tokens = 1000000
         Some(128_000)
     );
     assert_eq!(
-        updated_profile.effective_max_tokens("gpt-5.4"),
+        updated_profile.effective_max_output_tokens("gpt-5.4"),
         Some(1_000_000)
     );
     assert_eq!(updated_profile.effective_context_window("gpt-5.4"), None);
@@ -1359,7 +1374,7 @@ max_tokens = 1000000
         Some("sk-cc-stored-0600")
     );
 
-    // `/new` after editing an active provider inherits updated per-model `max_tokens` and `context_window`
+    // `/new` after editing an active provider inherits updated per-model `max_output_tokens` and `context_window`
     // instead of cloning the stale pre-edit SessionDefinition from entries[0].
     run_command(&mut app, "new");
     until(&mut app, |a| {
@@ -1367,7 +1382,7 @@ max_tokens = 1000000
     })
     .await;
     let new_def = app.entries[1].session.as_ref().unwrap().definition();
-    assert_eq!(new_def.max_tokens, Some(16_384));
+    assert_eq!(new_def.max_output_tokens, Some(16_384));
     assert_eq!(new_def.context_window, Some(128_000));
     assert_eq!(
         app.entries[0]
@@ -1375,7 +1390,7 @@ max_tokens = 1000000
             .as_ref()
             .unwrap()
             .definition()
-            .max_tokens,
+            .max_output_tokens,
         Some(1_000_000)
     );
 
@@ -1401,5 +1416,202 @@ max_tokens = 1000000
     assert_eq!(
         app.options.config.model_profiles()["commandcode"].provider,
         Provider::OpenAiResponses
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pe01_pe03_pe04_step4_effort_chips_accordion_sync_narrow_and_effort_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = ModelsDiscoveryServer::start().await;
+
+    let mut app = app_with_config(dir.path(), None);
+    run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom preset (supports custom local endpoint + Anthropic)
+    }
+    app.event(key(KeyCode::Enter)); // Step 2
+    // Cycle OpenAiChat -> OpenAiResponses -> Anthropic -> OpenAiResponses -> Anthropic (never prefills 8192)
+    app.event(key(KeyCode::Left)); // OpenAiChat -> Anthropic
+    app.event(key(KeyCode::Left)); // OpenAiResponses
+    app.event(key(KeyCode::Right)); // Anthropic
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.provider, Provider::Anthropic);
+    }
+    app.event(key(KeyCode::Tab)); // Endpoint
+    app.event(Event::Paste(server.endpoint.clone()));
+    app.event(key(KeyCode::Tab)); // ProfileName (pre-filled with "custom")
+    app.event(Event::Paste("-pe04".into()));
+    app.event(key(KeyCode::Tab)); // ApiKey
+    app.event(Event::Paste("sk-pe04".into()));
+    app.event(key(KeyCode::Enter)); // Step 3
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(
+            w.step,
+            ProviderWizardStep::SelectModels,
+            "step2 error={}",
+            w.error
+        );
+    }
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Provider(w)) if w.step == ProviderWizardStep::SelectModels && !matches!(w.model_fetch_status, ModelFetchStatus::Fetching)),
+    )
+    .await;
+
+    // Select all 3 models (`gpt-5.4`, `gpt-5-mini`, `gpt-4o`).
+    app.event(key(KeyCode::Char(' '))); // gpt-5.4
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Char(' '))); // gpt-5-mini
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Char(' '))); // gpt-4o
+    app.event(key(KeyCode::Enter)); // Step 4
+
+    // Step 4 starts all blank for Anthropic (`PE01`) with all 5 efforts checked (`PE03`/`PE04`).
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.step, ProviderWizardStep::ConfigureModels);
+        assert_eq!(w.pending_models, vec!["gpt-5.4", "gpt-5-mini", "gpt-4o"]);
+        for m in &w.pending_models {
+            assert_eq!(w.model_limit_drafts[m].max_output_tokens, "");
+            assert_eq!(w.model_limit_drafts[m].efforts, [true; 5]);
+        }
+    } else {
+        panic!("expected Step 4");
+    }
+
+    // Accordion renders `gpt-5.4` expanded and siblings collapsed with 1-line summaries.
+    let v80 = screen(&app);
+    assert!(v80.contains("Max output tokens"), "{v80}");
+    assert!(v80.contains("[✓] low"), "{v80}");
+    assert!(v80.contains("▸ gpt-5-mini"), "{v80}");
+    assert!(v80.contains("▸ gpt-4o"), "{v80}");
+
+    // `PgDn` jumps to `gpt-5-mini`, `PgUp` jumps back to `gpt-5.4`.
+    app.event(key(KeyCode::PageDown));
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(
+            w.focused_model_slot_target(),
+            Some(("gpt-5-mini".into(), 0))
+        );
+    }
+    app.event(key(KeyCode::PageUp));
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.focused_model_slot_target(), Some(("gpt-5.4".into(), 0)));
+    }
+
+    // Set limits on `gpt-5.4`: `max_output_tokens = 8192`, `context_window = 200000`,
+    // then move to Slot 2 (`Thinking`) and configure `[low, high, xhigh]`.
+    app.event(Event::Paste("8192".into()));
+    app.event(key(KeyCode::Tab)); // context_window
+    app.event(Event::Paste("200000".into()));
+    app.event(key(KeyCode::Tab)); // Slot 2: Thinking efforts
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.focused_model_slot_target(), Some(("gpt-5.4".into(), 2)));
+    }
+    app.event(key(KeyCode::Char('n'))); // all false
+    assert_eq!(
+        match &app.panel {
+            Some(Panel::Provider(w)) => w.model_limit_drafts["gpt-5.4"].efforts,
+            _ => unreachable!(),
+        },
+        [false; 5]
+    );
+    app.event(key(KeyCode::Char('a'))); // all true
+    app.event(key(KeyCode::Right)); // cursor 1 (`medium`)
+    app.event(key(KeyCode::Char(' '))); // toggle medium off
+    app.event(key(KeyCode::Char('5'))); // toggle max off + move cursor to 4 (`Max`)
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(
+            w.model_limit_drafts["gpt-5.4"].efforts,
+            [true, false, true, true, false]
+        );
+        assert_eq!(w.effort_cursor, 4);
+    }
+
+    // Render on narrow 30×12 screen: no panic and focused chip (`Max`) is centered/visible.
+    let v30 = screen_sized(&app, 30, 12);
+    assert!(v30.contains("Max"), "{v30}");
+
+    // `Ctrl-A` syncs `gpt-5.4` settings (`8192`, `200000`, `[true, false, true, true, false]`)
+    // to `gpt-5-mini` and `gpt-4o`, then adjust `gpt-5-mini` back to all 5 efforts.
+    app.event(ctrl('a'));
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert!(w.notice.contains("Applied settings"), "{}", w.notice);
+        assert_eq!(w.model_limit_drafts["gpt-5-mini"].max_output_tokens, "8192");
+        assert_eq!(
+            w.model_limit_drafts["gpt-4o"].efforts,
+            [true, false, true, true, false]
+        );
+    }
+    app.event(ctrl('n')); // jump to gpt-5-mini slot 2
+    app.event(key(KeyCode::Char('a'))); // gpt-5-mini all efforts enabled -> omits reasoning_efforts when saved
+
+    // Save!
+    app.event(key(KeyCode::Enter));
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert!(w.saving, "step4 save failed: error={}", w.error);
+    }
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+
+    let profile = &app.options.config.model_profiles()["custom-pe04"];
+    assert_eq!(
+        profile.effective_reasoning_efforts("gpt-5.4"),
+        vec!["low", "high", "xhigh"]
+    );
+    assert_eq!(
+        profile.effective_reasoning_efforts("gpt-5-mini"),
+        vec!["low", "medium", "high", "xhigh", "max"]
+    );
+    // All-enabled model omits reasoning_efforts key in ModelLimits.
+    assert_eq!(
+        profile.limits_for("gpt-5-mini").unwrap().reasoning_efforts,
+        None
+    );
+
+    // `provider_saved` already auto-creates & opens session 0 for `custom-pe04` (`gpt-5.4`).
+    until(&mut app, |a| {
+        a.entries.len() == 1 && a.entries[0].session.is_some()
+    })
+    .await;
+
+    app.event(Event::Paste("/effort".into()));
+    app.event(key(KeyCode::Enter));
+    assert!(
+        app.entries[0]
+            .notice
+            .contains("off | low | high | xhigh | default"),
+        "{}",
+        app.entries[0].notice
+    );
+    assert!(
+        !app.entries[0].notice.contains("medium"),
+        "{}",
+        app.entries[0].notice
+    );
+
+    // Tab completion: `/effort m` has no match on gpt-5.4; `/effort l` completes `/effort low`.
+    app.event(Event::Paste("/effort m".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/effort m"]);
+    assert!(
+        app.entries[0].notice.contains("No matching"),
+        "{}",
+        app.entries[0].notice
+    );
+    app.event(ctrl('u'));
+    app.event(Event::Paste("/effort l".into()));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.entries[0].editor.lines(), &["/effort low"]);
+    app.event(ctrl('u'));
+
+    // Submitting `/effort max` rejects cleanly.
+    app.event(Event::Paste("/effort max".into()));
+    app.event(key(KeyCode::Enter));
+    assert!(
+        app.entries[0]
+            .notice
+            .contains("Failed to set reasoning effort"),
+        "{}",
+        app.entries[0].notice
     );
 }

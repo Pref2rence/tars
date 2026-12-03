@@ -1,20 +1,26 @@
 use super::types::AgentModelConfig;
 use crate::definition::{
     ChildModelOverride, CredentialRef, Provider, SessionDefinition, Temperature,
+    canonical_reasoning_efforts, validate_effort_for_model,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// Optional per-model output limit and context window configured under `[profiles.<name>.model_limits.<model>]`.
+/// Optional per-model output limit, context window, and enabled reasoning efforts
+/// configured under `[profiles.<name>.model_limits.<model>]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLimits {
     /// Optional per-call output token cap for this model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
     /// Optional model context window in tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Optional enabled thinking/reasoning effort levels for this model.
+    /// `None` means all standard levels (`low`, `medium`, `high`, `xhigh`, `max`) are enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
 }
 
 /// Credential-free authorized model profile exposed to agent preset and call resolution.
@@ -30,7 +36,7 @@ pub struct ModelProfile {
     /// Optional list of selectable model identifiers configured on this profile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
-    /// Optional explicit per-model `max_tokens` and `context_window` overrides.
+    /// Optional explicit per-model `max_output_tokens`, `context_window`, and `reasoning_efforts` overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_limits: BTreeMap<String, ModelLimits>,
     /// Optional explicit HTTP(S) endpoint URL.
@@ -39,8 +45,8 @@ pub struct ModelProfile {
     /// Credential environment reference (never a plaintext secret).
     pub credential: CredentialRef,
     /// Optional per-call output token cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -87,10 +93,10 @@ impl ModelProfile {
     }
 
     /// Resolves the effective output token cap for `model` (per-model first, then profile default).
-    pub fn effective_max_tokens(&self, model: &str) -> Option<u32> {
+    pub fn effective_max_output_tokens(&self, model: &str) -> Option<u32> {
         self.limits_for(model)
-            .and_then(|limits| limits.max_tokens)
-            .or(self.max_tokens)
+            .and_then(|limits| limits.max_output_tokens)
+            .or(self.max_output_tokens)
     }
 
     /// Resolves the effective context window in tokens for `model` (per-model first, then profile default).
@@ -98,6 +104,15 @@ impl ModelProfile {
         self.limits_for(model)
             .and_then(|limits| limits.context_window)
             .or(self.context_window)
+    }
+
+    /// Resolves the enabled thinking/reasoning effort levels for `model`.
+    /// Returns all standard efforts (`["low", "medium", "high", "xhigh", "max"]`) when unset.
+    pub fn effective_reasoning_efforts(&self, model: &str) -> Vec<String> {
+        let configured = self
+            .limits_for(model)
+            .and_then(|limits| limits.reasoning_efforts.as_deref());
+        canonical_reasoning_efforts(configured)
     }
 }
 
@@ -118,8 +133,8 @@ pub struct ModelConfigInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Temperature>,
     /// Explicit output token cap override.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Resolved effective model and generation parameters for a child agent.
@@ -134,7 +149,7 @@ pub struct EffectiveModelConfig {
     /// Effective credential reference.
     pub credential: CredentialRef,
     /// Effective per-call output token cap.
-    pub max_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
     /// Effective reasoning effort.
     pub reasoning_effort: Option<String>,
     /// Effective sampling temperature.
@@ -164,24 +179,27 @@ pub enum ModelResolutionError {
     /// Explicit reasoning effort was blank.
     #[error("model.reasoning_effort must not be blank")]
     BlankReasoningEffort,
-    /// Zero `max_tokens` cannot produce a response.
-    #[error("model.max_tokens must be positive when set")]
-    InvalidMaxTokens,
+    /// Requested reasoning effort is not enabled for the selected model.
+    #[error("{0}")]
+    UnsupportedReasoningEffort(String),
+    /// Zero `max_output_tokens` cannot produce a response.
+    #[error("model.max_output_tokens must be positive when set")]
+    InvalidMaxOutputTokens,
     /// Temperature exceeds the target protocol's accepted range (`0.0..=1.0` for Anthropic).
     #[error("model.temperature exceeds Anthropic maximum of 1.0")]
     InvalidTemperature,
-    /// Anthropic protocol requires a positive `max_tokens` value.
-    #[error("Anthropic protocol requires max_tokens to be set")]
-    AnthropicMaxTokensRequired,
+    /// Anthropic protocol requires a positive `max_output_tokens` value.
+    #[error("Anthropic protocol requires max_output_tokens to be set")]
+    AnthropicMaxOutputTokensRequired,
 }
 
 /// Resolves preset + call `model` overrides against the parent definition and authorized profiles.
 ///
 /// Switching profile updates provider, model, endpoint, credential, and profile generation defaults,
-/// clears stale parent `render_options` when changing protocol, checks Anthropic `max_tokens` and
+/// clears stale parent `render_options` when changing protocol, checks Anthropic `max_output_tokens` and
 /// `temperature <= 1.0` invariants, and NEVER alters tools, workspace, or permission mode.
 /// When `call_model` selects a different profile than `preset_model`, `preset_model`'s `id`,
-/// `reasoning_effort`, `temperature`, and `max_tokens` are discarded so the new profile's defaults
+/// `reasoning_effort`, `temperature`, and `max_output_tokens` are discarded so the new profile's defaults
 /// apply cleanly underneath `call_model`'s own explicit overrides.
 pub fn resolve_model_override(
     parent: &SessionDefinition,
@@ -215,15 +233,15 @@ pub fn resolve_model_override(
     let temperature = call_model
         .and_then(|c| c.temperature)
         .or_else(|| effective_preset.and_then(|p| p.temperature));
-    let max_tokens = call_model
-        .and_then(|c| c.max_tokens)
-        .or_else(|| effective_preset.and_then(|p| p.max_tokens));
+    let max_output_tokens = call_model
+        .and_then(|c| c.max_output_tokens)
+        .or_else(|| effective_preset.and_then(|p| p.max_output_tokens));
 
     if profile_name.is_none()
         && model_id.is_none()
         && reasoning_effort.is_none()
         && temperature.is_none()
-        && max_tokens.is_none()
+        && max_output_tokens.is_none()
     {
         return Ok(None);
     }
@@ -243,11 +261,11 @@ pub fn resolve_model_override(
     {
         return Err(ModelResolutionError::BlankReasoningEffort);
     }
-    if max_tokens == Some(0) {
-        return Err(ModelResolutionError::InvalidMaxTokens);
+    if max_output_tokens == Some(0) {
+        return Err(ModelResolutionError::InvalidMaxOutputTokens);
     }
 
-    let (effective_provider, effective_temperature, effective_max_tokens, override_out) =
+    let (effective_provider, effective_temperature, effective_max_output_tokens, override_out) =
         if let Some(profile_name) = profile_name {
             let profile = authorized_profiles
                 .get(profile_name.trim())
@@ -255,20 +273,34 @@ pub fn resolve_model_override(
             let final_model = model_id
                 .map(|s| s.trim().to_owned())
                 .unwrap_or_else(|| profile.model.clone());
+            let enabled_efforts = profile
+                .limits_for(&final_model)
+                .and_then(|limits| limits.reasoning_efforts.clone());
             let final_effort = reasoning_effort
-                .map(|s| s.trim().to_owned())
+                .map(|s| {
+                    validate_effort_for_model(s, enabled_efforts.as_deref()).map_err(|err| {
+                        ModelResolutionError::UnsupportedReasoningEffort(err.to_string())
+                    })
+                })
+                .transpose()?
                 .or_else(|| profile.reasoning_effort.clone());
+            if let Some(ref effort) = final_effort {
+                validate_effort_for_model(effort, enabled_efforts.as_deref()).map_err(|err| {
+                    ModelResolutionError::UnsupportedReasoningEffort(err.to_string())
+                })?;
+            }
             let final_temp = temperature.or(profile.temperature);
-            let final_max_tokens =
-                max_tokens.or_else(|| profile.effective_max_tokens(&final_model));
+            let final_max_output_tokens =
+                max_output_tokens.or_else(|| profile.effective_max_output_tokens(&final_model));
             let final_context_window = profile.effective_context_window(&final_model);
             let child_override = ChildModelOverride {
                 provider: Some(profile.provider),
                 model: Some(final_model),
                 endpoint: Some(profile.endpoint.clone()),
                 credential: Some(profile.credential.clone()),
-                max_tokens: Some(final_max_tokens),
+                max_output_tokens: Some(final_max_output_tokens),
                 reasoning_effort: Some(final_effort),
+                enabled_reasoning_efforts: Some(enabled_efforts),
                 temperature: Some(final_temp),
                 extra_body: Some(profile.extra_body.clone()),
                 context_window: Some(final_context_window),
@@ -278,19 +310,28 @@ pub fn resolve_model_override(
             (
                 profile.provider,
                 final_temp,
-                final_max_tokens,
+                final_max_output_tokens,
                 child_override,
             )
         } else {
             let final_temp = temperature.or(parent.temperature);
-            let final_max_tokens = max_tokens.or(parent.max_tokens);
+            let final_max_output_tokens = max_output_tokens.or(parent.max_output_tokens);
+            let normalized_effort = reasoning_effort
+                .map(|s| {
+                    validate_effort_for_model(s, parent.enabled_reasoning_efforts.as_deref())
+                        .map_err(|err| {
+                            ModelResolutionError::UnsupportedReasoningEffort(err.to_string())
+                        })
+                })
+                .transpose()?;
             let child_override = ChildModelOverride {
                 provider: None,
                 model: model_id.map(|s| s.trim().to_owned()),
                 endpoint: None,
                 credential: None,
-                max_tokens: max_tokens.map(Some),
-                reasoning_effort: reasoning_effort.map(|s| Some(s.trim().to_owned())),
+                max_output_tokens: max_output_tokens.map(Some),
+                reasoning_effort: normalized_effort.map(Some),
+                enabled_reasoning_efforts: None,
                 temperature: temperature.map(Some),
                 extra_body: None,
                 context_window: None,
@@ -300,7 +341,7 @@ pub fn resolve_model_override(
             (
                 parent.provider,
                 final_temp,
-                final_max_tokens,
+                final_max_output_tokens,
                 child_override,
             )
         };
@@ -309,8 +350,8 @@ pub fn resolve_model_override(
         if effective_temperature.is_some_and(|t| t.as_f32() > 1.0) {
             return Err(ModelResolutionError::InvalidTemperature);
         }
-        if effective_max_tokens.is_none() {
-            return Err(ModelResolutionError::AnthropicMaxTokensRequired);
+        if effective_max_output_tokens.is_none() {
+            return Err(ModelResolutionError::AnthropicMaxOutputTokensRequired);
         }
     }
 

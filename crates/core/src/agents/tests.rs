@@ -19,8 +19,9 @@ fn sample_parent_definition(root: &Path) -> SessionDefinition {
         retained_work_capacity: 16,
         max_model_rounds: Some(8),
         max_tool_calls: Some(16),
-        max_tokens: Some(2048),
+        max_output_tokens: Some(2048),
         reasoning_effort: Some("medium".into()),
+        enabled_reasoning_efforts: None,
         temperature: Some(Temperature::new(0.4).unwrap()),
         extra_body: Default::default(),
         context_window: Some(64_000),
@@ -118,7 +119,7 @@ fn frontmatter_parses_valid_block_and_inline_variants_with_trimmed_body() {
     assert_eq!(m.id.as_deref(), Some("gpt-4o-mini"));
     assert_eq!(m.reasoning_effort.as_deref(), Some("low"));
     assert_eq!(m.temperature, Some(Temperature::new(0.25).unwrap()));
-    assert_eq!(m.max_tokens, Some(1500));
+    assert_eq!(m.max_output_tokens, Some(1500));
     assert_eq!(parsed.meta.max_model_rounds, Some(6));
     assert_eq!(parsed.meta.timeout_secs, Some(90));
     assert_eq!(
@@ -396,13 +397,14 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             model_limits: BTreeMap::from([(
                 "claude-haiku-4".to_owned(),
                 crate::agents::ModelLimits {
-                    max_tokens: Some(2048),
+                    max_output_tokens: Some(2048),
                     context_window: Some(150_000),
+                    reasoning_efforts: None,
                 },
             )]),
             endpoint: Some("https://anthropic.example.com/v1/messages".into()),
             credential: CredentialRef::Environment("TARS_ANTHROPIC_KEY".into()),
-            max_tokens: Some(4096),
+            max_output_tokens: Some(4096),
             reasoning_effort: None,
             temperature: Some(Temperature::new(0.3).unwrap()),
             extra_body: Default::default(),
@@ -421,7 +423,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             model_limits: Default::default(),
             endpoint: None,
             credential: CredentialRef::Environment("TARS_ANTHROPIC_KEY".into()),
-            max_tokens: None,
+            max_output_tokens: None,
             reasoning_effort: None,
             temperature: None,
             extra_body: Default::default(),
@@ -458,14 +460,14 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         Err(ModelResolutionError::InvalidTemperature)
     );
 
-    // 4. Anthropic missing max_tokens rejected
+    // 4. Anthropic missing max_output_tokens rejected
     let missing_max = ModelConfigInput {
         profile: Some("claude-no-max".into()),
         ..Default::default()
     };
     assert_eq!(
         resolve_model_override(&parent, None, Some(&missing_max), &profiles),
-        Err(ModelResolutionError::AnthropicMaxTokensRequired)
+        Err(ModelResolutionError::AnthropicMaxOutputTokensRequired)
     );
 
     // 5. Valid cross-protocol profile switch + call override clears stale render_options & preserves tools
@@ -474,14 +476,14 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         id: None,
         reasoning_effort: Some("high".into()),
         temperature: Some(Temperature::new(0.8).unwrap()),
-        max_tokens: None,
+        max_output_tokens: None,
     };
     let call_cfg = ModelConfigInput {
         profile: None,
         id: Some("claude-opus-4".into()),
         reasoning_effort: None,
         temperature: Some(Temperature::new(0.5).unwrap()),
-        max_tokens: Some(1024),
+        max_output_tokens: Some(1024),
     };
     let resolved = resolve_model_override(&parent, Some(&preset_cfg), Some(&call_cfg), &profiles)
         .unwrap()
@@ -501,7 +503,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         narrowed.credential,
         CredentialRef::Environment("TARS_ANTHROPIC_KEY".into())
     );
-    assert_eq!(narrowed.max_tokens, Some(1024));
+    assert_eq!(narrowed.max_output_tokens, Some(1024));
     assert_eq!(narrowed.reasoning_effort.as_deref(), Some("high"));
     assert_eq!(narrowed.temperature, Some(Temperature::new(0.5).unwrap()));
     // Stale OpenAiChat render_options (`include_usage`) were cleared!
@@ -511,7 +513,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
     assert_eq!(narrowed.workspace_root, parent.workspace_root);
     assert_eq!(narrowed.permission_mode, parent.permission_mode);
 
-    // 6. Switching `call.model.profile` ignores stale preset.model.{id, effort, temperature, max_tokens}
+    // 6. Switching `call.model.profile` ignores stale preset.model.{id, effort, temperature, max_output_tokens}
     profiles.insert(
         "fast-openai".to_owned(),
         ModelProfile {
@@ -522,7 +524,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
             model_limits: Default::default(),
             endpoint: Some("https://openai.example.com/v1/chat/completions".into()),
             credential: CredentialRef::Environment("OPENAI_KEY".into()),
-            max_tokens: Some(512),
+            max_output_tokens: Some(512),
             reasoning_effort: Some("low".into()),
             temperature: Some(Temperature::new(0.2).unwrap()),
             extra_body: Default::default(),
@@ -536,14 +538,14 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         id: Some("stale-preset-model-id".into()),
         reasoning_effort: Some("minimal".into()),
         temperature: Some(Temperature::new(0.9).unwrap()),
-        max_tokens: Some(999),
+        max_output_tokens: Some(999),
     };
     let switched_call = ModelConfigInput {
         profile: Some("claude".into()),
         id: None,
         reasoning_effort: Some("medium".into()),
         temperature: None,
-        max_tokens: None,
+        max_output_tokens: None,
     };
     let switched = resolve_model_override(
         &parent,
@@ -559,7 +561,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         switched.temperature,
         Some(Some(Temperature::new(0.3).unwrap()))
     );
-    assert_eq!(switched.max_tokens, Some(Some(4096)));
+    assert_eq!(switched.max_output_tokens, Some(Some(4096)));
     assert_eq!(switched.reasoning_effort, Some(Some("medium".to_owned())));
 
     // 7. Per-model limits inside `profile.model_limits` apply when `model.id` selects that model.
@@ -568,12 +570,12 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
         id: Some("claude-haiku-4".into()),
         reasoning_effort: None,
         temperature: None,
-        max_tokens: None,
+        max_output_tokens: None,
     };
     let haiku_resolved = resolve_model_override(&parent, None, Some(&haiku_call), &profiles)
         .unwrap()
         .expect("haiku override");
-    assert_eq!(haiku_resolved.max_tokens, Some(Some(2048)));
+    assert_eq!(haiku_resolved.max_output_tokens, Some(Some(2048)));
     assert_eq!(haiku_resolved.context_window, Some(Some(150_000)));
 }
 
@@ -587,7 +589,7 @@ fn model_profile_available_models_places_primary_first_preserves_order_and_dedup
         model_limits: Default::default(),
         endpoint: None,
         credential: CredentialRef::Store("openai".into()),
-        max_tokens: None,
+        max_output_tokens: None,
         reasoning_effort: None,
         temperature: None,
         extra_body: Default::default(),

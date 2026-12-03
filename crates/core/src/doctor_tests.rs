@@ -210,7 +210,7 @@ api_key_env = "PATH"
     let max_tokens_item = report
         .items
         .iter()
-        .find(|item| item.category == "config" && item.label == "Anthropic max_tokens")
+        .find(|item| item.category == "config" && item.label == "Anthropic max_output_tokens")
         .unwrap();
     assert_eq!(max_tokens_item.status, DoctorStatus::Fail);
 }

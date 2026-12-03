@@ -32,7 +32,7 @@ mod spill;
 mod thinking;
 mod trim;
 
-fn definition(context_window: Option<u64>, max_tokens: Option<u32>) -> SessionDefinition {
+fn definition(context_window: Option<u64>, max_output_tokens: Option<u32>) -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
         model: "fixture".into(),
@@ -42,8 +42,9 @@ fn definition(context_window: Option<u64>, max_tokens: Option<u32>) -> SessionDe
         retained_work_capacity: 8,
         max_model_rounds: Some(3),
         max_tool_calls: Some(8),
-        max_tokens,
+        max_output_tokens,
         reasoning_effort: None,
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
         max_model_attempts: None,

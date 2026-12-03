@@ -11,6 +11,92 @@ use tars_core::{
 
 pub(super) type Values<'a> = HashMap<&'a str, &'a OsString>;
 
+/// Map a known CLI value flag to `(canonical_key, static_raw_flag)` for duplicate/alias tracking.
+pub(super) fn canonical_and_raw_flag(flag: &str) -> Option<(&'static str, &'static str)> {
+    Some(match flag {
+        "--config" => ("--config", "--config"),
+        "--profile" => ("--profile", "--profile"),
+        "--store" => ("--store", "--store"),
+        "--recovery-dir" => ("--recovery-dir", "--recovery-dir"),
+        "--provider" => ("--provider", "--provider"),
+        "--model" => ("--model", "--model"),
+        "--credential" => ("--credential", "--credential"),
+        "--api-key-env" => ("--api-key-env", "--api-key-env"),
+        "--endpoint" => ("--endpoint", "--endpoint"),
+        "--input" => ("--input", "--input"),
+        "--workspace" => ("--workspace", "--workspace"),
+        "--tools" => ("--tools", "--tools"),
+        "--command-network" => ("--command-network", "--command-network"),
+        "--mcp" => ("--mcp", "--mcp"),
+        "--load" => ("--load", "--load"),
+        "--save" => ("--save", "--save"),
+        "--timeout-secs" => ("--timeout-secs", "--timeout-secs"),
+        "--capacity" => ("--capacity", "--capacity"),
+        "--max-model-rounds" => ("--max-model-rounds", "--max-model-rounds"),
+        "--max-tool-calls" => ("--max-tool-calls", "--max-tool-calls"),
+        "--max-output-tokens" => ("--max-output-tokens", "--max-output-tokens"),
+        "--max-tokens" => ("--max-output-tokens", "--max-tokens"),
+        "--reasoning-effort" => ("--reasoning-effort", "--reasoning-effort"),
+        "--effort" => ("--reasoning-effort", "--effort"),
+        "--extra-body" => ("--extra-body", "--extra-body"),
+        "--render-options" => ("--render-options", "--render-options"),
+        "--max-model-attempts" => ("--max-model-attempts", "--max-model-attempts"),
+        "--context-window" => ("--context-window", "--context-window"),
+        "--auto-compact" => ("--auto-compact", "--auto-compact"),
+        "--prompt-cache" => ("--prompt-cache", "--prompt-cache"),
+        "--permission-mode" => ("--permission-mode", "--permission-mode"),
+        "--system" => ("--system", "--system"),
+        "--system-file" => ("--system-file", "--system-file"),
+        "--dynamic-context" => ("--dynamic-context", "--dynamic-context"),
+        "--dynamic-context-file" => ("--dynamic-context-file", "--dynamic-context-file"),
+        "--last" => ("--last", "--last"),
+        "--agent" => ("--agent", "--agent"),
+        "--output" => ("--output", "--output"),
+        "--title" => ("--title", "--title"),
+        "--expected-revision" => ("--expected-revision", "--expected-revision"),
+        "--record" => ("--record", "--record"),
+        "--checkpoint" => ("--checkpoint", "--checkpoint"),
+        "--turn" => ("--turn", "--turn"),
+        "--mode" => ("--mode", "--mode"),
+        _ => return None,
+    })
+}
+
+/// Read the next value for `raw_flag` and insert it under its canonical key,
+/// rejecting empty values (except allowlisted flags) and duplicate/conflicting aliases.
+pub(super) fn insert_option_value<'a>(
+    values: &mut HashMap<&'static str, &'a OsString>,
+    seen_flags: &mut HashMap<&'static str, &'static str>,
+    canonical: &'static str,
+    raw_flag: &'static str,
+    args: &mut std::slice::Iter<'a, OsString>,
+) -> Result<(), CliError> {
+    let value = args
+        .next()
+        .ok_or_else(|| CliError::argument(format!("option {raw_flag} requires a value")))?;
+    if let Some(&prev_flag) = seen_flags.get(canonical) {
+        if prev_flag == raw_flag {
+            return Err(CliError::argument(format!("duplicate option: {raw_flag}")));
+        }
+        return Err(CliError::argument(format!(
+            "conflicting options: {prev_flag} and {raw_flag}"
+        )));
+    }
+    if value.is_empty()
+        && !matches!(
+            canonical,
+            "--tools" | "--mcp" | "--system" | "--dynamic-context" | "--title"
+        )
+    {
+        return Err(CliError::argument(format!(
+            "option {raw_flag} must not be empty"
+        )));
+    }
+    seen_flags.insert(canonical, raw_flag);
+    values.insert(canonical, value);
+    Ok(())
+}
+
 /// Repeatable and boolean prelude/skills options parsed separately from single-value `Values`.
 #[derive(Default)]
 pub(super) struct PreludeCliOptions {
@@ -292,7 +378,7 @@ pub(super) fn definition(
         auto_compact,
         compact_threshold,
         prompt_cache,
-        max_tokens: number("--max-tokens")?
+        max_output_tokens: number("--max-output-tokens")?
             .map(u32::try_from)
             .transpose()
             .map_err(|_| CliError::argument("output token limit too large"))?,
@@ -300,8 +386,16 @@ pub(super) fn definition(
             .map(u32::try_from)
             .transpose()
             .map_err(|_| CliError::argument("model attempt limit too large"))?,
-        // Sent as written: accepted values differ by model and server.
-        reasoning_effort: string(values, "--reasoning-effort")?,
+        // Sent as written (or cleared via `"default"`); accepted values differ by model/server.
+        reasoning_effort: {
+            let raw = string(values, "--reasoning-effort")?;
+            match raw {
+                Some(ref val) if val.eq_ignore_ascii_case("default") => None,
+                other => other,
+            }
+        },
+        clear_reasoning_effort: string(values, "--reasoning-effort")?
+            .is_some_and(|val| val.eq_ignore_ascii_case("default")),
         temperature: None,
         extra_body: string(values, "--extra-body")?
             .map(|value| {

@@ -27,8 +27,8 @@ pub struct ProviderPreset {
     pub endpoint: Option<&'static str>,
     /// Suggested default model identifier for this preset.
     pub suggested_model: &'static str,
-    /// Default `max_tokens` limit when required or recommended by the provider.
-    pub default_max_tokens: Option<u32>,
+    /// Optional default `max_output_tokens` limit (always `None` so presets do not prefill).
+    pub default_max_output_tokens: Option<u32>,
     /// Whether a remote API key is expected (`false` for local endpoints such as Ollama).
     pub requires_api_key: bool,
 }
@@ -41,7 +41,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiResponses,
         endpoint: None,
         suggested_model: "gpt-5.4",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -50,7 +50,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::Anthropic,
         endpoint: None,
         suggested_model: "claude-sonnet-4-6",
-        default_max_tokens: Some(8192),
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -59,7 +59,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiChat,
         endpoint: Some("https://openrouter.ai/api/v1/chat/completions"),
         suggested_model: "anthropic/claude-sonnet-4.6",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -68,7 +68,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiChat,
         endpoint: Some("https://api.deepseek.com/v1/chat/completions"),
         suggested_model: "deepseek-chat",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -77,7 +77,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiChat,
         endpoint: Some("https://api.x.ai/v1/chat/completions"),
         suggested_model: "grok-3",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -86,7 +86,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiChat,
         endpoint: Some("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"),
         suggested_model: "gemini-2.5-pro",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: true,
     },
     ProviderPreset {
@@ -95,7 +95,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         provider: Provider::OpenAiChat,
         endpoint: Some("http://127.0.0.1:11434/v1/chat/completions"),
         suggested_model: "qwen3:8b",
-        default_max_tokens: None,
+        default_max_output_tokens: None,
         requires_api_key: false,
     },
 ];
@@ -124,13 +124,13 @@ pub struct ProfileUpsertInput {
     /// Optional custom HTTP(S) endpoint URL; empty/whitespace-only is treated as `None`.
     pub endpoint: Option<String>,
     /// Optional maximum output tokens per model call (required and positive for Anthropic).
-    pub max_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
     /// Optional model context window in tokens (`Some(0)` is rejected; `None` preserves existing manual config unless `clear_profile_limits` is set).
     pub context_window: Option<u64>,
-    /// Optional explicit per-model output limit and context window map (`[profiles.<name>.model_limits.<model>]`).
+    /// Optional explicit per-model output limit, context window, and reasoning efforts map (`[profiles.<name>.model_limits.<model>]`).
     pub model_limits: BTreeMap<String, ModelLimits>,
-    /// When true, remove profile-level `max_tokens`/`context_window` and replace any existing
-    /// `[profiles.<name>.model_limits.*]` subtables with `model_limits`.
+    /// When true, remove profile-level `max_output_tokens` (or legacy `max_tokens`) / `context_window`
+    /// and replace any existing `[profiles.<name>.model_limits.*]` subtables with `model_limits`.
     pub clear_profile_limits: bool,
 }
 
@@ -141,7 +141,7 @@ struct NormalizedUpsert<'a> {
     models: Vec<&'a str>,
     credential: &'a str,
     endpoint: Option<&'a str>,
-    max_tokens: Option<u32>,
+    max_output_tokens: Option<u32>,
     context_window: Option<u64>,
     model_limits: BTreeMap<&'a str, ModelLimits>,
     clear_profile_limits: bool,
@@ -276,9 +276,9 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         ));
     }
 
-    if input.max_tokens == Some(0) {
+    if input.max_output_tokens == Some(0) {
         return Err(ConfigError::Definition(
-            crate::definition::DefinitionError::InvalidMaxTokens,
+            crate::definition::DefinitionError::InvalidMaxOutputTokens,
         ));
     }
     if input.context_window == Some(0) {
@@ -296,9 +296,9 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         {
             return Err(ConfigError::InvalidProfileModels(profile_name.to_owned()));
         }
-        if limits.max_tokens == Some(0) {
+        if limits.max_output_tokens == Some(0) {
             return Err(ConfigError::Definition(
-                crate::definition::DefinitionError::InvalidMaxTokens,
+                crate::definition::DefinitionError::InvalidMaxOutputTokens,
             ));
         }
         if limits.context_window == Some(0) {
@@ -306,18 +306,35 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
                 crate::definition::DefinitionError::InvalidContextWindow,
             ));
         }
-        if limits.max_tokens.is_some() || limits.context_window.is_some() {
-            normalized_limits.insert(trimmed_id, limits.clone());
+        let normalized_efforts = if let Some(raw_efforts) = &limits.reasoning_efforts {
+            let canon = crate::definition::normalize_reasoning_efforts(raw_efforts)
+                .map_err(ConfigError::Definition)?;
+            (!crate::definition::is_all_standard_efforts(&canon)).then_some(canon)
+        } else {
+            None
+        };
+        if limits.max_output_tokens.is_some()
+            || limits.context_window.is_some()
+            || normalized_efforts.is_some()
+        {
+            normalized_limits.insert(
+                trimmed_id,
+                ModelLimits {
+                    max_output_tokens: limits.max_output_tokens,
+                    context_window: limits.context_window,
+                    reasoning_efforts: normalized_efforts,
+                },
+            );
         }
     }
     if input.provider == Provider::Anthropic {
         for candidate in &unique_models {
             let effective = normalized_limits
                 .get(candidate)
-                .and_then(|limits| limits.max_tokens)
-                .or(input.max_tokens);
+                .and_then(|limits| limits.max_output_tokens)
+                .or(input.max_output_tokens);
             if effective.is_none() {
-                return Err(ConfigError::AnthropicRequiresMaxTokens);
+                return Err(ConfigError::AnthropicRequiresMaxOutputTokens);
             }
         }
     }
@@ -329,7 +346,7 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         models: unique_models,
         credential,
         endpoint,
-        max_tokens: input.max_tokens,
+        max_output_tokens: input.max_output_tokens,
         context_window: input.context_window,
         model_limits: normalized_limits,
         clear_profile_limits: input.clear_profile_limits,
@@ -377,9 +394,9 @@ fn rendered_profile_fields(input: &NormalizedUpsert<'_>) -> Vec<String> {
         lines.push(format!("endpoint = {}", toml_string(ep)));
     }
     if !input.clear_profile_limits
-        && let Some(max_tokens) = input.max_tokens
+        && let Some(max_output_tokens) = input.max_output_tokens
     {
-        lines.push(format!("max_tokens = {max_tokens}"));
+        lines.push(format!("max_output_tokens = {max_output_tokens}"));
     }
     if !input.clear_profile_limits
         && let Some(context_window) = input.context_window
@@ -393,7 +410,10 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
     let mut out = String::new();
     let mut first = true;
     for (model_id, limits) in &input.model_limits {
-        if limits.max_tokens.is_none() && limits.context_window.is_none() {
+        if limits.max_output_tokens.is_none()
+            && limits.context_window.is_none()
+            && limits.reasoning_efforts.is_none()
+        {
             continue;
         }
         if !first {
@@ -406,11 +426,15 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
             input.profile_name,
             toml_string(model_id)
         );
-        if let Some(max_tokens) = limits.max_tokens {
-            let _ = write!(out, "max_tokens = {max_tokens}{eol}");
+        if let Some(max_output_tokens) = limits.max_output_tokens {
+            let _ = write!(out, "max_output_tokens = {max_output_tokens}{eol}");
         }
         if let Some(context_window) = limits.context_window {
             let _ = write!(out, "context_window = {context_window}{eol}");
+        }
+        if let Some(efforts) = &limits.reasoning_efforts {
+            let rendered: Vec<String> = efforts.iter().map(|e| toml_string(e)).collect();
+            let _ = write!(out, "reasoning_efforts = [{}]{eol}", rendered.join(", "));
         }
     }
     out
@@ -817,6 +841,9 @@ fn merge_existing_config(
                         manage_model_limits,
                     )
                 {
+                    if managed_spans.contains_key(key) {
+                        return Err(ConfigError::UnsupportedProfileLayout);
+                    }
                     managed_spans.insert(key, (start_line, end_line));
                     target_last_managed_line = Some(end_line);
                 }
@@ -1026,7 +1053,7 @@ fn merge_existing_config(
 
 fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<String>)> {
     let profile_max = (!input.clear_profile_limits)
-        .then_some(input.max_tokens)
+        .then_some(input.max_output_tokens)
         .flatten();
     let mut lines = vec![
         (
@@ -1052,8 +1079,8 @@ fn desired_key_lines(input: &NormalizedUpsert<'_>) -> Vec<(&'static str, Option<
                 .map(|ep| format!("endpoint = {}", toml_string(ep))),
         ),
         (
-            "max_tokens",
-            profile_max.map(|mt| format!("max_tokens = {mt}")),
+            "max_output_tokens",
+            profile_max.map(|mt| format!("max_output_tokens = {mt}")),
         ),
     ];
     if input.clear_profile_limits {
@@ -1079,7 +1106,7 @@ fn managed_key_name(
         "credential" => Some("credential"),
         "api_key_env" => Some("api_key_env"),
         "endpoint" => Some("endpoint"),
-        "max_tokens" => Some("max_tokens"),
+        "max_output_tokens" | "max_tokens" => Some("max_output_tokens"),
         "context_window" if manage_context_window => Some("context_window"),
         "model_limits" if manage_model_limits => Some("model_limits"),
         _ => None,
@@ -1217,14 +1244,14 @@ mod tests {
         assert_eq!(openai.provider, Provider::OpenAiResponses);
         assert_eq!(openai.endpoint, None);
         assert_eq!(openai.suggested_model, "gpt-5.4");
-        assert_eq!(openai.default_max_tokens, None);
+        assert_eq!(openai.default_max_output_tokens, None);
         assert!(openai.requires_api_key);
 
         let anthropic = find_provider_preset("anthropic").unwrap();
         assert_eq!(anthropic.provider, Provider::Anthropic);
         assert_eq!(anthropic.endpoint, None);
         assert_eq!(anthropic.suggested_model, "claude-sonnet-4-6");
-        assert_eq!(anthropic.default_max_tokens, Some(8192));
+        assert_eq!(anthropic.default_max_output_tokens, None);
         assert!(anthropic.requires_api_key);
 
         let ollama = find_provider_preset("ollama").unwrap();
@@ -1253,7 +1280,7 @@ mod tests {
                 models: Vec::new(),
                 credential: "openai".into(),
                 endpoint: Some("   ".into()),
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1322,7 +1349,7 @@ max_tokens = 8192
                 models: Vec::new(),
                 credential: "openai".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1395,7 +1422,7 @@ mcp = ["echo"]
                 models: Vec::new(),
                 credential: "deepseek".into(),
                 endpoint: Some("https://api.deepseek.com/v1/chat/completions".into()),
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1435,7 +1462,7 @@ mcp = ["missing_server"]
                 models: Vec::new(),
                 credential: "deepseek".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1458,7 +1485,7 @@ mcp = ["missing_server"]
             models: Vec::new(),
             credential: "openai".into(),
             endpoint: None,
-            max_tokens: None,
+            max_output_tokens: None,
             context_window: None,
             model_limits: BTreeMap::new(),
             clear_profile_limits: false,
@@ -1492,12 +1519,12 @@ mcp = ["missing_server"]
                 &config_path,
                 &ProfileUpsertInput {
                     provider: Provider::Anthropic,
-                    max_tokens: None,
+                    max_output_tokens: None,
                     ..valid_input.clone()
                 },
             )
             .unwrap_err(),
-            ConfigError::AnthropicRequiresMaxTokens
+            ConfigError::AnthropicRequiresMaxOutputTokens
         ));
 
         for unsupported in [
@@ -1576,7 +1603,7 @@ temperature = 0.2
                 ],
                 credential: "openrouter".into(),
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1610,7 +1637,7 @@ temperature = 0.2
                 models: vec!["openai/gpt-5.4".into()],
                 credential: "openrouter".into(),
                 endpoint: Some("https://openrouter.ai/api/v1/chat/completions".into()),
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1652,7 +1679,7 @@ models = [
                 models: Vec::new(),
                 credential: "openrouter".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1678,7 +1705,7 @@ models = [
                     models: vec![bad.into()],
                     credential: "openrouter".into(),
                     endpoint: None,
-                    max_tokens: None,
+                    max_output_tokens: None,
                     context_window: None,
                     model_limits: BTreeMap::new(),
                     clear_profile_limits: false,
@@ -1703,7 +1730,7 @@ models = [
                 models: Vec::new(),
                 credential: "local".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: Some(0),
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1725,7 +1752,7 @@ models = [
                 models: Vec::new(),
                 credential: "local".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: Some(262_144),
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1749,7 +1776,7 @@ models = [
                 models: Vec::new(),
                 credential: "local".into(),
                 endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".into()),
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1776,7 +1803,7 @@ models = [
                 models: Vec::new(),
                 credential: "local".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: Some(524_288),
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: false,
@@ -1824,15 +1851,23 @@ credential = "other"
             (
                 "deepseek/deepseek-v4.1-flash".into(),
                 ModelLimits {
-                    max_tokens: Some(16_384),
+                    max_output_tokens: Some(16_384),
                     context_window: Some(128_000),
+                    reasoning_efforts: Some(vec!["low".into(), "high".into()]),
                 },
             ),
             (
                 "gpt-5.4".into(),
                 ModelLimits {
-                    max_tokens: Some(32_768),
+                    max_output_tokens: Some(32_768),
                     context_window: None,
+                    reasoning_efforts: Some(vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                    ]),
                 },
             ),
         ]);
@@ -1845,7 +1880,7 @@ credential = "other"
                 models: vec!["deepseek/deepseek-v4.1-flash".into(), "gpt-5.4".into()],
                 credential: "work".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: limits_1,
                 clear_profile_limits: true,
@@ -1855,6 +1890,12 @@ credential = "other"
         let text_1 = std::fs::read_to_string(&config_path).unwrap();
         assert!(!text_1.contains("999999"), "{text_1}");
         assert!(!text_1.contains("50000"), "{text_1}");
+        assert!(!text_1.contains("max_tokens ="), "{text_1}");
+        assert!(text_1.contains("max_output_tokens = 16384"), "{text_1}");
+        assert!(
+            text_1.contains("reasoning_efforts = [\"low\", \"high\"]"),
+            "{text_1}"
+        );
         assert!(text_1.contains("[profiles.work.extra_body]"), "{text_1}");
         assert!(text_1.contains("[profiles.other]"), "{text_1}");
         assert!(
@@ -1866,7 +1907,8 @@ credential = "other"
             "{text_1}"
         );
         assert_eq!(
-            updated.model_profiles()["work"].effective_max_tokens("deepseek/deepseek-v4.1-flash"),
+            updated.model_profiles()["work"]
+                .effective_max_output_tokens("deepseek/deepseek-v4.1-flash"),
             Some(16_384)
         );
         assert_eq!(
@@ -1875,11 +1917,26 @@ credential = "other"
             Some(128_000)
         );
         assert_eq!(
-            updated.model_profiles()["work"].effective_max_tokens("gpt-5.4"),
+            updated.model_profiles()["work"]
+                .effective_reasoning_efforts("deepseek/deepseek-v4.1-flash"),
+            vec!["low", "high"]
+        );
+        assert_eq!(
+            updated.model_profiles()["work"].effective_max_output_tokens("gpt-5.4"),
             Some(32_768)
         );
         assert_eq!(
             updated.model_profiles()["work"].effective_context_window("gpt-5.4"),
+            None
+        );
+        assert_eq!(
+            updated.model_profiles()["work"].effective_reasoning_efforts("gpt-5.4"),
+            vec!["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            updated.model_profiles()["work"]
+                .limits_for("gpt-5.4")
+                .and_then(|l| l.reasoning_efforts.as_ref()),
             None
         );
 
@@ -1893,7 +1950,7 @@ credential = "other"
                 models: vec!["gpt-5.4".into()],
                 credential: "work".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::new(),
                 clear_profile_limits: true,
@@ -1906,11 +1963,11 @@ credential = "other"
         assert!(text_2.contains("[profiles.work.extra_body]"), "{text_2}");
         assert!(text_2.contains("[profiles.other]"), "{text_2}");
         assert_eq!(
-            cleared.model_profiles()["work"].effective_max_tokens("gpt-5.4"),
+            cleared.model_profiles()["work"].effective_max_output_tokens("gpt-5.4"),
             None
         );
 
-        // Anthropic requires every selected model to have a positive max_tokens (per-model counts).
+        // Anthropic requires every selected model to have a positive max_output_tokens (per-model counts).
         let err = upsert_profile_in_config(
             &config_path,
             &ProfileUpsertInput {
@@ -1920,19 +1977,20 @@ credential = "other"
                 models: vec!["claude-a".into(), "claude-b".into()],
                 credential: "claude".into(),
                 endpoint: None,
-                max_tokens: None,
+                max_output_tokens: None,
                 context_window: None,
                 model_limits: BTreeMap::from([(
                     "claude-a".into(),
                     ModelLimits {
-                        max_tokens: Some(8192),
+                        max_output_tokens: Some(8192),
                         context_window: Some(200_000),
+                        reasoning_efforts: None,
                     },
                 )]),
                 clear_profile_limits: true,
             },
         )
         .unwrap_err();
-        assert!(matches!(err, ConfigError::AnthropicRequiresMaxTokens));
+        assert!(matches!(err, ConfigError::AnthropicRequiresMaxOutputTokens));
     }
 }

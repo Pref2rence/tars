@@ -1560,21 +1560,40 @@ impl ManagedSession {
         state.current_reasoning_effort()
     }
 
+    /// Enabled standard thinking/reasoning effort levels for the active model.
+    ///
+    /// Returns all standard levels (`["low", "medium", "high", "xhigh", "max"]`)
+    /// when unrestricted, or the configured subset (including empty when disabled).
+    pub fn enabled_reasoning_efforts(&self) -> Vec<String> {
+        let state = self.entry.lock();
+        let restricted = state
+            .effective_definition()
+            .and_then(|def| def.enabled_reasoning_efforts);
+        crate::definition::canonical_reasoning_efforts(restricted.as_deref())
+    }
+
+    /// Configured subset of thinking/reasoning effort levels for the active model,
+    /// or `None` when unrestricted.
+    pub fn restricted_reasoning_efforts(&self) -> Option<Vec<String>> {
+        let state = self.entry.lock();
+        state
+            .effective_definition()
+            .and_then(|def| def.enabled_reasoning_efforts)
+    }
+
     /// Replace or reset the running `reasoning_effort` override for this session.
     ///
     /// Passing `None` clears the runtime override and restores the frozen
     /// `SessionDefinition.reasoning_effort`. Passing `Some(value)` trims and
-    /// validates `value`, rejecting blank strings or control characters with
-    /// [`crate::definition::DefinitionError::InvalidReasoningEffort`]. When the
-    /// effective effort changes on an idle persistent session, a save is initiated.
+    /// validates `value` (including checking the active model's enabled effort
+    /// list when restricted), rejecting invalid input with
+    /// [`crate::definition::DefinitionError::InvalidReasoningEffort`] or
+    /// [`crate::definition::DefinitionError::UnsupportedReasoningEffort`].
+    /// When the effective effort changes on an idle persistent session, a save is initiated.
     pub fn set_reasoning_effort(
         &self,
         effort: Option<String>,
     ) -> Result<Option<String>, ApplicationError> {
-        let normalized_input = match effort {
-            Some(raw) => Some(crate::definition::validate_reasoning_effort(&raw)?),
-            None => None,
-        };
         let mut state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed);
@@ -1587,10 +1606,17 @@ impl ManagedSession {
                 "session is currently being forked".into(),
             ));
         }
-        let def_effort = state
+        let effective_def = state
             .effective_definition()
-            .ok_or(ApplicationError::InstanceGone)?
-            .reasoning_effort;
+            .ok_or(ApplicationError::InstanceGone)?;
+        let normalized_input = match effort {
+            Some(raw) => Some(crate::definition::validate_effort_for_model(
+                &raw,
+                effective_def.enabled_reasoning_efforts.as_deref(),
+            )?),
+            None => None,
+        };
+        let def_effort = effective_def.reasoning_effort;
         let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
         let prev_effective = state.current_reasoning_effort();
         let next_override = match normalized_input {

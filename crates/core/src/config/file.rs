@@ -692,9 +692,9 @@ pub enum ConfigError {
     /// Both `credential` and `api_key_env` were set on the same profile.
     #[error("credential and api_key_env cannot both be set")]
     ConflictingCredential,
-    /// Anthropic profiles require a positive `max_tokens` limit.
-    #[error("Anthropic profiles require a positive max_tokens value")]
-    AnthropicRequiresMaxTokens,
+    /// Anthropic profiles require a positive `max_output_tokens` limit.
+    #[error("Anthropic profiles require a positive max_output_tokens value")]
+    AnthropicRequiresMaxOutputTokens,
     /// Configuration file path is a symbolic link.
     #[error("configuration file {0:?} must not be a symlink")]
     SymlinkNotAllowed(PathBuf),

@@ -882,7 +882,7 @@ async fn the_output_reserve_triggers_compaction_below_the_threshold() {
         host.set_test_gateway(as_gateway(&gateway));
         let mut definition = compacting_definition(Some(3_000));
         definition.compact_threshold = 95;
-        definition.max_tokens = max_tokens;
+        definition.max_output_tokens = max_tokens;
         let session = host
             .create(PreparedCreate::persistent(
                 definition,
@@ -2721,7 +2721,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         let gateway = scripted(SummaryBehavior::Fail);
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(1_600));
-        def.max_tokens = Some(200);
+        def.max_output_tokens = Some(200);
         let session = host
             .create(PreparedCreate::persistent(def, earlier_conversation()))
             .await
@@ -2781,7 +2781,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         let gateway = scripted(SummaryBehavior::Text("brief that cannot be saved".into()));
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(1_600));
-        def.max_tokens = Some(200);
+        def.max_output_tokens = Some(200);
         let session = host
             .create(PreparedCreate::persistent(def, earlier_conversation()))
             .await
@@ -2830,7 +2830,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(1_600));
         def.auto_compact = false;
-        def.max_tokens = Some(200);
+        def.max_output_tokens = Some(200);
         let session = host
             .create(PreparedCreate::persistent(def, earlier_conversation()))
             .await
@@ -2875,7 +2875,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         let gateway = scripted(SummaryBehavior::Text("brief ".repeat(900)));
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(10_000));
-        def.max_tokens = Some(7_500);
+        def.max_output_tokens = Some(7_500);
         let tail_user = text_block(1_000);
         let tail_answer = ContextBlock::text(
             BlockId::new(uuid::Uuid::now_v7()),
@@ -2963,7 +2963,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(10_000));
         def.auto_compact = false;
-        def.max_tokens = Some(500);
+        def.max_output_tokens = Some(500);
         let session = host
             .create(PreparedCreate::persistent(def, earlier_conversation()))
             .await
@@ -3012,7 +3012,7 @@ async fn test_be18_abandoned_compaction_and_auto_off_trim_frame_when_over_window
         let gateway = scripted(behavior);
         host.set_test_gateway(as_gateway(&gateway));
         let mut def = compacting_definition(Some(1_600));
-        def.max_tokens = Some(200);
+        def.max_output_tokens = Some(200);
         let session = host
             .create(PreparedCreate::persistent(def, earlier_conversation()))
             .await
@@ -3066,7 +3066,7 @@ async fn test_be19_transient_with_known_window_trims_without_history_or_artifact
     let gateway = scripted(SummaryBehavior::Text("unused".into()));
     host.set_test_gateway(as_gateway(&gateway));
     let mut def = compacting_definition(Some(1_000));
-    def.max_tokens = Some(100);
+    def.max_output_tokens = Some(100);
     let session = host
         .create(PreparedCreate::transient(def, earlier_conversation()))
         .await

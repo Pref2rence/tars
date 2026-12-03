@@ -10,8 +10,9 @@ fn definition() -> SessionDefinition {
         retained_work_capacity: 0,
         max_model_rounds: Some(0),
         max_tool_calls: Some(0),
-        max_tokens: None,
+        max_output_tokens: None,
         reasoning_effort: None,
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
         max_model_attempts: None,
@@ -185,24 +186,24 @@ fn generation_choices_reach_run_options_and_have_no_default() {
     assert_eq!(candidate.run_options().generation.max_tokens, None);
     assert_eq!(candidate.run_options().generation.reasoning_effort, None);
 
-    candidate.max_tokens = Some(2048);
+    candidate.max_output_tokens = Some(2048);
     candidate.reasoning_effort = Some("high".into());
     candidate.validate().unwrap();
     let generation = candidate.run_options().generation;
     assert_eq!(generation.max_tokens, Some(2048));
     assert_eq!(generation.reasoning_effort, Some("high".into()));
     let encoded = serde_json::to_value(&candidate).unwrap();
-    assert_eq!(encoded["max_tokens"], 2048);
+    assert_eq!(encoded["max_output_tokens"], 2048);
     assert_eq!(encoded["reasoning_effort"], "high");
     assert_eq!(
         serde_json::from_value::<SessionDefinition>(encoded).unwrap(),
         candidate
     );
 
-    candidate.max_tokens = Some(0);
+    candidate.max_output_tokens = Some(0);
     assert_eq!(
         candidate.validate().unwrap_err(),
-        DefinitionError::InvalidMaxTokens
+        DefinitionError::InvalidMaxOutputTokens
     );
 }
 
@@ -210,7 +211,7 @@ fn generation_choices_reach_run_options_and_have_no_default() {
 fn a_record_saved_before_the_generation_fields_reads_them_as_unset() {
     let mut encoded = serde_json::to_value(definition()).unwrap();
     let object = encoded.as_object_mut().unwrap();
-    object.remove("max_tokens").unwrap();
+    object.remove("max_output_tokens").unwrap();
     object.remove("reasoning_effort").unwrap();
     let read = serde_json::from_value::<SessionDefinition>(encoded).unwrap();
     assert_eq!(read, definition());
@@ -1052,7 +1053,7 @@ fn temperature_normalizes_negative_zero_validates_bounds_and_wires_run_options()
     assert_eq!(def.run_options().generation.temperature, Some(1.5));
 
     def.provider = Provider::Anthropic;
-    def.max_tokens = Some(1024);
+    def.max_output_tokens = Some(1024);
     assert_eq!(def.validate(), Err(DefinitionError::InvalidTemperature));
     def.temperature = Some(Temperature::new(1.0).unwrap());
     def.validate().unwrap();
@@ -1205,7 +1206,7 @@ fn session_model_override_validate_overlay_and_normalization() {
     use std::collections::BTreeMap;
 
     let mut base = definition();
-    base.max_tokens = Some(1024);
+    base.max_output_tokens = Some(1024);
     base.context_window = Some(64_000);
     base.reasoning_effort = Some("low".into());
     base.temperature = Some(Temperature::new(0.5).unwrap());
@@ -1259,8 +1260,9 @@ fn session_model_override_validate_overlay_and_normalization() {
     profile_limits.insert(
         "claude-sonnet".into(),
         ModelLimits {
-            max_tokens: Some(4096),
+            max_output_tokens: Some(4096),
             context_window: Some(200_000),
+            reasoning_efforts: None,
         },
     );
     let profile = ModelProfile {
@@ -1271,7 +1273,7 @@ fn session_model_override_validate_overlay_and_normalization() {
         model_limits: profile_limits,
         endpoint: Some("https://api.anthropic.com/v1/messages".into()),
         credential: CredentialRef::Store("anthropic".into()),
-        max_tokens: Some(2048),
+        max_output_tokens: Some(2048),
         reasoning_effort: Some("medium".into()),
         temperature: Some(Temperature::new(0.7).unwrap()),
         extra_body: serde_json::Map::new(),
@@ -1282,14 +1284,14 @@ fn session_model_override_validate_overlay_and_normalization() {
     let target: ModelSwitchTarget =
         ModelSwitchTarget::from_profile(&profile, Some("claude-sonnet"), false).unwrap();
     assert_eq!(target.profile.as_deref(), Some("claude"));
-    assert_eq!(target.max_tokens, Some(4096));
+    assert_eq!(target.max_output_tokens, Some(4096));
     assert_eq!(target.context_window, Some(200_000));
     assert!(!target.prompt_cache);
 
     let overlaid = base.with_model_override(Some(&target));
     assert_eq!(overlaid.provider, Provider::Anthropic);
     assert_eq!(overlaid.model, "claude-sonnet");
-    assert_eq!(overlaid.max_tokens, Some(4096));
+    assert_eq!(overlaid.max_output_tokens, Some(4096));
     assert_eq!(overlaid.context_window, Some(200_000));
     assert!(!overlaid.prompt_cache);
     assert_eq!(overlaid.workspace_root, base.workspace_root);
@@ -1297,4 +1299,64 @@ fn session_model_override_validate_overlay_and_normalization() {
     assert_eq!(overlaid.compact_threshold, base.compact_threshold);
     assert_eq!(overlaid.auto_compact, base.auto_compact);
     assert_eq!(overlaid.retained_work_capacity, base.retained_work_capacity);
+}
+
+#[test]
+fn legacy_max_tokens_json_deserializes_and_effort_helpers_validate() {
+    use super::{
+        STANDARD_REASONING_EFFORTS, SessionModelOverride, canonical_reasoning_efforts,
+        is_all_standard_efforts, normalize_reasoning_efforts, validate_effort_for_model,
+    };
+
+    // Legacy SessionDefinition JSON with `"max_tokens"` deserializes into `max_output_tokens`.
+    let mut legacy_def_json = serde_json::to_value(definition()).unwrap();
+    let obj = legacy_def_json.as_object_mut().unwrap();
+    obj.remove("max_output_tokens");
+    obj.insert("max_tokens".into(), serde_json::json!(4096));
+    let decoded_def: SessionDefinition = serde_json::from_value(legacy_def_json).unwrap();
+    assert_eq!(decoded_def.max_output_tokens, Some(4096));
+
+    // Legacy SessionModelOverride JSON with `"max_tokens"` deserializes into `max_output_tokens`.
+    let mut legacy_ovr_json =
+        serde_json::to_value(SessionModelOverride::from_definition(None, &decoded_def)).unwrap();
+    let ovr_obj = legacy_ovr_json.as_object_mut().unwrap();
+    ovr_obj.remove("max_output_tokens");
+    ovr_obj.insert("max_tokens".into(), serde_json::json!(2048));
+    let decoded_ovr: SessionModelOverride = serde_json::from_value(legacy_ovr_json).unwrap();
+    assert_eq!(decoded_ovr.max_output_tokens, Some(2048));
+
+    // Effort normalization preserves canonical order, deduplicates, and expands None to 5 levels.
+    assert_eq!(
+        canonical_reasoning_efforts(None),
+        STANDARD_REASONING_EFFORTS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>()
+    );
+    let normalized =
+        normalize_reasoning_efforts(&["MAX".into(), "low".into(), "high".into(), "Low".into()])
+            .unwrap();
+    assert_eq!(normalized, vec!["low", "high", "max"]);
+    assert!(!is_all_standard_efforts(&normalized));
+    let all = normalize_reasoning_efforts(
+        &STANDARD_REASONING_EFFORTS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    assert!(is_all_standard_efforts(&all));
+    assert_eq!(
+        normalize_reasoning_efforts(&["unknown".into()]).unwrap_err(),
+        DefinitionError::InvalidReasoningEffort
+    );
+    assert_eq!(
+        validate_effort_for_model("HIGH", Some(&normalized)).unwrap(),
+        "high"
+    );
+    assert_eq!(validate_effort_for_model("off", Some(&[])).unwrap(), "off");
+    assert!(matches!(
+        validate_effort_for_model("medium", Some(&normalized)),
+        Err(DefinitionError::UnsupportedReasoningEffort { .. })
+    ));
 }

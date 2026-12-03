@@ -35,8 +35,9 @@ fn definition(provider: Provider, endpoint: &str, root: &std::path::Path) -> Ses
         retained_work_capacity: 8,
         max_model_rounds: Some(16),
         max_tool_calls: Some(16),
-        max_tokens: (provider == Provider::Anthropic).then_some(1024),
+        max_output_tokens: (provider == Provider::Anthropic).then_some(1024),
         reasoning_effort: None,
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
         max_model_attempts: None,
@@ -493,7 +494,7 @@ async fn test_be27_transient_trimming_drops_middle_system_note_and_keeps_fixed_p
 
         let mut def = definition(provider, &fixture.endpoint, root.path());
         def.context_window = Some(2_000);
-        def.max_tokens = Some(500);
+        def.max_output_tokens = Some(500);
         let host = SessionHost::new(None);
         let session = host
             .create(PreparedCreate::transient(
@@ -560,7 +561,7 @@ async fn test_be27_transient_trimming_drops_middle_system_note_and_keeps_fixed_p
         let baseline_fixture = Fixture::new(name, vec![Reply::Answer], None);
         let mut baseline_def = definition(provider, &baseline_fixture.endpoint, root.path());
         baseline_def.context_window = None;
-        baseline_def.max_tokens = Some(500);
+        baseline_def.max_output_tokens = Some(500);
         let baseline_session = host
             .create(PreparedCreate::transient(
                 baseline_def,
@@ -851,7 +852,7 @@ async fn test_mc09_hot_and_cold_micro_compaction_on_all_three_wire_protocols() {
         let mut def = definition(provider, &fixture.endpoint, root.path());
         def.context_window = Some(10_000);
         def.compact_threshold = 70;
-        def.max_tokens = (provider == Provider::Anthropic).then_some(1024);
+        def.max_output_tokens = (provider == Provider::Anthropic).then_some(1024);
 
         let sys = block(
             Role::System,
@@ -964,7 +965,7 @@ async fn test_mc09_hot_and_cold_micro_compaction_on_all_three_wire_protocols() {
         let mut cold_def = definition(provider, &cold_fixture.endpoint, cold_root.path());
         cold_def.context_window = Some(20_000);
         cold_def.compact_threshold = 70;
-        cold_def.max_tokens = (provider == Provider::Anthropic).then_some(1024);
+        cold_def.max_output_tokens = (provider == Provider::Anthropic).then_some(1024);
 
         let mut cold_blocks = vec![
             block(Role::System, "You are the cold-cache wire fixture.".into()),

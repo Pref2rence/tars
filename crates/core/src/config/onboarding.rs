@@ -84,7 +84,7 @@ pub struct OnboardingInput {
     /// Optional custom HTTP(S) endpoint URL; empty/whitespace-only is treated as `None`.
     pub endpoint: Option<String>,
     /// Optional maximum output tokens per model call (required and positive for Anthropic).
-    pub max_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
     /// Initial workspace permission mode for the generated profile.
     pub permission_mode: PermissionMode,
 }
@@ -103,12 +103,12 @@ pub enum OnboardingError {
         "invalid credential environment variable name; expected an env var name such as OPENAI_API_KEY, never a plaintext key"
     )]
     InvalidApiKeyEnv,
-    /// Anthropic profiles require a positive `max_tokens` limit.
-    #[error("Anthropic profiles require a positive max_tokens value")]
-    AnthropicRequiresMaxTokens,
-    /// Explicit `max_tokens` was zero.
-    #[error("max_tokens must be greater than zero")]
-    InvalidMaxTokens,
+    /// Anthropic profiles require a positive `max_output_tokens` limit.
+    #[error("Anthropic profiles require a positive max_output_tokens value")]
+    AnthropicRequiresMaxOutputTokens,
+    /// Explicit `max_output_tokens` was zero.
+    #[error("max_output_tokens must be greater than zero")]
+    InvalidMaxOutputTokens,
     /// Custom endpoint URL failed HTTP(S) validation.
     #[error("endpoint must be a valid HTTP(S) URL without credentials, query, or fragment")]
     InvalidEndpoint,
@@ -145,11 +145,11 @@ pub fn render_initial_config(input: &OnboardingInput) -> Result<String, Onboardi
         return Err(OnboardingError::InvalidApiKeyEnv);
     }
 
-    if input.max_tokens == Some(0) {
-        return Err(OnboardingError::InvalidMaxTokens);
+    if input.max_output_tokens == Some(0) {
+        return Err(OnboardingError::InvalidMaxOutputTokens);
     }
-    if input.provider == Provider::Anthropic && input.max_tokens.is_none() {
-        return Err(OnboardingError::AnthropicRequiresMaxTokens);
+    if input.provider == Provider::Anthropic && input.max_output_tokens.is_none() {
+        return Err(OnboardingError::AnthropicRequiresMaxOutputTokens);
     }
 
     let endpoint = input
@@ -176,8 +176,8 @@ pub fn render_initial_config(input: &OnboardingInput) -> Result<String, Onboardi
     if let Some(ep) = endpoint {
         let _ = writeln!(toml, "endpoint = {}", toml_string(ep));
     }
-    if let Some(max_tokens) = input.max_tokens {
-        let _ = writeln!(toml, "max_tokens = {max_tokens}");
+    if let Some(max_output_tokens) = input.max_output_tokens {
+        let _ = writeln!(toml, "max_output_tokens = {max_output_tokens}");
     }
     let _ = writeln!(
         toml,
@@ -249,7 +249,7 @@ mod tests {
                 _ => "OPENAI_API_KEY".into(),
             },
             endpoint: None,
-            max_tokens: (provider == Provider::Anthropic).then_some(4096),
+            max_output_tokens: (provider == Provider::Anthropic).then_some(4096),
             permission_mode: PermissionMode::Ask,
         }
     }
@@ -275,7 +275,7 @@ mod tests {
                 def.credential,
                 CredentialRef::Environment(input.api_key_env.clone())
             );
-            assert_eq!(def.max_tokens, input.max_tokens);
+            assert_eq!(def.max_output_tokens, input.max_output_tokens);
             assert_eq!(def.initial_permission_mode(), PermissionMode::Ask);
         }
     }
@@ -289,7 +289,7 @@ mod tests {
             model: "  org/model\"quoted\\slash  ".into(),
             api_key_env: " CUSTOM_KEY_1 ".into(),
             endpoint: Some("  https://api.example.com/v1/\"path\"  ".into()),
-            max_tokens: Some(2048),
+            max_output_tokens: Some(2048),
             permission_mode: PermissionMode::AcceptEdits,
         };
         let rendered = render_initial_config(&input).unwrap();
@@ -303,7 +303,7 @@ mod tests {
             def.endpoint.as_deref(),
             Some("https://api.example.com/v1/\"path\"")
         );
-        assert_eq!(def.max_tokens, Some(2048));
+        assert_eq!(def.max_output_tokens, Some(2048));
         assert_eq!(def.initial_permission_mode(), PermissionMode::AcceptEdits);
     }
 
@@ -354,32 +354,32 @@ mod tests {
     }
 
     #[test]
-    fn validates_anthropic_and_positive_max_tokens() {
+    fn validates_anthropic_and_positive_max_output_tokens() {
         let missing = OnboardingInput {
-            max_tokens: None,
+            max_output_tokens: None,
             ..sample_input(Provider::Anthropic)
         };
         assert!(matches!(
             render_initial_config(&missing),
-            Err(OnboardingError::AnthropicRequiresMaxTokens)
+            Err(OnboardingError::AnthropicRequiresMaxOutputTokens)
         ));
 
         let zero_anthropic = OnboardingInput {
-            max_tokens: Some(0),
+            max_output_tokens: Some(0),
             ..sample_input(Provider::Anthropic)
         };
         assert!(matches!(
             render_initial_config(&zero_anthropic),
-            Err(OnboardingError::InvalidMaxTokens)
+            Err(OnboardingError::InvalidMaxOutputTokens)
         ));
 
         let zero_openai = OnboardingInput {
-            max_tokens: Some(0),
+            max_output_tokens: Some(0),
             ..sample_input(Provider::OpenAiChat)
         };
         assert!(matches!(
             render_initial_config(&zero_openai),
-            Err(OnboardingError::InvalidMaxTokens)
+            Err(OnboardingError::InvalidMaxOutputTokens)
         ));
     }
 

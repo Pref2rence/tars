@@ -636,16 +636,10 @@ async fn cc03_resume_command_refreshes_store_and_switches_or_opens_without_stale
         .find(|&n| !second_id.starts_with(&created_id[..n]))
         .unwrap();
     let first_unique = &created_id[..first_unique_len];
-    let first_short = &created_id[..8];
     run_command(&mut app, &format!("resume {first_unique}"));
     until(&mut app, |a| !a.listing).await;
     assert_eq!(app.selected, 0);
-    assert!(
-        app.notice
-            .contains(&format!("Switched to session {first_short}")),
-        "{}",
-        app.notice
-    );
+    assert!(app.notice.is_empty(), "{}", app.notice);
 
     // Counterexample: a failed list() clears `pending_resume_selector` so F5 never leaks it.
     app.pending_resume_selector = Some("never-leak".into());
@@ -748,12 +742,7 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
     assert_eq!(app.entries.len(), 1);
     assert_eq!(app.selected, 0);
     assert_eq!(app.entries[0].id(), entry0_id);
-    assert!(
-        app.notice
-            .contains("Switched active session model to fast (fast-model)"),
-        "{}",
-        app.notice
-    );
+    assert!(app.notice.is_empty(), "{}", app.notice);
     let fast_eff = app.entries[0]
         .session
         .as_ref()
@@ -837,12 +826,7 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
         a.entries.len() == 4 && a.entries[3].session.is_some()
     })
     .await;
-    assert!(
-        app.notice
-            .contains("Switched to profile fast (fast-model) in new session"),
-        "{}",
-        app.notice
-    );
+    assert!(app.notice.is_empty(), "{}", app.notice);
     assert_eq!(app.entries[3].model(), "fast-model");
     assert_eq!(app.entries[3].profile(), Some("fast"));
 
@@ -1404,28 +1388,41 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     assert!(row0.contains("workspace-alpha"), "{row0}");
     assert!(row0.contains("Session "), "{row0}");
 
-    // Locate `Running` and `accept-edits` cells in footer status row.
+    // Locate `Running` in footer status row and `accept-edits` on composer bottom border.
     let status_y = (0..24u16)
         .find(|&y| {
             let row: String = (0..80)
                 .map(|x| buf80.cell((x, y)).unwrap().symbol())
                 .collect();
-            row.contains("mode accept-edits")
+            row.contains("Running") && row.contains("Enter send")
         })
-        .expect("status row with mode accept-edits");
+        .expect("footer status row with Running");
     let status_row: String = (0..80)
         .map(|x| buf80.cell((x, status_y)).unwrap().symbol())
         .collect();
-    assert!(status_row.contains("Running"), "{status_row}");
-    assert!(status_row.contains("mode accept-edits"), "{status_row}");
+    assert!(!status_row.contains("mode accept-edits"), "{status_row}");
+    assert!(!status_row.contains("Saved"), "{status_row}");
     let run_x = status_row.find("Running").unwrap() as u16;
     let run_cell = buf80.cell((run_x, status_y)).unwrap();
     assert_eq!(run_cell.fg, dark.accent);
     assert!(run_cell.modifier.contains(Modifier::BOLD));
-    let mode_x = status_row.find("accept-edits").unwrap() as u16;
-    assert_eq!(buf80.cell((mode_x, status_y)).unwrap().fg, dark.accent);
 
-    // FullAccess highlights in full_access + BOLD.
+    let badge_y = (0..24u16)
+        .find(|&y| {
+            let row: String = (0..80)
+                .map(|x| buf80.cell((x, y)).unwrap().symbol())
+                .collect();
+            row.contains("accept-edits · ")
+        })
+        .expect("composer border row with accept-edits");
+    let badge_row: String = (0..80)
+        .map(|x| buf80.cell((x, badge_y)).unwrap().symbol())
+        .collect();
+    let mode_byte_x = badge_row.find("accept-edits").unwrap();
+    let mode_x = unicode_width::UnicodeWidthStr::width(&badge_row[..mode_byte_x]) as u16;
+    assert_eq!(buf80.cell((mode_x, badge_y)).unwrap().fg, dark.accent);
+
+    // FullAccess highlights in full_access + BOLD on composer bottom border.
     app.entries[0]
         .session
         .as_ref()
@@ -1435,11 +1432,12 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     let mut term80_full = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term80_full.draw(|f| render::draw(f, &app)).unwrap();
     let buf_full = term80_full.backend().buffer();
-    let status_row_full: String = (0..80)
-        .map(|x| buf_full.cell((x, status_y)).unwrap().symbol())
+    let badge_row_full: String = (0..80)
+        .map(|x| buf_full.cell((x, badge_y)).unwrap().symbol())
         .collect();
-    let full_x = status_row_full.find("full-access").unwrap() as u16;
-    let full_cell = buf_full.cell((full_x, status_y)).unwrap();
+    let full_byte_x = badge_row_full.find("full-access").unwrap();
+    let full_x = unicode_width::UnicodeWidthStr::width(&badge_row_full[..full_byte_x]) as u16;
+    let full_cell = buf_full.cell((full_x, badge_y)).unwrap();
     assert_eq!(full_cell.fg, dark.full_access);
     assert!(full_cell.modifier.contains(Modifier::BOLD));
 
@@ -3456,7 +3454,7 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     );
 
     // Empty draft composer on open session: reversed `'A'` of `"Ask something…"`, no `Esc interrupt`,
-    // and `"Idle · Saved"` status mapping.
+    // and quiet footer omitting redundant `Idle` / `Saved`.
     let idle_buf = render_buffer(&app, 100, 24);
     let (prompt_x, prompt_y) = find_prompt_row(&idle_buf).expect("composer prompt");
     let first_placeholder_cell = &idle_buf[(prompt_x + 2, prompt_y)];
@@ -3467,7 +3465,9 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
         .collect();
     assert!(idle_screen.contains("Ask something…"), "{idle_screen}");
     assert!(!idle_screen.contains("Esc interrupt"), "{idle_screen}");
-    assert!(idle_screen.contains("Idle · Saved"), "{idle_screen}");
+    assert!(!idle_screen.contains("Idle"), "{idle_screen}");
+    assert!(!idle_screen.contains("Saved"), "{idle_screen}");
+    assert!(idle_screen.contains("ctx "), "{idle_screen}");
 
     // Typing a draft shows `Ctrl-P commands` instead of `F1 commands`, and `Ctrl-P` opens Commands
     // while keeping the draft intact.

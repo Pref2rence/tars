@@ -38,15 +38,21 @@ capacity = 256
 max_model_rounds = 10
 max_tool_calls = 64
 # Output token limit per model call. No default; the anthropic protocol requires it.
-# max_tokens = 8192
-# Context window in tokens. Omitted values are auto-inferred for recognized model
-# families (or populated from `/models` discovery in `/provider`); explicit values
-# override inference, while unknown/custom models remain unset.
+# (Legacy `max_tokens` key is still accepted on read if `max_output_tokens` is omitted.)
+# max_output_tokens = 8192
+# Context window in tokens. No default; omitted leaves it unknown and disables
+# automatic compaction until explicitly set per model or per profile.
 # context_window = 200000
-# Reasoning effort; runtime-adjustable in the TUI via `/effort` (without mutating
-# the saved definition). On `anthropic`, active values auto-map `thinking` to
+# Reasoning effort; runtime-adjustable in `-p`, `session`, and TUI `/effort` (without
+# mutating the saved definition). On `anthropic`, active values auto-map `thinking` to
 # `adaptive` and `off`/`none` to `disabled` unless `extra_body.thinking` is explicitly set.
-# reasoning_effort = "medium"  # off | none | minimal | low | medium | high | xhigh
+# reasoning_effort = "medium"  # off | low | medium | high | xhigh | max
+#
+# Per-model limits & enabled thinking efforts (override profile defaults for `<model>`):
+# [profiles.default.model_limits."gpt-5.4"]
+# max_output_tokens = 16384
+# context_window = 400000
+# reasoning_efforts = ["low", "medium", "high", "xhigh", "max"]  # omit for all 5; [] = off/default only
 # Model calls per round when the provider fails transiently or rate-limits. Default 1 (no retry).
 # max_model_attempts = 3
 # Initial permission mode for a new session: read-only | ask | accept-edits | full-access.

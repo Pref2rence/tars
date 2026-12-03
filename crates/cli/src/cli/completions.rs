@@ -88,7 +88,7 @@ _tars_completions() {
     fi
 
     local top_commands="run session auth mcp trust tools doctor completions"
-    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-tokens --reasoning-effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
+    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
     local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
     local mcp_commands="list add remove test"
@@ -103,6 +103,10 @@ _tars_completions() {
             ;;
         --permission-mode)
             COMPREPLY=( $(compgen -W "read-only ask accept-edits full-access" -- "$cur") )
+            return 0
+            ;;
+        --reasoning-effort|--effort)
+            COMPREPLY=( $(compgen -W "off low medium high xhigh max default" -- "$cur") )
             return 0
             ;;
         --provider)
@@ -129,7 +133,7 @@ _tars_completions() {
     while [[ $i -lt $COMP_CWORD ]]; do
         local word="${COMP_WORDS[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 i=$((i + 2))
                 continue
                 ;;
@@ -336,6 +340,10 @@ _tars() {
         '--workspace[Workspace root directory]:dir:_files -/'
         '--tools[Comma-separated workspace tools]:tools:'
         '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
+        '--max-output-tokens[Output token limit per model call]:tokens:'
+        '--max-tokens[Legacy alias for --max-output-tokens]:tokens:'
+        '--reasoning-effort[Thinking effort]:effort:(off low medium high xhigh max default)'
+        '--effort[Alias for --reasoning-effort]:effort:(off low medium high xhigh max default)'
         '--code-execution[Enable sandboxed run_code]'
         '--no-code-execution[Disable run_code]'
         '--no-agents[Disable subagent discovery and collaboration tools]'
@@ -354,7 +362,7 @@ _tars() {
     while (( i < CURRENT )); do
         local word="${words[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-tokens|--reasoning-effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 (( i += 2 ))
                 continue
                 ;;
@@ -395,7 +403,11 @@ _tars() {
                 '--stream[Stream incremental text]' \
                 '--stream-json[Stream NDJSON events]' \
                 '--output-format[Output format]:format:(text json stream-json)' \
-                '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)' \
+                '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
+        '--max-output-tokens[Output token limit per model call]:tokens:'
+        '--max-tokens[Legacy alias for --max-output-tokens]:tokens:'
+        '--reasoning-effort[Thinking effort]:effort:(off low medium high xhigh max default)'
+        '--effort[Alias for --reasoning-effort]:effort:(off low medium high xhigh max default)' \
                 '--trust-workspace-rules[Trust workspace permissions.toml]' \
                 '--trust-workspace-agents[Trust workspace agents]' \
                 '--trust-workspace-mcp[Trust workspace .tars/mcp.json]' \
@@ -610,6 +622,10 @@ complete -c tars -l recovery-dir -r -a "(__fish_complete_directories)" -d "Recov
 complete -c tars -l workspace -r -a "(__fish_complete_directories)" -d "Workspace root directory"
 complete -c tars -l tools -r -d "Comma-separated workspace tools"
 complete -c tars -l permission-mode -r -a "read-only ask accept-edits full-access" -d "Permission mode"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from run; or __fish_seen_subcommand_from session" -l max-output-tokens -r -d "Output token limit per model call"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from run; or __fish_seen_subcommand_from session" -l max-tokens -r -d "Legacy alias for --max-output-tokens"
+complete -c tars -l reasoning-effort -r -a "off low medium high xhigh max default" -d "Thinking effort"
+complete -c tars -l effort -r -a "off low medium high xhigh max default" -d "Alias for --reasoning-effort"
 complete -c tars -l code-execution -d "Enable sandboxed run_code"
 complete -c tars -l no-code-execution -d "Disable run_code"
 complete -c tars -l no-agents -d "Disable subagent discovery and collaboration tools"

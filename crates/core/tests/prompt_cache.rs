@@ -24,12 +24,13 @@ fn test_definition(
         retained_work_capacity: 8,
         max_model_rounds: Some(1),
         max_tool_calls: Some(1),
-        max_tokens: if provider == Provider::Anthropic {
+        max_output_tokens: if provider == Provider::Anthropic {
             Some(1024)
         } else {
             None
         },
         reasoning_effort: None,
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
         max_model_attempts: None,

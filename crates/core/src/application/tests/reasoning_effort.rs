@@ -53,7 +53,7 @@ impl ModelGateway for RecordingGateway {
 fn anthropic_definition(default_effort: Option<&str>) -> SessionDefinition {
     let mut def = definition();
     def.provider = Provider::Anthropic;
-    def.max_tokens = Some(4096);
+    def.max_output_tokens = Some(4096);
     def.reasoning_effort = default_effort.map(str::to_owned);
     def.context_window = Some(200_000);
     def
@@ -321,4 +321,86 @@ async fn du06_available_skills_returns_sorted_snapshot_and_empty_after_close() {
         .await
         .unwrap();
     assert!(session.available_skills().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pe03_managed_session_enforces_enabled_reasoning_efforts_and_supports_max() {
+    let store = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(store.path().into()));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let gw = Arc::new(RecordingGateway {
+        captured: captured.clone(),
+        entered: None,
+        release: None,
+        gate_armed: std::sync::atomic::AtomicBool::new(false),
+    });
+    host.set_test_gateway(Some(gw));
+
+    let mut def = anthropic_definition(Some("low"));
+    def.enabled_reasoning_efforts = Some(vec!["low".into(), "max".into()]);
+    let session = host
+        .create(PreparedCreate::persistent(def, Context::default()))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        session.enabled_reasoning_efforts(),
+        vec!["low".to_owned(), "max".to_owned()]
+    );
+    assert_eq!(
+        session.restricted_reasoning_efforts(),
+        Some(vec!["low".to_owned(), "max".to_owned()])
+    );
+
+    // Selecting "max" succeeds and sends adaptive thinking + effort "max".
+    assert_eq!(
+        session
+            .set_reasoning_effort(Some("MAX".into()))
+            .unwrap()
+            .as_deref(),
+        Some("max")
+    );
+    session.wait_saved().await.unwrap();
+    let w1 = session.submit(request("k_max")).unwrap();
+    finished(&session, &w1.work).await;
+    assert_eq!(
+        captured.lock().unwrap()[0].thinking,
+        Some(serde_json::json!({"type": "adaptive"}))
+    );
+    assert_eq!(
+        captured.lock().unwrap()[0].reasoning_effort.as_deref(),
+        Some("max")
+    );
+
+    // Selecting an unenabled level fails cleanly with UnsupportedReasoningEffort without changing state.
+    let err = session
+        .set_reasoning_effort(Some("medium".into()))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ApplicationError::Definition(
+                crate::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+            )
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(session.reasoning_effort().as_deref(), Some("max"));
+
+    // "off" and None ("default") always remain allowed.
+    assert_eq!(
+        session
+            .set_reasoning_effort(Some("off".into()))
+            .unwrap()
+            .as_deref(),
+        Some("off")
+    );
+    assert_eq!(
+        session.set_reasoning_effort(None).unwrap().as_deref(),
+        Some("low")
+    );
+    session.wait_saved().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
 }

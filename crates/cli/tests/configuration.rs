@@ -1387,7 +1387,10 @@ fn profile_definition_errors_exit_as_configuration_errors() {
             "model = 'm'\nendpoint = 'ftp://example.invalid/v1'",
             "endpoint must be an absolute HTTP(S) URL",
         ),
-        ("model = 'm'\nmax_tokens = 0", "max_tokens must be positive"),
+        (
+            "model = 'm'\nmax_tokens = 0",
+            "max_output_tokens must be positive",
+        ),
         (
             "model = 'm'\nmax_model_attempts = 0",
             "max_model_attempts must be positive",
@@ -1436,7 +1439,7 @@ fn explicit_definition_errors_exit_as_argument_errors() {
     let config_path = dir.path().join("config.toml");
     std::fs::write(&config_path, config()).unwrap();
     let cases: &[(&[&str], &str)] = &[
-        (&["--max-tokens", "0"], "max_tokens must be positive"),
+        (&["--max-tokens", "0"], "max_output_tokens must be positive"),
         (
             &["--max-model-attempts", "0"],
             "max_model_attempts must be positive",

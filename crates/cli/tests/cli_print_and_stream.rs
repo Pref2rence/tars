@@ -1096,3 +1096,121 @@ fn ce09_precise_error_messages_and_per_subcommand_help() {
     assert!(tstatus_text.contains("Usage: tars tools status"));
     assert!(!tstatus_text.contains("install rg"));
 }
+
+#[test]
+fn pe05_print_mode_effort_flag_alias_resume_default_and_model_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("tars-home/config.toml");
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&store_dir).unwrap();
+
+    let (endpoint, requests) = serve(
+        "openai-chat",
+        vec![
+            MockReply::Sse(chat_chunked_sse(&["t1"])),
+            MockReply::Sse(chat_chunked_sse(&["t2"])),
+            MockReply::Sse(chat_chunked_sse(&["t3"])),
+            MockReply::Sse(chat_chunked_sse(&["t4"])),
+        ],
+    );
+
+    let config_toml = format!(
+        "version = 1\nstore = '{}'\ndefault_profile = 'p'\n\n[profiles.p]\nprovider = 'openai-chat'\nmodel = 'm-restricted'\nendpoint = '{endpoint}'\napi_key_env = 'PATH'\nmax_output_tokens = 1024\nreasoning_effort = 'medium'\n\n[profiles.p.model_limits.'m-restricted']\nreasoning_efforts = ['low', 'medium', 'high']\n",
+        store_dir.display()
+    );
+    std::fs::write(&cfg_path, &config_toml).unwrap();
+
+    // 1. Transient `-p --effort high` overrides profile default (`medium`) and succeeds.
+    let out = tars_cmd(dir.path())
+        .args(["-p", "--effort", "high", "hello transient"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(requests.lock().unwrap()[0]["reasoning_effort"], "high");
+
+    // 2. Transient `-p --effort max` rejected against `m-restricted` before sending HTTP requests (exit 2).
+    let before_count = requests.lock().unwrap().len();
+    let bad = tars_cmd(dir.path())
+        .args(["-p", "--effort", "max", "should fail"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(stderr.contains("max"), "{stderr}");
+    assert_eq!(requests.lock().unwrap().len(), before_count);
+
+    // 3. Conflicting `--reasoning-effort` + `--effort` OR `--max-output-tokens` + `--max-tokens` rejected (exit 2).
+    let conflict_effort = tars_cmd(dir.path())
+        .args(["-p", "--reasoning-effort", "low", "--effort", "high", "x"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict_effort.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&conflict_effort.stderr)
+            .contains("conflicting options: --reasoning-effort and --effort")
+    );
+    let conflict_max = tars_cmd(dir.path())
+        .args([
+            "-p",
+            "--max-output-tokens",
+            "512",
+            "--max-tokens",
+            "512",
+            "x",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(conflict_max.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&conflict_max.stderr)
+            .contains("conflicting options: --max-output-tokens and --max-tokens")
+    );
+
+    // 4. Saved session: create, then `-p -c --effort low` -> `-p --resume <id> --effort default` ->
+    //    reject `-p -c --effort xhigh` before request!
+    let created = tars_cmd(dir.path())
+        .args(["session", "create", "--max-output-tokens", "777"])
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let conv_id = String::from_utf8(created.stdout).unwrap().trim().to_owned();
+
+    let cont_low = tars_cmd(dir.path())
+        .args(["-p", "-c", "--effort", "low", "follow low"])
+        .output()
+        .unwrap();
+    assert!(cont_low.status.success(), "{cont_low:?}");
+    assert_eq!(requests.lock().unwrap()[1]["reasoning_effort"], "low");
+
+    let resume_def = tars_cmd(dir.path())
+        .args([
+            "-p",
+            "--resume",
+            &conv_id,
+            "--reasoning-effort",
+            "default",
+            "back default",
+        ])
+        .output()
+        .unwrap();
+    assert!(resume_def.status.success(), "{resume_def:?}");
+    assert_eq!(requests.lock().unwrap()[2]["reasoning_effort"], "medium");
+
+    // Reopen check without overriding effort keeps `medium`, and `-c --effort high` works too.
+    let cont_high = tars_cmd(dir.path())
+        .args(["-p", "-c", "--reasoning-effort", "high", "override high"])
+        .output()
+        .unwrap();
+    assert!(cont_high.status.success(), "{cont_high:?}");
+    assert_eq!(requests.lock().unwrap()[3]["reasoning_effort"], "high");
+
+    // Disallowed effort on `-c` exits 2 with zero HTTP requests sent.
+    let before_count = requests.lock().unwrap().len();
+    let bad_resume = tars_cmd(dir.path())
+        .args(["-p", "-c", "--effort", "xhigh", "disallowed"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_resume.status.code(), Some(2), "{bad_resume:?}");
+    assert_eq!(requests.lock().unwrap().len(), before_count);
+}

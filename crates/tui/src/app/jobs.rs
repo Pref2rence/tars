@@ -2094,7 +2094,6 @@ impl App {
             self.cancel_selected_user_shell();
         }
         let entry = &self.entries[pos];
-        let short = entry.id().get(..8).unwrap_or(entry.id()).to_owned();
         let already_open = entry.session.is_some();
         let busy = entry.busy.is_some();
         self.panel = None;
@@ -2114,7 +2113,7 @@ impl App {
             }
             self.seed_entry_from_history_cache(pos);
             self.load_prompt_history();
-            self.notice = format!("Switched to session {short}");
+            self.notice.clear();
         } else if !busy {
             self.seed_entry_from_history_cache(pos);
             self.open();

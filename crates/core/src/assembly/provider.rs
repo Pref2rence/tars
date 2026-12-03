@@ -210,7 +210,7 @@ impl RuntimeModelSlot {
         let transient_trim_window = (!self.has_compaction)
             .then_some(effective_definition.context_window)
             .flatten();
-        let max_tokens = effective_definition.max_tokens;
+        let max_tokens = effective_definition.max_output_tokens;
         let mut guard = self.state.write().expect("runtime model slot lock");
         guard.model_override = model_override;
         guard.effective_definition = effective_definition;
@@ -785,7 +785,7 @@ pub(crate) fn assemble(
                 .is_none()
                 .then_some(effective_definition.context_window)
                 .flatten(),
-            max_tokens: effective_definition.max_tokens,
+            max_tokens: effective_definition.max_output_tokens,
             effective_definition,
             main_gateway: gateways.main,
             summary_gateway: gateways.summary,

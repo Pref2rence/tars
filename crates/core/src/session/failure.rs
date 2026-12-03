@@ -26,7 +26,7 @@ impl ModelFailure {
             ModelInvokeErrorKind::Cancelled => ("cancelled", "model request cancelled"),
             ModelInvokeErrorKind::InvalidRequest => (
                 "invalid_request",
-                "model request was rejected as invalid; check the model, max_tokens (required by anthropic) and reasoning effort",
+                "model request was rejected as invalid; check the model, max_output_tokens (required by anthropic) and reasoning effort",
             ),
             ModelInvokeErrorKind::UnknownOutcome => (
                 "unknown_outcome",

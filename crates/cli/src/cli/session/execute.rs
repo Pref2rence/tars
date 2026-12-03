@@ -770,6 +770,7 @@ async fn run_saved(
         used_stdin_input,
         prepared_images,
         permission_mode,
+        None,
         recovery_dir,
         output_format,
     )
@@ -791,6 +792,7 @@ pub(crate) async fn run_saved_with_format(
     used_stdin_input: bool,
     prepared_images: Vec<tars_core::media::PreparedImage>,
     permission_mode: Option<tars_core::permission::PermissionMode>,
+    reasoning_effort: Option<String>,
     recovery_dir: PathBuf,
     output_format: OutputFormat,
 ) -> (ExitCode, bool) {
@@ -880,6 +882,36 @@ pub(crate) async fn run_saved_with_format(
                 .await;
             return (
                 early_failure_with_format(output_format, &error.to_string()),
+                false,
+            );
+        }
+    }
+    if let Some(raw) = reasoning_effort {
+        let next = if raw.eq_ignore_ascii_case("default") {
+            None
+        } else {
+            Some(raw)
+        };
+        if let Err(error) = session.set_reasoning_effort(next) {
+            let is_arg_error = matches!(
+                error,
+                tars_core::application::ApplicationError::Definition(
+                    tars_core::definition::DefinitionError::InvalidReasoningEffort
+                        | tars_core::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+                )
+            );
+            let _ = host
+                .close(&session.target(), ClosePolicy::DiscardLocal)
+                .await;
+            let _ = early_failure_with_format(output_format, &application_error_message(&error));
+            return (ExitCode::from(if is_arg_error { 2 } else { 1 }), false);
+        }
+        if let Err(error) = session.wait_saved().await {
+            let _ = host
+                .close(&session.target(), ClosePolicy::DiscardLocal)
+                .await;
+            return (
+                early_failure_with_format(output_format, &application_error_message(&error)),
                 false,
             );
         }

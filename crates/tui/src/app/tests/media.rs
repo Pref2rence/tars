@@ -421,7 +421,8 @@ async fn mm07_attachment_bar_layout_height_and_render() {
     assert!(narrow.contains("Images: [1:"), "{narrow}");
     assert!(narrow.contains("visible tail"), "{narrow}");
     assert!(narrow.contains("Enter send"), "{narrow}");
-    assert!(narrow.contains("Completed · Saved"), "{narrow}");
+    assert!(narrow.contains("Completed"), "{narrow}");
+    assert!(!narrow.contains("Saved"), "{narrow}");
 
     // Clearing pending images restores original conversation height (once editor is reset and notices cleared).
     command(&mut app, "image clear");
@@ -641,8 +642,9 @@ async fn mm08_busy_queue_with_images_preview_pop_auto_drain_and_rollback() {
         retained_work_capacity: 8,
         max_model_rounds: Some(1),
         max_tool_calls: Some(1),
-        max_tokens: None,
+        max_output_tokens: None,
         reasoning_effort: None,
+        enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
         max_model_attempts: None,
