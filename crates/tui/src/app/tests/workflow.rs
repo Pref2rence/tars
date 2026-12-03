@@ -354,11 +354,14 @@ async fn wf05_cancel_failed_save_blocked_and_repair_pause_queue_without_auto_sub
         drop(conn);
 
         server.release.add_permits(1);
+        // Wait for both SaveBlocked and Message::Finished (`!turn_in_flight`)
+        // before asserting queue pause state.
         until(&mut app, |a| {
-            a.entries[0]
-                .session
-                .as_ref()
-                .is_some_and(|s| matches!(s.status().save, SaveStatus::SaveBlocked { .. }))
+            !a.entries[0].turn_in_flight
+                && a.entries[0]
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.status().save, SaveStatus::SaveBlocked { .. }))
         })
         .await;
         app.poll();
