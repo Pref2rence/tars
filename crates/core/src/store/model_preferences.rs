@@ -1,0 +1,121 @@
+//! Persistent SQLite per-model reasoning effort preferences (`model_reasoning_preferences`).
+
+use super::{SessionStore, StoreError, schema};
+use rusqlite::{OptionalExtension, params};
+
+fn canonicalize_effort_for_preference(raw: &str) -> Result<String, StoreError> {
+    let trimmed = crate::definition::validate_reasoning_effort(raw)
+        .map_err(|err| StoreError::InvalidDatabase(err.to_string()))?;
+    Ok(crate::definition::canonicalize_known_effort(&trimmed))
+}
+
+impl SessionStore {
+    /// Record the user's most recently selected reasoning effort for `model`
+    /// in `model_reasoning_preferences` so future interactive sessions or model
+    /// switches can reuse it when no explicit configuration overrides it.
+    pub(crate) fn record_model_reasoning_effort(
+        &self,
+        model: &str,
+        effort: &str,
+    ) -> Result<(), StoreError> {
+        let model = model.trim();
+        if model.is_empty() || model.chars().any(char::is_control) {
+            return Ok(());
+        }
+        let canonical = canonicalize_effort_for_preference(effort)?;
+        let updated_at_ms = i64::try_from(crate::time::current_time_ms())
+            .map_err(|_| StoreError::InvalidDatabase("updated_at_ms overflows i64".into()))?;
+
+        let conn = schema::open_read_write(self.db_path())?;
+        let tx = schema::ImmediateTx::begin(&conn)?;
+        conn.execute(
+            "INSERT INTO model_reasoning_preferences (model, reasoning_effort, updated_at_ms)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(model) DO UPDATE SET
+                 reasoning_effort = excluded.reasoning_effort,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![model, &canonical, updated_at_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Read the most recently recorded interactive reasoning effort preference for `model`.
+    ///
+    /// Never creates `<store_root>/tars.db` when absent and returns `Ok(None)`
+    /// for unmigrated schema v1–v7 databases.
+    pub(crate) fn read_model_reasoning_effort(
+        &self,
+        model: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let model = model.trim();
+        if model.is_empty() || model.chars().any(char::is_control) {
+            return Ok(None);
+        }
+        let Some(conn) = schema::open_read_only(self.db_path())? else {
+            return Ok(None);
+        };
+        if schema::read_user_version(&conn)? < 8 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT reasoning_effort
+             FROM model_reasoning_preferences
+             WHERE model = ?1",
+            params![model],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::SessionStore;
+
+    #[test]
+    fn model_reasoning_preferences_roundtrip_overwrites_and_skips_missing_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("store"));
+
+        assert_eq!(store.read_model_reasoning_effort("gpt-5.4").unwrap(), None);
+        assert!(!store.db_path().exists());
+
+        store
+            .record_model_reasoning_effort(" gpt-5.4 ", "HIGH")
+            .unwrap();
+        assert_eq!(
+            store
+                .read_model_reasoning_effort("gpt-5.4")
+                .unwrap()
+                .as_deref(),
+            Some("high")
+        );
+
+        store
+            .record_model_reasoning_effort("gpt-5.4", "off")
+            .unwrap();
+        assert_eq!(
+            store
+                .read_model_reasoning_effort("gpt-5.4")
+                .unwrap()
+                .as_deref(),
+            Some("off")
+        );
+        assert_eq!(
+            store
+                .read_model_reasoning_effort("claude-sonnet-4-6")
+                .unwrap(),
+            None
+        );
+
+        // Blank/control inputs are ignored without panicking or corrupting rows.
+        store.record_model_reasoning_effort("  ", "high").unwrap();
+        assert!(
+            store
+                .record_model_reasoning_effort("gpt-5.4", "   ")
+                .is_err()
+        );
+    }
+}

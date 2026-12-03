@@ -908,6 +908,47 @@ impl SessionHost {
         .await
     }
 
+    /// Persist the user's most recently chosen interactive reasoning effort for
+    /// `model` in SQLite (`model_reasoning_preferences`).
+    ///
+    /// No-ops and returns `Ok(())` when this host has no persistent store
+    /// (`store = None`).
+    pub async fn record_model_reasoning_effort(
+        &self,
+        model: String,
+        effort: String,
+    ) -> Result<(), ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(());
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .record_model_reasoning_effort(&model, &effort)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
+    /// Read the last recorded interactive reasoning effort preference for `model`
+    /// from SQLite (`model_reasoning_preferences`).
+    ///
+    /// Returns `Ok(None)` when this host has no persistent store (`store = None`),
+    /// when `<store_root>/tars.db` does not exist yet, or on schema v1–v7.
+    pub async fn preferred_reasoning_effort(
+        &self,
+        model: String,
+    ) -> Result<Option<String>, ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(None);
+        };
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .read_model_reasoning_effort(&model)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
     /// Fork a cleanly idle, saved session into a physically isolated new session (`WF03`).
     ///
     /// When `source_id` is open in this host, refuses if it is busy, compacting,

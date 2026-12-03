@@ -99,3 +99,48 @@ async fn session_host_prompt_history_sqlite_roundtrip_and_workspace_filtering() 
     );
     assert!(host.list().await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_host_model_reasoning_preferences_noop_when_transient_and_roundtrip_in_sqlite() {
+    let transient = SessionHost::new(None);
+    transient
+        .record_model_reasoning_effort("gpt-5.4".into(), "high".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        transient
+            .preferred_reasoning_effort("gpt-5.4".into())
+            .await
+            .unwrap(),
+        None
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(dir.path().to_path_buf()));
+    assert_eq!(
+        host.preferred_reasoning_effort("gpt-5.4".into())
+            .await
+            .unwrap(),
+        None
+    );
+    host.record_model_reasoning_effort("gpt-5.4".into(), "xhigh".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        host.preferred_reasoning_effort("gpt-5.4".into())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("xhigh")
+    );
+    host.record_model_reasoning_effort("gpt-5.4".into(), "low".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        host.preferred_reasoning_effort("gpt-5.4".into())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("low")
+    );
+}

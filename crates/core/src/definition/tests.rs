@@ -1263,6 +1263,7 @@ fn session_model_override_validate_overlay_and_normalization() {
             max_output_tokens: Some(4096),
             context_window: Some(200_000),
             reasoning_efforts: None,
+            default_reasoning_effort: None,
         },
     );
     let profile = ModelProfile {

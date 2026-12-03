@@ -216,9 +216,18 @@ impl Profile {
                     crate::definition::DefinitionError::InvalidContextWindow,
                 ));
             }
-            if let Some(efforts) = &limits.reasoning_efforts {
-                crate::definition::normalize_reasoning_efforts(efforts)
-                    .map_err(ConfigError::Definition)?;
+            let normalized_efforts = limits
+                .reasoning_efforts
+                .as_deref()
+                .map(crate::definition::normalize_reasoning_efforts)
+                .transpose()
+                .map_err(ConfigError::Definition)?;
+            if let Some(default_effort) = &limits.default_reasoning_effort {
+                crate::definition::validate_effort_for_model(
+                    default_effort,
+                    normalized_efforts.as_deref(),
+                )
+                .map_err(ConfigError::Definition)?;
             }
         }
         Ok(())
@@ -252,6 +261,14 @@ impl Profile {
                 {
                     normalized.reasoning_efforts =
                         (!crate::definition::is_all_standard_efforts(&canon)).then_some(canon);
+                }
+                if let Some(raw_default) = &v.default_reasoning_effort
+                    && let Ok(canon_default) = crate::definition::validate_effort_for_model(
+                        raw_default,
+                        normalized.reasoning_efforts.as_deref(),
+                    )
+                {
+                    normalized.default_reasoning_effort = Some(canon_default);
                 }
                 (k.trim().to_owned(), normalized)
             })
@@ -508,11 +525,22 @@ pub(super) fn resolve(
         .transpose()
         .map_err(ConfigError::Definition)?
         .filter(|efforts| !crate::definition::is_all_standard_efforts(efforts));
+    let per_model_default_effort = per_model_limits
+        .and_then(|limits| limits.default_reasoning_effort.as_deref())
+        .map(|effort| {
+            crate::definition::validate_effort_for_model(
+                effort,
+                enabled_reasoning_efforts.as_deref(),
+            )
+        })
+        .transpose()
+        .map_err(ConfigError::Definition)?;
     let reasoning_effort = if options.clear_reasoning_effort {
         None
     } else {
         options
             .reasoning_effort
+            .or(per_model_default_effort)
             .or_else(|| profile.and_then(|p| p.reasoning_effort.clone()))
     };
     let definition = SessionDefinition {

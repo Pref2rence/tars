@@ -2243,6 +2243,99 @@ reasoning_efforts = []
 }
 
 #[test]
+fn per_model_default_reasoning_effort_precedence_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_cfg = dir.path().join("bad-default-effort.toml");
+    std::fs::write(
+        &bad_cfg,
+        r#"version = 1
+
+[profiles.work]
+provider = "openai-responses"
+model = "gpt-5.4"
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.work.model_limits."gpt-5.4"]
+reasoning_efforts = ["low", "medium"]
+default_reasoning_effort = "max"
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        Config::load(ConfigSource::File(bad_cfg)),
+        Err(super::ConfigError::Definition(
+            crate::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+        ))
+    ));
+
+    let good_cfg = dir.path().join("good-default-effort.toml");
+    std::fs::write(
+        &good_cfg,
+        r#"version = 1
+
+[profiles.work]
+provider = "openai-responses"
+model = "gpt-5.4"
+models = ["gpt-5.4", "gpt-5-mini"]
+api_key_env = "TARS_TEST_KEY"
+reasoning_effort = "low"
+
+[profiles.work.model_limits."gpt-5.4"]
+reasoning_efforts = ["low", "medium", "high"]
+default_reasoning_effort = "HIGH"
+"#,
+    )
+    .unwrap();
+    let cfg = Config::load(ConfigSource::File(good_cfg)).unwrap();
+
+    // Per-model default_reasoning_effort overrides profile.reasoning_effort and normalizes case.
+    let gpt = cfg
+        .definition(Some("work"), DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(gpt.reasoning_effort.as_deref(), Some("high"));
+
+    // Unspecified model falls back to profile.reasoning_effort.
+    let mini = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                model: Some("gpt-5-mini".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(mini.reasoning_effort.as_deref(), Some("low"));
+
+    // Explicit override and clear_reasoning_effort outrank per-model default.
+    let cli_override = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                reasoning_effort: Some("medium".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cli_override.reasoning_effort.as_deref(), Some("medium"));
+    let cleared = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                clear_reasoning_effort: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.reasoning_effort, None);
+    assert_eq!(
+        cfg.model_profiles()["work"]
+            .effective_default_reasoning_effort("gpt-5.4")
+            .as_deref(),
+        Some("high")
+    );
+}
+
+#[test]
 fn tui_theme_parses_all_variants_defaults_to_auto_and_rejects_invalid_or_unknown_fields() {
     use super::TuiTheme;
 

@@ -499,6 +499,7 @@ impl SessionModelOverride {
             }
             None => profile.model.clone(),
         };
+        let default_reasoning_effort = profile.effective_default_reasoning_effort(&model);
         let cfg = Self {
             profile: Some(profile.name.clone()),
             provider: profile.provider,
@@ -510,7 +511,7 @@ impl SessionModelOverride {
             model,
             endpoint: profile.endpoint.clone(),
             credential: profile.credential.clone(),
-            reasoning_effort: profile.reasoning_effort.clone(),
+            reasoning_effort: default_reasoning_effort,
             temperature: profile.temperature,
             extra_body: profile.extra_body.clone(),
             prompt_cache,
@@ -715,10 +716,10 @@ pub fn validate_effort_for_model(
 ) -> Result<String, DefinitionError> {
     let trimmed = validate_reasoning_effort(raw)?;
     if trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
-        return Ok(trimmed);
+        return Ok(canonicalize_known_effort(&trimmed));
     }
     let Some(allowed) = enabled_efforts else {
-        return Ok(trimmed);
+        return Ok(canonicalize_known_effort(&trimmed));
     };
     if let Some(matched) = allowed
         .iter()
@@ -730,6 +731,21 @@ pub fn validate_effort_for_model(
         effort: trimmed,
         allowed: allowed.to_vec(),
     })
+}
+
+/// Normalize known reasoning effort keywords (`low`..`max`, `off`, `none`) to
+/// canonical lowercase while leaving provider-specific custom tokens untouched.
+pub fn canonicalize_known_effort(raw: &str) -> String {
+    let trimmed = raw.trim();
+    for level in STANDARD_REASONING_EFFORTS
+        .iter()
+        .chain(["off", "none"].iter())
+    {
+        if trimmed.eq_ignore_ascii_case(level) {
+            return (*level).to_owned();
+        }
+    }
+    trimmed.to_owned()
 }
 
 /// Validate and normalize a `reasoning_effort` string.

@@ -400,6 +400,7 @@ fn resolve_model_override_handles_profiles_protocols_and_rejections() {
                     max_output_tokens: Some(2048),
                     context_window: Some(150_000),
                     reasoning_efforts: None,
+                    default_reasoning_effort: None,
                 },
             )]),
             endpoint: Some("https://anthropic.example.com/v1/messages".into()),

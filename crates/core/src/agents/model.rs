@@ -21,6 +21,10 @@ pub struct ModelLimits {
     /// `None` means all standard levels (`low`, `medium`, `high`, `xhigh`, `max`) are enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_efforts: Option<Vec<String>>,
+    /// Optional default thinking/reasoning effort for this model when not
+    /// overridden by CLI flags or an interactive runtime choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
 }
 
 /// Credential-free authorized model profile exposed to agent preset and call resolution.
@@ -113,6 +117,14 @@ impl ModelProfile {
             .limits_for(model)
             .and_then(|limits| limits.reasoning_efforts.as_deref());
         canonical_reasoning_efforts(configured)
+    }
+
+    /// Resolves the configured default reasoning effort for `model`
+    /// (per-model `default_reasoning_effort` first, then profile `reasoning_effort`).
+    pub fn effective_default_reasoning_effort(&self, model: &str) -> Option<String> {
+        self.limits_for(model)
+            .and_then(|limits| limits.default_reasoning_effort.clone())
+            .or_else(|| self.reasoning_effort.clone())
     }
 }
 
@@ -283,7 +295,7 @@ pub fn resolve_model_override(
                     })
                 })
                 .transpose()?
-                .or_else(|| profile.reasoning_effort.clone());
+                .or_else(|| profile.effective_default_reasoning_effort(&final_model));
             if let Some(ref effort) = final_effort {
                 validate_effort_for_model(effort, enabled_efforts.as_deref()).map_err(|err| {
                     ModelResolutionError::UnsupportedReasoningEffort(err.to_string())

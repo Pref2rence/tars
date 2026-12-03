@@ -921,6 +921,7 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
             "checkpoint_files",
             "checkpoints",
             "history_records",
+            "model_reasoning_preferences",
             "operations",
             "prompt_history",
             "sessions",
@@ -3706,5 +3707,97 @@ fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
             .unwrap()
             .record
             .is_err()
+    );
+}
+
+#[test]
+fn schema_v8_migrates_v7_and_read_only_guards_model_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("v7-store"));
+    fs::create_dir_all(store.root()).unwrap();
+    let session_id = Uuid::now_v7().to_string();
+
+    let def_json = serde_json::to_string(&definition()).unwrap();
+    let ctx_json = serde_json::to_string(&Context::new()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                session_id        TEXT PRIMARY KEY,
+                revision          INTEGER NOT NULL CHECK (revision >= 0),
+                last_commit_id    TEXT NOT NULL,
+                policy_json       TEXT NOT NULL,
+                entry_agent_id    TEXT NOT NULL,
+                title             TEXT,
+                permission_mode   TEXT,
+                auto_compact      INTEGER,
+                compact_threshold INTEGER,
+                reasoning_effort  TEXT,
+                model_override_json TEXT,
+                usage_json        TEXT,
+                created_at_ms     INTEGER NOT NULL,
+                updated_at_ms     INTEGER NOT NULL
+            );
+            CREATE TABLE agents (
+                session_id         TEXT NOT NULL,
+                agent_id           TEXT NOT NULL,
+                name               TEXT NOT NULL,
+                preset_name        TEXT,
+                interaction        TEXT NOT NULL,
+                definition_json    TEXT NOT NULL,
+                material_revision  INTEGER NOT NULL,
+                context_json       TEXT NOT NULL,
+                history_index_json TEXT NOT NULL DEFAULT '[]',
+                usage_json         TEXT,
+                created_at_ms      INTEGER NOT NULL,
+                updated_at_ms      INTEGER NOT NULL,
+                PRIMARY KEY (session_id, agent_id)
+            );
+            PRAGMA user_version = 7;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (
+                session_id, revision, last_commit_id, policy_json, entry_agent_id,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, 1, ?1, '{\"format\":\"tars-session-v2.4\"}', ?1, 1000, 1000)",
+            params![&session_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO agents (
+                session_id, agent_id, name, preset_name, interaction,
+                definition_json, material_revision, context_json, history_index_json,
+                created_at_ms, updated_at_ms
+             ) VALUES (?1, ?1, 'main', NULL, 'reusable', ?2, 1, ?3, '[]', 1000, 1000)",
+            params![&session_id, &def_json, &ctx_json],
+        )
+        .unwrap();
+    }
+
+    // Read-only lookup on unmigrated v7 DB returns Ok(None) without upgrading schema.
+    assert_eq!(store.read_model_reasoning_effort("gpt-5.4").unwrap(), None);
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(schema::read_user_version(&ro_conn).unwrap(), 7);
+    }
+
+    // Read-write operation migrates v7 -> v8 and stores model preference cleanly.
+    store
+        .record_model_reasoning_effort("gpt-5.4", "xhigh")
+        .unwrap();
+    {
+        let ro_conn = schema::open_read_only(store.db_path()).unwrap().unwrap();
+        assert_eq!(
+            schema::read_user_version(&ro_conn).unwrap(),
+            schema::SCHEMA_VERSION
+        );
+    }
+    assert_eq!(
+        store
+            .read_model_reasoning_effort("gpt-5.4")
+            .unwrap()
+            .as_deref(),
+        Some("xhigh")
     );
 }

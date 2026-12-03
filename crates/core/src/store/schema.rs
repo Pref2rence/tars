@@ -1,4 +1,4 @@
-//! SQLite v7 schema definition, PRAGMA setup, and connection helpers.
+//! SQLite v8 schema definition, PRAGMA setup, and connection helpers.
 
 use super::StoreError;
 use rusqlite::{Connection, OpenFlags};
@@ -6,7 +6,14 @@ use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 7;
+pub(crate) const SCHEMA_VERSION: u32 = 8;
+
+const MODEL_PREFERENCES_DDL: &str = "
+CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
+    model            TEXT PRIMARY KEY,
+    reasoning_effort TEXT NOT NULL,
+    updated_at_ms    INTEGER NOT NULL
+);";
 
 const TRUSTED_WORKSPACES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS trusted_workspaces (
@@ -238,6 +245,12 @@ CREATE TABLE IF NOT EXISTS checkpoint_blobs (
     content    BLOB NOT NULL,
     FOREIGN KEY (session_id, agent_id) REFERENCES agents(session_id, agent_id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
+    model            TEXT PRIMARY KEY,
+    reasoning_effort TEXT NOT NULL,
+    updated_at_ms    INTEGER NOT NULL
+);
 "#;
 
 /// Rolls back an active `BEGIN IMMEDIATE` transaction if dropped before [`Self::commit`].
@@ -390,6 +403,9 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
             }
             if current < 7 {
                 conn.execute_batch("ALTER TABLE sessions ADD COLUMN model_override_json TEXT;")?;
+            }
+            if current < 8 {
+                conn.execute_batch(MODEL_PREFERENCES_DDL)?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;

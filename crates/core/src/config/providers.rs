@@ -313,9 +313,22 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         } else {
             None
         };
+        let normalized_default_effort = if let Some(raw_default) = &limits.default_reasoning_effort
+        {
+            Some(
+                crate::definition::validate_effort_for_model(
+                    raw_default,
+                    normalized_efforts.as_deref(),
+                )
+                .map_err(ConfigError::Definition)?,
+            )
+        } else {
+            None
+        };
         if limits.max_output_tokens.is_some()
             || limits.context_window.is_some()
             || normalized_efforts.is_some()
+            || normalized_default_effort.is_some()
         {
             normalized_limits.insert(
                 trimmed_id,
@@ -323,6 +336,7 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
                     max_output_tokens: limits.max_output_tokens,
                     context_window: limits.context_window,
                     reasoning_efforts: normalized_efforts,
+                    default_reasoning_effort: normalized_default_effort,
                 },
             );
         }
@@ -413,6 +427,7 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
         if limits.max_output_tokens.is_none()
             && limits.context_window.is_none()
             && limits.reasoning_efforts.is_none()
+            && limits.default_reasoning_effort.is_none()
         {
             continue;
         }
@@ -435,6 +450,13 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
         if let Some(efforts) = &limits.reasoning_efforts {
             let rendered: Vec<String> = efforts.iter().map(|e| toml_string(e)).collect();
             let _ = write!(out, "reasoning_efforts = [{}]{eol}", rendered.join(", "));
+        }
+        if let Some(default_effort) = &limits.default_reasoning_effort {
+            let _ = write!(
+                out,
+                "default_reasoning_effort = {}{eol}",
+                toml_string(default_effort)
+            );
         }
     }
     out
@@ -1854,6 +1876,7 @@ credential = "other"
                     max_output_tokens: Some(16_384),
                     context_window: Some(128_000),
                     reasoning_efforts: Some(vec!["low".into(), "high".into()]),
+                    default_reasoning_effort: Some("high".into()),
                 },
             ),
             (
@@ -1868,6 +1891,7 @@ credential = "other"
                         "xhigh".into(),
                         "max".into(),
                     ]),
+                    default_reasoning_effort: None,
                 },
             ),
         ]);
@@ -1896,6 +1920,10 @@ credential = "other"
             text_1.contains("reasoning_efforts = [\"low\", \"high\"]"),
             "{text_1}"
         );
+        assert!(
+            text_1.contains("default_reasoning_effort = \"high\""),
+            "{text_1}"
+        );
         assert!(text_1.contains("[profiles.work.extra_body]"), "{text_1}");
         assert!(text_1.contains("[profiles.other]"), "{text_1}");
         assert!(
@@ -1920,6 +1948,12 @@ credential = "other"
             updated.model_profiles()["work"]
                 .effective_reasoning_efforts("deepseek/deepseek-v4.1-flash"),
             vec!["low", "high"]
+        );
+        assert_eq!(
+            updated.model_profiles()["work"]
+                .effective_default_reasoning_effort("deepseek/deepseek-v4.1-flash")
+                .as_deref(),
+            Some("high")
         );
         assert_eq!(
             updated.model_profiles()["work"].effective_max_output_tokens("gpt-5.4"),
@@ -1985,6 +2019,7 @@ credential = "other"
                         max_output_tokens: Some(8192),
                         context_window: Some(200_000),
                         reasoning_efforts: None,
+                        default_reasoning_effort: None,
                     },
                 )]),
                 clear_profile_limits: true,

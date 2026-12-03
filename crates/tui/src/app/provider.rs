@@ -863,6 +863,7 @@ fn validate_model_limit_drafts(
                     max_output_tokens,
                     context_window,
                     reasoning_efforts,
+                    default_reasoning_effort: None,
                 },
             );
         }

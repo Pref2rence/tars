@@ -9,6 +9,7 @@
 mod checkpoints;
 mod error;
 mod legacy;
+mod model_preferences;
 mod multi_agent;
 mod prompt_history;
 mod record;
