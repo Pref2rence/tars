@@ -233,15 +233,13 @@ mod tests {
 
     #[cfg(unix)]
     fn write_test_editor_script(dir: &std::path::Path, name: &str, body: &str) -> EditorCommand {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).unwrap();
+        // Run via /bin/sh rather than executing the newly written file directly
+        // so concurrent test forks cannot hold its inode open and trigger ETXTBSY.
         EditorCommand {
-            program: path.to_string_lossy().into_owned(),
-            args: Vec::new(),
+            program: "/bin/sh".into(),
+            args: vec![path.to_string_lossy().into_owned()],
         }
     }
 
