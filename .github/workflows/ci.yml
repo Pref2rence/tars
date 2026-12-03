@@ -11,7 +11,7 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all --check
@@ -26,7 +26,7 @@ jobs:
     # holds the policy.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   build:
@@ -36,7 +36,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy
       # The quality job lints Linux; macOS-only (Seatbelt) code is linted
