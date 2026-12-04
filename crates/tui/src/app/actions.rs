@@ -2624,7 +2624,7 @@ impl App {
         }
     }
 
-    fn set_copy_notice(&mut self, message: String) {
+    pub(super) fn set_copy_notice(&mut self, message: String) {
         if let Some(entry) = self.entries.get_mut(self.selected) {
             entry.notice = message;
         } else {

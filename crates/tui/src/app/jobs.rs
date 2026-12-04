@@ -959,6 +959,7 @@ impl App {
                             entry.material_version = Some(view.version);
                             entry.material_retry_after = None;
                             entry.transcript = view.transcript;
+                            entry.sync_pending_thinking_durations();
                             entry.rows = None;
                             entry
                                 .tools
@@ -998,6 +999,7 @@ impl App {
                                 entry.has_unread_output = true;
                             }
                             entry.transcript = transcript;
+                            entry.sync_pending_thinking_durations();
                             entry.rows = None;
                             entry
                                 .tools
@@ -1104,6 +1106,7 @@ impl App {
                                 entry.requested_material_version = Some(view.version);
                                 entry.material_retry_after = None;
                                 entry.transcript = view.transcript;
+                                entry.sync_pending_thinking_durations();
                                 entry.rows = None;
                             } else {
                                 entry.requested_material_version = None;

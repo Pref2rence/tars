@@ -375,3 +375,210 @@ async fn uxp07_find_focus_scroll_label_scrollbar_and_list_highlight_bg() {
     );
     assert!(matches!(&app.panel, Some(Panel::Info { .. })));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mouse_drag_selection_highlights_cjk_safely_and_copies_to_clipboard() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use std::sync::Mutex;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    let mut app = app(dir.path());
+    create(&mut app, &server.endpoint).await;
+    let copied: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let copied_sink = copied.clone();
+    app.clipboard_sink = Some(Box::new(move |bytes: &[u8]| {
+        copied_sink
+            .lock()
+            .unwrap()
+            .push(String::from_utf8(bytes.to_vec()).unwrap());
+        Ok(())
+    }));
+
+    let ctx = Context::from_blocks(vec![
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "hello world"),
+            BlockMeta::from_source("user"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::Assistant, "Alpha 中文 tested line"),
+            BlockMeta::from_source("assistant"),
+        ),
+    ])
+    .unwrap();
+    let tr = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
+    app.entries[0].transcript = tr.clone();
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap(
+        tr,
+        render::transcript_width(100),
+        &app.theme(),
+    ));
+    let buf = render_buf(&app, 100, 24);
+
+    let mouse_ev = |kind, column, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+
+    let assistant_y = (0..buf.area.height)
+        .find(|&y| row_text(&buf, y).contains("Alpha"))
+        .expect("assistant row") as u16;
+    let user_y = (0..buf.area.height)
+        .find(|&y| row_text(&buf, y).contains("› hello world"))
+        .expect("user row") as u16;
+
+    // 1. Single click without moving does not copy or retain highlight.
+    app.event(mouse_ev(
+        MouseEventKind::Down(MouseButton::Left),
+        5,
+        assistant_y,
+    ));
+    app.event(mouse_ev(
+        MouseEventKind::Up(MouseButton::Left),
+        5,
+        assistant_y,
+    ));
+    assert!(app.text_selection.is_none());
+    assert!(copied.lock().unwrap().is_empty());
+
+    // 2. Reverse drag across "Alpha 中" (cols 2..=9, hitting second column of wide '中').
+    let text_x = row_text(&buf, assistant_y).find("Alpha").unwrap() as u16;
+    app.event(mouse_ev(
+        MouseEventKind::Down(MouseButton::Left),
+        text_x + 7, // second cell of '中' (cols +6..=+7)
+        assistant_y,
+    ));
+    app.event(mouse_ev(
+        MouseEventKind::Drag(MouseButton::Left),
+        text_x,
+        assistant_y,
+    ));
+    let mid_buf = render_buf(&app, 100, 24);
+    assert!(
+        mid_buf[(text_x, assistant_y)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    app.event(mouse_ev(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x,
+        assistant_y,
+    ));
+    assert_eq!(copied.lock().unwrap().as_slice(), &["Alpha 中"]);
+    assert!(
+        app.entries[0]
+            .notice
+            .contains("Copied 7 chars to clipboard")
+    );
+
+    // 3. Multi-line drag starting at user block trims right-edge padding spaces cleanly.
+    let user_row_chars: Vec<char> = row_text(&buf, user_y).chars().collect();
+    let user_text_x = user_row_chars
+        .windows(5)
+        .position(|w| w == ['h', 'e', 'l', 'l', 'o'])
+        .expect("hello cell x") as u16;
+    app.event(mouse_ev(
+        MouseEventKind::Down(MouseButton::Left),
+        user_text_x,
+        user_y,
+    ));
+    app.event(mouse_ev(
+        MouseEventKind::Drag(MouseButton::Left),
+        text_x + 4,
+        assistant_y,
+    ));
+    app.event(mouse_ev(
+        MouseEventKind::Up(MouseButton::Left),
+        text_x + 4,
+        assistant_y,
+    ));
+    let last_copied = copied.lock().unwrap().last().unwrap().clone();
+    assert!(last_copied.starts_with("hello world\n"), "{last_copied:?}");
+    assert!(last_copied.ends_with("\nAlpha"), "{last_copied:?}");
+    assert!(!last_copied.contains("     "), "{last_copied:?}");
+
+    // 4. Esc while idle clears finalized selection highlight.
+    assert!(app.text_selection.is_some());
+    app.event(key(KeyCode::Esc));
+    assert!(app.text_selection.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thinking_duration_carries_from_live_preview_to_committed_transcript() {
+    use causa::kernel::{ContentPart, SealedPart, TextPayload};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    let mut app = app(dir.path());
+    create(&mut app, &server.endpoint).await;
+
+    // 1. Simulate recorded reasoning duration handed off from live Preview to committed Context.
+    let thought_text = "Checking repository layout and modular boundaries carefully.";
+    app.entries[0]
+        .record_pending_thinking_duration(thought_text.into(), Duration::from_millis(2450));
+
+    let ctx = Context::from_blocks(vec![
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "inspect"),
+            BlockMeta::from_source("user"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![
+                    ContentPart::Sealed(SealedPart::new(
+                        "anthropic_messages",
+                        serde_json::json!({
+                            "type": "thinking",
+                            "thinking": thought_text,
+                            "signature": "sig"
+                        }),
+                    )),
+                    ContentPart::Text(TextPayload("Done.".into())),
+                ],
+            },
+            BlockMeta::from_source("assistant"),
+        ),
+    ])
+    .unwrap();
+    app.entries[0].transcript = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
+    app.entries[0].sync_pending_thinking_durations();
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap_with_thinking(
+        app.entries[0].transcript.clone(),
+        render::transcript_width(100),
+        &app.theme(),
+        &app.entries[0].thinking,
+    ));
+
+    let screen_with_timer = all_text(&render_buf(&app, 100, 24));
+    assert!(
+        screen_with_timer.contains("◇ Thought for 2.5s, ~") && screen_with_timer.contains("tokens"),
+        "{screen_with_timer}"
+    );
+
+    // 2. Fresh historical block with no live timing falls back honestly to `◇ Thought (~Y tokens)`.
+    let cold_tr = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
+    app.entries[0].thinking = crate::transcript::ThinkingState::default();
+    app.entries[0].transcript = cold_tr.clone();
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap_with_thinking(
+        cold_tr,
+        render::transcript_width(100),
+        &app.theme(),
+        &app.entries[0].thinking,
+    ));
+    let cold_screen = all_text(&render_buf(&app, 100, 24));
+    assert!(
+        cold_screen.contains("◇ Thought (~") && cold_screen.contains("tokens)"),
+        "{cold_screen}"
+    );
+    assert!(!cold_screen.contains("Thought for "), "{cold_screen}");
+}

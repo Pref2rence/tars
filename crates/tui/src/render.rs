@@ -11,6 +11,6 @@ pub(crate) use surface::{
     truncate_spans_display_width,
 };
 pub(crate) use surface::{
-    conversation_height, draw, format_path_clean, format_queued_prompt_preview,
-    format_workspace_label, transcript_width,
+    conversation_height, draw, extract_selected_conversation_text, format_path_clean,
+    format_queued_prompt_preview, format_workspace_label, transcript_width,
 };

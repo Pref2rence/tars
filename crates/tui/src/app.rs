@@ -29,7 +29,8 @@ pub(crate) use startup::Startup;
 pub(crate) use state::CTRL_C_EXIT_GRACE_WINDOW;
 pub(crate) use state::{
     App, AtPopupState, CONFIRM_GUARD_WINDOW, Confirmation, Entry, GuardWindow,
-    PendingClarification, PromptKind, QueuedPrompt, WorkspaceTrustLine, WorkspaceTrustLineKind,
+    PendingClarification, PromptKind, QueuedPrompt, TextSelection, WorkspaceTrustLine,
+    WorkspaceTrustLineKind,
 };
 #[allow(unused_imports)]
 pub(crate) use state::{ChildAgentLiveState, FindState, HistorySearchState, UserShellCard};

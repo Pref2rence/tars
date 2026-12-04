@@ -2466,7 +2466,7 @@ fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `◇ Thought` header — click to fold/unfold (wheel scrolls expanded body)",
         "- `Ctrl-Home` / `Ctrl-End` — jump to top / bottom (`Home`/`End` when empty)",
         "- `/export-md [path]` — export conversation to Markdown",
-        "- `/copy [code [N] | id]` — copy reply, fenced code block, or session ID",
+        "- `Mouse drag` · `/copy [code [N] | id]` — drag-select output or copy reply, code block, or session ID",
         "",
         "## Tools, Permissions & Agents",
         "- `1`/`y`/`Enter` · `2`/`s` · `3`/`w` · `n` · `r` — approval: allow, session, workspace, deny, deny with reason",

@@ -658,27 +658,27 @@ fn reasoning_streams_up_to_six_rows_and_collapses_when_body_or_ready_arrives() {
     assert!(rendered.contains("thought line 4"), "{rendered}");
     assert!(!rendered.contains("thought line 3"), "{rendered}");
 
-    // Body arrival collapses reasoning to one compact count line.
+    // Body arrival collapses reasoning to one compact timed + token-estimated line.
     sender
         .send(event(&work("r1"), 0, text("final body")))
         .unwrap();
     app.poll_progress();
     let rendered = screen(&app, 80, 24);
     assert!(
-        rendered.contains("◇") && rendered.contains("Thinking ("),
+        rendered.contains("◇") && rendered.contains("Thinking for ") && rendered.contains("token"),
         "{rendered}"
     );
     assert!(!rendered.contains("thought line 9"), "{rendered}");
     assert!(rendered.contains("final body"), "{rendered}");
 
-    // ModelOutputReady switches label to Thought (N chars).
+    // ModelOutputReady switches label to Thought for Xs, ~Y tokens.
     sender
         .send(event(&work("r1"), 0, ProgressUpdate::ModelOutputReady))
         .unwrap();
     app.poll_progress();
     let rendered = screen(&app, 80, 24);
     assert!(
-        rendered.contains("◇") && rendered.contains("Thought ("),
+        rendered.contains("◇") && rendered.contains("Thought for ") && rendered.contains("token"),
         "{rendered}"
     );
 }

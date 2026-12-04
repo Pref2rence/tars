@@ -47,6 +47,9 @@ pub(crate) struct Preview {
     show_thinking: bool,
     tool_calls_dirty: bool,
     layout_ready: bool,
+    reasoning_started_at: Option<std::time::Instant>,
+    pub(crate) reasoning_elapsed: Option<std::time::Duration>,
+    reasoning_duration_recorded: bool,
     #[cfg(test)]
     pub reflow_bytes: usize,
 }
@@ -84,6 +87,34 @@ impl Preview {
         self.ready = true;
         self.tool_call_lines.clear();
         self.refresh_reasoning_header();
+    }
+
+    pub(crate) fn note_reasoning_started(&mut self, now: std::time::Instant) {
+        if !self.reasoning.is_empty() && self.reasoning_started_at.is_none() {
+            self.reasoning_started_at = Some(now);
+        }
+    }
+
+    pub(crate) fn finish_reasoning(&mut self, now: std::time::Instant) {
+        if self.reasoning_elapsed.is_none()
+            && let Some(started_at) = self.reasoning_started_at
+        {
+            self.reasoning_elapsed = Some(now.saturating_duration_since(started_at));
+            self.refresh_reasoning_header();
+        }
+    }
+
+    pub(crate) fn take_unrecorded_reasoning_duration(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<(String, std::time::Duration)> {
+        if self.reasoning.is_empty() || self.reasoning_duration_recorded {
+            return None;
+        }
+        self.finish_reasoning(now);
+        let elapsed = self.reasoning_elapsed?;
+        self.reasoning_duration_recorded = true;
+        Some((self.reasoning.clone(), elapsed))
     }
 
     pub fn append(&mut self, delta: &str, truncated: bool) {
@@ -170,12 +201,19 @@ impl Preview {
         self.reasoning_header = if !self.is_reasoning_collapsed() {
             format!("{glyph} Thinking…")
         } else if self.ready {
-            format!("{glyph} Thought ({} chars)", self.reasoning.chars().count())
+            let summary = crate::transcript::format_thinking_header_label(
+                "Thought",
+                &self.reasoning,
+                self.reasoning_elapsed,
+            );
+            format!("{glyph} {summary}")
         } else {
-            format!(
-                "{glyph} Thinking ({} chars)",
-                self.reasoning.chars().count()
-            )
+            let summary = crate::transcript::format_thinking_header_label(
+                "Thinking",
+                &self.reasoning,
+                self.reasoning_elapsed,
+            );
+            format!("{glyph} {summary}")
         };
     }
 

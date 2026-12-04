@@ -154,12 +154,13 @@ pub(crate) struct ThinkingSegment {
 /// inside the block instead of growing the conversation.
 pub(crate) const MAX_THINKING_ROWS: usize = 12;
 
-/// Per-conversation UI state for persisted thinking blocks: which ones are open
-/// and how far their bounded body has been scrolled.
+/// Per-conversation UI state for persisted thinking blocks: which ones are open,
+/// how far their bounded body has been scrolled, and optional live-captured durations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ThinkingState {
     open: std::collections::HashSet<BlockId>,
     scroll: std::collections::HashMap<BlockId, usize>,
+    durations: std::collections::HashMap<BlockId, std::time::Duration>,
 }
 
 impl ThinkingState {
@@ -169,6 +170,14 @@ impl ThinkingState {
 
     pub(crate) fn scroll(&self, block_id: BlockId) -> usize {
         self.scroll.get(&block_id).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn duration(&self, block_id: BlockId) -> Option<std::time::Duration> {
+        self.durations.get(&block_id).copied()
+    }
+
+    pub(crate) fn record_duration(&mut self, block_id: BlockId, elapsed: std::time::Duration) {
+        self.durations.entry(block_id).or_insert(elapsed);
     }
 
     /// Flip one block's disclosure state.
@@ -2612,6 +2621,26 @@ fn wrap_segments(
     (out, hits, thinking_totals)
 }
 
+pub(crate) fn estimate_thinking_tokens(body: &str) -> u64 {
+    (body.len() as u64).div_ceil(3).max(1)
+}
+
+pub(crate) fn format_thinking_header_label(
+    verb: &str,
+    body: &str,
+    elapsed: Option<std::time::Duration>,
+) -> String {
+    let tokens = estimate_thinking_tokens(body);
+    let unit = if tokens == 1 { "token" } else { "tokens" };
+    match elapsed {
+        Some(duration) => format!(
+            "{verb} for {:.1}s, ~{tokens} {unit}",
+            duration.as_secs_f64()
+        ),
+        None => format!("{verb} (~{tokens} {unit})"),
+    }
+}
+
 /// Wrap one persisted thinking block. Returns the header-row count (usually one,
 /// but the header may wrap on very narrow terminals) and the visible body rows.
 fn wrap_thinking(
@@ -2644,7 +2673,12 @@ fn wrap_thinking(
 
     let mut header = match item.kind {
         ThinkingKind::Text => {
-            format!("{glyph} Thought ({} chars)", item.body.chars().count())
+            let summary = format_thinking_header_label(
+                "Thought",
+                &item.body,
+                thinking.duration(item.block_id),
+            );
+            format!("{glyph} {summary}")
         }
         ThinkingKind::Redacted => format!("{glyph} Thought (redacted)"),
         ThinkingKind::Encrypted => format!("{glyph} Thought (encrypted)"),
@@ -5209,7 +5243,8 @@ mod tests {
         let collapsed: Vec<String> = (0..rows.len())
             .map(|index| rows.row_text(index).unwrap_or_default())
             .collect();
-        assert!(collapsed[0].starts_with("◇ Thought ("));
+        assert!(collapsed[0].starts_with("◇ Thought (~"));
+        assert!(collapsed[0].contains("token"));
         assert!(collapsed[0].ends_with("▸"), "{}", collapsed[0]);
         assert!(!collapsed.iter().any(|row| row.contains("line 0")));
         assert_eq!(

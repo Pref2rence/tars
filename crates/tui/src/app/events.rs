@@ -105,6 +105,7 @@ impl App {
         let is_guarded = self.is_approval_guarded();
         let is_workspace_trust_guarded = self.is_workspace_trust_guarded();
         if let Event::Resize(width, height) = event {
+            self.text_selection = None;
             self.view_width = render::transcript_width(width);
             self.view_height = height;
             self.refresh_size_flags();
@@ -776,6 +777,7 @@ impl App {
                             self.shell_mode = false;
                         }
                     } else if self.at_popup.take().is_none() {
+                        self.text_selection = None;
                         self.cancel();
                     }
                 }
@@ -924,8 +926,9 @@ enum TrustPromptKind {
 
 impl App {
     /// Mouse events never touch the prompt editor. The wheel scrolls the
-    /// conversation (or one expanded thinking block's bounded body), and a left
-    /// click on a `◇ Thought` header toggles that block.
+    /// conversation (or one expanded thinking block's bounded body), a left
+    /// click on a `◇ Thought` header toggles that block, and left-dragging
+    /// inside conversation text highlights and copies the selection on release.
     fn mouse_event(&mut self, mouse: crossterm::event::MouseEvent) {
         if self.startup.is_some()
             || self.quitting
@@ -938,16 +941,181 @@ impl App {
         let hit = self.thinking_hit_at(mouse.column, mouse.row);
         match mouse.kind {
             crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                self.text_selection = None;
+                self.dirty = true;
                 if let Some(hit) = hit
                     && hit.header
                 {
                     self.toggle_thinking_block(hit.block_id);
+                } else if let Some(point) = self.selection_point_at(mouse.column, mouse.row, false)
+                {
+                    self.text_selection = Some(super::state::TextSelection {
+                        anchor: point,
+                        active: point,
+                        dragging: true,
+                    });
+                }
+            }
+            crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
+                if let Some(mut sel) = self.text_selection
+                    && sel.dragging
+                {
+                    let rect = self.transcript_hit_rect.get();
+                    if rect.width > 0 && rect.height > 0 {
+                        if mouse.row < rect.y {
+                            if let Some(entry) = self.entries.get_mut(self.selected)
+                                && entry.front_prompt_kind().is_none()
+                            {
+                                scroll_up_lines(entry, self.viewport_height, 1, false);
+                                let line = entry.viewport(self.viewport_height).start;
+                                sel.active = super::state::TextSelectionPoint { line, col: 0 };
+                            }
+                        } else if mouse.row >= rect.y.saturating_add(rect.height) {
+                            if let Some(entry) = self.entries.get_mut(self.selected)
+                                && entry.front_prompt_kind().is_none()
+                            {
+                                scroll_down_lines(entry, self.viewport_height, 1);
+                                let vp = entry.viewport(self.viewport_height);
+                                let total = entry.conversation_len();
+                                let line = (vp.start + usize::from(rect.height))
+                                    .saturating_sub(1)
+                                    .min(total.saturating_sub(1));
+                                sel.active = super::state::TextSelectionPoint {
+                                    line,
+                                    col: usize::from(rect.width),
+                                };
+                            }
+                        } else if let Some(point) =
+                            self.selection_point_at(mouse.column, mouse.row, true)
+                        {
+                            sel.active = point;
+                        }
+                        self.text_selection = Some(sel);
+                        self.dirty = true;
+                    }
+                }
+            }
+            crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left) => {
+                if let Some(mut sel) = self.text_selection.take()
+                    && sel.dragging
+                {
+                    if let Some(point) = self.selection_point_at(mouse.column, mouse.row, true) {
+                        sel.active = point;
+                    }
+                    sel.dragging = false;
+                    if !sel.is_empty()
+                        && let Some(entry) = self.entries.get(self.selected)
+                    {
+                        let selected = render::extract_selected_conversation_text(self, entry, sel);
+                        if !selected.trim_matches('\n').is_empty() {
+                            self.text_selection = Some(sel);
+                            let chars = selected.chars().count();
+                            match self.write_clipboard(selected.as_bytes()) {
+                                Ok(()) => self
+                                    .set_copy_notice(format!("Copied {chars} chars to clipboard")),
+                                Err(error) => self.set_copy_notice(format!(
+                                    "Failed to copy selection: {}",
+                                    crate::transcript::display_single_line(&error.to_string())
+                                )),
+                            }
+                        }
+                    }
+                    self.dirty = true;
                 }
             }
             crossterm::event::MouseEventKind::ScrollUp => self.mouse_wheel(hit, -3),
             crossterm::event::MouseEventKind::ScrollDown => self.mouse_wheel(hit, 3),
             _ => {}
         }
+    }
+
+    fn selection_point_at(
+        &self,
+        column: u16,
+        row: u16,
+        clamp_edges: bool,
+    ) -> Option<super::state::TextSelectionPoint> {
+        let rect = self.transcript_hit_rect.get();
+        let total = self
+            .entries
+            .get(self.selected)
+            .map_or(0, super::state::Entry::conversation_len);
+        if rect.width == 0 || rect.height == 0 || total == 0 {
+            return None;
+        }
+        let indices = self.transcript_row_indices.borrow();
+        if !clamp_edges {
+            if column < rect.x
+                || column >= rect.x.saturating_add(rect.width)
+                || row < rect.y
+                || row >= rect.y.saturating_add(rect.height)
+            {
+                return None;
+            }
+            let offset = usize::from(row - rect.y);
+            let line = indices.get(offset).copied().flatten()?;
+            return Some(super::state::TextSelectionPoint {
+                line,
+                col: usize::from(column - rect.x),
+            });
+        }
+        let col = if column <= rect.x {
+            0
+        } else {
+            usize::from(column - rect.x).min(usize::from(rect.width))
+        };
+        if row < rect.y {
+            let line = indices
+                .iter()
+                .flatten()
+                .copied()
+                .next()
+                .unwrap_or(self.transcript_viewport_start.get())
+                .min(total - 1);
+            return Some(super::state::TextSelectionPoint { line, col: 0 });
+        }
+        if row >= rect.y.saturating_add(rect.height) {
+            let line = indices
+                .iter()
+                .rev()
+                .flatten()
+                .copied()
+                .next()
+                .unwrap_or(total - 1)
+                .min(total - 1);
+            return Some(super::state::TextSelectionPoint {
+                line,
+                col: usize::from(rect.width),
+            });
+        }
+        let offset = usize::from(row - rect.y);
+        if let Some(Some(line)) = indices.get(offset).copied() {
+            return Some(super::state::TextSelectionPoint { line, col });
+        }
+        let last_rendered = indices
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, idx)| idx.map(|line| (i, line)));
+        if let Some((last_offset, last_line)) = last_rendered
+            && offset > last_offset
+        {
+            return Some(super::state::TextSelectionPoint {
+                line: last_line,
+                col: usize::from(rect.width),
+            });
+        }
+        let first_line = indices
+            .iter()
+            .flatten()
+            .copied()
+            .next()
+            .unwrap_or(self.transcript_viewport_start.get())
+            .min(total - 1);
+        Some(super::state::TextSelectionPoint {
+            line: first_line,
+            col: 0,
+        })
     }
 
     /// Resolve a terminal cell to the thinking row drawn there in the last frame.
@@ -1019,6 +1187,7 @@ impl App {
     /// Rebuild the selected entry's cached rows after a thinking toggle or
     /// internal scroll, keeping the reading position anchored.
     fn rebuild_thinking_rows(&mut self) {
+        self.text_selection = None;
         let width = self.view_width;
         if width == 0 {
             return;

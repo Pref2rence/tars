@@ -31,7 +31,21 @@ impl Entry {
         });
     }
     pub(super) fn clear_progress(&mut self) {
-        self.progress = None;
+        let now = Instant::now();
+        if let Some(mut feed) = self.progress.take()
+            && feed.key == self.key
+        {
+            for _ in 0..MAX_TICK_UPDATES {
+                match feed.receiver.try_recv() {
+                    Ok(event) => self.apply_progress(&event, now, false),
+                    Err(TryRecvError::Lagged(_)) => continue,
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+        }
+        if let Some((body, elapsed)) = self.preview.take_unrecorded_reasoning_duration(now) {
+            self.record_pending_thinking_duration(body, elapsed);
+        }
         self.preview = Preview::default();
     }
     fn apply_progress(&mut self, event: &WorkProgress, now: Instant, show_thinking: bool) {
@@ -60,15 +74,25 @@ impl Entry {
             return;
         }
         if self.preview.invocation.as_ref() != Some(&event.invocation_id) {
+            if let Some((body, elapsed)) = self.preview.take_unrecorded_reasoning_duration(now) {
+                self.record_pending_thinking_duration(body, elapsed);
+            }
             self.preview
                 .start(event.invocation_id.clone(), show_thinking);
         }
         match &event.update {
             ProgressUpdate::ModelStarted => {
+                if let Some((body, elapsed)) = self.preview.take_unrecorded_reasoning_duration(now)
+                {
+                    self.record_pending_thinking_duration(body, elapsed);
+                }
                 self.preview
                     .start(event.invocation_id.clone(), show_thinking);
             }
             ProgressUpdate::Text { delta, truncated } => {
+                if !delta.is_empty() {
+                    self.preview.finish_reasoning(now);
+                }
                 self.preview.append(delta, *truncated);
                 if !delta.is_empty() && self.scroll.is_some() {
                     self.has_unread_output = true;
@@ -76,6 +100,7 @@ impl Entry {
             }
             ProgressUpdate::Reasoning { delta, truncated } => {
                 self.preview.append_reasoning(delta, *truncated);
+                self.preview.note_reasoning_started(now);
                 if !delta.is_empty() && self.scroll.is_some() {
                     self.has_unread_output = true;
                 }
@@ -88,6 +113,9 @@ impl Entry {
             } => {
                 let has_delta = name_delta.as_deref().is_some_and(|s| !s.is_empty())
                     || arguments_delta.as_deref().is_some_and(|s| !s.is_empty());
+                if has_delta {
+                    self.preview.finish_reasoning(now);
+                }
                 self.preview.append_tool_call_delta(
                     *call_index,
                     name_delta.as_deref(),
@@ -98,7 +126,13 @@ impl Entry {
                     self.has_unread_output = true;
                 }
             }
-            ProgressUpdate::ModelOutputReady => self.preview.mark_ready(),
+            ProgressUpdate::ModelOutputReady => {
+                if let Some((body, elapsed)) = self.preview.take_unrecorded_reasoning_duration(now)
+                {
+                    self.record_pending_thinking_duration(body, elapsed);
+                }
+                self.preview.mark_ready();
+            }
             ProgressUpdate::Tool(_) => unreachable!("handled independently of model preview"),
             ProgressUpdate::Compaction(_) => {
                 unreachable!("handled independently of model preview")

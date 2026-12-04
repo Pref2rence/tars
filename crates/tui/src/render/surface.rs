@@ -722,6 +722,275 @@ pub(crate) fn highlight_line_matches(
     }
 }
 
+fn trimmed_line_cell_width(line: &Line<'_>) -> usize {
+    let mut plain = String::new();
+    for span in &line.spans {
+        plain.push_str(&span.content);
+    }
+    plain.trim_end_matches(' ').width()
+}
+
+fn selection_cell_range_for_row(
+    row_idx: usize,
+    selection: crate::app::TextSelection,
+    trimmed_width: usize,
+) -> Option<(usize, usize)> {
+    if selection.is_empty() || trimmed_width == 0 {
+        return None;
+    }
+    let (start, end) = selection.ordered();
+    if row_idx < start.line || row_idx > end.line {
+        return None;
+    }
+    let (from_col, to_col) = if start.line == end.line {
+        (start.col, Some(end.col))
+    } else if row_idx == start.line {
+        (start.col, None)
+    } else if row_idx == end.line {
+        (0, Some(end.col))
+    } else {
+        (0, None)
+    };
+    let last_col = trimmed_width - 1;
+    if from_col > last_col {
+        return None;
+    }
+    let effective_to = to_col.unwrap_or(last_col).min(last_col);
+    (from_col <= effective_to).then_some((from_col, effective_to))
+}
+
+/// Apply reverse-video selection highlight across display-cell coordinates of a rendered `Line`.
+pub(crate) fn highlight_line_selection(
+    line: Line<'static>,
+    row_idx: usize,
+    selection: crate::app::TextSelection,
+) -> Line<'static> {
+    let trimmed_width = trimmed_line_cell_width(&line);
+    let Some((from_col, to_col)) = selection_cell_range_for_row(row_idx, selection, trimmed_width)
+    else {
+        return line;
+    };
+    let mut cell_x = 0usize;
+    let mut prev_selected = false;
+    let mut new_spans = Vec::with_capacity(line.spans.len());
+    for span in line.spans {
+        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+        for (byte_idx, grapheme) in span.content.grapheme_indices(true) {
+            let g_start = byte_idx;
+            let g_end = byte_idx + grapheme.len();
+            let g_w = grapheme.width();
+            let selected = if g_w == 0 {
+                prev_selected
+            } else {
+                cell_x <= to_col && cell_x + g_w > from_col
+            };
+            prev_selected = selected;
+            cell_x += g_w;
+            if let Some(last) = runs.last_mut()
+                && last.2 == selected
+                && last.1 == g_start
+            {
+                last.1 = g_end;
+            } else {
+                runs.push((g_start, g_end, selected));
+            }
+        }
+        if runs.is_empty() || runs.iter().all(|&(_, _, selected)| !selected) {
+            new_spans.push(span);
+            continue;
+        }
+        let sel_style = span.style.add_modifier(Modifier::REVERSED);
+        for (start, end, selected) in runs {
+            let slice = &span.content[start..end];
+            let style = if selected { sel_style } else { span.style };
+            new_spans.push(Span::styled(slice.to_owned(), style));
+        }
+    }
+    Line {
+        style: line.style,
+        alignment: line.alignment,
+        spans: new_spans,
+    }
+}
+
+fn slice_line_cells(line: &Line<'_>, from_col: usize, to_col: usize) -> String {
+    let mut out = String::new();
+    let mut cell_x = 0usize;
+    let mut prev_selected = false;
+    for span in &line.spans {
+        for grapheme in span.content.grapheme_indices(true).map(|(_, g)| g) {
+            let g_w = grapheme.width();
+            let selected = if g_w == 0 {
+                prev_selected
+            } else {
+                cell_x <= to_col && cell_x + g_w > from_col
+            };
+            prev_selected = selected;
+            cell_x += g_w;
+            if selected {
+                out.push_str(grapheme);
+            }
+        }
+    }
+    out
+}
+
+struct ConversationSlices {
+    history: usize,
+    committed: usize,
+    show_live_root: bool,
+    user_shell_start: usize,
+    error_start: usize,
+    tools_start: usize,
+    preview_start: usize,
+    child_start: usize,
+    tool_lines: Vec<Line<'static>>,
+    child_lines: Vec<Line<'static>>,
+}
+
+impl ConversationSlices {
+    fn new(app: &App, entry: &Entry, width: usize, theme: &Theme) -> Self {
+        let history = entry
+            .history_rows
+            .as_ref()
+            .map_or(0, crate::transcript::Rows::len);
+        let current = entry.rows.as_ref().map_or(0, crate::transcript::Rows::len);
+        let committed = history + current;
+        let show_live_root = entry.viewed_agent_id.is_none();
+        let user_shell_count = if show_live_root {
+            entry.user_shell_line_count()
+        } else {
+            0
+        };
+        let error_count = if show_live_root {
+            entry.error_line_count()
+        } else {
+            0
+        };
+        let tool_lines =
+            entry
+                .tools
+                .styled_lines(app.clock.now(), app.spinner_tick as usize, theme);
+        let child_lines = if show_live_root {
+            build_child_progress_lines(app, entry, width, theme)
+        } else {
+            Vec::new()
+        };
+        let user_shell_start = committed;
+        let error_start = user_shell_start + user_shell_count;
+        let tools_start = error_start + error_count;
+        let preview_start = tools_start + tool_lines.len();
+        let child_start = preview_start + entry.preview.line_count();
+        Self {
+            history,
+            committed,
+            show_live_root,
+            user_shell_start,
+            error_start,
+            tools_start,
+            preview_start,
+            child_start,
+            tool_lines,
+            child_lines,
+        }
+    }
+
+    fn line_and_hit(
+        &self,
+        entry: &Entry,
+        index: usize,
+        theme: &Theme,
+    ) -> Option<(Line<'static>, Option<RowHit>)> {
+        if index < self.history {
+            let line = entry
+                .history_rows
+                .as_ref()
+                .and_then(|rows| rows.line(index))?
+                .clone();
+            let hit = entry.history_rows.as_ref().and_then(|rows| rows.hit(index));
+            Some((line, hit))
+        } else if index < self.committed {
+            let rel = index - self.history;
+            let line = entry.rows.as_ref().and_then(|rows| rows.line(rel))?.clone();
+            let hit = entry.rows.as_ref().and_then(|rows| rows.hit(rel));
+            Some((line, hit))
+        } else if self.show_live_root && index < self.error_start {
+            let line =
+                user_shell_card_line(&entry.user_shell_cards, index - self.user_shell_start)?
+                    .clone();
+            Some((line, None))
+        } else if self.show_live_root && index < self.tools_start {
+            let line = entry
+                .last_turn_error_lines
+                .get(index - self.error_start)?
+                .clone();
+            Some((line, None))
+        } else if self.show_live_root && index < self.preview_start {
+            let line = self.tool_lines.get(index - self.tools_start)?.clone();
+            Some((line, None))
+        } else if self.show_live_root && index < self.child_start {
+            let offset = index - self.preview_start;
+            Some((entry.preview.styled_line(offset, theme), None))
+        } else if self.show_live_root {
+            let line = self.child_lines.get(index - self.child_start)?.clone();
+            Some((line, None))
+        } else {
+            None
+        }
+    }
+}
+
+/// Extract plain selected text across logical conversation rows in display-cell order.
+pub(crate) fn extract_selected_conversation_text(
+    app: &App,
+    entry: &Entry,
+    selection: crate::app::TextSelection,
+) -> String {
+    if selection.is_empty() {
+        return String::new();
+    }
+    let total = entry.conversation_len();
+    if total == 0 {
+        return String::new();
+    }
+    let (start, end) = selection.ordered();
+    let max_idx = total - 1;
+    if start.line > max_idx {
+        return String::new();
+    }
+    let theme = app.theme();
+    let width = usize::from(app.transcript_hit_rect.get().width).max(1);
+    let slices = ConversationSlices::new(app, entry, width, &theme);
+    let end_line = end.line.min(max_idx);
+    let mut out_lines = Vec::with_capacity(end_line - start.line + 1);
+    for idx in start.line..=end_line {
+        let Some((line, _)) = slices.line_at_trimmed_source(entry, idx, &theme) else {
+            out_lines.push(String::new());
+            continue;
+        };
+        let trimmed_width = trimmed_line_cell_width(&line);
+        if let Some((from_col, to_col)) =
+            selection_cell_range_for_row(idx, selection, trimmed_width)
+        {
+            out_lines.push(slice_line_cells(&line, from_col, to_col));
+        } else {
+            out_lines.push(String::new());
+        }
+    }
+    out_lines.join("\n")
+}
+
+impl ConversationSlices {
+    fn line_at_trimmed_source(
+        &self,
+        entry: &Entry,
+        index: usize,
+        theme: &Theme,
+    ) -> Option<(Line<'static>, Option<RowHit>)> {
+        self.line_and_hit(entry, index, theme)
+    }
+}
+
 /// The content column: [`transcript_width`] wide, with a 2-cell margin on each
 /// side. Every surface that belongs to the conversation uses it, so the
 /// transcript, composer, footer and cards share one left edge and fill the
@@ -1134,6 +1403,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
     app.transcript_hit_rect.set(Rect::default());
     app.transcript_hits.replace(Vec::new());
+    app.transcript_viewport_start.set(0);
+    app.transcript_row_indices.replace(Vec::new());
     if let Some(startup) = &app.startup {
         super::splash::draw(frame, startup, &theme);
         return;
@@ -1217,23 +1488,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let between_header_and_footer = regions[8].y.saturating_sub(regions[1].y);
     let mut active_viewport_stats: Option<(usize, usize)> = None;
     if let Some(entry) = entry {
-        let history = entry
-            .history_rows
-            .as_ref()
-            .map_or(0, crate::transcript::Rows::len);
-        let current = entry.rows.as_ref().map_or(0, crate::transcript::Rows::len);
-        let committed = history + current;
-        let show_live_root = entry.viewed_agent_id.is_none();
-        let user_shell_count = if show_live_root {
-            entry.user_shell_line_count()
-        } else {
-            0
-        };
-        let error_count = if show_live_root {
-            entry.error_line_count()
-        } else {
-            0
-        };
         let height = usize::from(regions[1].height);
         let viewport = entry.viewport(height);
         active_viewport_stats = Some((viewport.start, viewport.end));
@@ -1242,20 +1496,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let sticky = viewport.sticky;
             let mut lines = Vec::with_capacity(height);
             let mut hits: Vec<Option<RowHit>> = Vec::with_capacity(height);
-            let tool_lines =
-                entry
-                    .tools
-                    .styled_lines(app.clock.now(), app.spinner_tick as usize, &theme);
-            let child_lines = if show_live_root {
-                build_child_progress_lines(app, entry, usize::from(regions[1].width), &theme)
-            } else {
-                Vec::new()
-            };
-            let user_shell_start = committed;
-            let error_start = user_shell_start + user_shell_count;
-            let tools_start = error_start + error_count;
-            let preview_start = tools_start + tool_lines.len();
-            let child_start = preview_start + entry.preview.line_count();
+            let mut row_indices: Vec<Option<usize>> = Vec::with_capacity(height);
+            let slices = ConversationSlices::new(app, entry, usize::from(regions[1].width), &theme);
+            let preview_start = slices.preview_start;
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
@@ -1285,6 +1528,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     Span::raw(text[tail..].to_owned()),
                 ]));
                 hits.push(None);
+                row_indices.push(None);
             } else if sticky {
                 lines.push(Line::styled(
                     if viewport.reserved == 1 && entry.preview.warning().is_some() {
@@ -1301,11 +1545,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     ),
                 ));
                 hits.push(None);
+                row_indices.push(None);
                 if let Some(warning) = entry.preview.warning()
                     && lines.len() < viewport.reserved
                 {
                     lines.push(Line::styled(warning, Style::default().fg(theme.warn)));
                     hits.push(None);
+                    row_indices.push(None);
                 }
             }
             let active_find = app.find.as_ref().filter(|f| !f.query.is_empty()).map(|f| {
@@ -1319,81 +1565,25 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 if lines.len() >= height {
                     break;
                 }
-                if index < history {
-                    if let Some(line) = entry
-                        .history_rows
-                        .as_ref()
-                        .and_then(|rows| rows.line(index))
-                    {
-                        let rendered = if let Some((needle, active_idx, matches)) = &active_find
-                            && matches.binary_search(&index).is_ok()
-                        {
-                            highlight_line_matches(
-                                line.clone(),
-                                needle,
-                                *active_idx == Some(index),
-                                &theme,
-                            )
-                        } else {
-                            line.clone()
-                        };
-                        lines.push(rendered);
-                        hits.push(entry.history_rows.as_ref().and_then(|rows| rows.hit(index)));
-                    }
-                } else if index < committed {
-                    if let Some(line) = entry
-                        .rows
-                        .as_ref()
-                        .and_then(|rows| rows.line(index - history))
-                    {
-                        let rendered = if let Some((needle, active_idx, matches)) = &active_find
-                            && matches.binary_search(&index).is_ok()
-                        {
-                            highlight_line_matches(
-                                line.clone(),
-                                needle,
-                                *active_idx == Some(index),
-                                &theme,
-                            )
-                        } else {
-                            line.clone()
-                        };
-                        lines.push(rendered);
-                        hits.push(
-                            entry
-                                .rows
-                                .as_ref()
-                                .and_then(|rows| rows.hit(index - history)),
-                        );
-                    }
-                } else if show_live_root && index < error_start {
-                    if let Some(line) =
-                        user_shell_card_line(&entry.user_shell_cards, index - user_shell_start)
-                    {
-                        lines.push(line.clone());
-                        hits.push(None);
-                    }
-                } else if show_live_root && index < tools_start {
-                    if let Some(line) = entry.last_turn_error_lines.get(index - error_start) {
-                        lines.push(line.clone());
-                        hits.push(None);
-                    }
-                } else if show_live_root && index < preview_start {
-                    if let Some(line) = tool_lines.get(index - tools_start) {
-                        lines.push(line.clone());
-                        hits.push(None);
-                    }
-                } else if show_live_root && index < child_start {
-                    let offset = index - preview_start;
-                    lines.push(entry.preview.styled_line(offset, &theme));
-                    hits.push(None);
-                } else if show_live_root && let Some(line) = child_lines.get(index - child_start) {
-                    lines.push(line.clone());
-                    hits.push(None);
+                let Some((line, hit)) = slices.line_and_hit(entry, index, &theme) else {
+                    continue;
+                };
+                let mut rendered = if (index < slices.committed)
+                    && let Some((needle, active_idx, matches)) = &active_find
+                    && matches.binary_search(&index).is_ok()
+                {
+                    highlight_line_matches(line, needle, *active_idx == Some(index), &theme)
+                } else {
+                    line
+                };
+                if let Some(sel) = app.text_selection {
+                    rendered = highlight_line_selection(rendered, index, sel);
                 }
+                lines.push(rendered);
+                hits.push(hit);
+                row_indices.push(Some(index));
             }
             app.transcript_hit_rect.set(regions[1]);
-            app.transcript_hits.replace(hits);
             if entry.viewed_agent_id.is_some() && entry.transcript.text.is_empty() {
                 let label = entry
                     .viewed_agent_label
@@ -1423,6 +1613,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             } else if is_empty_landing(Some(entry)) {
                 welcome(frame, app, regions[1], Some(entry), &theme);
             } else {
+                app.transcript_hits.replace(hits);
+                app.transcript_viewport_start.set(start);
+                app.transcript_row_indices.replace(row_indices);
                 trim_trailing_orphaned_table_border(&mut lines);
                 frame.render_widget(Paragraph::new(lines), regions[1]);
                 render_margin_scrollbar(

@@ -950,6 +950,8 @@ pub(crate) struct Entry {
     pub scroll: Option<usize>,
     /// Per-conversation disclosure and internal scroll state for persisted thinking blocks.
     pub(crate) thinking: crate::transcript::ThinkingState,
+    /// Pending `(normalized_body, duration)` records captured from live streaming rounds.
+    pub(crate) pending_thinking_durations: VecDeque<(String, std::time::Duration)>,
     pub(crate) has_unread_output: bool,
     pub(super) material_version: Option<MaterialVersion>,
     pub(super) requested_material_version: Option<MaterialVersion>,
@@ -1038,6 +1040,7 @@ impl Entry {
             rows: None,
             scroll: None,
             thinking: crate::transcript::ThinkingState::default(),
+            pending_thinking_durations: VecDeque::new(),
             has_unread_output: false,
             material_version: None,
             requested_material_version: None,
@@ -1074,6 +1077,49 @@ impl Entry {
             config_generation: 0,
         }
     }
+    pub(crate) fn record_pending_thinking_duration(
+        &mut self,
+        body: String,
+        elapsed: std::time::Duration,
+    ) {
+        if body.trim().is_empty() {
+            return;
+        }
+        if self.pending_thinking_durations.len() >= 64 {
+            self.pending_thinking_durations.pop_front();
+        }
+        self.pending_thinking_durations.push_back((body, elapsed));
+    }
+
+    pub(crate) fn sync_pending_thinking_durations(&mut self) {
+        if self.pending_thinking_durations.is_empty() {
+            return;
+        }
+        for segment in &self.transcript.segments {
+            let crate::transcript::TranscriptSegment::Thinking(thinking) = segment else {
+                continue;
+            };
+            if thinking.kind != crate::transcript::ThinkingKind::Text
+                || self.thinking.duration(thinking.block_id).is_some()
+            {
+                continue;
+            }
+            if let Some(pos) = self
+                .pending_thinking_durations
+                .iter()
+                .position(|(recorded, _)| {
+                    recorded == &thinking.body
+                        || (recorded.len()
+                            >= crate::preview::MAX_REASONING_BYTES.saturating_sub(256)
+                            && thinking.body.starts_with(recorded.as_str()))
+                })
+                && let Some((_, elapsed)) = self.pending_thinking_durations.remove(pos)
+            {
+                self.thinking.record_duration(thinking.block_id, elapsed);
+            }
+        }
+    }
+
     pub(crate) fn front_prompt_kind(&self) -> Option<PromptKind> {
         match (
             self.approval_queue.front(),
@@ -1459,6 +1505,33 @@ pub(super) struct PendingExternalEdit {
 }
 /// Injectable clipboard writer callback for capturing OSC 52 payloads in tests.
 pub(crate) type ClipboardSink = Box<dyn FnMut(&[u8]) -> std::io::Result<()> + Send>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TextSelectionPoint {
+    pub(crate) line: usize,
+    pub(crate) col: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TextSelection {
+    pub(crate) anchor: TextSelectionPoint,
+    pub(crate) active: TextSelectionPoint,
+    pub(crate) dragging: bool,
+}
+
+impl TextSelection {
+    pub(crate) fn ordered(self) -> (TextSelectionPoint, TextSelectionPoint) {
+        if (self.anchor.line, self.anchor.col) <= (self.active.line, self.active.col) {
+            (self.anchor, self.active)
+        } else {
+            (self.active, self.anchor)
+        }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.anchor == self.active
+    }
+}
 /// Injectable terminal notification sink used by tests to capture notifications without a TTY.
 pub(crate) type NotificationSink =
     Box<dyn FnMut(crate::terminal::NotificationProtocol, &str, &str) -> std::io::Result<()> + Send>;
@@ -1486,6 +1559,12 @@ pub(crate) struct App {
     pub(crate) transcript_hit_rect: std::cell::Cell<ratatui::layout::Rect>,
     /// One thinking hit per conversation row last drawn, parallel to the screen rows.
     pub(crate) transcript_hits: std::cell::RefCell<Vec<Option<crate::transcript::RowHit>>>,
+    /// Conversation row index rendered at `transcript_hit_rect.y`.
+    pub(crate) transcript_viewport_start: std::cell::Cell<usize>,
+    /// Logical conversation row index for each visible screen row in `transcript_hit_rect` (`None` for non-transcript rows).
+    pub(crate) transcript_row_indices: std::cell::RefCell<Vec<Option<usize>>>,
+    /// Active or recently finalized conversation drag selection.
+    pub(crate) text_selection: Option<TextSelection>,
     pub(crate) too_small: bool,
     pub(super) dirty: bool,
     pub(super) done: bool,
@@ -1624,6 +1703,9 @@ impl App {
             view_height: 24,
             transcript_hit_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
             transcript_hits: std::cell::RefCell::new(Vec::new()),
+            transcript_viewport_start: std::cell::Cell::new(0),
+            transcript_row_indices: std::cell::RefCell::new(Vec::new()),
+            text_selection: None,
             too_small: false,
             dirty: true,
             done: false,
@@ -1756,6 +1838,7 @@ impl App {
     pub(crate) fn clear_session_overlays(&mut self) {
         self.at_popup = None;
         self.shell_mode = false;
+        self.text_selection = None;
         let had_find = self.find.take().is_some();
         let had_history_search = self.history_search.take().is_some();
         if had_find || had_history_search {
@@ -1828,7 +1911,13 @@ impl App {
         if let Some(sink) = self.clipboard_sink.as_mut() {
             sink(bytes)
         } else {
-            crate::terminal::write_osc52_clipboard(bytes)
+            let osc_res = crate::terminal::write_osc52_clipboard(bytes);
+            let is_ssh = std::env::var_os("SSH_CONNECTION").is_some_and(|v| !v.is_empty())
+                || std::env::var_os("SSH_TTY").is_some_and(|v| !v.is_empty());
+            if !is_ssh && crate::input::image::write_system_clipboard_text(bytes).is_ok() {
+                return Ok(());
+            }
+            osc_res
         }
     }
     pub(super) fn entry_mut(&mut self, key: &Key) -> Option<&mut Entry> {

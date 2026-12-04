@@ -54,6 +54,157 @@ pub(crate) fn default_clipboard_text_reader() -> ClipboardTextReader {
     Arc::new(read_system_clipboard_text)
 }
 
+/// Write UTF-8 text to the host clipboard with a 3-second timeout.
+pub(crate) fn write_system_clipboard_text(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err("Clipboard text exceeds 1 MiB limit".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        write_macos_clipboard_text(bytes)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        write_linux_clipboard_text(bytes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = bytes;
+        Err("System clipboard write is unsupported on this platform".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_macos_clipboard_text(bytes: &[u8]) -> Result<(), String> {
+    run_clipboard_write_with_timeout("pbcopy", &[], bytes, CLIPBOARD_READ_TIMEOUT)
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn write_linux_clipboard_text(bytes: &[u8]) -> Result<(), String> {
+    match run_clipboard_write_with_timeout("wl-copy", &[], bytes, CLIPBOARD_READ_TIMEOUT) {
+        Ok(()) => Ok(()),
+        Err(ClipboardImageError::Timeout) => Err("Clipboard text write timed out after 3s".into()),
+        Err(wl_err) => {
+            match run_clipboard_write_with_timeout(
+                "xclip",
+                &["-selection", "clipboard", "-i"],
+                bytes,
+                CLIPBOARD_READ_TIMEOUT,
+            ) {
+                Ok(()) => Ok(()),
+                Err(ClipboardImageError::Timeout) => {
+                    Err("Clipboard text write timed out after 3s".into())
+                }
+                Err(xclip_err) => match (&wl_err, &xclip_err) {
+                    (ClipboardImageError::Unsupported(_), err)
+                    | (err, ClipboardImageError::Unsupported(_)) => Err(err.to_string()),
+                    (_, err) => Err(err.to_string()),
+                },
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn run_clipboard_write_with_timeout(
+    program: &str,
+    args: &[&str],
+    stdin_bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), ClipboardImageError> {
+    use std::io::Write;
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                ClipboardImageError::Unsupported(format!(
+                    "Clipboard tool '{program}' is not available"
+                ))
+            } else {
+                ClipboardImageError::Failed(format!("Failed to start {program}: {err}"))
+            }
+        })?;
+
+    let mut stdin_pipe = child
+        .stdin
+        .take()
+        .ok_or_else(|| ClipboardImageError::Failed("Failed to open clipboard stdin".into()))?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| ClipboardImageError::Failed("Failed to capture clipboard stderr".into()))?;
+
+    let payload = stdin_bytes.to_vec();
+    let writer_thread = std::thread::spawn(move || {
+        let _ = stdin_pipe.write_all(&payload);
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            match stderr_pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let remaining = MAX_CLIPBOARD_STDERR_BYTES.saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
+                    if buf.len() >= MAX_CLIPBOARD_STDERR_BYTES {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = writer_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(ClipboardImageError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer_thread.join();
+                let _ = stderr_thread.join();
+                return Err(ClipboardImageError::Failed(format!(
+                    "Failed waiting for {program}: {err}"
+                )));
+            }
+        }
+    };
+
+    let _ = writer_thread.join();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    if !status.success() {
+        let detail = String::from_utf8_lossy(&stderr_bytes);
+        let single = crate::transcript::display_single_line(detail.trim());
+        let msg = if single.is_empty() {
+            format!("{program} exited with status {status}")
+        } else {
+            single
+        };
+        return Err(ClipboardImageError::Failed(msg));
+    }
+    Ok(())
+}
+
 /// Read UTF-8 text from the host clipboard with a 3-second timeout and 1 MiB cap.
 pub(crate) fn read_system_clipboard_text() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
