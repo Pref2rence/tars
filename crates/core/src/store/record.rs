@@ -85,6 +85,37 @@ impl SavedSessionRecord {
             .unwrap_or_default()
     }
 
+    /// Return the persisted prompt-size anchor recorded with usage, if any.
+    pub(crate) fn prompt_anchor(&self) -> Option<crate::compact::estimate::PromptUsageAnchor> {
+        self.usage
+            .as_ref()
+            .and_then(WireSessionUsage::prompt_anchor)
+    }
+
+    /// Attach or clear the persisted prompt-size anchor on this saved record.
+    pub(crate) fn with_prompt_anchor(
+        mut self,
+        anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
+    ) -> Self {
+        let wire_anchor = anchor.map(WirePromptAnchor::from_anchor);
+        match (&mut self.usage, wire_anchor) {
+            (Some(usage), anchor) => {
+                usage.prompt_anchor = anchor;
+                if usage.is_empty() {
+                    self.usage = None;
+                }
+            }
+            (None, Some(anchor)) => {
+                self.usage = Some(WireSessionUsage {
+                    prompt_anchor: Some(anchor),
+                    ..WireSessionUsage::default()
+                });
+            }
+            (None, None) => {}
+        }
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         conversation_id: String,
@@ -636,6 +667,31 @@ impl WirePurposeUsage {
     }
 }
 
+/// Wire representation of a persisted prompt-size anchor for accurate context
+/// estimation across session reopen and inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WirePromptAnchor {
+    pub(crate) prompt_tokens: u64,
+    pub(crate) prepared_bytes: u64,
+}
+
+impl WirePromptAnchor {
+    pub(crate) fn from_anchor(anchor: crate::compact::estimate::PromptUsageAnchor) -> Self {
+        Self {
+            prompt_tokens: anchor.prompt_tokens,
+            prepared_bytes: anchor.prepared_bytes,
+        }
+    }
+
+    pub(crate) fn to_anchor(self) -> crate::compact::estimate::PromptUsageAnchor {
+        crate::compact::estimate::PromptUsageAnchor {
+            prompt_tokens: self.prompt_tokens,
+            prepared_bytes: self.prepared_bytes,
+        }
+    }
+}
+
 /// Persistent wire format for cumulative session-wide model usage.
 ///
 /// Serialized only when at least one usage metric is non-zero or `last_call` is
@@ -655,6 +711,9 @@ pub(crate) struct WireSessionUsage {
     /// Facts about the most recent successful model call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_call: Option<WireLastCall>,
+    /// Paired upstream prompt size and serialized context byte size for reopen calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prompt_anchor: Option<WirePromptAnchor>,
 }
 
 impl WireSessionUsage {
@@ -663,6 +722,7 @@ impl WireSessionUsage {
             && self.compaction.is_empty()
             && self.input_rounds == 0
             && self.last_call.is_none()
+            && self.prompt_anchor.is_none()
     }
 
     /// Reject a last-call time this platform cannot represent.
@@ -679,12 +739,24 @@ impl WireSessionUsage {
     }
 
     pub(crate) fn from_session_usage(usage: &crate::usage::SessionUsage) -> Self {
+        Self::from_session_usage_with_anchor(usage, None)
+    }
+
+    pub(crate) fn from_session_usage_with_anchor(
+        usage: &crate::usage::SessionUsage,
+        anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
+    ) -> Self {
         Self {
             conversation: WirePurposeUsage::from_purpose_usage(&usage.conversation),
             compaction: WirePurposeUsage::from_purpose_usage(&usage.compaction),
             input_rounds: usage.input_rounds,
             last_call: usage.last_call.as_ref().map(WireLastCall::from_last_call),
+            prompt_anchor: anchor.map(WirePromptAnchor::from_anchor),
         }
+    }
+
+    pub(crate) fn prompt_anchor(&self) -> Option<crate::compact::estimate::PromptUsageAnchor> {
+        self.prompt_anchor.map(WirePromptAnchor::to_anchor)
     }
 
     pub(crate) fn to_session_usage(&self) -> crate::usage::SessionUsage {
@@ -926,5 +998,27 @@ mod format_tests {
             }
             Err(error) => assert!(matches!(error, StoreError::InvalidUsage(_)), "{error:?}"),
         }
+    }
+
+    #[test]
+    fn wire_session_usage_persists_prompt_anchor_and_defaults_missing_field_for_legacy_json() {
+        let anchor = crate::compact::estimate::PromptUsageAnchor {
+            prompt_tokens: 180_765,
+            prepared_bytes: 1_460_000,
+        };
+        let wire = WireSessionUsage::from_session_usage_with_anchor(
+            &crate::usage::SessionUsage::default(),
+            Some(anchor),
+        );
+        assert!(!wire.is_empty());
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(json.contains(r#""prompt_anchor""#));
+        let decoded: WireSessionUsage = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.prompt_anchor(), Some(anchor));
+
+        // Legacy usage_json without `prompt_anchor` decodes cleanly to None.
+        let legacy_json = r#"{"conversation":{"calls":{"succeeded":1,"failed":0,"unreported":0},"tokens":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_read_unreported":1,"cache_read_reported_prompt_tokens":0,"cache_write_tokens":0,"cache_write_unreported":1,"reasoning_tokens":0,"reasoning_unreported":1}},"compaction":{"calls":{"succeeded":0,"failed":0,"unreported":0},"tokens":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_read_unreported":0,"cache_read_reported_prompt_tokens":0,"cache_write_tokens":0,"cache_write_unreported":0,"reasoning_tokens":0,"reasoning_unreported":0}},"input_rounds":1}"#;
+        let legacy: WireSessionUsage = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.prompt_anchor(), None);
     }
 }

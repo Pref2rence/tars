@@ -68,6 +68,14 @@ pub(crate) fn estimate_bytes(bytes: u64) -> u64 {
     bytes.div_ceil(3)
 }
 
+/// Persisted prompt-size anchor pairing an upstream-reported prompt token count
+/// with the serialized Context byte size prepared for that round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PromptUsageAnchor {
+    pub(crate) prompt_tokens: u64,
+    pub(crate) prepared_bytes: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct UsageState {
     last_prompt_tokens: Option<u64>,
@@ -127,14 +135,31 @@ impl UsageTracker {
         let state = *self.state.lock().expect("usage tracker has no callbacks");
         match state.last_prompt_tokens {
             Some(tokens) => {
-                let base = state
-                    .last_prepare_bytes
-                    .unwrap_or(current_bytes)
-                    .min(current_bytes);
-                tokens.saturating_add(estimate_bytes(current_bytes - base))
+                let anchor = PromptUsageAnchor {
+                    prompt_tokens: tokens,
+                    prepared_bytes: state.last_prepare_bytes.unwrap_or(current_bytes),
+                };
+                estimate_with_anchor(current_bytes, Some(anchor))
             }
             None => estimate_bytes(current_bytes),
         }
+    }
+
+    /// Capture the current upstream prompt anchor for persistence across reopen.
+    pub(crate) fn snapshot_anchor(&self) -> Option<PromptUsageAnchor> {
+        let state = *self.state.lock().expect("usage tracker has no callbacks");
+        Some(PromptUsageAnchor {
+            prompt_tokens: state.last_prompt_tokens?,
+            prepared_bytes: state.last_prepare_bytes?,
+        })
+    }
+
+    /// Seed the tracker from a persisted anchor when reopening a saved session.
+    pub(crate) fn seed_anchor(&self, anchor: PromptUsageAnchor) {
+        let mut state = self.state.lock().expect("usage tracker has no callbacks");
+        state.last_prompt_tokens = Some(anchor.prompt_tokens);
+        state.last_prepare_bytes = Some(anchor.prepared_bytes);
+        state.pending_prepare_bytes = None;
     }
 
     /// Forget both facts; the next estimate is purely byte-based.
@@ -158,6 +183,58 @@ impl UsageTracker {
             .expect("usage tracker has no callbacks")
             .last_prompt_tokens
     }
+}
+
+/// Estimate prompt size from `current_bytes` and an optional calibrated anchor.
+///
+/// When `current_bytes` grew since the anchor was recorded, only the newly added
+/// bytes are estimated at one token per three bytes. If `current_bytes` shrank
+/// below `prepared_bytes` (for example after external repair or truncation), the
+/// byte-based upper bound caps the anchor so estimates never stay inflated.
+pub(crate) fn estimate_with_anchor(current_bytes: u64, anchor: Option<PromptUsageAnchor>) -> u64 {
+    match anchor {
+        Some(anchor) if current_bytes >= anchor.prepared_bytes => anchor
+            .prompt_tokens
+            .saturating_add(estimate_bytes(current_bytes - anchor.prepared_bytes)),
+        Some(anchor) => anchor.prompt_tokens.min(estimate_bytes(current_bytes)),
+        None => estimate_bytes(current_bytes),
+    }
+}
+
+/// Resolve the prompt-size anchor to apply to a persisted context.
+///
+/// Prefers an explicitly persisted [`PromptUsageAnchor`]. For legacy saved records
+/// created before `prompt_anchor` existed, safely falls back to the last
+/// conversation call's total (`prompt + output`) only when no compaction has
+/// occurred and that total is strictly smaller than the conservative byte estimate.
+pub(crate) fn resolve_persisted_anchor(
+    current_bytes: u64,
+    persisted_anchor: Option<PromptUsageAnchor>,
+    usage: Option<&crate::usage::SessionUsage>,
+    has_compaction_history: bool,
+) -> Option<PromptUsageAnchor> {
+    if let Some(anchor) = persisted_anchor {
+        return Some(anchor);
+    }
+    if has_compaction_history {
+        return None;
+    }
+    let usage = usage?;
+    if usage.compaction.calls.succeeded > 0 {
+        return None;
+    }
+    let last_call = usage.last_call?;
+    if last_call.purpose != crate::usage::UsagePurpose::Conversation {
+        return None;
+    }
+    let call_total = last_call.usage?.call_total();
+    if call_total == 0 || call_total >= estimate_bytes(current_bytes) {
+        return None;
+    }
+    Some(PromptUsageAnchor {
+        prompt_tokens: call_total,
+        prepared_bytes: current_bytes,
+    })
 }
 
 /// Token estimate breakdown across prelude, instructions, tools, media, and conversation.

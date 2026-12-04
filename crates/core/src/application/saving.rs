@@ -51,6 +51,7 @@ pub(super) fn build_record(
     let model_override = state.current_model_override();
     let reasoning_effort_override = state.reasoning_effort_record_override();
     let usage = state.owner.as_ref().map(|o| o.session_usage());
+    let prompt_anchor = state.owner.as_ref().and_then(|o| o.prompt_usage_anchor());
     let (title, updated_at_ms) = next_metadata(state, &context);
     let record = SavedSessionRecord::new_with_compaction(
         entry.target.conversation_id.as_str().to_owned(),
@@ -66,6 +67,7 @@ pub(super) fn build_record(
         title,
         updated_at_ms,
     )?
+    .with_prompt_anchor(prompt_anchor)
     .with_model_override(model_override)?
     .with_reasoning_effort(reasoning_effort_override)?;
     Ok(record)
