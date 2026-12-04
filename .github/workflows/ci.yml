@@ -30,7 +30,7 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: cargo build -p tars-core --locked
+      - run: cargo build --workspace --locked
       - run: cargo doc --workspace --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -85,11 +85,10 @@ jobs:
           bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / /bin/true
       - name: Tests (common + platform-specific)
         run: cargo test --workspace --locked
-      - run: cargo build --workspace --locked --release
       - name: CLI smoke
         shell: bash
         run: |
-          binary=target/release/tars
+          binary=target/debug/tars
           "$binary" -h
           "$binary" --help
           "$binary" -V
