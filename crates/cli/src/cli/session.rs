@@ -41,7 +41,7 @@ Options:
   --credential        Credential entry name in credentials.toml (conflicts with --api-key-env)
   --api-key-env       Explicit credential variable, resolved when a session opens
   --endpoint          Full HTTP(S) URL without credentials, query or fragment
-  --timeout-secs      Work deadline, 1–86400 seconds (default 120)
+  --timeout-secs      Work deadline, 1–86400 seconds (default 600)
   --capacity          Retained work record count (default 256)
   --max-model-rounds  Per-work model call limit (default unlimited)
   --max-tool-calls    Per-work tool call limit (default unlimited)
@@ -295,7 +295,7 @@ Create options:
   --credential        Credential entry name in credentials.toml (conflicts with --api-key-env)
   --api-key-env       Explicit credential variable, resolved when a session opens
   --endpoint          Full HTTP(S) URL without credentials, query or fragment
-  --timeout-secs      Work deadline, 1–86400 seconds (default 120)
+  --timeout-secs      Work deadline, 1–86400 seconds (default 600)
   --capacity          Retained work record count (default 256; not a byte limit)
   --max-model-rounds  Per-work model call limit (default unlimited)
   --max-tool-calls    Per-work tool call limit (default unlimited)

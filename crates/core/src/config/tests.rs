@@ -86,6 +86,27 @@ fn unknown_plaintext_key_invalid_values_and_missing_files_are_rejected_without_s
 }
 
 #[test]
+fn omitted_timeout_secs_defaults_to_600_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+version = 1
+default_profile = "work"
+[profiles.work]
+provider = "openai-chat"
+model = "test-model"
+credential = "work"
+"#,
+    )
+    .unwrap();
+    let config = Config::load(ConfigSource::File(path)).unwrap();
+    let def = config.definition(None, Default::default()).unwrap();
+    assert_eq!(def.work_timeout_secs, Some(600));
+}
+
+#[test]
 fn workspace_profile_freezes_physical_root_and_explicit_empty_tools_disable_it() {
     use crate::definition::WorkspaceTool;
     let directory = tempfile::tempdir().unwrap();

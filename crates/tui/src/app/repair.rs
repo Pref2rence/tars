@@ -44,6 +44,7 @@ pub(crate) struct RepairPanel {
     pub scroll: usize,
     pub plan: Option<RepairPlan>,
     pub busy: bool,
+    pub can_adopt: bool,
     pub(crate) guard: GuardWindow,
 }
 
@@ -61,6 +62,7 @@ impl RepairPanel {
             scroll: 0,
             plan: None,
             busy: false,
+            can_adopt: true,
             guard: GuardWindow::new(),
         }
     }
@@ -97,6 +99,7 @@ impl App {
             scroll: 0,
             plan: None,
             busy: true,
+            can_adopt: true,
             guard: GuardWindow::new(),
         })));
         self.spawn_job(
@@ -150,6 +153,13 @@ impl App {
         };
         panel.guard.disarm();
         panel.busy = false;
+        panel.can_adopt = match &result {
+            Ok((inspection, _)) => inspection
+                .original
+                .as_ref()
+                .is_some_and(|original| original.adoption_error.is_none()),
+            Err(_) => false,
+        };
         panel.lines = match result {
             Err(error) => vec![
                 format!("Inspection unavailable: {error}"),
@@ -163,6 +173,10 @@ impl App {
                 )];
                 if diagnosis.is_ready() {
                     lines.push("No structural repair is needed. Esc returns to the draft; sending starts a new work.".into());
+                } else if let Some(original) = &inspection.original
+                    && original.adoption_error.is_some()
+                {
+                    lines.push("Action needed: partial results from spawn_agent or MCP cannot be adopted. Press r to preview removal, then Enter to apply and continue.".into());
                 }
                 if let Some(error) = save_error {
                     lines.push(format!(

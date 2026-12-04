@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Default operation timeout in seconds when neither request nor parent sets a tighter bound.
-pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 120;
+pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 600;
 
 /// Resource limits and scheduling parameters for a session's `SessionCoordinator`.
 #[derive(Clone, Debug, PartialEq, Eq)]

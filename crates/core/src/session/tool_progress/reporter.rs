@@ -408,11 +408,122 @@ fn bounded(text: &str, limit: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+const ARGUMENT_SUMMARY_MAX_BYTES: usize = 256;
+
+fn json_encoded_len(map: &serde_json::Map<String, serde_json::Value>) -> usize {
+    struct Counter(usize);
+    impl Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    let _ = serde_json::to_writer(&mut counter, map);
+    counter.0
+}
+
+fn compact_string_entry(
+    compacted: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    text: &str,
+) {
+    compacted.insert(key.to_owned(), serde_json::Value::String(text.to_owned()));
+    if json_encoded_len(compacted) <= ARGUMENT_SUMMARY_MAX_BYTES {
+        return;
+    }
+    let mut cuts: Vec<usize> = text
+        .char_indices()
+        .skip(1)
+        .take(ARGUMENT_SUMMARY_MAX_BYTES)
+        .map(|(idx, _)| idx)
+        .collect();
+    if text.chars().nth(ARGUMENT_SUMMARY_MAX_BYTES).is_none() && !text.is_empty() {
+        cuts.push(text.len());
+    }
+    let mut lo = 0usize;
+    let mut hi = cuts.len();
+    let mut best: Option<String> = None;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let cut = cuts[mid];
+        let candidate = format!("{}…", &text[..cut]);
+        compacted.insert(key.to_owned(), serde_json::Value::String(candidate.clone()));
+        if json_encoded_len(compacted) <= ARGUMENT_SUMMARY_MAX_BYTES {
+            best = Some(candidate);
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if let Some(candidate) = best {
+        compacted.insert(key.to_owned(), serde_json::Value::String(candidate));
+    } else {
+        compacted.remove(key);
+    }
+}
+
+fn compact_object_summary(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    const PRIORITY_KEYS: &[&str] = &[
+        "agent",
+        "agent_id",
+        "operation_id",
+        "path",
+        "command",
+        "query",
+        "pattern",
+        "name",
+        "id",
+        "url",
+        "prompt",
+        "text",
+        "content",
+        "code",
+    ];
+    let mut compacted = serde_json::Map::new();
+    for key in PRIORITY_KEYS {
+        if let Some(val) = map.get(*key) {
+            match val {
+                serde_json::Value::String(s) => compact_string_entry(&mut compacted, key, s),
+                other => {
+                    compacted.insert((*key).to_owned(), other.clone());
+                    if json_encoded_len(&compacted) > ARGUMENT_SUMMARY_MAX_BYTES {
+                        compacted.remove(*key);
+                    }
+                }
+            }
+        }
+    }
+    for (key, val) in map {
+        if compacted.contains_key(key) || PRIORITY_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        match val {
+            serde_json::Value::String(s) => compact_string_entry(&mut compacted, key, s),
+            other => {
+                compacted.insert(key.clone(), other.clone());
+                if json_encoded_len(&compacted) > ARGUMENT_SUMMARY_MAX_BYTES {
+                    compacted.remove(key);
+                }
+            }
+        }
+    }
+    if compacted.is_empty() {
+        return None;
+    }
+    serde_json::to_string(&compacted)
+        .ok()
+        .filter(|s| s.len() <= ARGUMENT_SUMMARY_MAX_BYTES)
+}
+
 fn argument_summary(value: &serde_json::Value) -> String {
     struct Limited(Vec<u8>);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let remaining = 256usize.saturating_sub(self.0.len());
+            let remaining = ARGUMENT_SUMMARY_MAX_BYTES.saturating_sub(self.0.len());
             if remaining == 0 {
                 return Err(io::Error::other("argument preview full"));
             }
@@ -424,12 +535,18 @@ fn argument_summary(value: &serde_json::Value) -> String {
             Ok(())
         }
     }
-    let mut output = Limited(Vec::with_capacity(256));
+    let mut output = Limited(Vec::with_capacity(ARGUMENT_SUMMARY_MAX_BYTES));
     let truncated = serde_json::to_writer(&mut output, value).is_err();
+    if truncated
+        && let serde_json::Value::Object(map) = value
+        && let Some(valid_json) = compact_object_summary(map)
+    {
+        return valid_json;
+    }
     let end = std::str::from_utf8(&output.0).map_or_else(|e| e.valid_up_to(), |_| output.0.len());
     let text = std::str::from_utf8(&output.0[..end]).expect("validated UTF-8");
     if truncated {
-        bounded(&format!("{text}…"), 256)
+        bounded(&format!("{text}…"), ARGUMENT_SUMMARY_MAX_BYTES)
     } else {
         text.to_owned()
     }

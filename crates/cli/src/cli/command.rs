@@ -63,7 +63,7 @@ Run options:
   --credential   Credential store entry name in credentials.toml (conflicts with --api-key-env)
   --api-key-env  Explicit credential environment variable (overrides credentials.toml; conflicts with --credential)
   --endpoint     Full HTTP endpoint override, including the path
-  --timeout-secs Work deadline, 1–86400 seconds (default 120)
+  --timeout-secs Work deadline, 1–86400 seconds (default 600)
   --max-output-tokens  Output token limit per model call (no default; required by anthropic; alias --max-tokens)
   --reasoning-effort, --effort
                  Thinking effort (`off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`)

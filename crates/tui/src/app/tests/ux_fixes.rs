@@ -79,12 +79,19 @@ async fn uxb01_light_theme_surface_fg_and_dark_terminal_warning() {
     }
     assert!(found_user_cell, "{}", all_text(&buf));
 
-    // The dark-terminal contrast warning renders in theme.warn on the footer notice row.
-    let notice_y = buf.area.height - 1;
-    let notice_line = row_text(&buf, notice_y);
-    let byte_idx = notice_line
-        .find("dark terminal")
-        .unwrap_or_else(|| panic!("expected warning in footer notice: {notice_line}"));
+    // The dark-terminal contrast warning renders in theme.warn across wrapped footer notice rows.
+    let (notice_y, notice_line) = (buf.area.height.saturating_sub(2)..buf.area.height)
+        .find_map(|y| {
+            let line = row_text(&buf, y);
+            line.contains("dark terminal").then_some((y, line))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected warning in wrapped footer notice: {}",
+                all_text(&buf)
+            )
+        });
+    let byte_idx = notice_line.find("dark terminal").unwrap();
     let x = unicode_width::UnicodeWidthStr::width(&notice_line[..byte_idx]) as u16;
     assert_eq!(buf.cell((x, notice_y)).unwrap().fg, light.warn);
 

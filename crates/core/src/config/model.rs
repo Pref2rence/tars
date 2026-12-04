@@ -428,7 +428,7 @@ pub(super) fn resolve(
     let timeout = options
         .timeout_secs
         .or(profile.and_then(|p| p.timeout_secs))
-        .unwrap_or(120);
+        .unwrap_or(crate::application::DEFAULT_OPERATION_TIMEOUT_SECS);
     if !(1..=86400).contains(&timeout) {
         return Err(ConfigError::InvalidTimeout);
     }

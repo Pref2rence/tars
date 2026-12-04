@@ -786,3 +786,72 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
     );
     assert!(bottom_text.contains("Answer two line 20"), "{bottom_text}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_spawn_agent_cards_and_child_progress_stay_distinct() {
+    use tars_core::session::{ToolPhase, ToolProgress};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    let mut app = app(dir.path());
+    create(&mut app, &server.endpoint).await;
+
+    let now = app.clock.now();
+    let inv = causa::kernel::InvocationId {
+        turn_id: causa::kernel::TurnId::new("turn-1"),
+        round_id: causa::kernel::RoundId(1),
+    };
+    let tasks = [
+        "analyze the tool-output spill / artifact mechanism",
+        "analyze the history record storage layer",
+        "analyze the compaction runtime lifecycle",
+    ];
+    for (idx, task) in tasks.iter().enumerate() {
+        let prompt = format!(
+            "In the TARS repo at workspace root, {task}. {}",
+            "read details ".repeat(25)
+        );
+        // Simulate real reporter summary (compacted JSON <= 256 bytes, not broken prefix truncation).
+        let compact_summary = serde_json::json!({
+            "agent": "explore",
+            "prompt": format!(
+                "{}…",
+                prompt.chars().take(190).collect::<String>()
+            ),
+        })
+        .to_string();
+        app.entries[0].tools.apply(
+            &ToolProgress {
+                invocation_id: inv.clone(),
+                call_block_id: causa::runtime::new_block_id(),
+                tool_name: "spawn_agent".into(),
+                arguments_summary: compact_summary,
+                phase: ToolPhase::Running,
+                status: None,
+                operation_not_started: false,
+                permission_decision: None,
+            },
+            now,
+        );
+        app.entries[0]
+            .child_progress
+            .push(crate::app::ChildAgentLiveState {
+                agent_id: format!("explore-{idx}"),
+                name: "explore".into(),
+                operation_id: format!("op-{idx}"),
+                status_label: "Thinking".into(),
+                started_at: now,
+            });
+    }
+    app.entries[0].execution = "Running".into();
+
+    let rendered = all_text(&render_buf(&app, 120, 24));
+    assert!(rendered.contains("Agent  explore · "), "{rendered}");
+    assert!(rendered.contains("tool-output spill"), "{rendered}");
+    assert!(rendered.contains("history record"), "{rendered}");
+    assert!(rendered.contains("compaction runtim"), "{rendered}");
+    assert!(!rendered.contains("{\"agent\":\"explore\""), "{rendered}");
+    assert!(rendered.contains("[explore #1]"), "{rendered}");
+    assert!(rendered.contains("[explore #2]"), "{rendered}");
+    assert!(rendered.contains("[explore #3]"), "{rendered}");
+}

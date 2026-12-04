@@ -1041,7 +1041,7 @@ impl App {
                 if let Some(entry) = self.entries.get_mut(self.selected) {
                     entry.pending_images = returned.images;
                     if !clear_editor_on_submit && let Some(reason) = err {
-                        entry.notice = format!("Input retained: {reason}");
+                        entry.notice = retained_input_notice(&reason);
                     }
                 }
                 self.refresh_viewport_height();
@@ -1122,13 +1122,7 @@ impl App {
         match submit_result {
             Err(reason) => {
                 if push_history {
-                    let hint =
-                        if matches!(reason, tars_core::application::ApplicationError::Repair(_)) {
-                            " · F7 / /repair"
-                        } else {
-                            ""
-                        };
-                    entry.notice = format!("Input retained: {reason}{hint}");
+                    entry.notice = retained_input_notice(&reason);
                 }
                 Err((Some(reason), prompt))
             }
@@ -3091,13 +3085,7 @@ impl App {
                         .unwrap_or_else(|e| Err(e.to_string()))
                     }
                     Err(error) => {
-                        let hint =
-                            if matches!(error, tars_core::application::ApplicationError::Repair(_))
-                            {
-                                " · F7 / /repair"
-                            } else {
-                                ""
-                            };
+                        let hint = repair_action_hint(&error);
                         Err(format!("{error}{hint}"))
                     }
                 };
@@ -3296,13 +3284,7 @@ impl App {
                         let entry = &mut self.entries[index];
                         entry.queue_paused = true;
                         let count = entry.queued_prompts.len();
-                        let hint =
-                            if matches!(error, tars_core::application::ApplicationError::Repair(_))
-                            {
-                                " · F7 / /repair"
-                            } else {
-                                ""
-                            };
+                        let hint = repair_action_hint(&error);
                         entry.notice = format!(
                             "Auto-submit paused ({error}{hint}); {count} queued message(s) waiting — /queue pop or /queue clear"
                         );
@@ -3592,6 +3574,35 @@ fn resolve_child_agent_name(entry: &mut Entry, agent_id: &str) -> String {
         .known_agent_names
         .insert(agent_id.to_owned(), resolved.clone());
     resolved
+}
+
+fn repair_action_hint(error: &tars_core::application::ApplicationError) -> &'static str {
+    if matches!(error, tars_core::application::ApplicationError::Repair(_)) {
+        " — press F7 or run /repair"
+    } else {
+        ""
+    }
+}
+
+fn retained_input_notice(error: &tars_core::application::ApplicationError) -> String {
+    match error {
+        tars_core::application::ApplicationError::Repair(
+            tars_core::application::RepairError::Materials(diag),
+        ) if diag.unpaired_count > 0 => format!(
+            "Input retained: {} interrupted tool call(s) need repair — press F7 or run /repair",
+            diag.unpaired_count
+        ),
+        tars_core::application::ApplicationError::Repair(
+            tars_core::application::RepairError::Materials(diag),
+        ) => format!(
+            "Input retained: {} material issue(s) need repair — press F7 or run /repair",
+            diag.issue_count
+        ),
+        tars_core::application::ApplicationError::Repair(_) => {
+            format!("Input retained: {error} — press F7 or run /repair")
+        }
+        _ => format!("Input retained: {error}"),
+    }
 }
 
 fn upsert_child_agent_progress(

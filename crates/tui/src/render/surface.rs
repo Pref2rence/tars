@@ -35,7 +35,8 @@ pub(crate) fn footer_base_height(app: &App) -> u16 {
 
 fn footer_base_height_for(app: &App, width: u16, height: u16) -> u16 {
     let entry = app.entries.get(app.selected);
-    let notice_rows = collect_footer_notices(app, entry, height).len() as u16;
+    let notices = collect_footer_notices(app, entry, height);
+    let notice_rows = footer_notice_row_count(&notices, width);
     footer_base_rows(width) + notice_rows
 }
 
@@ -1282,6 +1283,15 @@ fn build_child_progress_lines(
     }
     let now = app.clock.now();
     let spinner = SPINNER_FRAMES[(app.spinner_tick as usize) % SPINNER_FRAMES.len()];
+    let mut name_totals: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for child in &entry.child_progress {
+        *name_totals
+            .entry(crate::transcript::display_single_line(&child.name))
+            .or_insert(0) += 1;
+    }
+    let mut name_ordinals: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let shown: Vec<_> = entry.child_progress.iter().take(3).collect();
     let hidden = entry.child_progress.len().saturating_sub(3);
     let last_idx = shown.len().saturating_sub(1);
@@ -1298,11 +1308,21 @@ fn build_child_progress_lines(
                 .saturating_duration_since(child.started_at)
                 .as_secs_f64();
             let name = crate::transcript::display_single_line(&child.name);
+            let total = name_totals.get(&name).copied().unwrap_or(1);
+            let badge = if total > 1 {
+                let ord = name_ordinals
+                    .entry(name.clone())
+                    .and_modify(|n| *n += 1)
+                    .or_insert(1);
+                format!("[{name} #{ord}] ")
+            } else {
+                format!("[{name}] ")
+            };
             let status = crate::transcript::display_single_line(&child.status_label);
             let mut spans = vec![
                 Span::styled(branch, Style::default().fg(theme.muted)),
                 Span::styled(
-                    format!("[{name}] "),
+                    badge,
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -2426,6 +2446,42 @@ fn trim_trailing_orphaned_table_border(lines: &mut Vec<Line<'_>>) {
     }
 }
 
+const MAX_FOOTER_NOTICE_ROWS: usize = 4;
+
+fn footer_notice_row_count(notices: &[String], width: u16) -> u16 {
+    if notices.is_empty() || width == 0 {
+        return 0;
+    }
+    let rows: usize = crate::transcript::detail_rows(notices, width)
+        .take(MAX_FOOTER_NOTICE_ROWS)
+        .count();
+    rows as u16
+}
+
+fn footer_notice_visual_lines(notices: &[String], width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    if notices.is_empty() || width == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for notice in notices {
+        let color = if is_error_notice(notice) {
+            theme.err
+        } else if is_warning_notice(notice) {
+            theme.warn
+        } else {
+            theme.muted
+        };
+        let style = Style::default().fg(color);
+        for wrapped in crate::transcript::detail_rows(std::slice::from_ref(notice), width) {
+            if out.len() >= MAX_FOOTER_NOTICE_ROWS {
+                return out;
+            }
+            out.push(Line::styled(wrapped.to_owned(), style));
+        }
+    }
+    out
+}
+
 fn collect_footer_notices(app: &App, entry: Option<&Entry>, height: u16) -> Vec<String> {
     let notices = collect_notice_strings(app, entry);
     if height <= 14 {
@@ -2694,7 +2750,7 @@ fn footer(
         "/command · @ file/directory"
     };
     let notice_strings = collect_footer_notices(app, entry, terminal_height);
-    let notice_rows = notice_strings.len() as u16;
+    let notice_rows = footer_notice_row_count(&notice_strings, area.width);
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
     let stacked = area.width < FOOTER_STACK_BELOW;
     let chrome_rows = footer_base_rows(area.width);
@@ -2797,23 +2853,8 @@ fn footer(
         return;
     }
 
-    let notice_lines: Vec<Line<'_>> = notice_strings
-        .into_iter()
-        .map(|line| {
-            let color = if is_error_notice(&line) {
-                theme.err
-            } else if is_warning_notice(&line) {
-                theme.warn
-            } else {
-                theme.muted
-            };
-            Line::styled(line, Style::default().fg(color))
-        })
-        .collect();
-    frame.render_widget(
-        Paragraph::new(notice_lines).wrap(Wrap { trim: false }),
-        notice_area,
-    );
+    let notice_lines = footer_notice_visual_lines(&notice_strings, notice_area.width, theme);
+    frame.render_widget(Paragraph::new(notice_lines), notice_area);
 }
 
 #[cfg(test)]

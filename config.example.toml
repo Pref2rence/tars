@@ -33,7 +33,7 @@ model = "replace-with-your-model-id"
 credential = "default"
 # api_key_env = "OPENAI_API_KEY"
 # endpoint = "http://127.0.0.1:8080/v1/chat/completions"
-timeout_secs = 120
+timeout_secs = 600
 capacity = 256
 max_model_rounds = 10
 max_tool_calls = 64
@@ -79,7 +79,7 @@ max_tool_calls = 64
 # Command settings are only valid when run_command is selected.
 # [profiles.default.command]
 # network = "none"              # none | open
-# default_timeout_secs = 120
+# default_timeout_secs = 600
 # max_timeout_secs = 600
 
 # [profiles.default.write_limits]

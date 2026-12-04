@@ -770,3 +770,174 @@ async fn wm18_repair_second_plan_starts_fresh_window() {
     .await;
     assert_ne!(session.read_materials().unwrap().version, before.version);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
+    use tars_core::application::{
+        OriginalBatchPreview, RepairDiagnosis, RepairError, RepairInspection,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = wire::Fixture::new("openai-chat", vec![wire::Reply::Answer], None);
+    fixture.release();
+    let mut app = app(dir.path());
+
+    // Build a session ending with two unpaired `spawn_agent` declarations.
+    let definition = SessionDefinition {
+        provider: Provider::OpenAiChat,
+        model: "fixture".into(),
+        endpoint: Some(fixture.endpoint.clone()),
+        credential: CredentialRef::Environment("PATH".into()),
+        work_timeout_secs: Some(30),
+        retained_work_capacity: 16,
+        max_model_rounds: Some(4),
+        max_tool_calls: Some(4),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        enabled_reasoning_efforts: None,
+        temperature: None,
+        extra_body: Default::default(),
+        max_model_attempts: None,
+        render_options: Default::default(),
+        workspace_root: None,
+        tools: vec![],
+        tool_limits: Default::default(),
+        write_limits: None,
+        permission_mode: None,
+        command: None,
+        mcp_servers: Vec::new(),
+        context_window: None,
+        auto_compact: true,
+        compact_threshold: 70,
+        prompt_cache: true,
+        prelude: Default::default(),
+        code_execution: None,
+    };
+    let context = Context::from_blocks(vec![
+        tars_core::application::text_input("analyze recall"),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "spawn_agent",
+                serde_json::json!({"agent": "explore", "prompt": "inspect spill.rs"}),
+            )),
+            BlockMeta::default().with_provider_call_id("spawn-1"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "spawn_agent",
+                serde_json::json!({"agent": "explore", "prompt": "inspect recall.rs"}),
+            )),
+            BlockMeta::default().with_provider_call_id("spawn-2"),
+        ),
+    ])
+    .unwrap();
+    let session = app
+        .host
+        .create(PreparedCreate::persistent(definition, context))
+        .await
+        .unwrap();
+    let mut entry = Entry::new(
+        session.target().conversation_id().as_str().into(),
+        "fixture".into(),
+    );
+    entry.session = Some(session);
+    app.entries.push(entry);
+    until(&mut app, |app| {
+        app.entries[0].material_version.is_some() && app.entries[0].rows.is_some()
+    })
+    .await;
+
+    // Submitting new work on a narrow 72-col terminal wraps the retained notice cleanly so F7 + /repair stay visible.
+    app.event(Event::Paste("follow up".into()));
+    app.event(key(KeyCode::Enter));
+    assert!(
+        app.entries[0].notice.contains("F7"),
+        "{}",
+        app.entries[0].notice
+    );
+    assert!(
+        app.entries[0].notice.contains("/repair"),
+        "{}",
+        app.entries[0].notice
+    );
+    let mut narrow = Terminal::new(TestBackend::new(72, 24)).unwrap();
+    narrow.draw(|frame| render::draw(frame, &app)).unwrap();
+    let narrow_text: String = narrow
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(narrow_text.contains("F7"), "{narrow_text}");
+    assert!(narrow_text.contains("/repair"), "{narrow_text}");
+
+    // Wait for `inspect` to finish before testing NonBuiltinCalls adoption-blocked guidance, then `r` -> `Enter` -> `Esc`.
+    inspect(&mut app).await;
+    let (key_id, req_id) = match &app.panel {
+        Some(Panel::Repair(panel)) => (panel.key.clone(), panel.request),
+        _ => panic!("expected repair panel"),
+    };
+    let mat_version = app.entries[0]
+        .session
+        .as_ref()
+        .unwrap()
+        .read_materials()
+        .unwrap()
+        .version;
+    let conv_id = app.entries[0].id().to_owned();
+    app.repair_inspected(
+        key_id,
+        req_id,
+        Ok((
+            RepairInspection {
+                version: mat_version,
+                diagnosis: RepairDiagnosis {
+                    block_count: 3,
+                    unpaired_count: 2,
+                    issue_count: 2,
+                    issues: Vec::new(),
+                },
+                original: Some(OriginalBatchPreview {
+                    work: tars_core::session::WorkRef {
+                        conversation_id: conv_id.into(),
+                        turn_id: causa::kernel::TurnId::new("w1"),
+                    },
+                    available: true,
+                    completed_count: 0,
+                    pending_count: 2,
+                    results: Vec::new(),
+                    write_warnings_count: 0,
+                    external_warnings_count: 0,
+                    command_warnings_count: 0,
+                    adoption_error: Some(RepairError::NonBuiltinCalls),
+                }),
+            },
+            None,
+        )),
+    );
+    let panel_view = screen(&app);
+    assert!(
+        panel_view.contains("Press r to preview removal"),
+        "{panel_view}"
+    );
+    assert!(
+        !panel_view.contains("a preview original results"),
+        "{panel_view}"
+    );
+
+    // Removing unpaired declarations via `r` -> `Enter` -> `Esc` unblocks subsequent turns.
+    plan(&mut app).await;
+    advance_past_repair_window(&mut app);
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |app| {
+        app.entries[0].notice.starts_with("Repair applied;")
+    })
+    .await;
+    app.event(key(KeyCode::Esc));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |app| app.entries[0].execution == "Completed").await;
+    assert_eq!(app.entries[0].editor.lines(), &[""]);
+}

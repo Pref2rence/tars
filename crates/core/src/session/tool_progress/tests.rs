@@ -250,6 +250,35 @@ fn bounded_summaries_keep_duplicate_declarations_and_abnormal_states_distinct() 
 }
 
 #[test]
+fn oversized_object_summary_remains_valid_bounded_json_preserving_priority_keys() {
+    let (reporter, invocation, _) = fixture();
+    let mut c = call();
+    c.input.tool_name = "spawn_agent".into();
+    let long_prompt = format!(
+        "In the TARS repo at workspace root, analyze the history record storage layer: {}",
+        "details ".repeat(120)
+    );
+    c.input.arguments = serde_json::json!({
+        "prompt": long_prompt,
+        "agent": "explore",
+        "reusable": false,
+    });
+    let _batch = ready(&reporter, &invocation, vec![c]);
+    let snapshot = reporter.snapshot();
+    let summary = &snapshot.calls[0].arguments_summary;
+    assert!(summary.len() <= 256, "len={}", summary.len());
+    let parsed: serde_json::Value =
+        serde_json::from_str(summary).expect("compacted summary must stay valid JSON");
+    assert_eq!(parsed["agent"], "explore");
+    let shown_prompt = parsed["prompt"].as_str().expect("compacted prompt string");
+    assert!(
+        shown_prompt.starts_with("In the TARS repo at workspace root, analyze the history record"),
+        "{shown_prompt}"
+    );
+    assert!(shown_prompt.ends_with('…'), "{shown_prompt}");
+}
+
+#[test]
 fn tool_events_preserve_work_invocation_and_declaration() {
     let (reporter, mut invocation, mut receiver) = fixture();
     invocation.round_id = RoundId(3);

@@ -531,9 +531,15 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             let hint = if panel.busy {
                 "Waiting for local work / saving…\nEsc closes this view; no work is resumed."
             } else if panel.plan.is_some() {
-                "Enter apply this preview · r remove preview · a original-results preview\nF7 refresh · Ctrl-R retry save · Esc keep materials · F4 next session"
-            } else {
+                if panel.can_adopt {
+                    "Enter apply this preview · r remove preview · a original-results preview\nF7 refresh · Ctrl-R retry save · Esc keep materials · F4 next session"
+                } else {
+                    "Enter apply this preview · r remove preview · F7 refresh\nCtrl-R retry save · Esc keep materials · F4 next session"
+                }
+            } else if panel.can_adopt {
                 "r preview removal · a preview original results · F7 refresh\nCtrl-R retry save · Esc keep materials · F4 next session"
+            } else {
+                "r preview removal (required; press Enter after preview to apply) · F7 refresh\nCtrl-R retry save · Esc keep materials · F4 next session"
             };
             let hint_style = if app.is_repair_guarded() {
                 Style::default().fg(theme.muted).add_modifier(Modifier::DIM)

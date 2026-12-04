@@ -1286,6 +1286,15 @@ fn format_scalar_arg(
     }
 }
 
+fn format_agent_target(actor: Option<String>, prompt: Option<String>) -> Option<String> {
+    match (actor, prompt) {
+        (Some(actor), Some(prompt)) => Some(truncate_chars(&format!("{actor} · {prompt}"), 76)),
+        (Some(actor), None) => Some(truncate_chars(&actor, 64)),
+        (None, Some(prompt)) => Some(truncate_chars(&prompt, 76)),
+        (None, None) => None,
+    }
+}
+
 /// Map a tool name and arguments into a user-friendly title and concise target.
 pub(crate) fn friendly_tool_title_and_target(
     tool_name: &str,
@@ -1302,6 +1311,10 @@ pub(crate) fn friendly_tool_title_and_target(
         "search_text" => "Search",
         "run_command" => "Bash",
         "run_code" => "Code",
+        "spawn_agent" => "Agent",
+        "message_agent" => "Agent msg",
+        "read_agent" => "Read agent",
+        "cancel_agent" => "Cancel agent",
         other => {
             return (
                 display_single_line(other),
@@ -1346,6 +1359,9 @@ pub(crate) fn friendly_tool_title_and_target(
         }
         "run_command" => arg_str(args, "command").map(|cmd| truncate_chars(&cmd, 72)),
         "run_code" => arg_str(args, "code").map(|code| truncate_chars(code.trim(), 56)),
+        "spawn_agent" => format_agent_target(arg_str(args, "agent"), arg_str(args, "prompt")),
+        "message_agent" => format_agent_target(arg_str(args, "agent_id"), arg_str(args, "prompt")),
+        "read_agent" | "cancel_agent" => arg_str(args, "operation_id"),
         _ => None,
     };
     let target = target.or_else(|| {
