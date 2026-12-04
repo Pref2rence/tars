@@ -1,4 +1,4 @@
-//! SQLite v8 schema definition, PRAGMA setup, and connection helpers.
+//! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
 
 use super::StoreError;
 use rusqlite::{Connection, OpenFlags};
@@ -6,13 +6,21 @@ use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 8;
+pub(crate) const SCHEMA_VERSION: u32 = 9;
 
 const MODEL_PREFERENCES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
     model            TEXT PRIMARY KEY,
     reasoning_effort TEXT NOT NULL,
     updated_at_ms    INTEGER NOT NULL
+);";
+
+const WORKSPACE_REPAIR_PREFERENCES_DDL: &str = "
+CREATE TABLE IF NOT EXISTS workspace_repair_preferences (
+    workspace_hash           TEXT PRIMARY KEY,
+    workspace_root           TEXT NOT NULL,
+    auto_repair_side_effects INTEGER NOT NULL CHECK (auto_repair_side_effects IN (0, 1)),
+    updated_at_ms            INTEGER NOT NULL
 );";
 
 const TRUSTED_WORKSPACES_DDL: &str = "
@@ -251,6 +259,13 @@ CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
     reasoning_effort TEXT NOT NULL,
     updated_at_ms    INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS workspace_repair_preferences (
+    workspace_hash           TEXT PRIMARY KEY,
+    workspace_root           TEXT NOT NULL,
+    auto_repair_side_effects INTEGER NOT NULL CHECK (auto_repair_side_effects IN (0, 1)),
+    updated_at_ms            INTEGER NOT NULL
+);
 "#;
 
 /// Rolls back an active `BEGIN IMMEDIATE` transaction if dropped before [`Self::commit`].
@@ -406,6 +421,9 @@ pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> 
             }
             if current < 8 {
                 conn.execute_batch(MODEL_PREFERENCES_DDL)?;
+            }
+            if current < 9 {
+                conn.execute_batch(WORKSPACE_REPAIR_PREFERENCES_DDL)?;
             }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;

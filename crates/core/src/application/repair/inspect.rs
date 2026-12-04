@@ -4,7 +4,7 @@ use crate::compact::HistoryRecordEntry;
 use crate::definition::{BuiltinTool, RenderOptions, SessionDefinition, WorkspaceTool};
 use crate::session::WorkRef;
 use causa::kernel::{
-    BlockContent, BlockId, CacheDirective, ContentPart, Context, ModelRef,
+    BlockContent, BlockId, CacheDirective, ContentPart, Context, ModelRef, Role, ToolCallPayload,
     ToolResultStatus::{Cancelled, TimedOut, UnknownOutcome},
 };
 use causa::protocol::translation::{
@@ -349,6 +349,125 @@ pub(in crate::application) fn inspect_original_batch(
     })?)
 }
 
+pub(super) fn count_assistant_sealed(blocks: &[causa::kernel::ContextBlock]) -> usize {
+    blocks
+        .iter()
+        .filter_map(|block| match block.content() {
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts,
+            } => Some(
+                parts
+                    .iter()
+                    .filter(|part| matches!(part, ContentPart::Sealed(_)))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum()
+}
+
+fn build_inspection_extras(
+    context: &Context,
+    diagnosis: &RepairDiagnosis,
+    original: Option<&OriginalBatchPreview>,
+) -> (
+    Vec<UnpairedDeclarationPreview>,
+    usize,
+    AutoRepairEligibility,
+) {
+    let thinking_block_count = count_assistant_sealed(context.blocks());
+    let mut declarations: HashMap<BlockId, &ToolCallPayload> = HashMap::new();
+    let mut completed: HashSet<BlockId> = HashSet::new();
+    for block in context.blocks() {
+        match block.content() {
+            BlockContent::ToolCall(call) => {
+                declarations.insert(block.id(), call);
+            }
+            BlockContent::ToolResult(result) => {
+                completed.insert(result.call_block_id);
+            }
+            BlockContent::Message { .. } | BlockContent::ToolChange(_) => {}
+        }
+    }
+    let unpaired_ids: Vec<BlockId> = context
+        .blocks()
+        .iter()
+        .filter(|block| {
+            matches!(block.content(), BlockContent::ToolCall(_)) && !completed.contains(&block.id())
+        })
+        .map(|block| block.id())
+        .collect();
+
+    let unpaired_calls = unpaired_ids
+        .iter()
+        .take(DISPLAY_LIMIT)
+        .filter_map(|id| {
+            let call = declarations.get(id)?;
+            Some(UnpairedDeclarationPreview {
+                call_block_id: *id,
+                tool_name: call.tool_name.clone(),
+                argument_summary: crate::session::argument_summary(&call.arguments),
+                warning_kind: warning_kind(&call.tool_name),
+                path: extract_call_path(&call.arguments),
+            })
+        })
+        .collect();
+
+    let auto_repair = if diagnosis.is_ready() {
+        AutoRepairEligibility::NotNeeded
+    } else if diagnosis.issue_count != diagnosis.unpaired_count || unpaired_ids.is_empty() {
+        AutoRepairEligibility::Blocked
+    } else {
+        let can_adopt =
+            original.is_some_and(|batch| batch.available && batch.adoption_error.is_none());
+        let adopt_original = can_adopt && original.is_some_and(|batch| batch.completed_count > 0);
+        let settled: HashMap<BlockId, &OriginalResultPreview> = original
+            .into_iter()
+            .flat_map(|batch| batch.results.iter())
+            .map(|result| (result.call_block_id, result))
+            .collect();
+        let mut file_write_count = 0usize;
+        let mut command_count = 0usize;
+        let mut external_count = 0usize;
+        for id in &unpaired_ids {
+            let Some(call) = declarations.get(id) else {
+                external_count += 1;
+                continue;
+            };
+            let kind = warning_kind(&call.tool_name);
+            let builtin = is_builtin_tool(&call.tool_name);
+            if kind.is_none() && builtin {
+                continue;
+            }
+            if can_adopt
+                && settled
+                    .get(id)
+                    .is_some_and(|result| result.write_warning.is_none())
+            {
+                continue;
+            }
+            match kind {
+                Some(RepairWarningKind::FileWrite) => file_write_count += 1,
+                Some(RepairWarningKind::Command) => command_count += 1,
+                Some(RepairWarningKind::External) | None => external_count += 1,
+            }
+        }
+        if file_write_count == 0 && command_count == 0 && external_count == 0 {
+            AutoRepairEligibility::Safe { adopt_original }
+        } else {
+            AutoRepairEligibility::NeedsConfirmation {
+                adopt_original,
+                file_write_count,
+                command_count,
+                external_count,
+            }
+        }
+    };
+
+    (unpaired_calls, thinking_block_count, auto_repair)
+}
+
 impl ManagedSession {
     /// Inspect idle materials and optionally a retained original batch without claiming it.
     /// Performs local scans/rendering only; save-blocked materials remain inspectable.
@@ -380,10 +499,15 @@ impl ManagedSession {
             Some(&self.entry.media_vault),
             &definition,
         );
+        let (unpaired_calls, thinking_block_count, auto_repair) =
+            build_inspection_extras(&context, &diagnosis, original.as_ref());
         Ok(RepairInspection {
             version,
             diagnosis,
             original,
+            unpaired_calls,
+            thinking_block_count,
+            auto_repair,
         })
     }
 }

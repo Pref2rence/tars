@@ -16,6 +16,7 @@ mod worker;
 pub use failure::ModelFailure;
 pub use handle::SessionHandle;
 pub use owner::Session;
+pub(crate) use tool_progress::argument_summary;
 pub use tool_progress::{ToolPhase, ToolProgress, ToolProgressSnapshot, ToolReporter};
 pub use types::{
     ConversationId, ProgressUpdate, RetainedWork, SessionConfig, SessionError, SubmitRejection,

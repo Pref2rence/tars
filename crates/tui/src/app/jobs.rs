@@ -80,7 +80,19 @@ pub(super) enum Message {
     RepairInspected(
         Key,
         causa::kernel::BlockId,
-        Result<(tars_core::application::RepairInspection, Option<String>), String>,
+        Result<
+            (
+                tars_core::application::RepairInspection,
+                Option<String>,
+                bool,
+            ),
+            String,
+        >,
+    ),
+    RepairAutoChecked(
+        Key,
+        causa::kernel::BlockId,
+        Result<super::repair::AutoRepairCheckOutcome, String>,
     ),
     RepairPlanned(
         Key,
@@ -93,6 +105,7 @@ pub(super) enum Message {
         bool,
         Result<SaveStatus, String>,
     ),
+    WorkspaceAutoRepairUpdated(Key, causa::kernel::BlockId, bool, Result<(), String>),
     Listed(u64, Result<Vec<SessionListing>, ApplicationError>),
     ListedWithPreferences(
         u64,
@@ -436,11 +449,17 @@ impl App {
             Message::RepairInspected(key, request, result) => {
                 self.repair_inspected(key, request, result)
             }
+            Message::RepairAutoChecked(key, request, result) => {
+                self.repair_auto_checked(key, request, result)
+            }
             Message::RepairPlanned(key, request, result) => {
                 self.repair_planned(key, request, result)
             }
             Message::RepairApplied(key, request, applied, result) => {
                 self.repair_applied(key, request, applied, result)
+            }
+            Message::WorkspaceAutoRepairUpdated(key, request, enabled, result) => {
+                self.workspace_auto_repair_updated(key, request, enabled, result)
             }
             Message::Listed(generation, result) => {
                 self.listing = false;
@@ -2073,6 +2092,13 @@ impl App {
                             clear_busy(entry, "repairing materials");
                             if entry.repair_job == Some(request) {
                                 entry.repair_job = None;
+                            }
+                            if entry
+                                .pending_repair_submit
+                                .as_ref()
+                                .is_some_and(|(id, _)| *id == request)
+                            {
+                                entry.pending_repair_submit = None;
                             }
                             panicked_repair = Some(request);
                             entry.notice = message.clone();

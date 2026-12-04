@@ -866,6 +866,52 @@ impl SessionHost {
         .await
     }
 
+    /// Return whether automatic repair for potential side-effect interrupts has
+    /// been explicitly persisted for `workspace_root`.
+    ///
+    /// Returns `Ok(false)` when this host has no persistent store (`store = None`),
+    /// when `<store_root>/tars.db` does not exist yet, when on schema `< 9`, or
+    /// when `workspace_root` does not exist on disk.
+    pub async fn is_workspace_auto_repair_enabled(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<bool, ApplicationError> {
+        let Some(store) = self.inner.store.clone() else {
+            return Ok(false);
+        };
+        let path = workspace_root.to_path_buf();
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .is_workspace_auto_repair_enabled(&path)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
+    /// Enable or disable automatic repair for potential side-effect interrupts
+    /// for `workspace_root` in `<store_root>/tars.db`.
+    ///
+    /// Fails with [`ApplicationError::StoreUnavailable`] when this host has no
+    /// persistent store.
+    pub async fn set_workspace_auto_repair(
+        &self,
+        workspace_root: &Path,
+        enabled: bool,
+    ) -> Result<(), ApplicationError> {
+        let store = self
+            .inner
+            .store
+            .clone()
+            .ok_or(ApplicationError::StoreUnavailable)?;
+        let path = workspace_root.to_path_buf();
+        super::saving::io_semaphore(&self.inner.io, move || {
+            store
+                .set_workspace_auto_repair(&path, enabled)
+                .map_err(map_workflow_store_error)
+        })
+        .await
+    }
+
     /// Record a submitted user prompt in persistent prompt history.
     ///
     /// No-ops and returns `Ok(())` when this host has no persistent store

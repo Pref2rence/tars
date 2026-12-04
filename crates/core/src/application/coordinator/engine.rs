@@ -2534,6 +2534,7 @@ impl SessionCoordinator {
                 mode: plan.mode,
                 candidate: plan.candidate,
                 summary: plan.summary,
+                clear_observations_on_apply: false,
             };
             let managed = crate::application::ManagedSession { entry };
             let next = managed.apply_repair(&repair_plan)?;

@@ -557,8 +557,9 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
     assert_eq!(app.entries[0].notice, "Ready · new session");
     let session_id = app.entries[0].id().to_owned();
 
-    // 2. Turn failure renders red ERR error lines in conversation AND red ERR in footer notice,
-    //    without polluting persisted Context materials.
+    // 2. Turn failure renders red ERR error lines in conversation without duplicating the full
+    //    text in the bottom chrome while scrolled to the bottom; when scrolled up, the chrome
+    //    shows a concise single-line red ERR hint (preserving MUTED for informational app notices).
     let failed_work = tars_core::session::WorkRef {
         conversation_id: session_id.clone().into(),
         turn_id: causa::kernel::TurnId::new("failed-turn"),
@@ -572,7 +573,7 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     let mut drawn = String::new();
     let mut has_err_in_conversation = false;
-    let mut has_err_in_footer = false;
+    let mut footer_has_duplicate_model_error = false;
     terminal.draw(|frame| render::draw(frame, &app)).unwrap();
     let buf = terminal.backend().buffer();
     for y in 0..24 {
@@ -580,13 +581,12 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         for x in 0..100 {
             let cell = &buf[(x, y)];
             line.push_str(cell.symbol());
-            if cell.fg == crate::render::theme::Theme::dark().err {
-                if y < 18 {
-                    has_err_in_conversation = true;
-                } else {
-                    has_err_in_footer = true;
-                }
+            if cell.fg == crate::render::theme::Theme::dark().err && y < 18 {
+                has_err_in_conversation = true;
             }
+        }
+        if y >= 18 && line.contains("Model error:") {
+            footer_has_duplicate_model_error = true;
         }
         drawn.push_str(line.trim_end());
         drawn.push('\n');
@@ -595,9 +595,13 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         has_err_in_conversation,
         "expected ERR in transcript:\n{drawn}"
     );
-    assert!(has_err_in_footer, "expected ERR in footer:\n{drawn}");
-    // An informational `app.notice` above the entry's error notice keeps `MUTED` instead of
-    // inheriting red `ERR` from the lower line.
+    assert!(
+        !footer_has_duplicate_model_error,
+        "footer chrome must not duplicate inline Model error while at bottom:\n{drawn}"
+    );
+    // When scrolled away from the bottom, footer renders a concise red ERR line;
+    // an informational `app.notice` above it keeps `MUTED`.
+    app.entries[0].scroll = Some(0);
     app.notice = "Saved provider commandcode · ready for /new or /model".into();
     let mut split_term = Terminal::new(TestBackend::new(120, 34)).unwrap();
     split_term.draw(|frame| render::draw(frame, &app)).unwrap();
@@ -616,13 +620,16 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
                     && split_buf[(x, y)].fg == crate::render::theme::Theme::dark().muted
             });
         }
-        if line.contains("Model error: openai_responses error 400") {
+        if line.contains("Last turn failed") {
             err_line_is_red =
                 (0..120).any(|x| split_buf[(x, y)].fg == crate::render::theme::Theme::dark().err);
         }
     }
     assert!(info_line_is_muted, "info line above error should use MUTED");
-    assert!(err_line_is_red, "error line below info should remain ERR");
+    assert!(
+        err_line_is_red,
+        "scrolled-away failure hint in footer should use ERR"
+    );
     app.notice.clear();
     assert!(
         drawn.contains("Model error: openai_responses error 400"),

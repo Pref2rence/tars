@@ -926,6 +926,7 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
             "prompt_history",
             "sessions",
             "trusted_workspaces",
+            "workspace_repair_preferences",
             "workspace_trust",
         ]
     );
@@ -3800,4 +3801,47 @@ fn schema_v8_migrates_v7_and_read_only_guards_model_preferences() {
             .as_deref(),
         Some("xhigh")
     );
+}
+
+#[test]
+fn workspace_repair_preferences_persist_revoke_canonicalize_and_fail_closed_on_tamper() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+    let ws = dir.path().join("workspace");
+    fs::create_dir_all(&ws).unwrap();
+
+    // Does not create tars.db on read-only check.
+    assert!(!store.is_workspace_auto_repair_enabled(&ws).unwrap());
+    assert!(!store.db_path().exists());
+
+    // Persists and resolves cleanly via canonical path.
+    store.set_workspace_auto_repair(&ws, true).unwrap();
+    assert!(store.is_workspace_auto_repair_enabled(&ws).unwrap());
+
+    #[cfg(unix)]
+    {
+        let symlink_ws = dir.path().join("workspace-link");
+        std::os::unix::fs::symlink(&ws, &symlink_ws).unwrap();
+        assert!(store.is_workspace_auto_repair_enabled(&symlink_ws).unwrap());
+    }
+
+    // Tampered workspace_root in SQLite must fail closed.
+    {
+        let conn = schema::open_read_write(store.db_path()).unwrap();
+        let canonical = fs::canonicalize(&ws).unwrap();
+        let hash = sha256_hex(canonical.as_os_str().as_encoded_bytes());
+        conn.execute(
+            "UPDATE workspace_repair_preferences SET workspace_root = '/tampered/ws' WHERE workspace_hash = ?1",
+            params![hash],
+        )
+        .unwrap();
+    }
+    assert!(!store.is_workspace_auto_repair_enabled(&ws).unwrap());
+
+    // Restore then disable works even after deleting the folder.
+    store.set_workspace_auto_repair(&ws, true).unwrap();
+    assert!(store.is_workspace_auto_repair_enabled(&ws).unwrap());
+    fs::remove_dir_all(&ws).unwrap();
+    store.set_workspace_auto_repair(&ws, false).unwrap();
+    assert!(!store.is_workspace_auto_repair_enabled(&ws).unwrap());
 }

@@ -519,7 +519,7 @@ fn compact_object_summary(map: &serde_json::Map<String, serde_json::Value>) -> O
         .filter(|s| s.len() <= ARGUMENT_SUMMARY_MAX_BYTES)
 }
 
-fn argument_summary(value: &serde_json::Value) -> String {
+pub(crate) fn argument_summary(value: &serde_json::Value) -> String {
     struct Limited(Vec<u8>);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {

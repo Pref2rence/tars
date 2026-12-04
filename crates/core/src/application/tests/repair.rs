@@ -462,3 +462,281 @@ async fn repair_busy_closing_and_lost_context_reject_without_manufacturing_mater
         .await
         .unwrap();
 }
+
+fn sealed_assistant(protocol: Provider, label: &str, extra_text: Option<&str>) -> ContextBlock {
+    use causa::kernel::{ContentPart, Role, SealedPart, TextPayload};
+    let sealed = match protocol {
+        Provider::Anthropic => SealedPart::new(
+            "anthropic_messages",
+            serde_json::json!({
+                "type": "thinking",
+                "thinking": format!("thought {label}"),
+                "signature": format!("sig-{label}"),
+            }),
+        ),
+        Provider::OpenAiResponses => SealedPart::new(
+            "openai_responses",
+            serde_json::json!({
+                "type": "reasoning",
+                "id": format!("rs_{label}"),
+                "summary": [{"type": "summary_text", "text": format!("summary {label}")}],
+            }),
+        ),
+        Provider::OpenAiChat => SealedPart::new(
+            "openai_chat_completions",
+            serde_json::json!({
+                "reasoning_content": format!("chat thought {label}"),
+            }),
+        ),
+    };
+    let mut parts = vec![ContentPart::Sealed(sealed)];
+    if let Some(text) = extra_text {
+        parts.push(ContentPart::Text(TextPayload::new(text)));
+    }
+    ContextBlock::new(
+        BlockId::new(uuid::Uuid::now_v7()),
+        BlockContent::Message {
+            role: Role::Assistant,
+            parts,
+        },
+        BlockMeta::default().with_source("assistant"),
+    )
+}
+
+#[tokio::test]
+async fn er01_thinking_safety_preserves_valid_sealed_cleans_only_orphaned_tail_across_all_providers()
+ {
+    for provider in [
+        Provider::OpenAiChat,
+        Provider::OpenAiResponses,
+        Provider::Anthropic,
+    ] {
+        // 1. Completed earlier round's thinking stays preserved while orphaned trailing thinking
+        // (with no following text or kept tool call) is cleaned on RemoveUnpaired.
+        let host = SessionHost::new(None);
+        let completed_call = call("completed-call");
+        let completed_result = result(&completed_call, ToolResultStatus::Succeeded);
+        let orphan_tail_thinking = sealed_assistant(provider, "orphan", None);
+        let unpaired_call = call("unpaired-tail");
+        let blocks = vec![
+            text_input("start"),
+            sealed_assistant(provider, "kept-prior", None),
+            completed_call,
+            completed_result,
+            orphan_tail_thinking.clone(),
+            unpaired_call,
+        ];
+        let s = session(&host, blocks, provider, false).await;
+        let insp = s.inspect_repair(None).unwrap();
+        assert_eq!(insp.thinking_block_count, 2);
+        let plan = s.plan_repair(RepairMode::RemoveUnpaired).unwrap();
+        assert_eq!(plan.summary().preserved_thinking_count, 1);
+        assert_eq!(plan.summary().cleaned_orphan_thinking_count, 1);
+        assert!(
+            !plan
+                .candidate()
+                .blocks()
+                .iter()
+                .any(|b| b.id() == orphan_tail_thinking.id())
+        );
+        s.apply_repair(&plan).unwrap();
+        let receipt = s.submit(request("continue cleanly")).unwrap();
+        finished(&s, &receipt.work).await;
+        host.close(&s.target(), ClosePolicy::Save).await.unwrap();
+
+        // 2. Trailing thinking followed by visible assistant text stays preserved.
+        let host2 = SessionHost::new(None);
+        let s2 = session(
+            &host2,
+            vec![
+                text_input("start"),
+                sealed_assistant(provider, "with-text", Some("Meanwhile...")),
+                call("unpaired-tail-2"),
+            ],
+            provider,
+            false,
+        )
+        .await;
+        let plan2 = s2.plan_repair(RepairMode::RemoveUnpaired).unwrap();
+        assert_eq!(plan2.summary().preserved_thinking_count, 1);
+        assert_eq!(plan2.summary().cleaned_orphan_thinking_count, 0);
+        s2.apply_repair(&plan2).unwrap();
+        let receipt2 = s2.submit(request("continue cleanly")).unwrap();
+        finished(&s2, &receipt2.work).await;
+        host2.close(&s2.target(), ClosePolicy::Save).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn er02_auto_repair_eligibility_handles_readonly_vs_side_effect_and_clears_observations() {
+    use crate::application::AutoRepairEligibility;
+    use crate::definition::WorkspaceTool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("doc.txt"), "hello\n").unwrap();
+
+    let host = SessionHost::new(Some(dir.path().join("store")));
+    let mut def = definition();
+    def.credential = CredentialRef::Environment("PATH".into());
+    def.endpoint = Some("http://127.0.0.1:1/unused".into());
+    def.workspace_root = Some(std::fs::canonicalize(&workspace).unwrap());
+    def.tools = vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile];
+
+    // 1. Read-only built-in calls qualify for Safe auto-repair without confirmation.
+    let ro_calls = vec![
+        text_input("read tools"),
+        ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "read_file",
+                serde_json::json!({"path": "doc.txt"}),
+            )),
+            BlockMeta::default().with_provider_call_id("ro-1"),
+        ),
+        ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "recall",
+                serde_json::json!({"record_id": "01a00000-0000-7000-8000-000000000001"}),
+            )),
+            BlockMeta::default().with_provider_call_id("ro-2"),
+        ),
+    ];
+    let ro_session = host
+        .create(PreparedCreate::persistent(
+            def.clone(),
+            Context::from_blocks(ro_calls).unwrap(),
+        ))
+        .await
+        .unwrap();
+    let ro_insp = ro_session.inspect_repair(None).unwrap();
+    assert_eq!(
+        ro_insp.auto_repair,
+        AutoRepairEligibility::Safe {
+            adopt_original: false
+        }
+    );
+    let ro_plan = ro_session
+        .plan_auto_repair(None, false)
+        .unwrap()
+        .expect("read-only must auto-plan");
+    ro_session.apply_repair(&ro_plan).unwrap();
+    ro_session.wait_saved().await.unwrap();
+    host.close(&ro_session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // 2. Side-effecting write_file requires confirmation by default, runs with observation
+    // clearing when workspace auto-repair is enabled, and blocked diagnoses never auto-repair.
+    let write_calls = vec![
+        text_input("write tool"),
+        ContextBlock::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "write_file",
+                serde_json::json!({"path": "doc.txt", "content": "updated\n"}),
+            )),
+            BlockMeta::default().with_provider_call_id("wr-1"),
+        ),
+    ];
+    let wr_session = host
+        .create(PreparedCreate::persistent(
+            def.clone(),
+            Context::from_blocks(write_calls).unwrap(),
+        ))
+        .await
+        .unwrap();
+    // Seed a file observation that must be cleared when side-effect auto-repair executes.
+    let wt = wr_session.workspace_tools().unwrap();
+    let version = crate::workspace::FileVersion {
+        dev: 1,
+        ino: 1,
+        size: 6,
+        mtime_secs: 0,
+        mtime_nanos: 0,
+        hash: 42,
+    };
+    wt.observations()
+        .lock()
+        .unwrap()
+        .insert(version.identity(), version);
+
+    let wr_insp = wr_session.inspect_repair(None).unwrap();
+    assert_eq!(
+        wr_insp.auto_repair,
+        AutoRepairEligibility::NeedsConfirmation {
+            adopt_original: false,
+            file_write_count: 1,
+            command_count: 0,
+            external_count: 0,
+        }
+    );
+    assert!(wr_session.plan_auto_repair(None, false).unwrap().is_none());
+
+    let wr_plan = wr_session
+        .plan_auto_repair(None, true)
+        .unwrap()
+        .expect("authorized workspace should auto-plan");
+    assert!(matches!(
+        wr_plan.candidate().blocks().last().unwrap().content(),
+        BlockContent::Message { parts, .. }
+            if parts.iter().any(|p| matches!(p, causa::kernel::ContentPart::Text(t) if t.0.contains("side_effect_caution")))
+    ));
+    wr_session.apply_repair(&wr_plan).unwrap();
+    wr_session.wait_saved().await.unwrap();
+    assert!(
+        wt.observations().lock().unwrap().is_empty(),
+        "side-effect auto-repair must clear prior read observations"
+    );
+    host.close(&wr_session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // 3. Fatal orphan result stays Blocked even with allow_side_effects == true.
+    let orphan_block = result(&call("missing"), ToolResultStatus::Succeeded);
+    let bad_session = host
+        .create(PreparedCreate::persistent(
+            def,
+            Context::from_blocks(vec![text_input("bad"), orphan_block]).unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_session.inspect_repair(None).unwrap().auto_repair,
+        AutoRepairEligibility::Blocked
+    );
+    assert!(bad_session.plan_auto_repair(None, true).unwrap().is_none());
+    host.close(&bad_session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn er02_definition_allows_non_workspace_builtin_tools_for_original_adoption() {
+    use crate::application::repair::definition_allows_builtin_tool;
+    use crate::definition::{CodeExecutionSettings, WorkspaceTool};
+
+    let mut def = definition();
+    def.tools = vec![WorkspaceTool::ReadFile];
+    def.prelude.skills_enabled = false;
+    def.code_execution = None;
+
+    assert!(definition_allows_builtin_tool(&def, "read_file"));
+    assert!(!definition_allows_builtin_tool(&def, "write_file"));
+    assert!(!definition_allows_builtin_tool(&def, "read_command_output"));
+    assert!(!definition_allows_builtin_tool(&def, "load_skill"));
+    assert!(!definition_allows_builtin_tool(&def, "run_code"));
+    assert!(definition_allows_builtin_tool(&def, "ask_user"));
+    assert!(definition_allows_builtin_tool(&def, "recall"));
+    assert!(!definition_allows_builtin_tool(&def, "spawn_agent"));
+
+    def.tools.push(WorkspaceTool::RunCommand);
+    def.prelude.skills_enabled = true;
+    def.code_execution = Some(CodeExecutionSettings::default());
+    assert!(definition_allows_builtin_tool(&def, "read_command_output"));
+    assert!(definition_allows_builtin_tool(&def, "stop_command"));
+    assert!(definition_allows_builtin_tool(&def, "load_skill"));
+    assert!(definition_allows_builtin_tool(&def, "run_code"));
+}

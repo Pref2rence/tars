@@ -1,16 +1,99 @@
 use super::inspect::{
-    candidate_check_with_media, diagnose_with_media, extract_call_path, is_builtin_tool,
-    scan_with_media, warning_kind, warning_status_applies,
+    candidate_check_with_media, count_assistant_sealed, diagnose_with_media, extract_call_path,
+    is_builtin_tool, scan_with_media, warning_kind, warning_status_applies,
 };
 use super::types::*;
 use crate::application::{ApplicationError, ManagedSession, MaterialVersion};
-use crate::definition::SessionDefinition;
-use crate::session::{SessionError, WorkResult};
+use crate::definition::{BuiltinTool, SessionDefinition, WorkspaceTool};
+use crate::session::{SessionError, WorkRef, WorkResult};
 use causa::kernel::{
-    BlockContent, BlockId, BlockMeta, Context, ContextBlock, Role, ToolBatch, ToolCallPayload,
+    BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, ToolBatch,
+    ToolCallPayload,
 };
 use causa::runtime::{TurnInterruption, TurnResult, new_block_id};
 use std::collections::{HashMap, HashSet};
+
+/// Strip trailing `ContentPart::Sealed` parts from the interrupted assistant tail when all
+/// tail `ToolCall` declarations were removed (`adopted.is_empty()`), leaving no visible
+/// `Text`/`Media` or remaining `ToolCall` after those `Sealed` items.
+///
+/// Earlier completed turns and any `Sealed` item followed by non-whitespace assistant
+/// `Text`/`Media` remain untouched.
+fn clean_trailing_orphan_sealed(mut blocks: Vec<ContextBlock>) -> (Vec<ContextBlock>, usize) {
+    let tail_start = blocks
+        .iter()
+        .rposition(|block| {
+            !matches!(
+                block.content(),
+                BlockContent::Message {
+                    role: Role::Assistant,
+                    ..
+                }
+            )
+        })
+        .map_or(0, |index| index + 1);
+    if tail_start >= blocks.len() {
+        return (blocks, 0);
+    }
+
+    let mut cleaned = 0usize;
+    let mut has_following_visible_output = false;
+    let mut rewritten_tail: Vec<ContextBlock> = Vec::with_capacity(blocks.len() - tail_start);
+
+    for block in blocks.drain(tail_start..).rev() {
+        let BlockContent::Message { role, parts } = block.content() else {
+            unreachable!("tail_start guarantees assistant message blocks");
+        };
+        let mut kept_rev: Vec<ContentPart> = Vec::with_capacity(parts.len());
+        let mut removed_any = false;
+        for part in parts.iter().rev() {
+            match part {
+                ContentPart::Text(text) if !text.0.trim().is_empty() => {
+                    has_following_visible_output = true;
+                    kept_rev.push(part.clone());
+                }
+                ContentPart::Media(_) => {
+                    has_following_visible_output = true;
+                    kept_rev.push(part.clone());
+                }
+                ContentPart::Sealed(_) => {
+                    if has_following_visible_output {
+                        kept_rev.push(part.clone());
+                    } else {
+                        removed_any = true;
+                        cleaned += 1;
+                    }
+                }
+                ContentPart::Text(_) => {
+                    kept_rev.push(part.clone());
+                }
+            }
+        }
+        if !removed_any {
+            rewritten_tail.push(block);
+            continue;
+        }
+        kept_rev.reverse();
+        let has_remaining_content = kept_rev.iter().any(|part| match part {
+            ContentPart::Text(text) => !text.0.trim().is_empty(),
+            ContentPart::Media(_) | ContentPart::Sealed(_) => true,
+        });
+        if has_remaining_content {
+            rewritten_tail.push(ContextBlock::new(
+                new_block_id(),
+                BlockContent::Message {
+                    role: *role,
+                    parts: kept_rev,
+                },
+                block.meta().clone(),
+            ));
+        }
+    }
+
+    rewritten_tail.reverse();
+    blocks.extend(rewritten_tail);
+    (blocks, cleaned)
+}
 
 pub(in crate::application) fn source_check(
     standard: bool,
@@ -40,6 +123,22 @@ pub(in crate::application) fn source_check(
         return Err(RepairError::NonBuiltinCalls);
     }
     batch.validate().map_err(|_| RepairError::InvalidOriginal)
+}
+
+pub(in crate::application) fn definition_allows_builtin_tool(
+    definition: &SessionDefinition,
+    tool_name: &str,
+) -> bool {
+    match BuiltinTool::from_name(tool_name) {
+        Some(BuiltinTool::Workspace(tool)) => definition.tools.contains(&tool),
+        Some(BuiltinTool::ReadCommandOutput | BuiltinTool::StopCommand) => {
+            definition.tools.contains(&WorkspaceTool::RunCommand)
+        }
+        Some(BuiltinTool::RunCode) => definition.code_execution.is_some(),
+        Some(BuiltinTool::LoadSkill) => definition.prelude.skills_enabled,
+        Some(BuiltinTool::Recall | BuiltinTool::AskUser) => true,
+        None => false,
+    }
 }
 
 // This strict subset covers the standard runner's atomic result append. It
@@ -83,7 +182,7 @@ fn validate_original(
             // The allow-list in `is_builtin_tool` is the reviewed adoption
             // scope; extending WorkspaceTool alone cannot grant result adoption.
             || !is_builtin_tool(&call.input.tool_name)
-            || !definition.tools.iter().any(|tool| tool.name() == call.input.tool_name)
+            || !definition_allows_builtin_tool(definition, &call.input.tool_name)
         {
             return Err(RepairError::InvalidOriginal);
         }
@@ -214,12 +313,27 @@ pub(in crate::application) fn build_repair_plan(
             blocks.push(result);
         }
     }
+    let cleaned_orphan_thinking_count = if adopted.is_empty() {
+        let (cleaned_blocks, cleaned) = clean_trailing_orphan_sealed(blocks);
+        blocks = cleaned_blocks;
+        cleaned
+    } else {
+        0
+    };
+    let preserved_thinking_count = count_assistant_sealed(&blocks);
     let explanation_id = new_block_id();
-    let explanation = serde_json::json!({
+    let mut explanation = serde_json::json!({
         "application": "tars", "action": "material_repair",
         "removed_declaration_ids": removed, "adopted_original_result_ids": adopted,
+        "preserved_thinking_count": preserved_thinking_count,
+        "cleaned_orphan_thinking_count": cleaned_orphan_thinking_count,
         "meaning": "Declarations were removed only from future request materials. This does not establish whether operations occurred. Original work states and result statuses remain unchanged. No old work was resumed or executed.",
     });
+    if write_warnings_count > 0 {
+        explanation["side_effect_caution"] = serde_json::json!(
+            "Interrupted write, command, or external calls may have had effects before interruption. Inspect affected workspace files or external state before repeating non-idempotent operations."
+        );
+    }
     blocks.push(ContextBlock::new(
         explanation_id,
         BlockContent::text(Role::System, explanation.to_string()),
@@ -240,6 +354,8 @@ pub(in crate::application) fn build_repair_plan(
         external_warnings_count,
         command_warnings_count,
         write_warnings,
+        preserved_thinking_count,
+        cleaned_orphan_thinking_count,
     };
     Ok(BuiltRepairPlan { candidate, summary })
 }
@@ -278,7 +394,35 @@ impl ManagedSession {
             mode,
             candidate: built.candidate,
             summary: built.summary,
+            clear_observations_on_apply: false,
         })
+    }
+
+    /// Inspect and, when permitted by [`AutoRepairEligibility`] (optionally
+    /// including `allow_side_effects`), build a validated [`RepairPlan`] ready
+    /// for [`Self::apply_repair`]. Returns `Ok(None)` when confirmation is
+    /// required or repair is not needed / blocked.
+    pub fn plan_auto_repair(
+        &self,
+        work: Option<&WorkRef>,
+        allow_side_effects: bool,
+    ) -> Result<Option<RepairPlan>, ApplicationError> {
+        let inspection = self.inspect_repair(work)?;
+        let Some(adopt_original) = inspection.auto_repair.auto_mode(allow_side_effects) else {
+            return Ok(None);
+        };
+        let mode = match (adopt_original, work) {
+            (true, Some(work)) => RepairMode::AdoptOriginal(work.clone()),
+            _ => RepairMode::RemoveUnpaired,
+        };
+        let mut plan = self.plan_repair(mode)?;
+        if matches!(
+            inspection.auto_repair,
+            AutoRepairEligibility::NeedsConfirmation { .. }
+        ) {
+            plan.clear_observations_on_apply = true;
+        }
+        Ok(Some(plan))
     }
 
     /// Apply exactly the previewed candidate under the shared mutation/save gate.
@@ -303,9 +447,19 @@ impl ManagedSession {
             // also makes any successful claim/forget invalidate every old plan.
             owner.inspect_uncommitted(work, source_check)??;
         }
+        let file_write_warnings = plan.summary.write_warnings_count
+            > plan.summary.external_warnings_count + plan.summary.command_warnings_count;
+        let workspace_tools = owner.workspace_tools();
         // Both the validated candidate and this instance's protocol definition
         // are immutable. No repeat rendering is needed while holding the gate.
         self.entry.cloned_snapshot();
-        self.commit_materials(&mut state, candidate)
+        let version = self.commit_materials(&mut state, candidate)?;
+        if plan.clear_observations_on_apply
+            && file_write_warnings
+            && let Some(wt) = workspace_tools
+        {
+            wt.clear_observations();
+        }
+        Ok(version)
     }
 }

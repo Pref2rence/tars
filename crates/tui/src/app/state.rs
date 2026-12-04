@@ -980,6 +980,8 @@ pub(crate) struct Entry {
     pub(super) superseded_material_version: Option<MaterialVersion>,
     pub(super) material_retry_after: Option<tokio::time::Instant>,
     pub(super) repair_job: Option<causa::kernel::BlockId>,
+    pub(super) pending_repair_submit:
+        Option<(causa::kernel::BlockId, super::repair::PendingRepairSubmit)>,
     #[cfg(test)]
     pub(super) material_reads: usize,
     pub(super) refreshing: bool,
@@ -1069,6 +1071,7 @@ impl Entry {
             superseded_material_version: None,
             material_retry_after: None,
             repair_job: None,
+            pending_repair_submit: None,
             #[cfg(test)]
             material_reads: 0,
             refreshing: false,

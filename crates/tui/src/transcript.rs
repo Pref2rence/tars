@@ -860,6 +860,24 @@ impl Transcript {
                 index += 1;
                 continue;
             }
+            if collapse_prelude
+                && block.meta().source.as_deref() == Some("application:tars:material-repair")
+                && let BlockContent::Message { parts, .. } = block.content()
+            {
+                let mut raw = String::new();
+                for part in parts {
+                    if let ContentPart::Text(value) = part {
+                        raw.push_str(&value.0);
+                    }
+                }
+                for notice in format_material_repair_notices(&raw) {
+                    text.push_str(&notice);
+                    text.push_str("\n\n");
+                    segments.push(TranscriptSegment::MutedNotice(display(&notice)));
+                }
+                index += 1;
+                continue;
+            }
             let is_summary =
                 block.meta().source.as_deref() == Some(tars_core::compact::SUMMARY_SOURCE);
             if is_summary && let BlockContent::Message { parts, .. } = block.content() {
@@ -2061,6 +2079,49 @@ fn format_tool_result_payload(result: &causa::kernel::ToolResultPayload) -> Form
     }
 }
 
+fn format_material_repair_notices(raw: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return vec!["● Session repaired".to_owned()];
+    };
+    let removed = val
+        .get("removed_declaration_ids")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let adopted = val
+        .get("adopted_original_result_ids")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let cleaned_thinking = val
+        .get("cleaned_orphan_thinking_count")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let has_caution = val
+        .get("side_effect_caution")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+
+    let mut parts = Vec::new();
+    if adopted > 0 {
+        parts.push(format!("adopted {adopted} result(s)"));
+    }
+    if removed > 0 {
+        parts.push(format!("removed {removed} call(s)"));
+    }
+    if cleaned_thinking > 0 {
+        parts.push(format!("cleaned {cleaned_thinking} orphan thinking"));
+    }
+    let summary = if parts.is_empty() {
+        "● Session repaired".to_owned()
+    } else {
+        format!("● Session repaired · {}", parts.join(", "))
+    };
+    let mut out = vec![summary];
+    if has_caution {
+        out.push("⚠ Interrupted write, command, or external calls may have had effects; verify workspace state before continuing".to_owned());
+    }
+    out
+}
+
 fn format_task_notifications_compact(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = raw;
@@ -2646,8 +2707,13 @@ fn wrap_segments(
                     last.boundary_end = Some(out.len());
                 }
                 for line in notice.split('\n') {
+                    let style = if line.starts_with("⚠ ") {
+                        Style::default().fg(theme.warn)
+                    } else {
+                        muted_style
+                    };
                     out.extend(crate::markdown::wrap_styled_line(
-                        Line::from(vec![Span::styled(line.to_owned(), muted_style)]),
+                        Line::from(vec![Span::styled(line.to_owned(), style)]),
                         max_width,
                         &[],
                     ));
@@ -5343,5 +5409,49 @@ mod tests {
         let scrolled = rows.row_text(0).unwrap_or_default();
         assert!(scrolled.contains("7-18/30"), "{scrolled}");
         assert!(rows.row_text(1).unwrap_or_default().contains("line 6"));
+    }
+
+    #[test]
+    fn er04_material_repair_renders_quiet_muted_summary_collapsed_and_raw_when_expanded() {
+        let payload = serde_json::json!({
+            "application": "tars",
+            "action": "material_repair",
+            "removed_declaration_ids": ["01a2-1", "01a2-2"],
+            "adopted_original_result_ids": [],
+            "cleaned_orphan_thinking_count": 1,
+            "side_effect_caution": "Verify workspace before retrying."
+        });
+        let repair_block = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(causa::kernel::Role::System, payload.to_string()),
+            causa::kernel::BlockMeta::from_source("application:tars:material-repair"),
+        );
+        let ctx = Context::from_blocks(vec![
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::text(causa::kernel::Role::User, "hi"),
+                causa::kernel::BlockMeta::from_source("user"),
+            ),
+            repair_block,
+        ])
+        .unwrap();
+
+        let folded = Transcript::from_materials(&ctx, &[]);
+        assert_eq!(
+            folded.segments,
+            vec![
+                TranscriptSegment::UserTurn("hi".into()),
+                TranscriptSegment::MutedNotice(
+                    "● Session repaired · removed 2 call(s), cleaned 1 orphan thinking".into()
+                ),
+                TranscriptSegment::MutedNotice(
+                    "⚠ Interrupted write, command, or external calls may have had effects; verify workspace state before continuing".into()
+                ),
+            ]
+        );
+        assert!(!folded.text.contains("removed_declaration_ids"));
+
+        let expanded = Transcript::from_history_blocks(ctx.blocks());
+        assert!(expanded.text.contains("removed_declaration_ids"));
     }
 }

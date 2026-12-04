@@ -754,6 +754,7 @@ impl App {
         entry.superseded_material_version = None;
         entry.material_retry_after = None;
         entry.repair_job = None;
+        entry.pending_repair_submit = None;
         entry.clear_history();
         entry.refreshing = false;
         entry.wrapping = false;
@@ -1028,6 +1029,7 @@ impl App {
             self.refresh_viewport_height();
             return;
         }
+        let prompt_text = text.clone();
         let prompt =
             super::state::QueuedPrompt::new(text, std::mem::take(&mut entry.pending_images));
         match self.submit_prompt_at(self.selected, prompt, clear_editor_on_submit) {
@@ -1038,11 +1040,25 @@ impl App {
                 self.refresh_viewport_height();
             }
             Err((err, returned)) => {
+                let mut needs_repair_flow = false;
                 if let Some(entry) = self.entries.get_mut(self.selected) {
                     entry.pending_images = returned.images;
-                    if !clear_editor_on_submit && let Some(reason) = err {
-                        entry.notice = retained_input_notice(&reason);
+                    if let Some(reason) = &err {
+                        if !clear_editor_on_submit {
+                            entry.notice = retained_input_notice(reason);
+                        }
+                        if matches!(
+                            reason,
+                            tars_core::application::ApplicationError::Repair(
+                                tars_core::application::RepairError::Materials(_)
+                            )
+                        ) {
+                            needs_repair_flow = true;
+                        }
                     }
+                }
+                if needs_repair_flow {
+                    self.begin_submit_repair(self.selected, prompt_text, clear_editor_on_submit);
                 }
                 self.refresh_viewport_height();
             }

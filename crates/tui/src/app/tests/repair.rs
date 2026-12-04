@@ -888,6 +888,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
         .unwrap()
         .version;
     let conv_id = app.entries[0].id().to_owned();
+    use tars_core::application::{AutoRepairEligibility, UnpairedDeclarationPreview};
     app.repair_inspected(
         key_id,
         req_id,
@@ -914,30 +915,258 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
                     command_warnings_count: 0,
                     adoption_error: Some(RepairError::NonBuiltinCalls),
                 }),
+                unpaired_calls: vec![UnpairedDeclarationPreview {
+                    call_block_id: causa::runtime::new_block_id(),
+                    tool_name: "spawn_agent".into(),
+                    argument_summary: r#"{"agent":"explore","prompt":"inspect spill.rs"}"#.into(),
+                    warning_kind: Some(tars_core::application::RepairWarningKind::External),
+                    path: String::new(),
+                }],
+                thinking_block_count: 0,
+                auto_repair: AutoRepairEligibility::NeedsConfirmation {
+                    adopt_original: false,
+                    file_write_count: 0,
+                    command_count: 0,
+                    external_count: 2,
+                },
             },
             None,
+            false,
         )),
     );
     let panel_view = screen(&app);
     assert!(
-        panel_view.contains("Press r to preview removal"),
+        panel_view.contains("Partial results from spawn_agent or MCP"),
         "{panel_view}"
     );
     assert!(
-        !panel_view.contains("a preview original results"),
+        panel_view.contains("Remove 2 interrupted call(s)"),
         "{panel_view}"
     );
+    assert!(!panel_view.contains("Keep 0 completed"), "{panel_view}");
 
-    // Removing unpaired declarations via `r` -> `Enter` -> `Esc` unblocks subsequent turns.
+    // Confirming the guided `Repair & send` option via `r` -> `Enter` repairs, saves, and submits `"follow up"`.
     plan(&mut app).await;
     advance_past_repair_window(&mut app);
     app.event(key(KeyCode::Enter));
     until(&mut app, |app| {
-        app.entries[0].notice.starts_with("Repair applied;")
+        app.entries[0].execution == "Completed" && app.panel.is_none()
     })
     .await;
-    app.event(key(KeyCode::Esc));
-    app.event(key(KeyCode::Enter));
-    until(&mut app, |app| app.entries[0].execution == "Completed").await;
     assert_eq!(app.entries[0].editor.lines(), &[""]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn er02_er03_readonly_auto_repairs_and_side_effect_submit_prompts_and_persists_workspace() {
+    use tars_core::definition::WorkspaceTool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("note.txt"), "hello\n").unwrap();
+    let canon_ws = std::fs::canonicalize(&workspace).unwrap();
+
+    // 1. Read-only unpaired `read_file` auto-repairs on submit without popping `Panel::Repair`.
+    let ro_fixture = wire::Fixture::new("openai-chat", vec![wire::Reply::Answer], None);
+    ro_fixture.release();
+    let mut ro_app = app(dir.path());
+    incomplete(&mut ro_app, Provider::OpenAiChat, &ro_fixture.endpoint).await;
+    ro_app.event(Event::Paste("auto readonly send".into()));
+    ro_app.event(key(KeyCode::Enter));
+    until(&mut ro_app, |a| {
+        a.entries[0].execution == "Completed"
+            && a.entries[0].repair_job.is_none()
+            && a.entries[0].transcript.text.contains("Session repaired")
+    })
+    .await;
+    assert!(ro_app.panel.is_none());
+    ro_fixture.wait_for_requests(1).await;
+    let ro_target = ro_app.entries[0].session.as_ref().unwrap().target();
+    ro_app
+        .host
+        .close(&ro_target, ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // 2. Side-effecting `write_file` opens guided confirm on Enter, supports `d` details,
+    //    and persists "Always auto-repair in this workspace" in SQLite (`w`).
+    let ws_fixture = wire::Fixture::new(
+        "openai-chat",
+        vec![wire::Reply::Answer, wire::Reply::Answer],
+        None,
+    );
+    ws_fixture.release();
+    let mut app = app(dir.path());
+    let definition = SessionDefinition {
+        provider: Provider::OpenAiChat,
+        model: "fixture".into(),
+        endpoint: Some(ws_fixture.endpoint.clone()),
+        credential: CredentialRef::Environment("PATH".into()),
+        work_timeout_secs: Some(30),
+        retained_work_capacity: 16,
+        max_model_rounds: Some(4),
+        max_tool_calls: Some(4),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        enabled_reasoning_efforts: None,
+        temperature: None,
+        extra_body: Default::default(),
+        max_model_attempts: None,
+        render_options: Default::default(),
+        workspace_root: Some(canon_ws.clone()),
+        tools: vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile],
+        tool_limits: Default::default(),
+        write_limits: None,
+        permission_mode: None,
+        command: None,
+        mcp_servers: Vec::new(),
+        context_window: None,
+        auto_compact: true,
+        compact_threshold: 70,
+        prompt_cache: true,
+        prelude: Default::default(),
+        code_execution: None,
+    };
+    let ctx1 = Context::from_blocks(vec![
+        tars_core::application::text_input("prior"),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "write_file",
+                serde_json::json!({"path": "note.txt", "content": "v1\n"}),
+            )),
+            BlockMeta::default().with_provider_call_id("wr-call-1"),
+        ),
+    ])
+    .unwrap();
+    let session = app
+        .host
+        .create(PreparedCreate::persistent(definition, ctx1))
+        .await
+        .unwrap();
+    let mut entry = Entry::new(
+        session.target().conversation_id().as_str().into(),
+        "fixture".into(),
+    );
+    entry.workspace_root = Some(canon_ws.clone());
+    entry.session = Some(session.clone());
+    app.entries.push(entry);
+    until(&mut app, |a| {
+        a.entries[0].material_version.is_some() && a.entries[0].rows.is_some()
+    })
+    .await;
+
+    app.event(Event::Paste("confirm and remember".into()));
+    app.event(key(KeyCode::Enter));
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Repair(p)) if !p.busy && p.plan.is_some()),
+    )
+    .await;
+
+    let guided_screen = screen(&app);
+    assert!(
+        guided_screen.contains("Before sending your message"),
+        "{guided_screen}"
+    );
+    assert!(
+        guided_screen.contains("Always auto-repair in this workspace"),
+        "{guided_screen}"
+    );
+
+    // Enter stays guarded within CONFIRM_GUARD_WINDOW; after the window, Up/Down move options.
+    app.event(key(KeyCode::Enter));
+    assert!(app.panel.is_some());
+
+    advance_past_repair_window(&mut app);
+    app.event(key(KeyCode::Down));
+    assert!(matches!(&app.panel, Some(Panel::Repair(p)) if p.selected_option == 1));
+    app.event(key(KeyCode::Up));
+    assert!(matches!(&app.panel, Some(Panel::Repair(p)) if p.selected_option == 0));
+    app.event(key(KeyCode::Char('d')));
+    assert!(
+        screen(&app).contains("Remove declaration"),
+        "d shows details"
+    );
+    app.event(key(KeyCode::Char('d')));
+    assert!(screen(&app).contains("Always auto-repair in this workspace"));
+
+    // Press `w` to choose "Always auto-repair in this workspace & send your message".
+    app.event(key(KeyCode::Char('w')));
+    until(&mut app, |a| {
+        a.entries[0].execution == "Completed" && a.panel.is_none()
+    })
+    .await;
+    assert!(
+        app.host
+            .is_workspace_auto_repair_enabled(&canon_ws)
+            .await
+            .unwrap()
+    );
+    ws_fixture.wait_for_requests(1).await;
+    session.wait_saved().await.unwrap();
+
+    // 3. Inject another unpaired write_file in the same workspace: Enter auto-repairs & sends cleanly.
+    let snap = session.read_materials().unwrap();
+    let mut next_blocks = snap.context.into_blocks();
+    next_blocks.push(ContextBlock::new(
+        causa::runtime::new_block_id(),
+        BlockContent::ToolCall(ToolCallPayload::new(
+            "write_file",
+            serde_json::json!({"path": "note.txt", "content": "v2\n"}),
+        )),
+        BlockMeta::default().with_provider_call_id("wr-call-2"),
+    ));
+    session.edit(snap.version, next_blocks).unwrap();
+    session.wait_saved().await.unwrap();
+
+    app.event(Event::Paste("second auto workspace send".into()));
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| {
+        a.entries[0].repair_job.is_none() && ws_fixture.requests.lock().unwrap().len() == 2
+    })
+    .await;
+    assert!(app.panel.is_none());
+    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    session.wait_saved().await.unwrap();
+
+    // 4. Open F7 with workspace auto-repair enabled -> press `u` to revoke preference.
+    let snap2 = session.read_materials().unwrap();
+    let mut next_blocks2 = snap2.context.into_blocks();
+    next_blocks2.push(ContextBlock::new(
+        causa::runtime::new_block_id(),
+        BlockContent::ToolCall(ToolCallPayload::new(
+            "write_file",
+            serde_json::json!({"path": "note.txt", "content": "v3\n"}),
+        )),
+        BlockMeta::default().with_provider_call_id("wr-call-3"),
+    ));
+    session.edit(snap2.version, next_blocks2).unwrap();
+    session.wait_saved().await.unwrap();
+
+    inspect(&mut app).await;
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Repair(p)) if !p.busy && p.plan.is_some()),
+    )
+    .await;
+    assert!(screen(&app).contains("Workspace auto-repair: ON"));
+    advance_past_repair_window(&mut app);
+    app.event(key(KeyCode::Char('u')));
+    until(
+        &mut app,
+        |a| matches!(&a.panel, Some(Panel::Repair(p)) if !p.busy && !p.workspace_auto_repair),
+    )
+    .await;
+    assert!(
+        !app.host
+            .is_workspace_auto_repair_enabled(&canon_ws)
+            .await
+            .unwrap()
+    );
+
+    app.host
+        .close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
 }

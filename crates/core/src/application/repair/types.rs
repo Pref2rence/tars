@@ -156,6 +156,63 @@ pub struct OriginalBatchPreview {
     pub command_warnings_count: usize,
 }
 
+/// Bounded display summary of one unpaired tool declaration in `Context`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnpairedDeclarationPreview {
+    /// Identity of the declaration block.
+    pub call_block_id: BlockId,
+    /// Tool name as declared by the model.
+    pub tool_name: String,
+    /// Bounded JSON summary of the call arguments (valid JSON object when possible).
+    pub argument_summary: String,
+    /// Potential side-effect class, if any (`None` for built-in read-only tools).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_kind: Option<RepairWarningKind>,
+    /// Target path extracted from arguments when relevant (bounded to 512 bytes).
+    pub path: String,
+}
+
+/// Whether the inspected materials qualify for automatic repair without prompting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AutoRepairEligibility {
+    /// No unpaired declarations or material issues exist.
+    NotNeeded,
+    /// Provably zero side-effect ambiguity; safe to repair automatically without confirmation.
+    Safe {
+        /// Whether original uncommitted results should be adopted (`true`) or removed (`false`).
+        adopt_original: bool,
+    },
+    /// Structurally repairable, but at least one call may have caused disk, command,
+    /// or external side effects unless workspace auto-repair is explicitly enabled.
+    NeedsConfirmation {
+        /// Recommended automatic mode if confirmed or workspace-authorized (`true` = adopt).
+        adopt_original: bool,
+        /// Number of unpaired calls carrying potential file-write side effects.
+        file_write_count: usize,
+        /// Number of unpaired calls carrying potential command side effects.
+        command_count: usize,
+        /// Number of unpaired calls carrying potential external (MCP/agent) side effects.
+        external_count: usize,
+    },
+    /// Fatal material diagnosis prevents automatic repair; manual inspection is required.
+    Blocked,
+}
+
+impl AutoRepairEligibility {
+    /// Return whether automatic repair can run given the workspace preference
+    /// `allow_side_effects`, returning `Some(adopt_original)` if eligible.
+    pub fn auto_mode(&self, allow_side_effects: bool) -> Option<bool> {
+        match self {
+            Self::Safe { adopt_original } => Some(*adopt_original),
+            Self::NeedsConfirmation { adopt_original, .. } if allow_side_effects => {
+                Some(*adopt_original)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Inspection of actual current materials, optionally with one retained work.
 #[derive(Clone, Debug)]
 pub struct RepairInspection {
@@ -165,6 +222,12 @@ pub struct RepairInspection {
     pub diagnosis: RepairDiagnosis,
     /// Original batch observation when a work reference was supplied.
     pub original: Option<OriginalBatchPreview>,
+    /// Bounded previews (first 128) of unpaired tool declarations in scan order.
+    pub unpaired_calls: Vec<UnpairedDeclarationPreview>,
+    /// Number of assistant `ContentPart::Sealed` thinking/reasoning parts currently in `Context`.
+    pub thinking_block_count: usize,
+    /// Precomputed automatic-repair eligibility under strict side-effect boundaries.
+    pub auto_repair: AutoRepairEligibility,
 }
 
 /// Explicit choice of how to prepare the next request's materials.
@@ -204,6 +267,10 @@ pub struct RepairSummary {
     pub command_warnings_count: usize,
     /// First 128 warnings in deterministic scan order.
     pub write_warnings: Vec<RepairWriteWarning>,
+    /// Number of assistant `ContentPart::Sealed` parts preserved intact in the candidate.
+    pub preserved_thinking_count: usize,
+    /// Number of orphaned trailing `ContentPart::Sealed` parts cleaned from the candidate.
+    pub cleaned_orphan_thinking_count: usize,
 }
 
 /// Opaque candidate tied to one instance, material generation and claim revision.
@@ -215,6 +282,7 @@ pub struct RepairPlan {
     pub(in crate::application) mode: RepairMode,
     pub(in crate::application) candidate: Context,
     pub(in crate::application) summary: RepairSummary,
+    pub(in crate::application) clear_observations_on_apply: bool,
 }
 impl RepairPlan {
     /// Exact baseline required by application.

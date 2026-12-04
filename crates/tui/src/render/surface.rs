@@ -2379,11 +2379,20 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
 
     let raw_entry_notice = entry.map_or("", |e| e.notice.as_str());
     let hide_for_info_panel = matches!(app.panel, Some(crate::app::Panel::Info { .. }));
+    let inline_turn_error_duplicate = entry.is_some_and(|e| {
+        !raw_entry_notice.is_empty() && e.last_turn_error.as_deref() == Some(raw_entry_notice)
+    });
     let entry_notice = if hide_for_info_panel
         || raw_entry_notice == "Ready · new session"
         || raw_entry_notice == "Opened; only materials are restored, not old work records"
     {
         ""
+    } else if inline_turn_error_duplicate {
+        if entry.is_some_and(|e| e.scroll.is_some()) {
+            "Last turn failed — press End to view error"
+        } else {
+            ""
+        }
     } else {
         raw_entry_notice
     };

@@ -667,7 +667,10 @@ async fn mm08_busy_queue_with_images_preview_pop_auto_drain_and_rollback() {
         tars_core::application::text_input("prior"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
-            BlockContent::ToolCall(ToolCallPayload::new("read_file", serde_json::json!({}))),
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "write_file",
+                serde_json::json!({"path": "doc.txt", "content": "x"}),
+            )),
             BlockMeta::default().with_provider_call_id("unpaired-call-1"),
         ),
     ])
@@ -694,6 +697,8 @@ async fn mm08_busy_queue_with_images_preview_pop_auto_drain_and_rollback() {
         "{}",
         app2.entries[0].notice
     );
+    until(&mut app2, |a| a.entries[0].repair_job.is_none()).await;
+    app2.panel = None;
 
     // Also verify `try_dequeue_ready` rollback restores `QueuedPrompt` with its images intact!
     let popped_img = app2.entries[0].pending_images.pop().unwrap();

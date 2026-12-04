@@ -298,6 +298,105 @@ impl SessionStore {
         tx.commit()?;
         Ok(affected > 0)
     }
+
+    /// Return whether side-effect auto-repair has been explicitly enabled for `workspace_root`.
+    ///
+    /// Never creates `<store_root>/tars.db`, returns `Ok(false)` for unmigrated schema `< 9`
+    /// or non-existent paths, and fails closed if the stored `workspace_root` differs from
+    /// the canonicalized target path.
+    pub(crate) fn is_workspace_auto_repair_enabled(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<bool, StoreError> {
+        let canonical = match std::fs::canonicalize(workspace_root) {
+            Ok(path) => path,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        let Some(conn) = schema::open_read_only(self.db_path())? else {
+            return Ok(false);
+        };
+        if schema::read_user_version(&conn)? < 9 {
+            return Ok(false);
+        }
+        let hash_hex = sha256_hex(canonical.as_os_str().as_encoded_bytes());
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT workspace_root, auto_repair_side_effects
+                 FROM workspace_repair_preferences
+                 WHERE workspace_hash = ?1",
+                params![hash_hex],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.is_some_and(|(root, enabled)| Path::new(&root) == canonical && enabled == 1))
+    }
+
+    /// Persist or revoke workspace-scoped auto-repair authorization in `workspace_repair_preferences`.
+    pub(crate) fn set_workspace_auto_repair(
+        &self,
+        workspace_root: &Path,
+        enabled: bool,
+    ) -> Result<(), StoreError> {
+        if !enabled {
+            {
+                let Some(conn) = schema::open_read_only(self.db_path())? else {
+                    return Ok(());
+                };
+                if schema::read_user_version(&conn)? < 9 {
+                    return Ok(());
+                }
+            }
+            if workspace_root.as_os_str().is_empty() {
+                return Ok(());
+            }
+            let resolved = resolve_workspace_path_for_revoke(workspace_root)?;
+            let resolved_hash = sha256_hex(resolved.as_os_str().as_encoded_bytes());
+            let resolved_str = resolved.to_str();
+            let raw_str = workspace_root.to_str();
+            let conn = schema::open_read_write(self.db_path())?;
+            let tx = schema::ImmediateTx::begin(&conn)?;
+            conn.execute(
+                "DELETE FROM workspace_repair_preferences
+                 WHERE workspace_hash = ?1 OR workspace_root = ?2 OR workspace_root = ?3",
+                params![resolved_hash, resolved_str, raw_str],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+
+        let canonical = std::fs::canonicalize(workspace_root)?;
+        if !canonical.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!("workspace root is not a directory: {}", canonical.display()),
+            )
+            .into());
+        }
+        let canonical_str = canonical.to_str().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "canonical workspace root is not valid UTF-8",
+            )
+        })?;
+        let workspace_hash = sha256_hex(canonical.as_os_str().as_encoded_bytes());
+        let updated_at_ms = i64::try_from(crate::time::current_time_ms())
+            .map_err(|_| StoreError::InvalidDatabase("updated_at_ms overflows i64".into()))?;
+        let conn = schema::open_read_write(self.db_path())?;
+        let tx = schema::ImmediateTx::begin(&conn)?;
+        conn.execute(
+            "INSERT INTO workspace_repair_preferences (
+                workspace_hash, workspace_root, auto_repair_side_effects, updated_at_ms
+             ) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(workspace_hash) DO UPDATE SET
+                workspace_root = excluded.workspace_root,
+                auto_repair_side_effects = excluded.auto_repair_side_effects,
+                updated_at_ms = excluded.updated_at_ms",
+            params![workspace_hash, canonical_str, updated_at_ms],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 pub(super) fn resolve_workspace_path_for_revoke(

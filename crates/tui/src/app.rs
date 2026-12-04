@@ -8,7 +8,7 @@ mod jobs;
 pub(crate) mod mcp;
 mod progress;
 pub(crate) mod provider;
-mod repair;
+pub(crate) mod repair;
 mod rewind;
 mod startup;
 mod state;

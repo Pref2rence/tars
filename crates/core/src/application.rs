@@ -39,9 +39,9 @@ pub use host::SessionHost;
 pub use managed::ManagedSession;
 pub use outcome::WorkOutcome;
 pub use repair::{
-    OriginalBatchPreview, OriginalResultPreview, RepairDiagnosis, RepairError, RepairInspection,
-    RepairIssue, RepairIssueKind, RepairMode, RepairPlan, RepairSummary, RepairWarningKind,
-    RepairWriteWarning,
+    AutoRepairEligibility, OriginalBatchPreview, OriginalResultPreview, RepairDiagnosis,
+    RepairError, RepairInspection, RepairIssue, RepairIssueKind, RepairMode, RepairPlan,
+    RepairSummary, RepairWarningKind, RepairWriteWarning, UnpairedDeclarationPreview,
 };
 pub use types::{
     ApplicationError, CloseOutcome, ClosePolicy, CommitDisposition, CompactionSettings,
