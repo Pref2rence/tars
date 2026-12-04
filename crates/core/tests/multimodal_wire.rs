@@ -1306,32 +1306,60 @@ async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
 
     for (name, provider) in PROTOCOLS {
         let store = temp.path().join(format!("rf04-store-{name}"));
-        let host = SessionHost::new(Some(store.clone()));
+        let child_fixture = WireFixture::new(
+            provider,
+            vec![
+                // 0: Child calls `read_file("chart.png")`.
+                WireReply::ToolCall {
+                    name: "read_file".into(),
+                    arguments: json!({ "path": "chart.png" }),
+                },
+                // 1: Child observes chart.png natively and answers.
+                WireReply::Answer("child saw chart.png"),
+                // 2: After reopen, follow-up message to child STILL carries chart.png.
+                WireReply::Answer("child still sees chart.png after reopen"),
+            ],
+        );
         let fixture = WireFixture::new(
             provider,
             vec![
-                // 0: Parent delegates to reusable `general` child.
+                // 0: Parent delegates asynchronously to `general` child (reusable by default).
                 WireReply::ToolCall {
                     name: "spawn_agent".into(),
                     arguments: json!({
                         "agent": "general",
                         "prompt": "read chart.png and describe it",
-                        "reusable": true
+                        "model": { "profile": "child-prof" }
                     }),
                 },
-                // 1: Child calls `read_file("chart.png")`.
-                WireReply::ToolCall {
-                    name: "read_file".into(),
-                    arguments: json!({ "path": "chart.png" }),
-                },
-                // 2: Child observes chart.png natively and answers.
-                WireReply::Answer("child saw chart.png"),
-                // 3: Parent finishes after child returns.
+                // 1: Parent receives async admission receipt and wraps up initial dispatch.
+                WireReply::Answer("parent dispatched"),
+                // 2: Parent receives `<task-notification>` wakeup after child finishes.
                 WireReply::Answer("parent done"),
-                // 4: After reopen, follow-up message to child STILL carries chart.png.
-                WireReply::Answer("child still sees chart.png after reopen"),
             ],
         );
+
+        let mut profiles = std::collections::BTreeMap::new();
+        profiles.insert(
+            "child-prof".to_owned(),
+            tars_core::agents::ModelProfile {
+                name: "child-prof".to_owned(),
+                provider,
+                model: "mock-model".to_owned(),
+                models: Vec::new(),
+                model_limits: Default::default(),
+                endpoint: Some(child_fixture.endpoint.clone()),
+                credential: CredentialRef::Environment("PATH".to_owned()),
+                max_output_tokens: (provider == Provider::Anthropic).then_some(1024),
+                reasoning_effort: None,
+                temperature: None,
+                extra_body: Default::default(),
+                context_window: None,
+                max_model_attempts: None,
+                render_options: Default::default(),
+            },
+        );
+        let host = SessionHost::new(Some(store.clone())).with_model_profiles(profiles);
 
         let mut def = base_definition(provider, &fixture.endpoint);
         def.workspace_root = Some(workspace_dir.clone());
@@ -1352,6 +1380,7 @@ async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
             .work;
         let obs1 = session.wait(&w1, Duration::from_secs(20)).await.unwrap();
         assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
+        session.wait_settled_after(&w1).await.unwrap();
         session.wait_saved().await.unwrap();
 
         let child_id = session
@@ -1394,15 +1423,15 @@ async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
             SpawnAgentOutcome::Background(_) => panic!("expected sync completion"),
         }
 
-        let bodies = fixture.bodies();
-        assert_eq!(bodies.len(), 5, "{name}");
+        let child_bodies = child_fixture.bodies();
+        assert_eq!(child_bodies.len(), 3, "{name}");
         assert_eq!(
-            extract_tool_result_image_bytes(provider, &bodies[2]),
+            extract_tool_result_image_bytes(provider, &child_bodies[1]),
             vec![("image/png".to_owned(), chart_png.clone())],
             "{name}: child turn 2 must send real image bytes, not placeholder"
         );
         assert_eq!(
-            extract_tool_result_image_bytes(provider, &bodies[4]),
+            extract_tool_result_image_bytes(provider, &child_bodies[2]),
             vec![("image/png".to_owned(), chart_png.clone())],
             "{name}: reopened child must preload image blob from SQLite artifacts"
         );

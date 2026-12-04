@@ -1,7 +1,7 @@
 //! End-to-end 3-protocol local HTTP wire integration tests for P3 multi-agent collaboration:
 //! - `<available_agents>` dynamic prelude & workspace trust gating
 //! - `spawn_agent` with `model` profile, `reasoning_effort`, `temperature`, `max_tokens` wire fields
-//! - Sync parallel fan-out (`background=false`) across all 3 protocols
+//! - Asynchronous parallel fan-out via `spawn_agent` across all 3 protocols
 //! - Background event mid-turn injection (`ToolResult` immediately followed by `Role::User` `<task-notification>`)
 //! - `read_agent` UTF-8 safe pagination
 //! - `cancel_agent` cooperative cancellation without zombie wakeups
@@ -410,7 +410,6 @@ async fn test_p3_three_protocol_discovery_profile_override_parallel_fanout_and_r
                             json!({
                                 "agent": "reviewer",
                                 "prompt": "review code",
-                                "background": false,
                                 "model": {
                                     "profile": "child-prof",
                                     "reasoning_effort": "high",
@@ -423,11 +422,11 @@ async fn test_p3_three_protocol_discovery_profile_override_parallel_fanout_and_r
                             "spawn_agent".into(),
                             json!({
                                 "agent": "explore",
-                                "prompt": "explore code",
-                                "background": false
+                                "prompt": "explore code"
                             }),
                         ),
                     ]),
+                    2 => WireReply::Text("parallel children launched".into()),
                     _ => WireReply::Text("parallel fan-out finished".into()),
                 }
             }),
@@ -480,6 +479,7 @@ async fn test_p3_three_protocol_discovery_profile_override_parallel_fanout_and_r
             .work;
         let obs2 = session.wait(&w2, Duration::from_secs(10)).await.unwrap();
         assert!(matches!(obs2.state, WorkState::Finished(_)), "{proto_name}");
+        session.wait_settled_after(&w2).await.unwrap();
         session.wait_saved().await.unwrap();
 
         // Inspect child_server outbound HTTP JSON body for `reviewer`: model, temperature, reasoning_effort, max_tokens, role_prompt.
@@ -621,7 +621,6 @@ async fn test_p3_three_protocol_background_mid_turn_injection_pagination_and_can
                         json!({
                             "agent": "general",
                             "prompt": "produce utf8",
-                            "background": true,
                             "model": { "profile": "bg-prof" }
                         }),
                     )]),
@@ -669,7 +668,6 @@ async fn test_p3_three_protocol_background_mid_turn_injection_pagination_and_can
                             json!({
                                 "agent": "general",
                                 "prompt": "slow job",
-                                "background": true,
                                 "model": { "profile": "bg-prof" }
                             }),
                         )])
@@ -930,10 +928,10 @@ async fn store_backed_credentials_work_for_root_and_child_agents_and_update_runt
                 json!({
                     "agent": "explore",
                     "prompt": "do child work",
-                    "background": false,
                     "model": { "profile": "child-prof" }
                 }),
             )]),
+            1 => WireReply::Text("child dispatched".into()),
             _ => WireReply::Text("root done".into()),
         }),
     );
@@ -973,6 +971,7 @@ async fn store_backed_credentials_work_for_root_and_child_agents_and_update_runt
         .work;
     let obs = session.wait(&work, Duration::from_secs(15)).await.unwrap();
     assert!(matches!(obs.state, WorkState::Finished(_)), "{obs:?}");
+    session.wait_settled_after(&work).await.unwrap();
 
     let parent_headers = parent_server
         .headers

@@ -27,10 +27,10 @@ pub fn collaboration_tool_definitions() -> Vec<ToolDefinition> {
 fn spawn_agent_definition() -> ToolDefinition {
     ToolDefinition::new(
         SPAWN_AGENT_TOOL_NAME,
-        "Spawn a narrowed subagent from an available preset in <available_agents>. \
-         Use background=false (default) to run parallel spawn_agent calls concurrently and await all results, \
-         or background=true for an immediate operation_id with <task-notification> updates. \
-         Assign disjoint scopes when editing and only run dependent integration work after prerequisites finish.",
+        "Spawn a narrowed asynchronous subagent from an available preset in <available_agents>. \
+         Always runs asynchronously and immediately returns {agent_id, operation_id, status: 'running'} \
+         with <task-notification> updates upon completion. \
+         Assign disjoint scopes when editing and start dependent follow-up work only after prerequisite notifications arrive.",
         json!({
             "type": "object",
             "properties": {
@@ -56,15 +56,9 @@ fn spawn_agent_definition() -> ToolDefinition {
                     },
                     "additionalProperties": false
                 },
-                "background": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "If true, admit and return immediately with status='running'."
-                },
                 "reusable": {
                     "type": "boolean",
-                    "default": false,
-                    "description": "Override whether the spawned agent retains state for message_agent."
+                    "description": "Override the preset's default interaction policy ('explore' defaults single-use false; 'general' defaults reusable true)."
                 },
                 "on_parent_complete": {
                     "type": "string",
@@ -93,7 +87,7 @@ fn spawn_agent_definition() -> ToolDefinition {
 fn message_agent_definition() -> ToolDefinition {
     ToolDefinition::new(
         MESSAGE_AGENT_TOOL_NAME,
-        "Send follow-up instructions to an existing idle reusable subagent by agent_id.",
+        "Send asynchronous follow-up instructions to an existing idle reusable subagent by agent_id, immediately returning {agent_id, operation_id, status: 'running'} with <task-notification> updates.",
         json!({
             "type": "object",
             "properties": {
@@ -106,11 +100,6 @@ fn message_agent_definition() -> ToolDefinition {
                     "type": "string",
                     "minLength": 1,
                     "description": "Follow-up task instructions."
-                },
-                "background": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "If true, admit and return immediately with status='running'."
                 },
                 "on_parent_complete": {
                     "type": "string",

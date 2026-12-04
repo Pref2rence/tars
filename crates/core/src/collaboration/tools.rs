@@ -80,8 +80,6 @@ struct SpawnAgentArgs {
     #[serde(default)]
     model: Option<ModelConfigInput>,
     #[serde(default)]
-    background: Option<bool>,
-    #[serde(default)]
     reusable: Option<bool>,
     #[serde(default)]
     on_parent_complete: Option<OnParentComplete>,
@@ -96,8 +94,6 @@ struct SpawnAgentArgs {
 struct MessageAgentArgs {
     agent_id: String,
     prompt: String,
-    #[serde(default)]
-    background: Option<bool>,
     #[serde(default)]
     on_parent_complete: Option<OnParentComplete>,
     #[serde(default)]
@@ -250,11 +246,7 @@ impl Tool for SpawnAgentTool {
             Some(false) => AgentInteraction::SingleWork,
             None => preset.default_interaction,
         };
-        let execution_mode = if args.background.unwrap_or(false) {
-            OperationExecutionMode::Background
-        } else {
-            OperationExecutionMode::Sync
-        };
+        let execution_mode = OperationExecutionMode::Background;
         let on_parent_complete = args
             .on_parent_complete
             .unwrap_or(OnParentComplete::Continue);
@@ -374,11 +366,7 @@ impl Tool for MessageAgentTool {
             source_block_id: Some(call.call_block_id.0.to_string()),
             target_agent_id: args.agent_id,
             prompt: args.prompt,
-            execution_mode: if args.background.unwrap_or(false) {
-                OperationExecutionMode::Background
-            } else {
-                OperationExecutionMode::Sync
-            },
+            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: args
                 .on_parent_complete
                 .unwrap_or(OnParentComplete::Continue),

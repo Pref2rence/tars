@@ -242,8 +242,7 @@ fn tars_run_converges_background_agent_and_reactive_wakeup_in_text_and_json() {
                 "spawn_agent".into(),
                 json!({
                     "agent": "general",
-                    "prompt": "compute 42",
-                    "background": true
+                    "prompt": "compute 42"
                 }),
             )])
         }));
@@ -336,8 +335,7 @@ fn tars_run_sigint_during_background_task_cancels_and_exits_130() {
             "spawn_agent".into(),
             json!({
                 "agent": "general",
-                "prompt": "block until cancelled",
-                "background": true
+                "prompt": "block until cancelled"
             }),
         )])
     }));
@@ -427,8 +425,7 @@ fn persistent_session_show_and_history_inspect_agents_lock_free_without_credenti
             "spawn_agent".into(),
             json!({
                 "agent": "general",
-                "prompt": "inspect code",
-                "background": true
+                "prompt": "inspect code"
             }),
         )])
     }));
@@ -834,15 +831,17 @@ fn config_model_profiles_are_forwarded_and_usable_by_spawn_agent() {
     }));
     let main_server = MockServer::start(Arc::new(|_idx, req, _| {
         let serialized = req.to_string();
-        if serialized.contains("\"role\":\"tool\"") {
+        if serialized.contains("<task-notification") && serialized.contains("from-specialist") {
             return MockReply::Text("main got: from-specialist".into());
+        }
+        if serialized.contains("\"role\":\"tool\"") {
+            return MockReply::Text("waiting for specialist".into());
         }
         MockReply::Calls(vec![(
             "spawn_agent".into(),
             json!({
                 "agent": "general",
                 "prompt": "delegate to specialist",
-                "background": false,
                 "model": { "profile": "specialist" }
             }),
         )])

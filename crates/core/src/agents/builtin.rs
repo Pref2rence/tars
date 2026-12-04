@@ -37,14 +37,14 @@ pub(super) fn builtin_presets() -> Vec<AgentPreset> {
         },
         AgentPreset {
             name: "general".to_owned(),
-            description: "General-purpose delegated agent inheriting caller capabilities."
+            description: "General-purpose reusable delegated agent inheriting caller capabilities."
                 .to_owned(),
             source: AgentPresetSource::Builtin,
             tools: None,
             model: None,
             max_model_rounds: None,
             timeout_secs: None,
-            default_interaction: AgentInteraction::SingleWork,
+            default_interaction: AgentInteraction::Reusable,
             role_prompt: Some(GENERAL_ROLE_PROMPT.to_owned()),
             source_file: None,
             sha256: None,

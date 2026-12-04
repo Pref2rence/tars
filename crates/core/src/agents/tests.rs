@@ -76,7 +76,7 @@ fn builtin_presets_include_explore_and_general() {
     assert_eq!(general.source, AgentPresetSource::Builtin);
     assert!(!general.is_builtin_readonly());
     assert_eq!(general.tools, None);
-    assert_eq!(general.default_interaction, AgentInteraction::SingleWork);
+    assert_eq!(general.default_interaction, AgentInteraction::Reusable);
 }
 
 #[test]

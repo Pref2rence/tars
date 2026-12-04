@@ -83,7 +83,7 @@ fn collaboration_tools_are_marked_read_only_managed_and_reject_spoofed_fields() 
             )
         };
 
-        // Unknown / spoofed caller fields rejected before touching coordinator
+        // Unknown / spoofed caller fields / removed `background` rejected before touching coordinator
         let bad_spawn = tools[0]
             .execute(
                 &dummy_ctx(
@@ -100,6 +100,22 @@ fn collaboration_tools_are_marked_read_only_managed_and_reject_spoofed_fields() 
             .await;
         assert_eq!(bad_spawn.status, ToolResultStatus::Rejected);
 
+        let bad_spawn_bg = tools[0]
+            .execute(
+                &dummy_ctx(
+                    SPAWN_AGENT_TOOL_NAME,
+                    json!({
+                        "agent": "explore",
+                        "prompt": "hi",
+                        "background": false,
+                    }),
+                ),
+                &control,
+                None,
+            )
+            .await;
+        assert_eq!(bad_spawn_bg.status, ToolResultStatus::Rejected);
+
         let bad_msg = tools[1]
             .execute(
                 &dummy_ctx(
@@ -115,6 +131,22 @@ fn collaboration_tools_are_marked_read_only_managed_and_reject_spoofed_fields() 
             )
             .await;
         assert_eq!(bad_msg.status, ToolResultStatus::Rejected);
+
+        let bad_msg_bg = tools[1]
+            .execute(
+                &dummy_ctx(
+                    MESSAGE_AGENT_TOOL_NAME,
+                    json!({
+                        "agent_id": "a1",
+                        "prompt": "hi",
+                        "background": true,
+                    }),
+                ),
+                &control,
+                None,
+            )
+            .await;
+        assert_eq!(bad_msg_bg.status, ToolResultStatus::Rejected);
 
         let bad_read_limit = tools[2]
             .execute(
@@ -431,6 +463,7 @@ async fn workspace_agents_trust_gate_toctou_and_frozen_preset_isolation() {
         .work;
     let obs2 = session.wait(&w2, Duration::from_secs(5)).await.unwrap();
     assert!(matches!(obs2.state, WorkState::Finished(_)));
+    session.wait_settled_after(&w2).await.unwrap();
     session.wait_saved().await.unwrap();
 
     {
@@ -526,13 +559,14 @@ async fn explore_narrows_subset_and_custom_escalations_are_rejected() {
         .work;
     let obs = session.wait(&work, Duration::from_secs(5)).await.unwrap();
     assert!(matches!(obs.state, WorkState::Finished(_)));
+    session.wait_settled_after(&work).await.unwrap();
 
     let main_reqs = gw.seen_main_requests.lock().unwrap();
-    // Request 1 has explore's Succeeded ToolResult; Requests 2 and 3 have Rejected for writer and coder!
+    // Request 1 has explore's immediate Succeeded (`status: "running"`) ToolResult; Requests 2 and 3 have Rejected for writer and coder!
     assert!(
         main_reqs[1]
             .iter()
-            .any(|t| t.contains("TOOL_RESULT(Succeeded)"))
+            .any(|t| t.contains("TOOL_RESULT(Succeeded)") && t.contains("\"status\":\"running\""))
     );
     assert!(
         main_reqs[2]
@@ -590,6 +624,7 @@ async fn explore_inherits_find_files_when_parent_enables_it() {
         .work;
     let obs = session.wait(&work, Duration::from_secs(5)).await.unwrap();
     assert!(matches!(obs.state, WorkState::Finished(_)));
+    session.wait_settled_after(&work).await.unwrap();
 
     let child_reqs = gw.seen_child_requests.lock().unwrap();
     assert_eq!(child_reqs.len(), 1);
@@ -601,7 +636,7 @@ async fn explore_inherits_find_files_when_parent_enables_it() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn sync_spawn_cancellation_propagates_to_child_and_leaves_no_zombie() {
+async fn async_spawn_returns_immediately_and_cancel_all_leaves_no_zombie() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     fs::create_dir_all(&ws).unwrap();
@@ -614,10 +649,11 @@ async fn sync_spawn_cancellation_propagates_to_child_and_leaves_no_zombie() {
         "spawn_agent",
         json!({ "agent": "general", "prompt": "slow work" }),
     );
+    gw.push_main_answer("dispatched slow child");
     let gw = Arc::new(gw);
 
     let host = SessionHost::new(None);
-    host.set_test_gateway(Some(gw));
+    host.set_test_gateway(Some(gw.clone()));
     let def = ws_definition(&ws, vec![WorkspaceTool::ReadFile], false);
     let session = host
         .create(PreparedCreate::prepare_transient(def, None).unwrap())
@@ -626,21 +662,123 @@ async fn sync_spawn_cancellation_propagates_to_child_and_leaves_no_zombie() {
 
     let work = session
         .submit(SubmitRequest {
-            request_key: "t-cancel".into(),
+            request_key: "t-async-cancel".into(),
             blocks: vec![text_input("spawn and cancel")],
         })
         .unwrap()
         .work;
 
-    entered.notified().await;
-    session.cancel(&work).unwrap();
+    // Parent dispatch turn completes IMMEDIATELY without blocking on `release`!
     let obs = session.wait(&work, Duration::from_secs(5)).await.unwrap();
-    assert!(!matches!(obs.state, WorkState::Running));
+    assert!(matches!(obs.state, WorkState::Finished(_)));
+    assert!(
+        gw.seen_main_requests.lock().unwrap()[1]
+            .iter()
+            .any(|t| t.contains("TOOL_RESULT(Succeeded)") && t.contains("\"status\":\"running\""))
+    );
 
-    // Verify child agent exists and has zero active operation (settled as Cancelled).
+    entered.notified().await;
+    session.cancel_all_active();
+    session.wait_settled().await.unwrap();
+
+    // Verify child agent exists and has zero active operation (settled without zombies).
     let agents = session.list_agents();
     assert_eq!(agents.len(), 2);
     let child = agents.iter().find(|a| a.name == "general").unwrap();
     assert_eq!(child.active_operation_id, None);
+    assert_eq!(child.interaction, crate::events::AgentInteraction::Reusable);
     let _ = OperationStatus::Cancelled;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn explore_defaults_single_work_and_general_defaults_reusable_async() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let host = SessionHost::new(None);
+    let gw = Arc::new(ScriptedAgentGateway::new());
+    gw.push_main_tool(
+        "spawn_agent",
+        json!({ "agent": "explore", "prompt": "read once" }),
+    );
+    gw.push_main_tool(
+        "spawn_agent",
+        json!({ "agent": "general", "prompt": "work first" }),
+    );
+    gw.push_main_answer("dispatched both");
+    host.set_test_gateway(Some(gw.clone()));
+
+    let def = ws_definition(&ws, vec![WorkspaceTool::ReadFile], false);
+    let session = host
+        .create(PreparedCreate::prepare_transient(def, None).unwrap())
+        .await
+        .unwrap();
+    let w = session
+        .submit(SubmitRequest {
+            request_key: "t-reusable".into(),
+            blocks: vec![text_input("spawn explore and general")],
+        })
+        .unwrap()
+        .work;
+    session.wait(&w, Duration::from_secs(5)).await.unwrap();
+    session.wait_settled_after(&w).await.unwrap();
+
+    let agents = session.list_agents();
+    let explore_snap = agents.iter().find(|a| a.name == "explore").unwrap();
+    let general_snap = agents.iter().find(|a| a.name == "general").unwrap();
+    assert_eq!(
+        explore_snap.interaction,
+        crate::events::AgentInteraction::SingleWork
+    );
+    assert_eq!(
+        general_snap.interaction,
+        crate::events::AgentInteraction::Reusable
+    );
+
+    // Following up with `message_agent` rejects `explore` (SingleWork) and immediately admits `general` asynchronously.
+    gw.seen_main_requests.lock().unwrap().clear();
+    gw.push_main_tool(
+        "message_agent",
+        json!({ "agent_id": explore_snap.agent_id, "prompt": "follow up explore" }),
+    );
+    gw.push_main_tool(
+        "message_agent",
+        json!({ "agent_id": general_snap.agent_id, "prompt": "follow up general" }),
+    );
+    gw.push_main_answer("dispatched follow-ups");
+
+    let w2 = session
+        .submit(SubmitRequest {
+            request_key: "t-followup".into(),
+            blocks: vec![text_input("follow up both children")],
+        })
+        .unwrap()
+        .work;
+    session.wait(&w2, Duration::from_secs(5)).await.unwrap();
+    session.wait_settled_after(&w2).await.unwrap();
+
+    let main_reqs = gw.seen_main_requests.lock().unwrap();
+    assert!(
+        main_reqs[1]
+            .iter()
+            .any(|t| t.contains("TOOL_RESULT(Rejected)")),
+        "message_agent to SingleWork explore must be rejected: {:?}",
+        main_reqs[1]
+    );
+    assert!(
+        main_reqs[2]
+            .iter()
+            .any(|t| t.contains("TOOL_RESULT(Succeeded)") && t.contains("\"status\":\"running\"")),
+        "message_agent to Reusable general must return immediate running receipt: {:?}",
+        main_reqs[2]
+    );
+    let child_reqs = gw.seen_child_requests.lock().unwrap();
+    assert!(
+        child_reqs
+            .iter()
+            .any(|req| req.texts.iter().any(|t| t.contains("follow up general"))),
+        "reusable general agent must receive follow-up prompt"
+    );
 }
