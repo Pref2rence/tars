@@ -691,27 +691,49 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
         "{top_conv_row}"
     );
 
-    // One row further down -> Turn 1 pins cleanly at screen row 2 with `surface` bg.
+    // One row further down -> Turn 1 pins cleanly at screen rows 2..=4 (3-row UserTurn block height) with `surface` bg.
     app.entries[0].scroll = Some(anchors[0].body_start + 1);
     let pinned1_buf = render_buf(&app, 100, 18);
     assert_eq!(
         app.sticky_prompt_target.get(),
-        Some((0, anchors[0].block_start))
+        Some(crate::app::StickyPromptTarget {
+            row_start: 0,
+            row_end: 3,
+            block_start: anchors[0].block_start,
+        })
     );
-    let pinned1_row = row_text(&pinned1_buf, 2);
+    let hit_rect = app.transcript_hit_rect.get();
+    let hit_row_text = |y: u16| -> String {
+        (hit_rect.x..hit_rect.right())
+            .map(|x| pinned1_buf[(x, y)].symbol())
+            .collect()
+    };
+    let pinned1_top_pad = hit_row_text(2);
+    let pinned1_row = hit_row_text(3);
+    let pinned1_bottom_pad = hit_row_text(4);
+    assert!(pinned1_top_pad.trim().is_empty(), "{pinned1_top_pad}");
     assert!(
         pinned1_row.contains("› First prompt: inspect workspace"),
         "{pinned1_row}"
     );
-    assert_eq!(pinned1_buf[(2, 2)].bg, app.theme().surface);
-    // Row below the sticky bar starts with Turn 1's wrapped continuation / answer without repeating line 1.
-    let body_row = row_text(&pinned1_buf, 3);
+    assert!(pinned1_bottom_pad.trim().is_empty(), "{pinned1_bottom_pad}");
+    assert_eq!(pinned1_buf[(hit_rect.x, 2)].bg, app.theme().surface);
+    assert_eq!(pinned1_buf[(hit_rect.x, 3)].bg, app.theme().surface);
+    assert_eq!(pinned1_buf[(hit_rect.x, 4)].bg, app.theme().surface);
+    // Row below the 3-row sticky card starts with Turn 1's wrapped continuation / answer without repeating line 1.
+    let body_row = row_text(&pinned1_buf, 5);
     assert!(
         !body_row.contains("First prompt: inspect workspace"),
         "{body_row}"
     );
 
-    // 4. Drag-selecting text under the sticky prompt excludes sticky chrome; clicking sticky row jumps back to full prompt.
+    // Viewport reserve guards: 3-row sticky requires height >= 6 (leaving >= 3 body rows).
+    assert!(app.entries[0].viewport(5).sticky_prompt.is_none());
+    let vp6 = app.entries[0].viewport(6);
+    assert!(vp6.sticky_prompt.is_some());
+    assert_eq!(vp6.reserved, 3);
+
+    // 4. Drag-selecting text under the sticky prompt excludes sticky chrome; clicking sticky card jumps back to full prompt.
     let copied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let sink = copied.clone();
     app.clipboard_sink = Some(Box::new(move |bytes| {
@@ -723,19 +745,19 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
     app.event(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 2,
-        row: 3,
+        row: 5,
         modifiers: KeyModifiers::NONE,
     }));
     app.event(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Drag(MouseButton::Left),
         column: 30,
-        row: 7,
+        row: 9,
         modifiers: KeyModifiers::NONE,
     }));
     app.event(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: 30,
-        row: 7,
+        row: 9,
         modifiers: KeyModifiers::NONE,
     }));
     let pasted = copied.lock().unwrap().last().cloned().unwrap();
@@ -746,11 +768,11 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
     );
     app.event(key(KeyCode::Esc));
 
-    // Left-click directly on sticky prompt row (screen row 2) jumps back to Turn 1's `block_start`.
+    // Left-click anywhere on the 3-row sticky prompt card (e.g. bottom padding row 4) jumps back to Turn 1's `block_start`.
     app.event(Event::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 6,
-        row: 2,
+        row: 4,
         modifiers: KeyModifiers::NONE,
     }));
     assert_eq!(app.entries[0].scroll, Some(anchors[0].block_start));

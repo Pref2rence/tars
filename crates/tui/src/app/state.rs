@@ -1585,8 +1585,8 @@ pub(crate) struct App {
     pub(crate) transcript_viewport_start: std::cell::Cell<usize>,
     /// Logical conversation row index for each visible screen row in `transcript_hit_rect` (`None` for non-transcript rows).
     pub(crate) transcript_row_indices: std::cell::RefCell<Vec<Option<usize>>>,
-    /// Screen row offset + target scroll row for a sticky pinned user prompt header.
-    pub(crate) sticky_prompt_target: std::cell::Cell<Option<(usize, usize)>>,
+    /// Screen row range + target scroll row for a sticky pinned user prompt card.
+    pub(crate) sticky_prompt_target: std::cell::Cell<Option<StickyPromptTarget>>,
     /// Active or recently finalized conversation drag selection.
     pub(crate) text_selection: Option<TextSelection>,
     pub(crate) too_small: bool,
@@ -1682,6 +1682,14 @@ pub(crate) struct App {
     /// Terminal background polarity detected at startup (`true` = dark, `false` = light).
     pub(crate) detected_terminal_dark: bool,
 }
+/// Screen row range (`row_start..row_end`) and scroll target for a sticky pinned user prompt card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StickyPromptTarget {
+    pub(crate) row_start: usize,
+    pub(crate) row_end: usize,
+    pub(crate) block_start: usize,
+}
+
 impl App {
     pub fn new(options: Options) -> Self {
         let user_rules_path = options

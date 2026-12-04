@@ -1325,24 +1325,27 @@ fn build_child_progress_lines(
         .collect()
 }
 
-fn sticky_user_prompt_line(preview: &str, max_width: usize, theme: &Theme) -> Line<'static> {
+fn sticky_user_prompt_lines(preview: &str, max_width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let width = max_width.max(1);
     let bg = Style::default().bg(theme.surface);
+    let pad = Line::from(Span::styled(" ".repeat(width), bg));
     let gutter_style = Style::default().fg(theme.accent).bg(theme.surface);
     let text_style = Style::default().fg(theme.surface_fg).bg(theme.surface);
-    if width < 6 {
+    let content = if width < 6 {
         let fit = truncate_display_width(preview, width);
-        let pad = " ".repeat(width.saturating_sub(fit.width()));
-        return Line::from(vec![Span::styled(fit, text_style), Span::styled(pad, bg)]);
-    }
-    let body_budget = width.saturating_sub(4);
-    let fit = truncate_display_width(preview, body_budget);
-    let fill = width.saturating_sub(3 + fit.width());
-    Line::from(vec![
-        Span::styled(" › ", gutter_style),
-        Span::styled(fit, text_style),
-        Span::styled(" ".repeat(fill), bg),
-    ])
+        let fill = " ".repeat(width.saturating_sub(fit.width()));
+        Line::from(vec![Span::styled(fit, text_style), Span::styled(fill, bg)])
+    } else {
+        let body_budget = width.saturating_sub(4);
+        let fit = truncate_display_width(preview, body_budget);
+        let fill = width.saturating_sub(3 + fit.width());
+        Line::from(vec![
+            Span::styled(" › ", gutter_style),
+            Span::styled(fit, text_style),
+            Span::styled(" ".repeat(fill), bg),
+        ])
+    };
+    vec![pad.clone(), content, pad]
 }
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
@@ -1448,14 +1451,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let preview_start = slices.preview_start;
             let mut sticky_prompt_target = None;
             if let Some(anchor) = &viewport.sticky_prompt {
-                sticky_prompt_target = Some((lines.len(), anchor.block_start));
-                lines.push(sticky_user_prompt_line(
+                let row_start = lines.len();
+                lines.extend(sticky_user_prompt_lines(
                     &anchor.preview,
                     usize::from(regions[1].width),
                     &theme,
                 ));
-                hits.push(None);
-                row_indices.push(None);
+                let row_end = lines.len();
+                let count = row_end - row_start;
+                hits.extend(std::iter::repeat_n(None, count));
+                row_indices.extend(std::iter::repeat_n(None, count));
+                sticky_prompt_target = Some(crate::app::StickyPromptTarget {
+                    row_start,
+                    row_end,
+                    block_start: anchor.block_start,
+                });
             }
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
@@ -1488,19 +1498,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 hits.push(None);
                 row_indices.push(None);
             } else if sticky {
+                let preview_reserved = viewport.reserved.saturating_sub(lines.len());
+                let compact_warning = preview_reserved == 1 && entry.preview.warning().is_some();
                 lines.push(Line::styled(
-                    if viewport.reserved == 1 && entry.preview.warning().is_some() {
+                    if compact_warning {
                         entry.preview.compact_label()
                     } else {
                         entry.preview.label()
                     },
-                    Style::default().fg(
-                        if entry.preview.warning().is_some() && viewport.reserved == 1 {
-                            theme.warn
-                        } else {
-                            theme.muted
-                        },
-                    ),
+                    Style::default().fg(if compact_warning {
+                        theme.warn
+                    } else {
+                        theme.muted
+                    }),
                 ));
                 hits.push(None);
                 row_indices.push(None);

@@ -262,11 +262,12 @@ impl Entry {
         let sticky_preview_at = |start| {
             self.viewed_agent_id.is_none() && self.preview.is_active() && start > before_preview
         };
+        const STICKY_PROMPT_ROWS: usize = 3;
         let sticky_prompt_for = |start| {
-            if height < 4 {
+            if height < 6 {
                 return None;
             }
-            if sticky_preview_at(start) && height < 6 {
+            if sticky_preview_at(start) && height < 8 {
                 return None;
             }
             self.sticky_user_turn_at(start)
@@ -274,7 +275,11 @@ impl Entry {
         // A one-row viewport combines label and tail text in the same row.
         // Short viewports reserve at most height-1 rows to retain body text.
         let reserve = |start| {
-            let prompt_rows = usize::from(sticky_prompt_for(start).is_some());
+            let prompt_rows = if sticky_prompt_for(start).is_some() {
+                STICKY_PROMPT_ROWS
+            } else {
+                0
+            };
             let preview_rows = if sticky_preview_at(start) {
                 headings.min(height.saturating_sub(1 + prompt_rows))
             } else {

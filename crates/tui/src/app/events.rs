@@ -1133,7 +1133,7 @@ impl App {
     }
 
     fn sticky_prompt_target_at(&self, column: u16, row: u16) -> Option<usize> {
-        let (row_offset, target) = self.sticky_prompt_target.get()?;
+        let target = self.sticky_prompt_target.get()?;
         let rect = self.transcript_hit_rect.get();
         if rect.width == 0
             || rect.height == 0
@@ -1145,7 +1145,9 @@ impl App {
             return None;
         }
         let offset = usize::from(row - rect.y);
-        (offset == row_offset).then_some(target)
+        (target.row_start..target.row_end)
+            .contains(&offset)
+            .then_some(target.block_start)
     }
 
     /// Resolve a terminal cell to the thinking row drawn there in the last frame.
