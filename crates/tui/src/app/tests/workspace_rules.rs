@@ -510,17 +510,29 @@ async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_ru
     app.event(key(KeyCode::Enter));
     assert!(app.notice.contains("Cleared 1 in-memory session rule(s)"));
 
-    // Also test `ToolView` formatting with `AskedAndAllowed` rule provenance.
-    let mut asked_call = app.entries[0].tools.calls[0].clone();
-    asked_call.permission_decision = Some(PermissionDecision {
-        mode: tars_core::permission::PermissionMode::FullAccess,
-        revision: 0,
-        kind: PermissionDecisionKind::AskedAndAllowed,
-        rule: Some(RuleSource {
-            scope: RuleScope::Workspace,
-            prefix: vec!["git".into(), "push".into()],
+    // Also test `ToolView` formatting with `AskedAndAllowed` rule provenance without
+    // assuming `tools.calls` has not yet been retired by an async `Message::Materials` refresh.
+    let asked_call = tars_core::session::ToolProgress {
+        invocation_id: causa::kernel::InvocationId {
+            turn_id: causa::kernel::TurnId::new("asked-provenance-turn"),
+            round_id: causa::kernel::RoundId(0),
+        },
+        call_block_id: causa::runtime::new_block_id(),
+        tool_name: "run_command".into(),
+        arguments_summary: "{\"command\":\"git push\"}".into(),
+        phase: tars_core::session::ToolPhase::Committed,
+        status: Some(causa::kernel::ToolResultStatus::Succeeded),
+        operation_not_started: false,
+        permission_decision: Some(PermissionDecision {
+            mode: tars_core::permission::PermissionMode::FullAccess,
+            revision: 0,
+            kind: PermissionDecisionKind::AskedAndAllowed,
+            rule: Some(RuleSource {
+                scope: RuleScope::Workspace,
+                prefix: vec!["git".into(), "push".into()],
+            }),
         }),
-    });
+    };
     app.entries[0].tools.apply(&asked_call, app.clock.now());
     assert!(
         app.entries[0]
