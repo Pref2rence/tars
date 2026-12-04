@@ -3643,3 +3643,95 @@ impl ModelGateway for HoldTurnGateway {
         })))
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reopened_session_preserves_calibrated_prompt_anchor_without_spurious_compaction() {
+    // Regression test: serialized Context JSON (especially with sealed reasoning or
+    // dense JSON wrappers) can inflate `bytes / 3` well above real upstream prompt
+    // tokens. Persisting the upstream prompt anchor ensures inspect() and reopened
+    // sessions keep the calibrated estimate instead of falsely triggering compaction.
+    let store = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(store.path().into()));
+    let gateway = scripted(SummaryBehavior::Text("unexpected summary".into()));
+    host.set_test_gateway(as_gateway(&gateway));
+
+    // Window = 4_000, auto_compact threshold = 70% (2_800 tokens).
+    // Turn 1 writes ~9_000 bytes so `bytes / 3` (~3_100) exceeds the 2_800 trigger
+    // while staying below the 4_000 window (so turn 1 is not frame-trimmed), and the
+    // scripted gateway reports MAIN_INPUT_TOKENS (600) real prompt tokens.
+    let mut def = compacting_definition(Some(4_000));
+    def.auto_compact = false;
+    let session = host
+        .create(PreparedCreate::persistent(def, Context::new()))
+        .await
+        .unwrap();
+
+    let receipt = session
+        .submit(SubmitRequest {
+            request_key: "turn-1".into(),
+            blocks: vec![text_block(9_000)],
+        })
+        .unwrap();
+    finished(&session, &receipt.work).await;
+    session.wait_saved().await.unwrap();
+
+    // Enable auto_compact before closing so reopen exercises the compaction trigger check.
+    session.set_auto_compact(true).unwrap();
+    session.wait_saved().await.unwrap();
+
+    let before_close = session.context_usage().unwrap().estimate_tokens;
+    let raw_bytes =
+        crate::compact::estimate::context_bytes(&session.read_materials().unwrap().context);
+    let raw_byte_estimate = crate::compact::estimate::estimate_bytes(raw_bytes);
+    assert!(
+        raw_byte_estimate > 2_800,
+        "test fixture must exceed byte-based compaction threshold: {raw_byte_estimate}"
+    );
+    assert!(
+        before_close < 1_000,
+        "live session must stay calibrated to upstream usage, got {before_close}"
+    );
+
+    let id = session.target().conversation_id().clone();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // 1. Offline inspect() must match the calibrated estimate, not inflated bytes / 3.
+    let inspected = host.inspect(&id).await.unwrap();
+    assert_eq!(inspected.context_usage.estimate_tokens, before_close);
+
+    // 2. Reopening the session must seed UsageTracker from the persisted anchor,
+    //    so a small follow-up turn does NOT spuriously trigger auto-compaction.
+    let host2 = SessionHost::new(Some(store.path().into()));
+    host2.set_test_gateway(as_gateway(&gateway));
+    let reopened = host2.open(id.clone()).await.unwrap();
+    assert_eq!(
+        reopened.context_usage().unwrap().estimate_tokens,
+        before_close
+    );
+    assert_eq!(
+        reopened.context_breakdown().unwrap().upstream_prompt_tokens,
+        Some(MAIN_INPUT_TOKENS as u64)
+    );
+
+    let receipt2 = reopened
+        .submit(SubmitRequest {
+            request_key: "turn-2".into(),
+            blocks: vec![text_block(60)],
+        })
+        .unwrap();
+    finished(&reopened, &receipt2.work).await;
+    reopened.wait_saved().await.unwrap();
+
+    assert_eq!(
+        gateway.summary_calls.load(Ordering::SeqCst),
+        0,
+        "reopened session with calibrated anchor must not spuriously auto-compact"
+    );
+
+    host2
+        .close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}

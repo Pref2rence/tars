@@ -540,6 +540,106 @@ fn usage_estimation_includes_cache_read_tokens_in_prompt_base() {
 }
 
 #[test]
+fn prompt_anchor_round_trips_and_caps_when_context_shrinks() {
+    use super::estimate::{PromptUsageAnchor, estimate_with_anchor, resolve_persisted_anchor};
+    use crate::usage::{CallUsage, LastCall, PurposeUsage, SessionUsage, UsagePurpose};
+    use std::time::SystemTime;
+
+    let tracker = UsageTracker::default();
+    assert_eq!(tracker.snapshot_anchor(), None);
+
+    tracker.note_prepare_bytes(30_000);
+    let mut output = summary_output("x");
+    let mut usage = causa::kernel::ModelUsage::new(100, 20);
+    usage.cache_read_tokens = Some(2_900);
+    output.usage = Some(usage);
+    tracker.record_output(&output);
+
+    let anchor = tracker.snapshot_anchor().expect("anchor recorded");
+    assert_eq!(
+        anchor,
+        PromptUsageAnchor {
+            prompt_tokens: 3_000,
+            prepared_bytes: 30_000,
+        }
+    );
+
+    // Restoring into a fresh tracker preserves exact estimates and growth deltas.
+    let restored = UsageTracker::default();
+    restored.seed_anchor(anchor);
+    assert_eq!(restored.estimate(30_000), 3_000);
+    assert_eq!(restored.estimate(30_600), 3_200);
+    assert_eq!(restored.last_prompt_tokens(), Some(3_000));
+
+    // If the context shrank below prepared_bytes, the byte upper bound caps the anchor.
+    assert_eq!(estimate_with_anchor(3_000, Some(anchor)), 1_000);
+    assert_eq!(estimate_with_anchor(15_000, Some(anchor)), 3_000);
+
+    // Legacy fallback (no explicit anchor) calibrates from last conversation call
+    // when no compaction occurred and the byte estimate is higher.
+    let legacy_usage = SessionUsage {
+        last_call: Some(LastCall {
+            purpose: UsagePurpose::Conversation,
+            usage: Some(CallUsage {
+                input_tokens: 285,
+                cache_read_tokens: Some(180_480),
+                cache_write_tokens: None,
+                output_tokens: 922,
+                reasoning_tokens: Some(1),
+            }),
+            timestamp: SystemTime::UNIX_EPOCH,
+        }),
+        ..SessionUsage::default()
+    };
+    let legacy = resolve_persisted_anchor(1_465_468, None, Some(&legacy_usage), false)
+        .expect("legacy conversation call should calibrate inflated byte estimate");
+    assert_eq!(legacy.prompt_tokens, 181_687);
+    assert_eq!(estimate_with_anchor(1_465_468, Some(legacy)), 181_687);
+
+    // Legacy fallback is skipped after compaction, when history exists, or when
+    // the context shrank below the recorded call total (e.g. after rewind).
+    assert_eq!(
+        resolve_persisted_anchor(1_465_468, None, Some(&legacy_usage), true),
+        None
+    );
+    assert_eq!(
+        resolve_persisted_anchor(30_000, None, Some(&legacy_usage), false),
+        None
+    );
+    let mut after_compaction = legacy_usage;
+    after_compaction.compaction = PurposeUsage {
+        calls: crate::usage::CallCounts {
+            succeeded: 1,
+            failed: 0,
+            unreported: 0,
+        },
+        ..PurposeUsage::default()
+    };
+    assert_eq!(
+        resolve_persisted_anchor(1_465_468, None, Some(&after_compaction), false),
+        None
+    );
+    let compaction_last = SessionUsage {
+        last_call: Some(LastCall {
+            purpose: UsagePurpose::Compaction,
+            usage: Some(CallUsage {
+                input_tokens: 10_000,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
+                output_tokens: 500,
+                reasoning_tokens: None,
+            }),
+            timestamp: SystemTime::UNIX_EPOCH,
+        }),
+        ..SessionUsage::default()
+    };
+    assert_eq!(
+        resolve_persisted_anchor(1_465_468, None, Some(&compaction_last), false),
+        None
+    );
+}
+
+#[test]
 fn usage_estimation_includes_cache_write_tokens_in_prompt_base() {
     let tracker = UsageTracker::default();
     tracker.note_prepare_bytes(900);

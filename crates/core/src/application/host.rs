@@ -459,8 +459,15 @@ impl SessionHost {
                 return Ok(None);
             };
             let effective_definition = record.effective_definition();
+            let usage = record.session_usage();
             let bytes = crate::compact::estimate::context_bytes(&record.context);
-            let estimate_tokens = crate::compact::estimate::estimate_bytes(bytes);
+            let anchor = crate::compact::estimate::resolve_persisted_anchor(
+                bytes,
+                record.prompt_anchor(),
+                Some(&usage),
+                !record.history.is_empty(),
+            );
+            let estimate_tokens = crate::compact::estimate::estimate_with_anchor(bytes, anchor);
             let context_usage = ContextUsage {
                 estimate_tokens,
                 context_window: effective_definition.context_window,
@@ -492,7 +499,6 @@ impl SessionHost {
                 }
                 _ => None,
             };
-            let usage = record.session_usage();
             let agent_rows = store.list_agents(&raw_id)?;
             let op_rows = store.list_operations(&raw_id)?;
             let mut agents = Vec::with_capacity(agent_rows.len());
@@ -583,8 +589,23 @@ impl SessionHost {
                 let history: Vec<crate::compact::HistoryRecordEntry> =
                     serde_json::from_str(&agent.history_index_json)
                         .map_err(crate::store::StoreError::from)?;
+                let (usage, persisted_anchor) = match agent.usage_json.as_deref() {
+                    Some(raw) => {
+                        let wire = serde_json::from_str::<crate::store::WireSessionUsage>(raw)
+                            .map_err(crate::store::StoreError::from)?;
+                        (wire.to_session_usage(), wire.prompt_anchor())
+                    }
+                    None if is_entry => (record.session_usage(), record.prompt_anchor()),
+                    None => (crate::usage::SessionUsage::default(), None),
+                };
                 let bytes = crate::compact::estimate::context_bytes(&context);
-                let estimate_tokens = crate::compact::estimate::estimate_bytes(bytes);
+                let anchor = crate::compact::estimate::resolve_persisted_anchor(
+                    bytes,
+                    persisted_anchor,
+                    Some(&usage),
+                    !history.is_empty(),
+                );
+                let estimate_tokens = crate::compact::estimate::estimate_with_anchor(bytes, anchor);
                 let context_usage = ContextUsage {
                     estimate_tokens,
                     context_window: definition.context_window,
@@ -600,13 +621,6 @@ impl SessionHost {
                     } else {
                         definition.compact_threshold
                     },
-                };
-                let usage = match agent.usage_json.as_deref() {
-                    Some(raw) => serde_json::from_str::<crate::store::WireSessionUsage>(raw)
-                        .map_err(crate::store::StoreError::from)?
-                        .to_session_usage(),
-                    None if is_entry => record.session_usage(),
-                    None => crate::usage::SessionUsage::default(),
                 };
                 let op_rows = store.list_operations(&raw_id)?;
                 let operations = op_rows
