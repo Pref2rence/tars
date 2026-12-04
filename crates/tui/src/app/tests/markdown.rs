@@ -130,8 +130,9 @@ let value = 42;\n\
     assert!(has_styled_text(&buf, "AssistantTitle", |c| {
         c.fg == ACCENT && c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED)
     }));
+    let theme = app.theme();
     assert!(has_styled_text(&buf, "inline_code", |c| {
-        c.fg == Color::Cyan
+        c.fg == theme.surface_fg && c.bg == theme.surface
     }));
     assert!(has_styled_text(&buf, "bold_word", |c| {
         c.modifier.contains(Modifier::BOLD)

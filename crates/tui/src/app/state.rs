@@ -787,17 +787,17 @@ impl UserShellCard {
         ));
 
         let context_note = if self.background_command_id.is_some() {
-            "user shell · backgrounded"
+            "Local shell · moved to background"
         } else if self.silent {
-            "user shell · local only"
+            "Local shell · output stays local (not sent)"
         } else if self.exit_code.is_none()
             && self.signal.is_none()
             && !self.cancelled
             && !self.timed_out
         {
-            "user shell · not executed"
+            "Local shell · not executed"
         } else {
-            "user shell · attached to next turn"
+            "Output will be included in your next message"
         };
         let meta_text = if self.sandboxed
             || self.background_command_id.is_some()

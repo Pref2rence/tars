@@ -117,16 +117,20 @@ impl App {
             }
             let view_width = self.view_width;
             if let Some(super::Panel::Info {
+                title,
                 kind,
                 lines,
                 scroll,
                 ..
             }) = &mut self.panel
             {
-                *scroll = (*scroll).min(
-                    crate::transcript::info_panel_row_count(kind, lines, view_width, &theme)
-                        .saturating_sub(1),
-                );
+                let max_rows =
+                    if title == super::KEYBOARD_SHORTCUTS_TITLE || title == "Keyboard shortcuts" {
+                        crate::transcript::shortcuts_panel_row_count(lines, view_width, &theme)
+                    } else {
+                        crate::transcript::info_panel_row_count(kind, lines, view_width, &theme)
+                    };
+                *scroll = (*scroll).min(max_rows.saturating_sub(1));
             }
             if let Some(super::Panel::Repair(panel)) = &mut self.panel {
                 panel.scroll = panel.scroll.min(
@@ -448,7 +452,15 @@ impl App {
                     self.update_approval_guard();
                     return;
                 }
-                KeyCode::Char('n' | 'N') if no_ctrl_alt => {
+                KeyCode::Char('n') if no_ctrl_alt => {
+                    if let Some(req) = entry.approval_queue.pop_front() {
+                        req.respond(tars_core::permission::ApprovalDecision::Deny { reason: None });
+                        entry.approval_scroll = 0;
+                    }
+                    self.update_approval_guard();
+                    return;
+                }
+                KeyCode::Char('N' | 'r' | 'R') if no_ctrl_alt => {
                     entry.approval_reason = Some(String::new());
                 }
                 KeyCode::Esc | KeyCode::Char('c')

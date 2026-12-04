@@ -181,12 +181,28 @@ async fn uxb03_composer_badge_preserves_corners_and_shell_mode_at_30x12() {
     assert_eq!(buf30_accept.cell((3, bottom_y2)).unwrap().symbol(), "─");
     assert_eq!(buf30_accept.cell((27, bottom_y2)).unwrap().symbol(), "╯");
 
-    // Shell mode badge shows `shell` instead of `ask` / `accept-edits`.
+    // Shell mode badge shows `shell` instead of `ask` / `accept-edits` (empty landing omits redundant model ID; active conversation includes it).
     app.shell_mode = true;
     let buf80 = render_buf(&app, 80, 24);
     let screen80 = all_text(&buf80);
-    assert!(screen80.contains("shell · deepseek/"), "{screen80}");
-    assert!(!screen80.contains("accept-edits ·"), "{screen80}");
+    assert!(screen80.contains(" shell ╯"), "{screen80}");
+    assert!(!screen80.contains("accept-edits"), "{screen80}");
+
+    app.entries[0].transcript = std::sync::Arc::new(
+        app.entries[0]
+            .transcript
+            .with_appended_user_echo(Some("hi"), &[]),
+    );
+    let buf80_active = render_buf(&app, 80, 24);
+    let screen80_active = all_text(&buf80_active);
+    assert!(
+        screen80_active.contains("shell · deepseek/"),
+        "{screen80_active}"
+    );
+    assert!(
+        !screen80_active.contains("accept-edits ·"),
+        "{screen80_active}"
+    );
 
     app.quitting = true;
     until(&mut app, |a| a.done).await;
@@ -531,11 +547,11 @@ fn uxb09_uxb10_uxb11_popup_overflow_table_headers_clipping_and_plain_word_wrap()
         app.entries[0].scroll = Some(scroll_pos);
         let buf = render_buf(&app, 80, 20);
         // Conversation ends right above scroll_bar + composer + footer; check no
-        // line immediately above `↑ Scrolled` or composer is an orphaned `┌` / `├`.
+        // line immediately above scroll indicator (`↑ ... below`) or composer is an orphaned `┌` / `├`.
         let lines: Vec<String> = (0..buf.area.height).map(|y| row_text(&buf, y)).collect();
         let conv_end = lines
             .iter()
-            .position(|l| l.contains("↑ Scrolled") || l.contains("╭────"))
+            .position(|l| l.contains("below · End to follow") || l.contains("╭────"))
             .unwrap();
         if conv_end > 1 {
             let last_conv = lines[conv_end - 1].trim();

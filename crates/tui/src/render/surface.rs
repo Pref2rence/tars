@@ -162,10 +162,10 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
                     h += 1;
                 }
                 let b = match &req.subject {
-                    tars_core::permission::ApprovalSubject::FileWrite { diff, .. } => {
-                        tars_core::permission::escape_untrusted_text(diff)
-                            .lines()
-                            .count()
+                    tars_core::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
+                        let escaped = tars_core::permission::escape_untrusted_text(diff);
+                        super::panels::file_write_diff_lines(&escaped, *action)
+                            .len()
                             .max(1) as u16
                     }
                     tars_core::permission::ApprovalSubject::Command { .. } => {
@@ -180,11 +180,11 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
                     }
                 };
                 let r = u16::from(entry.approval_reason.is_some());
-                let hint = if entry.approval_reason.is_some() || inner_width < 48 {
-                    1u16
-                } else {
-                    2u16
-                };
+                let hint = super::panels::approval_hint_rows(
+                    &req.subject,
+                    entry.approval_reason.is_some(),
+                    inner_width.max(1) as u16,
+                );
                 (h, b, r, hint)
             }
             crate::app::PromptKind::Clarification => {
@@ -400,6 +400,69 @@ pub(crate) fn truncate_spans_display_width(
     }
     out.push(Span::styled("…", last_style));
     out
+}
+
+/// Strip redundant `.` path segments, apply `$HOME` -> `~`, and sanitize control chars.
+pub(crate) fn format_path_clean(path: &Path) -> String {
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        if !matches!(comp, std::path::Component::CurDir) {
+            normalized.push(comp);
+        }
+    }
+    let clean = if normalized.as_os_str().is_empty() {
+        path
+    } else {
+        normalized.as_path()
+    };
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let home_replaced = match home.as_deref() {
+        Some(home) => {
+            if clean == home {
+                "~".to_owned()
+            } else if let Ok(rel) = clean.strip_prefix(home) {
+                let rel_str = rel.to_string_lossy();
+                if rel_str.is_empty() {
+                    "~".to_owned()
+                } else {
+                    format!("~/{rel_str}")
+                }
+            } else {
+                clean.display().to_string()
+            }
+        }
+        None => clean.display().to_string(),
+    };
+    crate::transcript::display_single_line(&home_replaced)
+}
+
+fn format_header_workspace_label(path: &Path, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    let cleaned = format_path_clean(path);
+    let parts: Vec<&str> = cleaned
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has_tilde = cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\");
+    let non_home_parts: &[&str] = if has_tilde && parts.len() > 1 {
+        &parts[1..]
+    } else {
+        &parts
+    };
+    let compact = if non_home_parts.len() > 2 {
+        let len = non_home_parts.len();
+        format!("…/{}/{}", non_home_parts[len - 2], non_home_parts[len - 1])
+    } else {
+        cleaned
+    };
+    if compact.width() <= max_width {
+        return compact;
+    }
+    format_workspace_label(path, max_width)
 }
 
 /// Format a workspace path with `$HOME` -> `~` substitution and tail-preserving ellipsis.
@@ -672,6 +735,22 @@ pub(super) fn inset(area: Rect) -> Rect {
     )
 }
 
+fn is_empty_landing(entry: Option<&Entry>) -> bool {
+    match entry {
+        None => true,
+        Some(e) => {
+            e.viewed_agent_id.is_none()
+                && e.transcript.is_conversation_empty()
+                && e.history.is_empty()
+                && e.user_shell_cards.is_empty()
+                && e.last_turn_error.is_none()
+                && !e.preview.is_active()
+                && e.tools.calls.is_empty()
+                && e.child_progress.is_empty()
+        }
+    }
+}
+
 fn build_header_lines(
     app: &App,
     entry: Option<&Entry>,
@@ -679,6 +758,7 @@ fn build_header_lines(
     rows: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    let empty_landing = is_empty_landing(entry);
     let raw_model = entry
         .map(|e| e.model.as_str())
         .or(app.options.preset.as_ref().map(|p| p.model.as_str()))
@@ -695,16 +775,18 @@ fn build_header_lines(
     ];
     let mut used = "TARS".width() + version.width();
 
-    let model = crate::transcript::display_single_line(raw_model);
-    if used + 3 < max_width {
-        let model_cap = model.width().min(max_width - used - 3);
-        let model_fit = truncate_display_width(&model, model_cap);
-        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-        spans.push(Span::styled(
-            model_fit.clone(),
-            Style::default().fg(theme.primary),
-        ));
-        used += 3 + model_fit.width();
+    if !empty_landing {
+        let model = crate::transcript::display_single_line(raw_model);
+        if used + 3 < max_width {
+            let model_cap = model.width().min(max_width - used - 3);
+            let model_fit = truncate_display_width(&model, model_cap);
+            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
+            spans.push(Span::styled(
+                model_fit.clone(),
+                Style::default().fg(theme.primary),
+            ));
+            used += 3 + model_fit.width();
+        }
     }
 
     if let Some(e) = entry {
@@ -729,22 +811,26 @@ fn build_header_lines(
         });
 
         let agent_reserve = agent_part.as_ref().map_or(0, |a| 3 + a.width());
-        let session_reserve = 3 + session_base.width();
+        let title_reserve = session_title.as_ref().map_or(0, |t| 3 + t.width().min(36));
+        let session_reserve = 3 + session_base.width() + title_reserve;
 
         if let Some(ws) = workspace_path {
             let remaining = max_width.saturating_sub(used);
             if remaining > 6 {
-                // Leave room for Session <short> and agent: when wide enough; otherwise give workspace what fits.
-                let reserve_others = if remaining >= session_reserve + agent_reserve + 12 {
+                let reserve_others = if remaining >= session_reserve + agent_reserve + 10 {
                     session_reserve + agent_reserve
+                } else if remaining >= 3 + session_base.width() + agent_reserve + 10 {
+                    3 + session_base.width() + agent_reserve
                 } else {
                     0
                 };
+                let ws_cap = if session_title.is_some() { 30 } else { 44 };
                 let ws_budget = remaining
                     .saturating_sub(3 + reserve_others)
+                    .min(ws_cap)
                     .max(8)
                     .min(remaining.saturating_sub(3));
-                let ws_label = format_workspace_label(&ws, ws_budget);
+                let ws_label = format_header_workspace_label(&ws, ws_budget);
                 if !ws_label.is_empty() && used + 3 + ws_label.width() <= max_width {
                     spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
                     spans.push(Span::styled(
@@ -758,18 +844,7 @@ fn build_header_lines(
 
         if used + 3 < max_width {
             let after_ws = max_width.saturating_sub(used);
-            let session_label = if let Some(title) = session_title {
-                let avail_for_title =
-                    after_ws.saturating_sub(3 + session_base.width() + agent_reserve + 3);
-                if avail_for_title >= 4 {
-                    let short_title = truncate_display_width(&title, avail_for_title);
-                    format!("{session_base} ({short_title})")
-                } else {
-                    session_base
-                }
-            } else {
-                session_base
-            };
+            let session_label = session_base.clone();
             if used + 3 + session_label.width() <= max_width {
                 spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
                 spans.push(Span::styled(
@@ -777,6 +852,21 @@ fn build_header_lines(
                     Style::default().fg(theme.muted),
                 ));
                 used += 3 + session_label.width();
+            }
+            if let Some(title) = session_title {
+                let avail_for_title =
+                    after_ws.saturating_sub(3 + session_label.width() + agent_reserve + 3);
+                if avail_for_title >= 4 && used + 3 < max_width {
+                    let short_title = truncate_display_width(&title, avail_for_title);
+                    if !short_title.is_empty() && used + 3 + short_title.width() <= max_width {
+                        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
+                        spans.push(Span::styled(
+                            short_title.clone(),
+                            Style::default().fg(theme.primary),
+                        ));
+                        used += 3 + short_title.width();
+                    }
+                }
             }
         }
 
@@ -1330,19 +1420,20 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     .wrap(Wrap { trim: false }),
                     regions[1],
                 );
-            } else if entry.viewed_agent_id.is_none()
-                && entry.transcript.is_conversation_empty()
-                && entry.history.is_empty()
-                && entry.user_shell_cards.is_empty()
-                && entry.last_turn_error.is_none()
-                && !entry.preview.is_active()
-                && entry.tools.calls.is_empty()
-                && entry.child_progress.is_empty()
-            {
+            } else if is_empty_landing(Some(entry)) {
                 welcome(frame, app, regions[1], Some(entry), &theme);
             } else {
                 trim_trailing_orphaned_table_border(&mut lines);
                 frame.render_widget(Paragraph::new(lines), regions[1]);
+                render_margin_scrollbar(
+                    frame,
+                    area,
+                    regions[1],
+                    entry.conversation_len(),
+                    viewport.start,
+                    viewport.sticky,
+                    &theme,
+                );
             }
         }
     } else if regions[1].height > 0 {
@@ -1361,8 +1452,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     .add_modifier(Modifier::BOLD),
             )
         } else {
-            let pct = (start * 100 / end.max(1)).min(100);
-            let label = format!("↑ Scrolled ({pct}%) · End to follow");
+            let below = end.saturating_sub(start).max(1);
+            let unit = if below == 1 { "line" } else { "lines" };
+            let label = if start == 0 {
+                format!("↑ Top · {below} {unit} below · End to follow")
+            } else {
+                format!("↑ Scrolled · {below} {unit} below · End to follow")
+            };
             Line::styled(
                 truncate_display_width(&label, bar_width),
                 Style::default().fg(theme.muted),
@@ -1472,12 +1568,18 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             Some(crate::app::Panel::Commands { query, .. }) => Some(query.as_str()),
             _ => None,
         };
+        let has_modal_panel = app
+            .panel
+            .as_ref()
+            .is_some_and(|panel| !matches!(panel, crate::app::Panel::Commands { .. }));
         let border_color = if commands_query.is_some() {
             theme.accent
+        } else if app.find.is_some() || has_modal_panel {
+            theme.muted
         } else if app.shell_mode {
             theme.warn
         } else {
-            theme.muted
+            theme.accent
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1549,26 +1651,16 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             } else {
                 "/new to start · /provider · /sessions"
             };
-            let first_char_len = placeholder.chars().next().map_or(0, char::len_utf8);
             let mut spans = Vec::with_capacity(2);
-            if first_char_len > 0 {
-                spans.push(Span::styled(
-                    &placeholder[..first_char_len],
-                    Style::default().add_modifier(Modifier::REVERSED),
-                ));
-                if first_char_len < placeholder.len() {
-                    spans.push(Span::styled(
-                        &placeholder[first_char_len..],
-                        Style::default().fg(theme.muted),
-                    ));
-                }
-            } else {
-                spans.push(Span::styled(
-                    " ",
-                    Style::default().add_modifier(Modifier::REVERSED),
-                ));
+            if app.find.is_none() {
+                spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
             }
+            spans.push(Span::styled(placeholder, Style::default().fg(theme.muted)));
             frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
+        } else if app.find.is_some() {
+            let mut unfocused = app.active_editor().clone();
+            unfocused.set_cursor_style(Style::default());
+            frame.render_widget(&unfocused, editor_area);
         } else {
             frame.render_widget(app.active_editor(), editor_area);
         }
@@ -1905,6 +1997,15 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
         ]));
     }
 
+    if let Some(loaded) = entry.and_then(|e| e.transcript.loaded_prelude_summary()) {
+        let max_w = usize::from(area.width).saturating_sub(14).max(8);
+        let fitted = truncate_display_width(&loaded, max_w);
+        content.push(Line::from(vec![
+            Span::styled("Instructions: ", Style::default().fg(theme.muted)),
+            Span::styled(fitted, Style::default().fg(theme.muted)),
+        ]));
+    }
+
     if open {
         content.push(Line::styled(
             "/model · /sessions · /provider · /help",
@@ -1923,12 +2024,11 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
         ));
     }
 
-    let top_pad = if area.height >= 16 {
-        usize::from(area.height)
-            .saturating_sub(content.len())
-            .checked_div(3)
-            .unwrap_or(0)
-            .clamp(1, 5)
+    let avail_gap = usize::from(area.height).saturating_sub(content.len());
+    let top_pad = if area.height >= 24 {
+        (avail_gap * 2 / 5).max(1)
+    } else if area.height >= 16 {
+        avail_gap.checked_div(3).unwrap_or(0).clamp(1, 5)
     } else if area.height > 5 {
         1
     } else {
@@ -1951,7 +2051,10 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
             spans.push(span);
         };
 
-        if e.execution != "No work in this instance" && !e.execution.is_empty() {
+        if e.execution != "No work in this instance"
+            && e.execution != "Completed"
+            && !e.execution.is_empty()
+        {
             let exec_style = if e.execution.starts_with("Running") {
                 Style::default()
                     .fg(theme.accent)
@@ -2261,10 +2364,33 @@ fn composer_badge(
                 }
             })
     };
-    let prefix_width = mode_label.map_or(0, |(label, _)| label.width() + 3);
+    let show_model = !is_empty_landing(entry);
+    let prefix_width = mode_label.map_or(0, |(label, _)| {
+        if show_model {
+            label.width() + 3
+        } else {
+            label.width()
+        }
+    });
     let suffix = effort.map(|e| format!(" · {e}")).unwrap_or_default();
     let budget = inner_max.saturating_sub(2 + prefix_width + suffix.width());
     let muted = Style::default().fg(theme.muted);
+    if !show_model {
+        let mut spans = vec![Span::styled(" ", muted)];
+        if let Some((label, style)) = mode_label {
+            if label.width() + 2 > inner_max {
+                return None;
+            }
+            spans.push(Span::styled(label.to_owned(), style));
+        } else {
+            return None;
+        }
+        if !suffix.is_empty() && prefix_width + suffix.width() + 2 <= inner_max {
+            spans.push(Span::styled(suffix, muted));
+        }
+        spans.push(Span::styled(" ", muted));
+        return Some(Line::from(spans).alignment(Alignment::Right));
+    }
     if budget < 8 {
         let (label, style) = mode_label?;
         if label.width() + 2 > inner_max {
@@ -2290,6 +2416,54 @@ fn composer_badge(
     }
     spans.push(Span::styled(" ", muted));
     Some(Line::from(spans).alignment(Alignment::Right))
+}
+
+fn render_margin_scrollbar(
+    frame: &mut Frame<'_>,
+    outer: Rect,
+    conv: Rect,
+    total_rows: usize,
+    start: usize,
+    _sticky: bool,
+    theme: &Theme,
+) {
+    let view_h = usize::from(conv.height);
+    if view_h < 3 || total_rows <= view_h || outer.width < 48 {
+        return;
+    }
+    let track_x = outer.right().saturating_sub(1);
+    if track_x < conv.right() {
+        return;
+    }
+    let thumb_h = (view_h * view_h / total_rows).clamp(1, view_h);
+    let max_start = total_rows.saturating_sub(view_h).max(1);
+    let clamped_start = start.min(max_start);
+    let travel = view_h.saturating_sub(thumb_h);
+    let thumb_top = if travel == 0 {
+        0
+    } else {
+        (clamped_start * travel + max_start / 2) / max_start
+    }
+    .min(travel);
+    let track_style = Style::default().fg(theme.muted).add_modifier(Modifier::DIM);
+    let thumb_style = if clamped_start < max_start {
+        Style::default().fg(theme.accent)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    let rows: Vec<Line<'static>> = (0..view_h)
+        .map(|row| {
+            if row >= thumb_top && row < thumb_top + thumb_h {
+                Line::styled("┃", thumb_style)
+            } else {
+                Line::styled("│", track_style)
+            }
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(rows),
+        Rect::new(track_x, conv.y, 1, conv.height),
+    );
 }
 
 fn footer(
@@ -2340,6 +2514,8 @@ fn footer(
         ""
     } else if has_inline_confirm(app) {
         "Esc interrupt · Ctrl-C exit"
+    } else if app.find.is_some() {
+        ""
     } else if compact_width {
         if app.shell_mode {
             if show_esc_interrupt {

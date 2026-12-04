@@ -382,6 +382,101 @@ pub(crate) struct Transcript {
     pub committed_tool_calls: std::collections::HashSet<causa::kernel::BlockId>,
 }
 
+pub(crate) fn is_prelude_notice_text(notice: &str) -> bool {
+    let clean = notice.trim().trim_start_matches('●').trim();
+    clean.starts_with("Loaded instructions")
+        || clean.starts_with("Session instructions ready")
+        || clean.starts_with("Instructions updated")
+        || clean.starts_with("Host instructions")
+        || clean.starts_with("Updated instructions")
+        || clean.starts_with("Session prelude")
+        || clean.starts_with("Prelude update")
+}
+
+fn raw_block_text(block: &ContextBlock) -> String {
+    let mut raw = String::new();
+    if let BlockContent::Message { parts, .. } = block.content() {
+        for part in parts {
+            if let ContentPart::Text(value) = part {
+                raw.push_str(&value.0);
+            }
+        }
+    }
+    raw
+}
+
+fn prelude_section_label(section: &str) -> &str {
+    match section {
+        "base" => "host contract",
+        "static-custom" => "custom host prompt",
+        "user-instructions" => "user AGENTS.md",
+        "workspace-instructions" => "AGENTS.md",
+        "skills" => "skills",
+        "agents" => "agents",
+        "env" => "environment",
+        "dynamic-custom" => "custom instructions",
+        other => other,
+    }
+}
+
+fn push_unique_label(items: &mut Vec<String>, label: impl Into<String>) {
+    let label = label.into();
+    if !label.is_empty() && !items.iter().any(|existing| existing == &label) {
+        items.push(label);
+    }
+}
+
+fn collect_workspace_instruction_labels(raw: &str, items: &mut Vec<String>) {
+    if raw.contains("removed=\"true\"") {
+        return;
+    }
+    push_unique_label(items, "AGENTS.md");
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("<!--")
+            .and_then(|s| s.strip_suffix("-->"))
+        {
+            let rel = inner.trim();
+            if rel.ends_with("AGENTS.md") || rel.ends_with("CLAUDE.md") {
+                push_unique_label(items, display_single_line(rel));
+            }
+        }
+    }
+}
+
+fn collect_prelude_loaded_items(blocks: &[&ContextBlock]) -> Vec<String> {
+    let mut items = Vec::new();
+    for &block in blocks {
+        let Some(source) = block.meta().source.as_deref() else {
+            continue;
+        };
+        let raw = raw_block_text(block);
+        if raw.contains("removed=\"true\"") {
+            continue;
+        }
+        match source {
+            tars_core::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE => {
+                push_unique_label(&mut items, "user AGENTS.md");
+            }
+            tars_core::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE => {
+                collect_workspace_instruction_labels(&raw, &mut items);
+            }
+            tars_core::prelude::PRELUDE_SKILLS_SOURCE => {
+                push_unique_label(&mut items, "skills");
+            }
+            tars_core::prelude::PRELUDE_AGENTS_SOURCE => {
+                push_unique_label(&mut items, "agents");
+            }
+            tars_core::prelude::PRELUDE_DYNAMIC_CUSTOM_SOURCE => {
+                push_unique_label(&mut items, "custom instructions");
+            }
+            _ => {}
+        }
+    }
+    items
+}
+
 impl Transcript {
     /// The current Context, splitting off its fixed prefix and the history run.
     pub fn from_materials(
@@ -498,6 +593,19 @@ impl Transcript {
         Self::build(blocks, false, false)
     }
 
+    /// Loaded instruction/prelude labels extracted for empty-state welcome display.
+    pub(crate) fn loaded_prelude_summary(&self) -> Option<String> {
+        for segment in &self.segments {
+            if let TranscriptSegment::MutedNotice(notice) = segment
+                && let Some(rest) = notice.strip_prefix("● Loaded instructions: ")
+                && !rest.trim().is_empty()
+            {
+                return Some(rest.trim().to_owned());
+            }
+        }
+        None
+    }
+
     /// True when no conversation turn has been recorded yet (the transcript is
     /// empty or contains only folded session-prelude notices).
     pub(crate) fn is_conversation_empty(&self) -> bool {
@@ -513,8 +621,7 @@ impl Transcript {
             && self.segments.iter().all(|segment| {
                 matches!(
                     segment,
-                    TranscriptSegment::MutedNotice(notice)
-                        if notice.starts_with("● Session prelude")
+                    TranscriptSegment::MutedNotice(notice) if is_prelude_notice_text(notice)
                 )
             })
     }
@@ -607,7 +714,7 @@ impl Transcript {
                     .as_deref()
                     .is_some_and(tars_core::prelude::is_prelude_prefix_source)
             {
-                let mut count = 0usize;
+                let mut prelude_blocks = Vec::new();
                 while index < blocks.len() {
                     let candidate = &blocks[index];
                     if matches!(candidate.content(), BlockContent::ToolChange(_)) {
@@ -620,14 +727,18 @@ impl Transcript {
                         .as_deref()
                         .is_some_and(tars_core::prelude::is_prelude_prefix_source)
                     {
-                        count += 1;
+                        prelude_blocks.push(candidate);
                         index += 1;
                     } else {
                         break;
                     }
                 }
-                let unit = if count == 1 { "block" } else { "blocks" };
-                let notice = format!("● Session prelude · {count} {unit} · folded");
+                let loaded = collect_prelude_loaded_items(&prelude_blocks);
+                let notice = if loaded.is_empty() {
+                    "● Session instructions ready".to_owned()
+                } else {
+                    format!("● Loaded instructions: {}", loaded.join(", "))
+                };
                 text.push_str(&notice);
                 text.push_str("\n\n");
                 segments.push(TranscriptSegment::MutedNotice(notice));
@@ -640,7 +751,24 @@ impl Transcript {
                 let section = source
                     .strip_prefix(tars_core::prelude::PRELUDE_UPDATE_PREFIX)
                     .unwrap_or(source);
-                let notice = format!("● Prelude updated ({section}) · folded");
+                let raw = raw_block_text(block);
+                let label =
+                    if section == "workspace-instructions" && !raw.contains("removed=\"true\"") {
+                        let mut files = Vec::new();
+                        collect_workspace_instruction_labels(&raw, &mut files);
+                        if files.is_empty() {
+                            prelude_section_label(section).to_owned()
+                        } else {
+                            files.join(", ")
+                        }
+                    } else {
+                        prelude_section_label(section).to_owned()
+                    };
+                let notice = if raw.contains("removed=\"true\"") {
+                    format!("● Instructions updated ({label} removed)")
+                } else {
+                    format!("● Instructions updated: {label}")
+                };
                 text.push_str(&notice);
                 text.push_str("\n\n");
                 segments.push(TranscriptSegment::MutedNotice(display(&notice)));
@@ -658,8 +786,8 @@ impl Transcript {
                 )
             {
                 let notice = match tars_core::skills::skill_block_name(block) {
-                    Some(name) => format!("● Skill preserved ({name}) · folded"),
-                    None => "● Skill preserved · folded".to_owned(),
+                    Some(name) => format!("● Skill loaded: {name}"),
+                    None => "● Skill loaded".to_owned(),
                 };
                 text.push_str(&notice);
                 text.push_str("\n\n");
@@ -847,7 +975,8 @@ impl Transcript {
                     let section = source
                         .strip_prefix(tars_core::prelude::PRELUDE_SOURCE_PREFIX)
                         .unwrap_or(source);
-                    let header = format!("● Session prelude ({section}) · {source}");
+                    let header =
+                        format!("● Host instructions ({})", prelude_section_label(section));
                     text.push_str(&header);
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
@@ -856,16 +985,19 @@ impl Transcript {
                     let section = source
                         .strip_prefix(tars_core::prelude::PRELUDE_UPDATE_PREFIX)
                         .unwrap_or(source);
-                    let header = format!("● Prelude update ({section}) · {source}");
+                    let header = format!(
+                        "● Updated instructions ({})",
+                        prelude_section_label(section)
+                    );
                     text.push_str(&header);
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
                 Some(source) if source == tars_core::skills::SKILL_SOURCE => {
                     let header = if let Some(name) = tars_core::skills::skill_block_name(block) {
-                        format!("● Skill ({name}) · {source}")
+                        format!("● Skill ({name})")
                     } else {
-                        format!("● Skill · {source}")
+                        "● Skill".to_owned()
                     };
                     text.push_str(&header);
                     text.push('\n');
@@ -1632,7 +1764,7 @@ fn build_tool_card(
                 target,
                 summary: None,
                 rail_lines: vec![ToolRailLine::Note {
-                    text: "Awaiting result / unpaired".to_owned(),
+                    text: "Interrupted before completion".to_owned(),
                     tone: ToolRailTone::Warn,
                 }],
             }
@@ -2177,6 +2309,113 @@ pub(crate) fn info_panel_row_count(
             info_panel_lines(kind, lines, width, theme).len()
         }
     }
+}
+
+/// Render keyboard shortcut sections as clean two-column aligned rows (fixed
+/// key column + hanging-indented action description) so wide terminals remain
+/// easy to scan without multi-line bullet wrapping.
+pub(crate) fn shortcuts_panel_lines(
+    lines: &[String],
+    width: u16,
+    theme: &crate::render::theme::Theme,
+) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+
+    let max_width = usize::from(width.max(1));
+    let key_entries: Vec<(String, String)> = lines
+        .iter()
+        .filter_map(|line| {
+            let item = line.strip_prefix("- ")?;
+            let (keys, desc) = item.split_once(" — ")?;
+            Some((keys.replace('`', ""), desc.replace('`', "")))
+        })
+        .collect();
+    let max_key_w = key_entries
+        .iter()
+        .map(|(k, _)| k.width())
+        .max()
+        .unwrap_or(18);
+    let two_col = max_width >= 52;
+    let key_col_w = if two_col {
+        max_key_w.min((max_width / 3).max(16)).min(34)
+    } else {
+        0
+    };
+    let mut out = Vec::new();
+    let key_style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let section_style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let sep_style = Style::default().fg(theme.muted);
+    let body_style = Style::default().fg(theme.primary);
+
+    for raw in lines {
+        if raw.is_empty() {
+            if !out.is_empty() {
+                out.push(Line::default());
+            }
+            continue;
+        }
+        if let Some(heading) = raw.strip_prefix("## ") {
+            out.push(Line::styled(heading.to_owned(), section_style));
+            continue;
+        }
+        if let Some(item) = raw.strip_prefix("- ")
+            && let Some((keys_raw, desc_raw)) = item.split_once(" — ")
+        {
+            let keys = keys_raw.replace('`', "");
+            let desc = desc_raw.replace('`', "");
+            if two_col && keys.width() <= key_col_w {
+                let pad = " ".repeat(key_col_w.saturating_sub(keys.width()) + 2);
+                let cont_indent = " ".repeat(key_col_w + 2);
+                let cont_prefix = [Span::raw(cont_indent)];
+                let line = Line::from(vec![
+                    Span::styled(keys, key_style),
+                    Span::styled(pad, sep_style),
+                    Span::styled(desc, body_style),
+                ]);
+                out.extend(crate::markdown::wrap_styled_line(
+                    line,
+                    max_width,
+                    &cont_prefix,
+                ));
+            } else {
+                let line = Line::from(vec![
+                    Span::styled(keys, key_style),
+                    Span::styled(" — ", sep_style),
+                    Span::styled(desc, body_style),
+                ]);
+                let cont_prefix = [Span::raw("  ".to_owned())];
+                out.extend(crate::markdown::wrap_styled_line(
+                    line,
+                    max_width,
+                    &cont_prefix,
+                ));
+            }
+            continue;
+        }
+        let clean = raw.replace('`', "");
+        out.extend(crate::markdown::wrap_styled_line(
+            Line::styled(clean, body_style),
+            max_width,
+            &[],
+        ));
+    }
+    while out.last().is_some_and(is_blank_line) {
+        out.pop();
+    }
+    out
+}
+
+/// Exact row count for [`shortcuts_panel_lines`] at `width`.
+pub(crate) fn shortcuts_panel_row_count(
+    lines: &[String],
+    width: u16,
+    theme: &crate::render::theme::Theme,
+) -> usize {
+    shortcuts_panel_lines(lines, width, theme).len()
 }
 
 pub(crate) struct Rows {
@@ -2942,21 +3181,19 @@ mod tests {
 
         let transcript = Transcript::from_materials(&context, &[]);
         assert!(
-            transcript
-                .text
-                .contains("● Session prelude · 4 blocks · folded"),
-            "{}",
-            transcript.text
-        );
-        assert!(
-            transcript.text.contains("● Prelude updated (env) · folded"),
+            transcript.text.contains("● Loaded instructions: AGENTS.md"),
             "{}",
             transcript.text
         );
         assert!(
             transcript
                 .text
-                .contains("● Skill preserved (my-skill) · folded"),
+                .contains("● Instructions updated: environment"),
+            "{}",
+            transcript.text
+        );
+        assert!(
+            transcript.text.contains("● Skill loaded: my-skill"),
             "{}",
             transcript.text
         );
@@ -3037,7 +3274,7 @@ mod tests {
         assert!(
             transcript
                 .text
-                .contains("● Session prelude (base) · tars:prelude:base"),
+                .contains("● Host instructions (host contract)"),
             "{}",
             transcript.text
         );
@@ -3045,15 +3282,13 @@ mod tests {
         assert!(
             transcript
                 .text
-                .contains("● Prelude update (workspace-instructions) · tars:prelude:update:workspace-instructions"),
+                .contains("● Updated instructions (AGENTS.md)"),
             "{}",
             transcript.text
         );
         assert!(transcript.text.contains("HISTORY_UPDATE_BODY"));
         assert!(
-            transcript
-                .text
-                .contains("● Skill (hist-skill) · tars:skill"),
+            transcript.text.contains("● Skill (hist-skill)"),
             "{}",
             transcript.text
         );
@@ -3936,7 +4171,7 @@ mod tests {
         assert!(
             row_texts
                 .iter()
-                .any(|l| l == "  │ Awaiting result / unpaired"),
+                .any(|l| l == "  │ Interrupted before completion"),
             "{row_texts:?}"
         );
         assert!(
@@ -4539,7 +4774,7 @@ mod tests {
         assert!(
             row_texts
                 .iter()
-                .any(|l| l == "  │ Awaiting result / unpaired"),
+                .any(|l| l == "  │ Interrupted before completion"),
             "{row_texts:?}"
         );
     }

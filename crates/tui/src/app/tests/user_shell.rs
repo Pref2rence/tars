@@ -282,7 +282,7 @@ async fn user_shell_fails_closed_when_workspace_root_missing() {
 
     let view = screen(&app);
     assert!(view.contains("✗ ! echo never"), "{view}");
-    assert!(view.contains("user shell · not executed"), "{view}");
+    assert!(view.contains("Local shell · not executed"), "{view}");
 
     app.event(ctrl('q'));
     until(&mut app, |a| a.done).await;
@@ -321,7 +321,7 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
     let view = screen(&app);
     assert!(view.contains("▸ ! echo hello-bang"), "{view}");
     assert!(
-        view.contains("user shell · attached to next turn"),
+        view.contains("Output will be included in your next message"),
         "{view}"
     );
     assert!(view.contains("hello-bang"), "{view}");
@@ -352,7 +352,10 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
     app.entries[0].scroll = None;
     app.entries[0].has_unread_output = false;
     let view2 = screen(&app);
-    assert!(view2.contains("user shell · local only"), "{view2}");
+    assert!(
+        view2.contains("Local shell · output stays local (not sent)"),
+        "{view2}"
+    );
     assert!(view2.contains("8 more line(s) omitted"), "{view2}");
 
     // 3. Subsequent normal turn prepends pending_shell_context (not !!) and clears it.

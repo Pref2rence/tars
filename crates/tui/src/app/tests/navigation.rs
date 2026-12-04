@@ -167,7 +167,7 @@ fn long_draft_leaves_input_hint_and_status_visible_at_minimum_size() {
     assert_eq!(render::conversation_height(12, 30, &app), 1);
     assert!(text.contains("visible cursor line"), "{text}");
     assert!(text.contains("Enter send"), "{text}");
-    assert!(text.contains("Completed"), "{text}");
+    assert!(!text.contains("Completed"), "{text}");
     assert!(!text.contains("Saved"), "{text}");
 }
 

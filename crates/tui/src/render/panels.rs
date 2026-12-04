@@ -11,6 +11,66 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
+
+fn list_highlight_style(theme: &Theme) -> Style {
+    Style::default()
+        .fg(theme.accent)
+        .bg(theme.surface)
+        .add_modifier(Modifier::BOLD)
+}
+
+pub(super) fn approval_hint_text(
+    subject: &tars_core::permission::ApprovalSubject,
+    reason_open: bool,
+    width: u16,
+) -> &'static str {
+    let compact = width < 48;
+    if reason_open {
+        return if compact {
+            "Enter deny · Esc back"
+        } else {
+            "Enter deny with reason · Esc back to options"
+        };
+    }
+    match subject {
+        tars_core::permission::ApprovalSubject::Command {
+            suggested_prefixes,
+            can_save_workspace_rule,
+            ..
+        } if !suggested_prefixes.is_empty() && *can_save_workspace_rule => {
+            if compact {
+                "1/y 2/s 3/w · n · r · Esc"
+            } else {
+                "1/y/Enter allow once · 2/s allow for session · 3/w always in workspace · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
+            }
+        }
+        tars_core::permission::ApprovalSubject::Command {
+            suggested_prefixes, ..
+        } if !suggested_prefixes.is_empty() => {
+            if compact {
+                "1/y 2/s · n · r · Esc"
+            } else {
+                "1/y/Enter allow once · 2/s allow for session · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
+            }
+        }
+        _ => {
+            if compact {
+                "y/Enter · n · r · Esc"
+            } else {
+                "Enter / y allow · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
+            }
+        }
+    }
+}
+
+pub(super) fn approval_hint_rows(
+    subject: &tars_core::permission::ApprovalSubject,
+    reason_open: bool,
+    width: u16,
+) -> u16 {
+    wrapped_hint_rows(approval_hint_text(subject, reason_open, width), width)
+}
 
 fn popup_overflow_title(
     selected: usize,
@@ -86,81 +146,82 @@ pub(super) fn commands_popup(
         return;
     }
     let max_item_width = usize::from(list_area.width).saturating_sub(2);
+    let format_cmd_prefix = |item: &crate::app::SlashCommandItem| -> String {
+        match &item.kind {
+            SlashCommandKind::Builtin(_) => format!("/{}", item.name),
+            SlashCommandKind::Custom { .. } => {
+                let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                let hint = item
+                    .argument_hint
+                    .as_deref()
+                    .map(|h| format!(" {}", tars_core::permission::escape_untrusted_text(h)))
+                    .unwrap_or_default();
+                format!("/{escaped_name}{hint}")
+            }
+            SlashCommandKind::Skill { .. } => {
+                let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                format!("/{escaped_name}")
+            }
+        }
+    };
+    let name_col_width = matches
+        .iter()
+        .map(|item| format_cmd_prefix(item).width())
+        .max()
+        .unwrap_or(14)
+        .clamp(14, 24);
     let items: Vec<_> = matches
         .iter()
         .map(|item| {
-            let mut spans = match &item.kind {
-                SlashCommandKind::Builtin(_) => {
-                    let label = if item.name.len() > 12 {
-                        format!("/{}  ", item.name)
-                    } else {
-                        format!("/{:<13}", item.name)
-                    };
-                    vec![
-                        Span::raw(label),
-                        Span::styled(
-                            item.description.clone().unwrap_or_default(),
-                            Style::default().fg(theme.muted),
-                        ),
-                    ]
-                }
+            let prefix = format_cmd_prefix(item);
+            let pad = name_col_width
+                .saturating_sub(prefix.width())
+                .saturating_add(2);
+            let label = format!("{prefix}{}", " ".repeat(pad));
+            let detail = match &item.kind {
+                SlashCommandKind::Builtin(_) => item.description.clone().unwrap_or_default(),
                 SlashCommandKind::Custom { scope, .. } => {
                     let scope_tag = match scope {
                         tars_core::commands::CommandScope::User => "[user]",
                         tars_core::commands::CommandScope::Workspace => "[workspace]",
                     };
-                    let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
-                    let hint = item
-                        .argument_hint
-                        .as_deref()
-                        .map(|h| format!(" {}", tars_core::permission::escape_untrusted_text(h)))
-                        .unwrap_or_default();
-                    let label = format!("/{escaped_name}{hint}  ");
                     let desc = item
                         .description
                         .as_deref()
                         .map(tars_core::permission::escape_untrusted_text)
                         .unwrap_or_default();
-                    let detail = if desc.is_empty() {
+                    if desc.is_empty() {
                         scope_tag.to_owned()
                     } else {
                         format!("{scope_tag} {desc}")
-                    };
-                    vec![
-                        Span::raw(label),
-                        Span::styled(detail, Style::default().fg(theme.muted)),
-                    ]
+                    }
                 }
                 SlashCommandKind::Skill { .. } => {
-                    let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
-                    let label = format!("/{escaped_name}  ");
                     let desc = item
                         .description
                         .as_deref()
                         .map(tars_core::permission::escape_untrusted_text)
                         .unwrap_or_default();
-                    let detail = if desc.is_empty() {
+                    if desc.is_empty() {
                         "[skill]".to_owned()
                     } else {
                         format!("[skill] {desc}")
-                    };
-                    vec![
-                        Span::raw(label),
-                        Span::styled(detail, Style::default().fg(theme.muted)),
-                    ]
+                    }
                 }
             };
+            let mut spans = vec![
+                Span::raw(label),
+                Span::styled(detail, Style::default().fg(theme.muted)),
+            ];
             spans = super::surface::truncate_spans_display_width(spans, max_item_width, theme);
             ListItem::new(Line::from(spans))
         })
         .collect();
     let mut state = ListState::default().with_selected(Some(selected.min(items.len() - 1)));
     frame.render_stateful_widget(
-        List::new(items).highlight_symbol("❯ ").highlight_style(
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
+        List::new(items)
+            .highlight_symbol("❯ ")
+            .highlight_style(list_highlight_style(theme)),
         list_area,
         &mut state,
     );
@@ -226,14 +287,38 @@ pub(super) fn at_popup(
         .collect();
     let mut state = ListState::default().with_selected(Some(popup.selected.min(items.len() - 1)));
     frame.render_stateful_widget(
-        List::new(items).highlight_symbol("❯ ").highlight_style(
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
+        List::new(items)
+            .highlight_symbol("❯ ")
+            .highlight_style(list_highlight_style(theme)),
         list_area,
         &mut state,
     );
+}
+
+fn render_panel_header(frame: &mut Frame<'_>, title: Line<'static>, area: Rect, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let header_area = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width,
+        height: 1,
+    };
+    frame.render_widget(Paragraph::new(title), header_area);
+    if area.height >= 2 {
+        let rule_area = Rect {
+            x: area.x,
+            y: area.y.saturating_add(1),
+            width: area.width,
+            height: 1,
+        };
+        let rule = "─".repeat(usize::from(area.width));
+        frame.render_widget(
+            Paragraph::new(Line::styled(rule, Style::default().fg(theme.muted))),
+            rule_area,
+        );
+    }
 }
 
 pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, theme: &Theme) {
@@ -246,13 +331,16 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Constraint::Length(2),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new("Permission Mode").style(
+            render_panel_header(
+                frame,
+                Line::styled(
+                    "Permission Mode",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 regions[0],
+                theme,
             );
             const MODES: [(&str, &str); 4] = [
                 (
@@ -294,11 +382,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             let mut state = ListState::default().with_selected(Some(*selected));
             frame.render_stateful_widget(
                 List::new(items)
-                    .highlight_style(
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    )
+                    .highlight_style(list_highlight_style(theme))
                     .highlight_symbol("❯ "),
                 regions[1],
                 &mut state,
@@ -322,13 +406,16 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Constraint::Length(2),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new(format!("Session agents ({})", agents.len())).style(
+            render_panel_header(
+                frame,
+                Line::styled(
+                    format!("Session agents ({})", agents.len()),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 regions[0],
+                theme,
             );
             if agents.is_empty() {
                 frame.render_widget(
@@ -400,11 +487,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                     ListState::default().with_selected(Some((*selected).min(items.len() - 1)));
                 frame.render_stateful_widget(
                     List::new(items)
-                        .highlight_style(
-                            Style::default()
-                                .fg(theme.accent)
-                                .add_modifier(Modifier::BOLD),
-                        )
+                        .highlight_style(list_highlight_style(theme))
                         .highlight_symbol("❯ "),
                     regions[1],
                     &mut state,
@@ -424,13 +507,16 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Constraint::Length(3),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new("Continue after interruption · material repair").style(
+            render_panel_header(
+                frame,
+                Line::styled(
+                    "Continue after interruption · material repair",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 regions[0],
+                theme,
             );
             let lines: Vec<_> = crate::transcript::detail_rows(&panel.lines, regions[1].width)
                 .skip(panel.scroll)
@@ -487,17 +573,19 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Constraint::Length(1),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new(Line::from(vec![
+            render_panel_header(
+                frame,
+                Line::from(vec![
                     Span::styled(
                         "Models  /",
                         Style::default()
                             .fg(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::raw(query),
-                ])),
+                    Span::raw(query.clone()),
+                ]),
                 rows[0],
+                theme,
             );
             let choices = app.matching_model_choices(query);
             let mut items: Vec<ListItem<'_>> = choices
@@ -535,11 +623,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             let mut state =
                 ListState::default().with_selected(Some((*selected).min(items.len() - 1)));
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("❯ ").highlight_style(
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(list_highlight_style(theme)),
                 rows[1],
                 &mut state,
             );
@@ -561,20 +647,28 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             scroll,
         } => {
             let regions = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
-            frame.render_widget(
-                Paragraph::new(title.as_str()).style(
+            render_panel_header(
+                frame,
+                Line::styled(
+                    title.clone(),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 regions[0],
+                theme,
             );
-            let lines: Vec<_> =
-                crate::transcript::info_panel_lines(kind, lines, regions[1].width, theme)
-                    .into_iter()
-                    .skip(*scroll)
-                    .take(usize::from(regions[1].height))
-                    .collect();
+            let rendered =
+                if title == crate::app::KEYBOARD_SHORTCUTS_TITLE || title == "Keyboard shortcuts" {
+                    crate::transcript::shortcuts_panel_lines(lines, regions[1].width, theme)
+                } else {
+                    crate::transcript::info_panel_lines(kind, lines, regions[1].width, theme)
+                };
+            let lines: Vec<_> = rendered
+                .into_iter()
+                .skip(*scroll)
+                .take(usize::from(regions[1].height))
+                .collect();
             frame.render_widget(Paragraph::new(lines), regions[1]);
             return;
         }
@@ -592,8 +686,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
     } else {
         "  [all workspaces]"
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
+    render_panel_header(
+        frame,
+        Line::from(vec![
             Span::styled(
                 "Sessions  /",
                 Style::default()
@@ -609,8 +704,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                     theme.muted
                 }),
             ),
-        ])),
+        ]),
         rows[0],
+        theme,
     );
     let items: Vec<_> = app
         .matching_sessions_filtered(query, current_workspace_only)
@@ -631,17 +727,23 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 || "(no workspace)".to_owned(),
                 |ws| super::surface::format_workspace_label(&ws, 36),
             );
-            let first_line = match entry.title() {
-                Some(title) => format!(
-                    "{}  ·  {short_id}  ·  {time_str}",
-                    tars_core::permission::escape_untrusted_text(&title)
+            let (first_line, detail_line) = match entry.title() {
+                Some(title) => (
+                    format!(
+                        "{}  ·  {short_id}  ·  {time_str}",
+                        tars_core::permission::escape_untrusted_text(&title)
+                    ),
+                    format!("{model}  ·  {ws_label}{waiting}"),
                 ),
-                None => format!("{model}  ·  {short_id}  ·  {time_str}"),
+                None => (
+                    format!("{model}  ·  {short_id}  ·  {time_str}"),
+                    format!("{ws_label}{waiting}"),
+                ),
             };
             ListItem::new(vec![
                 Line::from(first_line),
                 Line::styled(
-                    format!("{model}  ·  {ws_label}{waiting}"),
+                    detail_line,
                     Style::default().fg(if waiting.is_empty() {
                         theme.muted
                     } else {
@@ -666,11 +768,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
     } else {
         let mut state = ListState::default().with_selected(Some(selected.min(items.len() - 1)));
         frame.render_stateful_widget(
-            List::new(items).highlight_symbol("❯ ").highlight_style(
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            List::new(items)
+                .highlight_symbol("❯ ")
+                .highlight_style(list_highlight_style(theme)),
             rows[1],
             &mut state,
         );
@@ -765,11 +865,9 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                 panel.selected_point.min(items.len().saturating_sub(1)),
             ));
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("❯ ").highlight_style(
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(list_highlight_style(theme)),
                 regions[1],
                 &mut state,
             );
@@ -887,11 +985,9 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
             let mut state =
                 ListState::default().with_selected(Some((*selected_mode).min(items.len() - 1)));
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("❯ ").highlight_style(
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(list_highlight_style(theme)),
                 regions[2],
                 &mut state,
             );
@@ -1160,6 +1256,28 @@ fn wrapped_hint_rows(hint: &str, width: u16) -> u16 {
         .max(1) as u16
 }
 
+pub(super) fn file_write_diff_lines(
+    escaped_diff: &str,
+    action: tars_core::permission::WriteAction,
+) -> Vec<&str> {
+    let lines: Vec<&str> = escaped_diff.lines().collect();
+    if action == tars_core::permission::WriteAction::Created {
+        let filtered: Vec<&str> = lines
+            .iter()
+            .copied()
+            .filter(|line| {
+                !line.starts_with("--- ")
+                    && !line.starts_with("+++ ")
+                    && !line.starts_with("@@ -0,0 ")
+            })
+            .collect();
+        if !filtered.is_empty() {
+            return filtered;
+        }
+    }
+    lines
+}
+
 pub(super) fn approval(
     frame: &mut Frame<'_>,
     app: &App,
@@ -1192,14 +1310,14 @@ pub(super) fn approval(
 
     let title_line = match &req.subject {
         tars_core::permission::ApprovalSubject::FileWrite { path, action, .. } => {
-            let action_str = match action {
-                tars_core::permission::WriteAction::Created => "create",
-                tars_core::permission::WriteAction::Updated => "update",
+            let verb = match (action, req.tool_name.as_str()) {
+                (tars_core::permission::WriteAction::Created, _) => "Create file",
+                (tars_core::permission::WriteAction::Updated, "edit_file") => "Edit file",
+                (tars_core::permission::WriteAction::Updated, "write_file") => "Overwrite file",
+                (tars_core::permission::WriteAction::Updated, _) => "Update file",
             };
             format!(
-                "{} wants to {} {} (permission mode: {})",
-                tars_core::permission::escape_untrusted_text(&req.tool_name),
-                action_str,
+                "{verb} {} (mode: {})",
                 tars_core::permission::escape_untrusted_text(path),
                 req.mode,
             )
@@ -1208,23 +1326,14 @@ pub(super) fn approval(
             target: tars_core::permission::CommandTarget::Outside { .. },
             ..
         } => {
-            format!(
-                "{} wants to run a command outside the sandbox (permission mode: {})",
-                tars_core::permission::escape_untrusted_text(&req.tool_name),
-                req.mode,
-            )
+            format!("Run command outside the sandbox (mode: {})", req.mode)
         }
         tars_core::permission::ApprovalSubject::Command { .. } => {
-            format!(
-                "{} wants to run a command (permission mode: {})",
-                tars_core::permission::escape_untrusted_text(&req.tool_name),
-                req.mode,
-            )
+            format!("Run command (mode: {})", req.mode)
         }
         tars_core::permission::ApprovalSubject::McpCall { server, tool, .. } => {
             format!(
-                "{} wants to call MCP tool {}/{} (permission mode: {})",
-                tars_core::permission::escape_untrusted_text(&req.tool_name),
+                "Call MCP tool {}/{} (mode: {})",
                 tars_core::permission::escape_untrusted_text(server),
                 tars_core::permission::escape_untrusted_text(tool),
                 req.mode,
@@ -1286,43 +1395,7 @@ pub(super) fn approval(
     }
 
     let compact = inner.width < 48;
-    let hint = if entry.approval_reason.is_some() {
-        if compact {
-            "Enter deny · Esc cancel"
-        } else {
-            "Enter confirm deny · Esc cancel"
-        }
-    } else {
-        match &req.subject {
-            tars_core::permission::ApprovalSubject::Command {
-                suggested_prefixes,
-                can_save_workspace_rule,
-                ..
-            } if !suggested_prefixes.is_empty() && *can_save_workspace_rule => {
-                if compact {
-                    "1/y 2/s 3/w · n · Esc"
-                } else {
-                    "1/y/Enter allow once · 2/s allow for session · 3/w always in workspace · n deny\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-                }
-            }
-            tars_core::permission::ApprovalSubject::Command {
-                suggested_prefixes, ..
-            } if !suggested_prefixes.is_empty() => {
-                if compact {
-                    "1/y 2/s · n · Esc"
-                } else {
-                    "1/y/Enter allow once · 2/s allow for session · n deny\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-                }
-            }
-            _ => {
-                if compact {
-                    "y/Enter · n · Esc"
-                } else {
-                    "Enter / y allow · n deny · Esc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-                }
-            }
-        }
-    };
+    let hint = approval_hint_text(&req.subject, entry.approval_reason.is_some(), inner.width);
 
     let hint_height =
         wrapped_hint_rows(hint, inner.width).min(inner.height.saturating_sub(2).max(1));
@@ -1346,9 +1419,9 @@ pub(super) fn approval(
 
     let body_height = usize::from(regions[1].height);
     match &req.subject {
-        tars_core::permission::ApprovalSubject::FileWrite { diff, .. } => {
+        tars_core::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
             let escaped_diff = tars_core::permission::escape_untrusted_text(diff);
-            let diff_lines: Vec<&str> = escaped_diff.lines().collect();
+            let diff_lines = file_write_diff_lines(&escaped_diff, *action);
             let scroll = entry
                 .approval_scroll
                 .min(diff_lines.len().saturating_sub(body_height));
@@ -2249,11 +2322,9 @@ fn provider_wizard(
             let mut state = ListState::default()
                 .with_selected(Some(wizard.configured_cursor.min(items.len() - 1)));
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("❯ ").highlight_style(
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(list_highlight_style(theme)),
                 rows[2],
                 &mut state,
             );
@@ -2310,11 +2381,9 @@ fn provider_wizard(
             let mut state = ListState::default()
                 .with_selected(Some(wizard.selected_preset.min(items.len() - 1)));
             frame.render_stateful_widget(
-                List::new(items).highlight_symbol("❯ ").highlight_style(
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
+                List::new(items)
+                    .highlight_symbol("❯ ")
+                    .highlight_style(list_highlight_style(theme)),
                 rows[1],
                 &mut state,
             );
@@ -3109,11 +3178,9 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
         let mut state =
             ListState::default().with_selected(Some(panel.selected.min(items.len() - 1)));
         frame.render_stateful_widget(
-            List::new(items).highlight_symbol("❯ ").highlight_style(
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            List::new(items)
+                .highlight_symbol("❯ ")
+                .highlight_style(list_highlight_style(theme)),
             list_area,
             &mut state,
         );

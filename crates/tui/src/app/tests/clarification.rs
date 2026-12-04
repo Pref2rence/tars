@@ -329,10 +329,7 @@ async fn clarification_and_approval_fifo_queue_size_gate_and_guard_rearm() {
         Some(PromptKind::Approval)
     );
     let view1 = screen(&app);
-    assert!(
-        view1.contains("write_file wants to create a.txt"),
-        "{view1}"
-    );
+    assert!(view1.contains("Create file a.txt"), "{view1}");
     assert!(view1.contains("2 more pending"), "{view1}");
 
     // Minimum size gate (< 30x19) blocks decision keys on clarification too.

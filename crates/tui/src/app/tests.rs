@@ -41,6 +41,7 @@ mod provider;
 mod sessions;
 mod user_shell;
 mod ux_fixes;
+mod ux_polish;
 mod wave3;
 mod wave_a2;
 mod workflow;

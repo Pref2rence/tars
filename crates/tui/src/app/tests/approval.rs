@@ -110,11 +110,10 @@ async fn wm05_allow_write_via_enter_and_y() {
     .await;
 
     let view = screen(&app);
-    assert!(view.contains("write_file wants to create test.txt (permission mode: ask)"));
+    assert!(view.contains("Create file test.txt (mode: ask)"));
     assert!(view.contains("+hello world"));
-    assert!(view.contains(
-        "Enter / y allow · n deny · Esc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-    ));
+    assert!(view.contains("Enter / y allow · n deny · r deny with reason"));
+    assert!(view.contains("Esc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"));
 
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Enter));
@@ -191,7 +190,7 @@ async fn wm05_deny_write_with_reason() {
     .await;
 
     advance_past_approval_window(&mut app);
-    app.event(key(KeyCode::Char('n')));
+    app.event(key(KeyCode::Char('r')));
     let view = screen(&app);
     assert!(view.contains("Reason for the model (optional, Enter to skip):"));
 
@@ -242,7 +241,8 @@ async fn wm05_deny_write_without_reason() {
 
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Char('n')));
-    app.event(key(KeyCode::Enter));
+    // `n` denies immediately in one keystroke without entering the reason prompt.
+    assert!(app.entries[0].approval_reason.is_none());
 
     until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
     assert!(!workspace.join("denied_empty.txt").exists());
@@ -284,13 +284,13 @@ async fn wm05_deny_reason_esc_returns_to_question_then_allows() {
     .await;
 
     advance_past_approval_window(&mut app);
-    app.event(key(KeyCode::Char('n')));
+    app.event(key(KeyCode::Char('r')));
     assert!(screen(&app).contains("Reason for the model"));
 
     app.event(key(KeyCode::Esc));
     let view = screen(&app);
     assert!(!view.contains("Reason for the model"));
-    assert!(view.contains("Enter / y allow · n deny"));
+    assert!(view.contains("Enter / y allow · n deny · r deny with reason"));
 
     app.event(key(KeyCode::Enter));
 
@@ -336,7 +336,7 @@ async fn wm05_two_writes_different_files_and_duplicate_file_in_batch() {
         !a.entries[a.selected].approval_queue.is_empty()
     })
     .await;
-    assert!(screen(&app).contains("wants to create file1.txt"));
+    assert!(screen(&app).contains("Create file file1.txt"));
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Enter));
 
@@ -352,7 +352,7 @@ async fn wm05_two_writes_different_files_and_duplicate_file_in_batch() {
             })
     })
     .await;
-    assert!(screen(&app).contains("wants to create file2.txt"));
+    assert!(screen(&app).contains("Create file file2.txt"));
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Enter));
 
@@ -398,7 +398,7 @@ async fn wm05_two_writes_different_files_and_duplicate_file_in_batch() {
         !a.entries[a.selected].approval_queue.is_empty()
     })
     .await;
-    assert!(screen(&app2).contains("wants to create same.txt"));
+    assert!(screen(&app2).contains("Create file same.txt"));
     advance_past_approval_window(&mut app2);
     app2.event(key(KeyCode::Enter));
 
@@ -581,7 +581,7 @@ async fn wm17_mode_switching_cycle_and_command() {
     create_test_session(&mut app, &fixture.endpoint, dir.path(), "ask").await;
 
     let view = screen(&app);
-    assert!(view.contains("ask · fixture-model"), "{view}");
+    assert!(view.contains(" ask "), "{view}");
     assert!(!view.contains("mode ask"), "{view}");
 
     app.event(key(KeyCode::BackTab));
@@ -596,7 +596,7 @@ async fn wm17_mode_switching_cycle_and_command() {
         PermissionMode::AcceptEdits
     );
     let view = screen(&app);
-    assert!(view.contains("accept-edits · fixture-model"), "{view}");
+    assert!(view.contains(" accept-edits "), "{view}");
     assert!(!view.contains("mode accept-edits"), "{view}");
     assert!(app.notice.is_empty(), "{}", app.notice);
 
@@ -612,7 +612,7 @@ async fn wm17_mode_switching_cycle_and_command() {
         PermissionMode::ReadOnly
     );
     let view = screen(&app);
-    assert!(view.contains("read-only · fixture-model"), "{view}");
+    assert!(view.contains(" read-only "), "{view}");
     assert!(!view.contains("mode read-only"), "{view}");
     assert!(app.notice.is_empty(), "{}", app.notice);
 
@@ -628,7 +628,7 @@ async fn wm17_mode_switching_cycle_and_command() {
         PermissionMode::Ask
     );
     let view = screen(&app);
-    assert!(view.contains("ask · fixture-model"), "{view}");
+    assert!(view.contains(" ask "), "{view}");
     assert!(!view.contains("mode ask"), "{view}");
     assert!(app.notice.is_empty(), "{}", app.notice);
 
@@ -647,7 +647,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::FullAccess
     );
-    assert!(screen(&app).contains("full-access · fixture-model"));
+    assert!(screen(&app).contains(" full-access "));
 
     app.event(key(KeyCode::BackTab));
     assert_eq!(
@@ -660,7 +660,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::Ask
     );
-    assert!(screen(&app).contains("ask · fixture-model"));
+    assert!(screen(&app).contains(" ask "));
 
     app.event(key(KeyCode::Char('/')));
     for c in "mode".chars() {
@@ -754,7 +754,7 @@ async fn wm17_mode_switch_inside_panel() {
         !a.entries[a.selected].approval_queue.is_empty()
     })
     .await;
-    assert!(screen(&app).contains("wants to create sw1.txt"));
+    assert!(screen(&app).contains("Create file sw1.txt"));
 
     advance_past_approval_window(&mut app);
     // Shift-Tab changes the mode while the panel is open.
@@ -809,7 +809,7 @@ async fn wm17_mode_switch_inside_panel() {
         !a.entries[a.selected].approval_queue.is_empty()
     })
     .await;
-    assert!(screen(&app).contains("wants to create sw3.txt"));
+    assert!(screen(&app).contains("Create file sw3.txt"));
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Enter));
     until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
@@ -856,7 +856,7 @@ async fn wm05_two_sessions_background_approval_hint_and_switching() {
     // Session A shows no panel, only the waiting notice.
     assert!(app.entries[0].approval_queue.is_empty());
     let view_a = screen(&app);
-    assert!(!view_a.contains("wants to create b_file.txt"));
+    assert!(!view_a.contains("Create file b_file.txt"));
     assert!(view_a.contains("is waiting for confirmation"));
 
     app.event(key(KeyCode::Char('/')));
@@ -870,7 +870,7 @@ async fn wm05_two_sessions_background_approval_hint_and_switching() {
 
     app.selected = 1;
     let view_b = screen(&app);
-    assert!(view_b.contains("write_file wants to create b_file.txt"));
+    assert!(view_b.contains("Create file b_file.txt"));
 
     advance_past_approval_window(&mut app);
     app.event(key(KeyCode::Enter));
@@ -1102,9 +1102,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         ));
 
     let view = screen(&app);
-    assert!(view.contains(
-        "mcp_demo_run wants to call MCP tool demo_server/run_action (permission mode: ask)"
-    ));
+    assert!(view.contains("Call MCP tool demo_server/run_action (mode: ask)"));
     assert!(view.contains(r#"val\x1b[31m"#));
     assert!(!view.contains('\x1b'));
     assert!(view.contains("Enter / y allow"));
@@ -1134,7 +1132,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         ));
 
     advance_past_approval_window(&mut app);
-    app.event(key(KeyCode::Char('n')));
+    app.event(key(KeyCode::Char('r')));
     for c in "unsafe tool".chars() {
         app.event(key(KeyCode::Char(c)));
     }

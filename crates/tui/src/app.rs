@@ -19,7 +19,9 @@ pub(crate) use clock::Clock;
 pub(crate) use commands::TRUST_PANEL_TITLE;
 #[cfg(test)]
 pub(crate) use commands::{COMMANDS, matching_commands};
-pub(crate) use commands::{InfoKind, KEYBOARD_SHORTCUTS_TITLE, Panel, SlashCommandKind};
+pub(crate) use commands::{
+    InfoKind, KEYBOARD_SHORTCUTS_TITLE, Panel, SlashCommandItem, SlashCommandKind,
+};
 pub(crate) use mcp::{McpAddField, McpDetailLineKind, McpPanelState};
 pub(crate) use rewind::{RewindPanelState, RewindStep};
 pub(crate) use startup::Startup;

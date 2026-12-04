@@ -421,7 +421,7 @@ async fn mm07_attachment_bar_layout_height_and_render() {
     assert!(narrow.contains("Images: [1:"), "{narrow}");
     assert!(narrow.contains("visible tail"), "{narrow}");
     assert!(narrow.contains("Enter send"), "{narrow}");
-    assert!(narrow.contains("Completed"), "{narrow}");
+    assert!(!narrow.contains("Completed"), "{narrow}");
     assert!(!narrow.contains("Saved"), "{narrow}");
 
     // Clearing pending images restores original conversation height (once editor is reset and notices cleared).

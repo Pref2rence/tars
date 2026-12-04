@@ -572,7 +572,7 @@ async fn w3_rounded_wireframe_composer_borders_padding_wrap_and_popups() {
     def.workspace_root = Some(ws.canonicalize().unwrap());
     super::support::create_with_definition(&mut app, def).await;
 
-    // 1. Normal mode: rounded corners `╭`, `╮`, `╰`, `╯`, `│`, `─` with `theme.muted` border
+    // 1. Normal mode: rounded corners `╭`, `╮`, `╰`, `╯`, `│`, `─` with `theme.accent` border
     //    and symmetric 1-column left/right inner padding (`│ ❯ <editor> │`).
     let theme = app.theme();
     let normal_buf = render_buf(&app, 40, 14);
@@ -589,9 +589,9 @@ async fn w3_rounded_wireframe_composer_borders_padding_wrap_and_popups() {
     assert_eq!(normal_buf[(5, prompt_y)].symbol(), " ");
     assert_eq!(normal_buf[(36, prompt_y)].symbol(), " ");
     assert_eq!(normal_buf[(37, prompt_y)].symbol(), "│");
-    assert_eq!(normal_buf[(2, top_y)].fg, theme.muted);
+    assert_eq!(normal_buf[(2, top_y)].fg, theme.accent);
     assert_eq!(normal_buf[(10, top_y)].symbol(), "─");
-    assert_eq!(normal_buf[(10, top_y)].fg, theme.muted);
+    assert_eq!(normal_buf[(10, top_y)].fg, theme.accent);
 
     // 2. `/` commands mode uses `theme.accent` rounded border.
     app.event(key(KeyCode::Char('/')));

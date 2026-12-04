@@ -579,7 +579,7 @@ impl App {
 fn ready_detail(status: &ToolStatus) -> String {
     let version = status.version.as_deref().unwrap_or(RIPGREP_VERSION);
     match status.path.as_deref() {
-        Some(path) => format!("rg {version} at {}", path.display()),
+        Some(path) => format!("rg {version} at {}", crate::render::format_path_clean(path)),
         None => format!("rg {version}"),
     }
 }

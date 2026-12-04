@@ -474,7 +474,8 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
         app.entries[0].notice
     );
     let view = screen(&app);
-    assert!(view.contains("ask · fixture-model · high"), "{view}");
+    assert!(view.contains(" ask · high "), "{view}");
+    assert!(!view.contains("fixture-model · high"), "{view}");
     assert!(!view.contains("effort:"), "{view}");
     assert!(!view.contains("Reasoning effort set"), "{view}");
 

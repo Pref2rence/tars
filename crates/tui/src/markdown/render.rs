@@ -220,7 +220,10 @@ impl<'a> Renderer<'a> {
                 if self.image_dest.is_some() {
                     self.image_alt.push_str(&clean);
                 } else {
-                    let style = self.current_style().fg(self.theme.accent);
+                    let style = self
+                        .current_style()
+                        .fg(self.theme.surface_fg)
+                        .bg(self.theme.surface);
                     self.push_span(&clean, style);
                 }
             }
@@ -624,7 +627,7 @@ impl<'a> Renderer<'a> {
         let lang_label = lang.split_whitespace().next().unwrap_or("");
         let mut used_first_prefix = false;
 
-        if !lang_label.is_empty() {
+        if use_guide || !lang_label.is_empty() {
             let prefix = if !used_first_prefix {
                 used_first_prefix = true;
                 first_prefix.clone()
@@ -632,15 +635,25 @@ impl<'a> Renderer<'a> {
                 cont_prefix.clone()
             };
             let mut header_spans = prefix;
-            let header_text = if use_guide {
-                format!("╭─ {lang_label}")
+            if !use_guide {
+                header_spans.push(Span::styled(
+                    lang_label.to_owned(),
+                    Style::default()
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else if !lang_label.is_empty() {
+                header_spans.push(Span::styled("╭─ ", Style::default().fg(self.theme.muted)));
+                header_spans.push(Span::styled(
+                    lang_label.to_owned(),
+                    Style::default()
+                        .fg(self.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
             } else {
-                lang_label.to_owned()
-            };
-            header_spans.push(Span::styled(
-                header_text,
-                Style::default().fg(self.theme.muted),
-            ));
+                let bar = if avail >= 4 { "╭───" } else { "╭─" };
+                header_spans.push(Span::styled(bar, Style::default().fg(self.theme.muted)));
+            }
             let wrapped =
                 wrap_styled_line_impl(Line::from(header_spans), self.width, &cont_prefix, false);
             self.out.extend(wrapped);
@@ -674,7 +687,7 @@ impl<'a> Renderer<'a> {
             }
         }
 
-        if !lang_label.is_empty() && use_guide {
+        if use_guide {
             let mut footer_spans = if !used_first_prefix {
                 first_prefix
             } else {

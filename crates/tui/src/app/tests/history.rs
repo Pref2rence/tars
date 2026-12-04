@@ -88,11 +88,16 @@ async fn opening_reads_no_record_and_top_scroll_loads_one_without_shifting_rows(
         after.contains("── Compacted (auto, ~130k → ~8k) ──"),
         "{after}"
     );
-    // Compare all conversation rows below the top header/divider (excluding the dynamic scroll indicator row).
+    // Compare all conversation rows below the top header/divider (excluding the dynamic scroll indicator & right-margin scrollbar column).
     let conv_end = before_rows.len() - 8;
+    let strip_scrollbar = |rows: &[String]| -> Vec<String> {
+        rows.iter()
+            .map(|r| r.trim_end_matches(['│', '┃', ' ']).to_owned())
+            .collect()
+    };
     assert_eq!(
-        &before_rows[6..conv_end],
-        &after_rows[6..conv_end],
+        strip_scrollbar(&before_rows[6..conv_end]),
+        strip_scrollbar(&after_rows[6..conv_end]),
         "a loaded record must not shift rows"
     );
 

@@ -671,11 +671,17 @@ impl App {
                         self.options
                             .config_path
                             .as_ref()
-                            .map(|p| p.display().to_string())
+                            .map(|p| crate::render::format_path_clean(p))
                             .unwrap_or_else(|| "none".into())
                     ),
-                    format!("Store: {}", self.options.store.display()),
-                    format!("Recovery exports: {}", self.options.recovery_dir.display()),
+                    format!(
+                        "Store: {}",
+                        crate::render::format_path_clean(&self.options.store)
+                    ),
+                    format!(
+                        "Recovery exports: {}",
+                        crate::render::format_path_clean(&self.options.recovery_dir)
+                    ),
                 ];
                 if let Some(line) = self.search_status_line() {
                     lines.push(line);
@@ -701,8 +707,8 @@ impl App {
                                 None => "off".into(),
                             }
                         ),
-                        entry.execution.clone(),
-                        entry.status.clone(),
+                        format!("Last activity: {}", entry.execution),
+                        format!("Session state: {}", format_status_label(&entry.status)),
                     ]);
                     if let Some(status) = entry
                         .session
@@ -716,7 +722,10 @@ impl App {
                         .as_ref()
                         .and_then(|session| session.work_capacity())
                     {
-                        lines.push(format!("Works: {} / {}", capacity.used, capacity.capacity));
+                        lines.push(format!(
+                            "Retained works: {} / {}",
+                            capacity.used, capacity.capacity
+                        ));
                     }
                     if let Some(usage) = entry
                         .session
@@ -729,7 +738,7 @@ impl App {
                         let effort_label = session
                             .reasoning_effort()
                             .map(|effort| tars_core::permission::escape_untrusted_text(&effort))
-                            .unwrap_or_else(|| "default (unset)".to_owned());
+                            .unwrap_or_else(|| "Default".to_owned());
                         lines.push(format!("Reasoning effort: {effort_label}"));
                         let agents = session.list_agents();
                         let running_agents = agents
@@ -1619,7 +1628,7 @@ impl App {
             Ok(breakdown) => {
                 self.panel = Some(Panel::Info {
                     title: "Context breakdown".into(),
-                    kind: InfoKind::Plain,
+                    kind: InfoKind::Markdown,
                     lines: context_breakdown_lines(&breakdown),
                     scroll: 0,
                 });
@@ -1996,12 +2005,20 @@ impl App {
                 {
                     return;
                 }
-                let max = crate::transcript::info_panel_row_count(
-                    kind,
-                    lines,
-                    self.view_width,
-                    &self.theme(),
-                )
+                let max = if title == KEYBOARD_SHORTCUTS_TITLE || title == "Keyboard shortcuts" {
+                    crate::transcript::shortcuts_panel_row_count(
+                        lines,
+                        self.view_width,
+                        &self.theme(),
+                    )
+                } else {
+                    crate::transcript::info_panel_row_count(
+                        kind,
+                        lines,
+                        self.view_width,
+                        &self.theme(),
+                    )
+                }
                 .saturating_sub(1);
                 match key.code {
                     KeyCode::Down => *scroll = scroll.saturating_add(1).min(max),
@@ -2295,6 +2312,28 @@ fn format_rule_entry(rule: &tars_core::permission::CommandRule) -> String {
 /// Lines for the `/auto_compact` report: running switch, threshold, frozen
 /// window and the current estimate, plus how to make automatic compaction
 /// possible when the session has no window.
+fn format_status_label(raw: &str) -> String {
+    let format_save_part = |part: &str| -> String {
+        let trimmed = part.trim();
+        if let Some(rev) = trimmed.strip_prefix("saved r") {
+            format!("Saved (rev {rev})")
+        } else if trimmed == "unsaved" {
+            "Unsaved".to_owned()
+        } else if trimmed == "saving" {
+            "Saving…".to_owned()
+        } else if trimmed == "temporary" {
+            "Temporary".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    if let Some((left, right)) = raw.split_once('|') {
+        format!("{} · {}", left.trim(), format_save_part(right))
+    } else {
+        format_save_part(raw)
+    }
+}
+
 fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> Vec<String> {
     const BAR_WIDTH: u64 = 24;
     let total = breakdown.total_estimated_tokens;
@@ -2316,12 +2355,12 @@ fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> 
             let percent = (u128::from(total) * 100 + u128::from(window) / 2) / u128::from(window);
             let remaining = window.saturating_sub(total);
             lines.push(format!(
-                "Window: [{bar}] {percent}% ({total} / {window} tokens, {remaining} remaining)"
+                "Window: [{bar}] {percent}% ({total} / {window} tokens, {remaining} remaining)  "
             ));
         }
         None => {
-            lines.push("context_window: unknown (auto-compaction inactive)".to_owned());
-            lines.push(format!("Total estimated: {total} tokens"));
+            lines.push("Context window: unknown (auto-compaction inactive)  ".to_owned());
+            lines.push(format!("Total estimated: {total} tokens  "));
         }
     }
     let upstream = breakdown
@@ -2333,20 +2372,17 @@ fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> 
         breakdown.compact_threshold
     ));
     lines.push(String::new());
-    lines.push(format!(
-        "{:<18} {:>10} {:>7}",
-        "Category", "Tokens", "Share"
-    ));
-    lines.push(format!("{:-<18} {:-<10} {:-<7}", "", "", ""));
+    lines.push("| Category | Tokens | Share |".to_owned());
+    lines.push("| --- | ---: | ---: |".to_owned());
     let rows = [
-        ("system_prelude", breakdown.system_prelude_tokens),
-        ("instructions", breakdown.instructions_tokens),
-        ("skills_agents", breakdown.skills_agents_tokens),
-        ("env", breakdown.env_tokens),
-        ("briefs", breakdown.briefs_tokens),
-        ("conversation", breakdown.conversation_tokens),
-        ("tools", breakdown.tool_tokens),
-        ("media", breakdown.media_tokens),
+        ("System prelude", breakdown.system_prelude_tokens),
+        ("Instructions", breakdown.instructions_tokens),
+        ("Skills & agents", breakdown.skills_agents_tokens),
+        ("Environment", breakdown.env_tokens),
+        ("Briefs", breakdown.briefs_tokens),
+        ("Conversation", breakdown.conversation_tokens),
+        ("Tools", breakdown.tool_tokens),
+        ("Media", breakdown.media_tokens),
     ];
     for (name, tokens) in rows {
         let share = if total > 0 {
@@ -2354,12 +2390,10 @@ fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> 
         } else {
             0
         };
-        lines.push(format!("{name:<18} {tokens:>10} {share:>6}%"));
+        lines.push(format!("| {name} | {tokens} | {share}% |"));
     }
-    lines.push(format!("{:-<18} {:-<10} {:-<7}", "", "", ""));
     lines.push(format!(
-        "{:<18} {total:>10} {:>6}%",
-        "total_estimated",
+        "| Total (estimated) | {total} | {}% |",
         if total > 0 { 100 } else { 0 }
     ));
     lines
@@ -2412,41 +2446,42 @@ fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `?` (empty draft) · `/help` — open keyboard shortcuts (`Esc` / `?` / `Enter` / `Space` closes)",
         "- `/new` / `F2`, `/clear` — start a fresh session keeping current model and settings",
         "- `/resume [selector]` · `/sessions` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
-        "- `/model [profile | profile:model]` · `/provider` — switch models in the current session or run the 3-step provider wizard",
-        "- `/rename <title> | --clear` · `/fork [title]` — rename or fork the current idle session",
-        "- `F3` open · `F4` next session · `F5` refresh · `/`, `Ctrl-P`, or `F1` commands",
+        "- `/model` · `/provider` — switch session model or open the 3-step provider wizard",
+        "- `/rename <title>` · `/fork` — rename or fork the current idle session",
+        "- `F3` · `F4` · `F5` · `/` · `Ctrl-P` — open sessions, next session, refresh, or open commands",
         "- `/theme [auto|dark|light|high-contrast]` — switch TUI color theme in memory",
         "",
         "## Editing & Input",
-        "- `Enter` / `Ctrl-S` send (or queue while running) · `Ctrl-J` / `Alt-Enter` newline · `Ctrl-G` / `/edit` external editor",
-        "- `Ctrl-V` / `Alt-V` paste text or image from clipboard (terminal paste also supported)",
-        "- `↑` / `↓` prompt history · `Ctrl-R` reverse history search (`Ctrl-S` scope, `Enter` select, `Esc` cancel)",
-        "- `Ctrl-Z` undo · `Ctrl-Y` redo",
-        "- `Tab` complete `/command`, arguments (`/mode`, `/auto_compact`, `/rules`, `/agents`, `/resume`, `/export-md`, `/image`, `/model`, `/copy`, `/effort`, `/thinking`, `/notify`, `/theme`), or `@workspace/path`",
-        "- `@` floating workspace file popup (`↑↓` select, `Tab`/`Enter` insert, `Esc` close)",
-        "- `/image [<path> | remove <n> | clear]` · `/queue [list | pop | clear]` — manage pending images and queued prompts",
+        "- `Enter` / `Ctrl-S` — send (or queue while running)",
+        "- `Ctrl-J` / `Alt-Enter` — insert newline · `Ctrl-G` / `/edit` external editor",
+        "- `Ctrl-V` / `Alt-V` — paste text or image from clipboard (terminal paste also works)",
+        "- `↑` / `↓` · `Ctrl-R` — prompt history & reverse history search (`Ctrl-S` scope, `Esc` cancel)",
+        "- `Ctrl-Z` / `Ctrl-Y` — undo or redo draft edits",
+        "- `Tab` · `@` — complete `/command`, arguments, or `@workspace/path` files",
+        "- `/image` · `/queue` — manage pending image attachments and queued prompts",
         "",
         "## Navigation & Search",
-        "- `Ctrl-F` / `/find [query]` — search current conversation (`Enter`/`n` next, `N` prev, `/` edit, `Esc` close)",
-        "- `PageUp` / `PageDown` · `Alt-U`/`D` · `Alt-↑/↓` · `Shift-↑/↓` · mouse wheel — scroll conversation",
-        "- `◇ Thought` header — click to fold/unfold · wheel over an expanded thought scrolls its bounded body",
-        "- `Ctrl-Home` / `Ctrl-End` (or `Home`/`End` when empty) — jump to top / bottom",
-        "- `/export-md [path]` · `/copy [code [N] | id]` — export Markdown or copy reply, code block, or session ID",
+        "- `Ctrl-F` / `/find [query]` — search conversation (`Enter`/`n` next, `N` prev, `/` edit, `Esc` close)",
+        "- `PgUp`/`PgDn` · `Alt-U/D` · `Alt/Shift-↑↓` — scroll conversation (mouse wheel also scrolls)",
+        "- `◇ Thought` header — click to fold/unfold (wheel scrolls expanded body)",
+        "- `Ctrl-Home` / `Ctrl-End` — jump to top / bottom (`Home`/`End` when empty)",
+        "- `/export-md [path]` — export conversation to Markdown",
+        "- `/copy [code [N] | id]` — copy reply, fenced code block, or session ID",
         "",
         "## Tools, Permissions & Agents",
-        "- Inline approval & `.tars/` trust cards: `1`/`y`/`Enter` allow, `2`/`s` session, `3`/`w` workspace, `n` deny, `Shift-Tab` mode, `↑↓`/`PgUp`/`PgDn` scroll",
-        "- `/mode [name]` · `Shift-Tab` · `/rules [list | remove <N> | clear]` — inspect or change permission mode and command rules",
+        "- `1`/`y`/`Enter` · `2`/`s` · `3`/`w` · `n` · `r` — approval: allow, session, workspace, deny, deny with reason",
+        "- `/mode [name]` · `Shift-Tab` · `/rules` — inspect or change permission mode and command rules",
         "- `Ctrl-O` / `F6` / `/tools` — expand recorded tool calls and complete results",
-        "- `!` (empty draft) — workspace shell (`!!` local-only silent, `Backspace`/`Esc` exit) · `Ctrl-B` background running command",
+        "- `!` (empty draft) · `Ctrl-B` — workspace shell (`!!` local silent, `Ctrl-B` background running)",
         "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
-        "- `/compact` · `/auto_compact [on|off|status|PERCENT]` · `/summary` · `/context` — manage compaction and inspect token breakdown",
-        "- `/diff` · `/rewind` — inspect workspace changes or rewind conversation and/or files to a turn checkpoint",
-        "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, and material repair",
+        "- `/compact` · `/auto_compact` · `/summary` · `/context` — manage compaction and inspect token breakdown",
+        "- `/diff` · `/rewind` — inspect workspace changes or rewind to a turn checkpoint",
+        "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, status, and repair",
         "",
         "## Exit & Recovery",
-        "- `Esc` interrupt work · `Ctrl-C` interrupt/decline, or save and exit when idle (1.5s grace after cancel)",
-        "- `Ctrl-Q` / `/quit` save and quit · `Ctrl-W` / `/close` save and close · `Ctrl-D` / `/discard` discard local unsaved materials",
-        "- `Ctrl-R` (when save-blocked) / `/retry` · `Ctrl-E` / `/export` — retry blocked save or export recovery materials",
+        "- `Esc` · `Ctrl-C` — interrupt work, or save and exit when idle (1.5s grace after cancel)",
+        "- `Ctrl-Q` / `/quit` · `Ctrl-W` / `/close` — save and quit or close session · `Ctrl-D` / `/discard` discard unsaved",
+        "- `Ctrl-R` (save-blocked) / `/retry` · `Ctrl-E` / `/export` — retry blocked save or export recovery materials",
     ]
     .into_iter()
     .map(str::to_owned)

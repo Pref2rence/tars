@@ -172,10 +172,7 @@ async fn command_panel_shows_the_command_workdir_timeout_and_network_then_denies
     .await;
 
     let view = screen(&app);
-    assert!(
-        view.contains("run_command wants to run a command (permission mode: ask)"),
-        "{view}"
-    );
+    assert!(view.contains("Run command (mode: ask)"), "{view}");
     assert!(view.contains("Working directory: sub"), "{view}");
     assert!(view.contains("Timeout: 30s"), "{view}");
     assert!(view.contains("Network: none"), "{view}");
@@ -226,10 +223,7 @@ async fn command_panel_shows_outside_sandbox_warning_and_justification() {
     .await;
 
     let view = screen(&app);
-    assert!(
-        view.contains("run_command wants to run a command outside the sandbox"),
-        "{view}"
-    );
+    assert!(view.contains("Run command outside the sandbox"), "{view}");
     assert!(view.contains("NOT in the sandbox"), "{view}");
     assert!(
         view.contains("Justification: needs the user cargo cache"),

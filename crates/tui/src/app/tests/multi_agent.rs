@@ -520,7 +520,7 @@ async fn child_agent_approval_prefix_escapes_controls_and_responds() {
 
     let s = screen(&app);
     assert!(
-        s.contains("[agent: evil\\u{202e}\\x1b[31mscout] write_file wants to update src/lib.rs"),
+        s.contains("[agent: evil\\u{202e}\\x1b[31mscout] Overwrite file src/lib.rs"),
         "screen: {s}"
     );
     assert!(!s.contains('\x1b'));

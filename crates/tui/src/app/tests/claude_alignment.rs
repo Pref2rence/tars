@@ -1412,7 +1412,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
             let row: String = (0..80)
                 .map(|x| buf80.cell((x, y)).unwrap().symbol())
                 .collect();
-            row.contains("accept-edits · ")
+            row.contains(" accept-edits ")
         })
         .expect("composer border row with accept-edits");
     let badge_row: String = (0..80)
@@ -2296,16 +2296,17 @@ async fn slash_popup_keeps_input_box_fixed_shows_cursor_and_handles_backspace_an
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
 
-    // 1. Empty composer shows reversed first character of placeholder as cursor.
+    // 1. Empty composer shows a standalone thin-bar cursor `▏` before muted placeholder.
     let before_buf = render_buffer(&app, 80, 24);
     let (prompt_x, prompt_y) = find_prompt_row(&before_buf).expect("bottom composer prompt");
     let cursor_cell = &before_buf[(prompt_x + 2, prompt_y)];
-    assert_eq!(cursor_cell.symbol(), "/");
-    assert!(
-        cursor_cell.modifier.contains(Modifier::REVERSED),
-        "empty composer cursor cell must be reversed: {cursor_cell:?}"
-    );
-    assert!(row_text(&before_buf, prompt_y).contains("/new to start"));
+    assert_eq!(cursor_cell.symbol(), "▏");
+    assert_eq!(cursor_cell.fg, app.theme().accent);
+    assert!(!cursor_cell.modifier.contains(Modifier::REVERSED));
+    let first_placeholder = &before_buf[(prompt_x + 3, prompt_y)];
+    assert_eq!(first_placeholder.symbol(), "/");
+    assert!(!first_placeholder.modifier.contains(Modifier::REVERSED));
+    assert!(row_text(&before_buf, prompt_y).contains("▏/new to start"));
 
     // 2. Pressing `/` keeps the bottom composer at the EXACT same `y` row, renders
     //    `❯ /` + cursor there, opens the floating popup immediately above it, and
@@ -2850,10 +2851,7 @@ async fn d4_inline_approval_and_tars_trust_cards_layout_guards_and_colors() {
         rendered.contains("USER-VISIBLE-CONTEXT-LINE"),
         "conversation must remain visible above inline card: {rendered}"
     );
-    assert!(
-        rendered.contains("write_file wants to update src/app.rs"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("Overwrite file src/app.rs"), "{rendered}");
     assert!(
         !rendered.contains("Enter send"),
         "footer must omit Enter send while inline card is active: {rendered}"
@@ -2884,7 +2882,7 @@ async fn d4_inline_approval_and_tars_trust_cards_layout_guards_and_colors() {
     app.event(key(KeyCode::Char('y')));
     assert!(!app.entries[0].approval_queue.is_empty());
     app.advance_clock(crate::app::CONFIRM_GUARD_WINDOW + std::time::Duration::from_millis(10));
-    app.event(key(KeyCode::Char('n')));
+    app.event(key(KeyCode::Char('r')));
     assert!(app.entries[0].approval_reason.is_some());
     app.event(Event::Paste("too risky\x1b[31m".into()));
     app.event(key(KeyCode::Enter));
@@ -3453,17 +3451,20 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
         Some(Theme::dark().err)
     );
 
-    // Empty draft composer on open session: reversed `'A'` of `"Ask something…"`, no `Esc interrupt`,
-    // and quiet footer omitting redundant `Idle` / `Saved`.
+    // Empty draft composer on open session: standalone `▏` cursor before muted `"Ask something…"`,
+    // `'A'` is NOT reversed, no `Esc interrupt`, and quiet footer omitting redundant `Idle` / `Saved`.
     let idle_buf = render_buffer(&app, 100, 24);
     let (prompt_x, prompt_y) = find_prompt_row(&idle_buf).expect("composer prompt");
-    let first_placeholder_cell = &idle_buf[(prompt_x + 2, prompt_y)];
+    let cursor_cell = &idle_buf[(prompt_x + 2, prompt_y)];
+    assert_eq!(cursor_cell.symbol(), "▏");
+    assert_eq!(cursor_cell.fg, dark_theme.accent);
+    let first_placeholder_cell = &idle_buf[(prompt_x + 3, prompt_y)];
     assert_eq!(first_placeholder_cell.symbol(), "A");
-    assert!(first_placeholder_cell.modifier.contains(Modifier::REVERSED));
+    assert!(!first_placeholder_cell.modifier.contains(Modifier::REVERSED));
     let idle_screen: String = (0..idle_buf.area.height)
         .map(|y| row_text(&idle_buf, y))
         .collect();
-    assert!(idle_screen.contains("Ask something…"), "{idle_screen}");
+    assert!(idle_screen.contains("▏Ask something…"), "{idle_screen}");
     assert!(!idle_screen.contains("Esc interrupt"), "{idle_screen}");
     assert!(!idle_screen.contains("Idle"), "{idle_screen}");
     assert!(!idle_screen.contains("Saved"), "{idle_screen}");

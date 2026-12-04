@@ -122,7 +122,7 @@ async fn status_bar_reports_the_window_and_auto_off_and_status_lists_work_capaci
 
     command(&mut app, "status");
     let joined = info_lines(&app).join("\n");
-    assert!(joined.contains("Works: 0 / 8"), "{joined}");
+    assert!(joined.contains("Retained works: 0 / 8"), "{joined}");
     app.event(key(KeyCode::Esc));
 }
 
@@ -1515,14 +1515,14 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
     command(&mut app, "context");
     let unknown_joined = info_lines(&app).join("\n");
     assert!(
-        unknown_joined.contains("context_window: unknown (auto-compaction inactive)"),
+        unknown_joined.contains("Context window: unknown (auto-compaction inactive)"),
         "{unknown_joined}"
     );
     assert!(
-        unknown_joined.contains("system_prelude"),
+        unknown_joined.contains("System prelude"),
         "{unknown_joined}"
     );
-    assert!(unknown_joined.contains("conversation"), "{unknown_joined}");
+    assert!(unknown_joined.contains("Conversation"), "{unknown_joined}");
     app.event(key(KeyCode::Esc));
 
     // 2. While a turn is running -> /context sets friendly non-error notice without panic
@@ -1558,14 +1558,14 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
         "{known_joined}"
     );
     for cat in [
-        "system_prelude",
-        "instructions",
-        "skills_agents",
-        "env",
-        "briefs",
-        "conversation",
-        "tools",
-        "media",
+        "System prelude",
+        "Instructions",
+        "Skills & agents",
+        "Environment",
+        "Briefs",
+        "Conversation",
+        "Tools",
+        "Media",
     ] {
         assert!(known_joined.contains(cat), "missing {cat}: {known_joined}");
     }

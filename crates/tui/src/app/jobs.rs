@@ -1383,9 +1383,10 @@ impl App {
                                 } else if let Some(code) = shell_res.exit_code {
                                     if code == 0 {
                                         if silent {
-                                            "Shell command exited 0 (local only)".into()
+                                            "Shell command exited 0 · output kept local".into()
                                         } else {
-                                            "Shell command exited 0 (attached to next turn)".into()
+                                            "Shell command exited 0 · output included in next message"
+                                                .into()
                                         }
                                     } else {
                                         format!("Shell command exited {code}")
