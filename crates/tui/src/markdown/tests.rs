@@ -142,8 +142,8 @@ fn inline_formatting_and_nesting_preserve_style_stack() {
             .contains(Modifier::CROSSED_OUT)
     );
     let code_theme = crate::render::theme::Theme::dark();
-    assert_eq!(span_for("code").style.fg, Some(code_theme.surface_fg));
-    assert_eq!(span_for("code").style.bg, Some(code_theme.surface));
+    assert_eq!(span_for("code").style.fg, Some(code_theme.inline_code));
+    assert_eq!(span_for("code").style.bg, None);
 
     let both = span_for("both").style;
     assert!(both.add_modifier.contains(Modifier::BOLD));
@@ -151,12 +151,12 @@ fn inline_formatting_and_nesting_preserve_style_stack() {
 
     let inner = span_for("inner").style;
     assert!(inner.add_modifier.contains(Modifier::BOLD));
-    assert_eq!(inner.fg, Some(code_theme.surface_fg));
-    assert_eq!(inner.bg, Some(code_theme.surface));
+    assert_eq!(inner.fg, Some(code_theme.inline_code));
+    assert_eq!(inner.bg, None);
 
     let after = span_for(" after").style;
     assert!(after.add_modifier.contains(Modifier::BOLD));
-    assert_ne!(after.bg, Some(code_theme.surface));
+    assert_ne!(after.fg, Some(code_theme.inline_code));
 }
 
 #[test]

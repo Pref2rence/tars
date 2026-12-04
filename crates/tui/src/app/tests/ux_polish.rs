@@ -35,11 +35,11 @@ async fn uxp01_code_rails_inline_code_panel_divider_and_context_boxed_table() {
     let mut app = app(dir.path());
     create(&mut app, &server.endpoint).await;
 
-    // 1. Inline code uses surface/surface_fg chip distinct from underlined accent links;
+    // 1. Inline code uses transparent inline_code ink (never dark bg box or link underline);
     //    unlabeled code blocks get consistent rounded top/bottom rails.
-    let md =
-        "Compare `inline_chip` vs [link_text](https://example.com).\n\n```\nplain code line\n```";
+    let md = "Compare `inline_chip` vs [`linked_code`](https://example.com) and [link_text](https://example.com).\n\n```\nplain code line\n```";
     let theme = app.theme();
+    assert_ne!(theme.surface_fg, ratatui::style::Color::Reset);
     let rendered = crate::markdown::render_markdown(md, 80, &theme);
     let plain: Vec<String> = rendered
         .iter()
@@ -54,13 +54,25 @@ async fn uxp01_code_rails_inline_code_panel_divider_and_context_boxed_table() {
         .flat_map(|l| l.spans.iter())
         .find(|s| s.content.as_ref() == "inline_chip")
         .expect("inline_chip span");
+    let linked_code_span = rendered
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .find(|s| s.content.as_ref() == "linked_code")
+        .expect("linked_code span");
     let link_span = rendered
         .iter()
         .flat_map(|l| l.spans.iter())
         .find(|s| s.content.as_ref() == "link_text")
         .expect("link_text span");
-    assert_eq!(code_span.style.fg, Some(theme.surface_fg));
-    assert_eq!(code_span.style.bg, Some(theme.surface));
+    assert_eq!(code_span.style.fg, Some(theme.inline_code));
+    assert_eq!(code_span.style.bg, None);
+    assert_eq!(linked_code_span.style.fg, Some(theme.inline_code));
+    assert!(
+        !linked_code_span
+            .style
+            .add_modifier
+            .contains(Modifier::UNDERLINED)
+    );
     assert_eq!(link_span.style.fg, Some(theme.accent));
     assert!(link_span.style.add_modifier.contains(Modifier::UNDERLINED));
 

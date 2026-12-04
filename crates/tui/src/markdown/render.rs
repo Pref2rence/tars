@@ -222,8 +222,8 @@ impl<'a> Renderer<'a> {
                 } else {
                     let style = self
                         .current_style()
-                        .fg(self.theme.surface_fg)
-                        .bg(self.theme.surface);
+                        .fg(self.theme.inline_code)
+                        .remove_modifier(Modifier::UNDERLINED);
                     self.push_span(&clean, style);
                 }
             }

@@ -101,6 +101,8 @@ pub(crate) struct Theme {
     pub(crate) find_active_bg: Color,
     pub(crate) find_match_fg: Color,
     pub(crate) find_match_bg: Color,
+    /// Inline code (`Event::Code`) foreground ink without background fill so light/dark terminals stay crisp.
+    pub(crate) inline_code: Color,
 }
 
 impl Default for Theme {
@@ -120,7 +122,7 @@ impl Theme {
             warn: Color::Yellow,
             primary: Color::Reset,
             surface: Color::Indexed(235),
-            surface_fg: Color::Reset,
+            surface_fg: Color::Indexed(253),
             full_access: Color::LightRed,
             diff_add: Color::Green,
             diff_del: Color::Red,
@@ -133,6 +135,7 @@ impl Theme {
             find_active_bg: Color::Reset,
             find_match_fg: Color::Yellow,
             find_match_bg: Color::DarkGray,
+            inline_code: Color::Indexed(172),
         }
     }
 
@@ -159,6 +162,7 @@ impl Theme {
             find_active_bg: Color::Indexed(24),
             find_match_fg: Color::Black,
             find_match_bg: Color::Indexed(222),
+            inline_code: Color::Indexed(130),
         }
     }
 
@@ -172,7 +176,7 @@ impl Theme {
             warn: Color::LightYellow,
             primary: Color::Reset,
             surface: Color::Indexed(236),
-            surface_fg: Color::Reset,
+            surface_fg: Color::White,
             full_access: Color::LightRed,
             diff_add: Color::LightGreen,
             diff_del: Color::LightRed,
@@ -185,6 +189,7 @@ impl Theme {
             find_active_bg: Color::LightCyan,
             find_match_fg: Color::Black,
             find_match_bg: Color::Yellow,
+            inline_code: Color::LightYellow,
         }
     }
 

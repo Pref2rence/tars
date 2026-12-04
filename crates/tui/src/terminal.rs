@@ -570,9 +570,21 @@ fn append_probe_event_bytes(buf: &mut Vec<u8>, event: &crossterm::event::Event) 
     }
 }
 
+/// Parse `COLORFGBG` (`"fg;bg"` or `"fg;...;bg"`) returning `Some(true)` for dark
+/// backgrounds (`0..=6` or `8`), `Some(false)` for light (`7` or `9..=15`), else `None`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn parse_colorfgbg_dark(value: &str) -> Option<bool> {
+    let bg: u8 = value.trim().rsplit(';').next()?.trim().parse().ok()?;
+    match bg {
+        0..=6 | 8 => Some(true),
+        7 | 9..=15 => Some(false),
+        _ => None,
+    }
+}
+
 /// Probe the terminal background polarity via OSC 11 (`\x1b]11;?\x07`) with a
-/// bounded `timeout`, returning `Some(true)` for dark, `Some(false)` for light,
-/// or `None` on non-TTY, test environments, timeout, or I/O error.
+/// bounded `timeout` and `COLORFGBG` fallback, returning `Some(true)` for dark,
+/// `Some(false)` for light, or `None` on non-TTY, test environments, timeout, or I/O error.
 #[cfg_attr(test, allow(dead_code, unused_variables))]
 pub(crate) fn probe_terminal_dark(timeout: std::time::Duration) -> Option<bool> {
     #[cfg(test)]
@@ -587,63 +599,68 @@ pub(crate) fn probe_terminal_dark(timeout: std::time::Duration) -> Option<bool> 
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return None;
         }
-        let _raw_guard = RawModeGuard::enter().ok()?;
-        {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(b"\x1b]11;?\x07").ok()?;
-            stdout.flush().ok()?;
-        }
-
-        let deadline = Instant::now() + timeout;
-        let mut buf = Vec::with_capacity(64);
         let mut parsed = None;
+        if let Ok(_raw_guard) = RawModeGuard::enter() {
+            let sent = {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(b"\x1b]11;?\x07").is_ok() && stdout.flush().is_ok()
+            };
+            if sent {
+                let deadline = Instant::now() + timeout;
+                let mut buf = Vec::with_capacity(64);
 
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match crossterm::event::poll(remaining) {
-                Ok(true) => match crossterm::event::read() {
-                    Ok(event) => {
-                        append_probe_event_bytes(&mut buf, &event);
-                        if let Some(is_dark) = parse_osc11_luminance(&buf) {
-                            parsed = Some(is_dark);
-                            break;
-                        }
-                        if buf.len() >= 256 {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                },
-                Ok(false) | Err(_) => break,
-            }
-        }
-
-        // Drain residual or late-arriving OSC bytes so EventStream never treats them as keys.
-        let drain_window = if parsed.is_some() {
-            Duration::from_millis(2)
-        } else {
-            Duration::from_millis(10)
-        };
-        let drain_deadline = Instant::now() + drain_window;
-        loop {
-            let rem = drain_deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                break;
-            }
-            match crossterm::event::poll(rem) {
-                Ok(true) => {
-                    if crossterm::event::read().is_err() {
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         break;
                     }
+                    match crossterm::event::poll(remaining) {
+                        Ok(true) => match crossterm::event::read() {
+                            Ok(event) => {
+                                append_probe_event_bytes(&mut buf, &event);
+                                if let Some(is_dark) = parse_osc11_luminance(&buf) {
+                                    parsed = Some(is_dark);
+                                    break;
+                                }
+                                if buf.len() >= 256 {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        },
+                        Ok(false) | Err(_) => break,
+                    }
                 }
-                _ => break,
+
+                // Drain residual or late-arriving OSC bytes so EventStream never treats them as keys.
+                let drain_window = if parsed.is_some() {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::from_millis(10)
+                };
+                let drain_deadline = Instant::now() + drain_window;
+                loop {
+                    let rem = drain_deadline.saturating_duration_since(Instant::now());
+                    if rem.is_zero() {
+                        break;
+                    }
+                    match crossterm::event::poll(rem) {
+                        Ok(true) => {
+                            if crossterm::event::read().is_err() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
             }
         }
 
-        parsed
+        parsed.or_else(|| {
+            std::env::var("COLORFGBG")
+                .ok()
+                .and_then(|val| parse_colorfgbg_dark(&val))
+        })
     }
 }
 
@@ -1023,5 +1040,15 @@ mod tests {
             &Event::Key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::ALT)),
         );
         assert_eq!(super::parse_osc11_luminance(&st_reconstructed), Some(true));
+    }
+
+    #[test]
+    fn parse_colorfgbg_dark_handles_light_dark_and_invalid_values() {
+        assert_eq!(super::parse_colorfgbg_dark("0;15"), Some(false));
+        assert_eq!(super::parse_colorfgbg_dark("15;7"), Some(false));
+        assert_eq!(super::parse_colorfgbg_dark("0;default;15"), Some(false));
+        assert_eq!(super::parse_colorfgbg_dark("15;0"), Some(true));
+        assert_eq!(super::parse_colorfgbg_dark("7;8"), Some(true));
+        assert_eq!(super::parse_colorfgbg_dark("invalid"), None);
     }
 }

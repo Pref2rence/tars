@@ -132,7 +132,7 @@ let value = 42;\n\
     }));
     let theme = app.theme();
     assert!(has_styled_text(&buf, "inline_code", |c| {
-        c.fg == theme.surface_fg && c.bg == theme.surface
+        c.fg == theme.inline_code && c.bg == Color::Reset
     }));
     assert!(has_styled_text(&buf, "bold_word", |c| {
         c.modifier.contains(Modifier::BOLD)

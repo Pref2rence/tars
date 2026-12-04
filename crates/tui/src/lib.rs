@@ -66,7 +66,7 @@ async fn run_interactive(options: options::Options) -> ExitCode {
     let mut app = app::App::new(options);
     if app.theme_mode == render::theme::ThemeMode::Auto
         && let Some(detected_dark) =
-            terminal::probe_terminal_dark(std::time::Duration::from_millis(50))
+            terminal::probe_terminal_dark(std::time::Duration::from_millis(80))
     {
         app.set_detected_terminal_dark(detected_dark);
     }
