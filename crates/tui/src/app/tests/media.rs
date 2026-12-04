@@ -420,7 +420,7 @@ async fn mm07_attachment_bar_layout_height_and_render() {
     let narrow = screen(&app, 30, 15);
     assert!(narrow.contains("Images: [1:"), "{narrow}");
     assert!(narrow.contains("visible tail"), "{narrow}");
-    assert!(narrow.contains("Enter send"), "{narrow}");
+    assert!(narrow.contains("/command · @ file/direct"), "{narrow}");
     assert!(!narrow.contains("Completed"), "{narrow}");
     assert!(!narrow.contains("Saved"), "{narrow}");
 

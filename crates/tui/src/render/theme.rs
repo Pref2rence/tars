@@ -103,6 +103,8 @@ pub(crate) struct Theme {
     pub(crate) find_match_bg: Color,
     /// Inline code (`Event::Code`) foreground ink without background fill so light/dark terminals stay crisp.
     pub(crate) inline_code: Color,
+    /// Stronger/deeper accent for `!!` attach-to-next-turn user shell mode vs single-`!` local shell (`warn`).
+    pub(crate) shell_attach: Color,
 }
 
 impl Default for Theme {
@@ -136,6 +138,7 @@ impl Theme {
             find_match_fg: Color::Yellow,
             find_match_bg: Color::DarkGray,
             inline_code: Color::Indexed(172),
+            shell_attach: Color::Indexed(166),
         }
     }
 
@@ -163,6 +166,7 @@ impl Theme {
             find_match_fg: Color::Black,
             find_match_bg: Color::Indexed(222),
             inline_code: Color::Indexed(130),
+            shell_attach: Color::Indexed(124),
         }
     }
 
@@ -190,6 +194,7 @@ impl Theme {
             find_match_fg: Color::Black,
             find_match_bg: Color::Yellow,
             inline_code: Color::LightYellow,
+            shell_attach: Color::LightRed,
         }
     }
 

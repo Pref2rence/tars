@@ -438,33 +438,6 @@ pub(crate) fn format_path_clean(path: &Path) -> String {
     crate::transcript::display_single_line(&home_replaced)
 }
 
-fn format_header_workspace_label(path: &Path, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let cleaned = format_path_clean(path);
-    let parts: Vec<&str> = cleaned
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
-    let has_tilde = cleaned == "~" || cleaned.starts_with("~/") || cleaned.starts_with("~\\");
-    let non_home_parts: &[&str] = if has_tilde && parts.len() > 1 {
-        &parts[1..]
-    } else {
-        &parts
-    };
-    let compact = if non_home_parts.len() > 2 {
-        let len = non_home_parts.len();
-        format!("…/{}/{}", non_home_parts[len - 2], non_home_parts[len - 1])
-    } else {
-        cleaned
-    };
-    if compact.width() <= max_width {
-        return compact;
-    }
-    format_workspace_label(path, max_width)
-}
-
 /// Format a workspace path with `$HOME` -> `~` substitution and tail-preserving ellipsis.
 pub(crate) fn format_workspace_label(path: &Path, max_width: usize) -> String {
     let home = std::env::var_os("HOME")
@@ -1020,18 +993,30 @@ fn is_empty_landing(entry: Option<&Entry>) -> bool {
     }
 }
 
+fn shell_mode_attach(app: &App) -> bool {
+    app.shell_mode
+        && app
+            .active_editor()
+            .lines()
+            .first()
+            .is_some_and(|line| line.trim_start().starts_with('!'))
+}
+
+fn shell_mode_color(app: &App, theme: &Theme) -> ratatui::style::Color {
+    if shell_mode_attach(app) {
+        theme.shell_attach
+    } else {
+        theme.warn
+    }
+}
+
 fn build_header_lines(
-    app: &App,
+    _app: &App,
     entry: Option<&Entry>,
     max_width: usize,
     rows: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let empty_landing = is_empty_landing(entry);
-    let raw_model = entry
-        .map(|e| e.model.as_str())
-        .or(app.options.preset.as_ref().map(|p| p.model.as_str()))
-        .unwrap_or("No model selected");
     let version = format!(" v{}", env!("CARGO_PKG_VERSION"));
     let mut spans = vec![
         Span::styled(
@@ -1044,20 +1029,6 @@ fn build_header_lines(
     ];
     let mut used = "TARS".width() + version.width();
 
-    if !empty_landing {
-        let model = crate::transcript::display_single_line(raw_model);
-        if used + 3 < max_width {
-            let model_cap = model.width().min(max_width - used - 3);
-            let model_fit = truncate_display_width(&model, model_cap);
-            spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-            spans.push(Span::styled(
-                model_fit.clone(),
-                Style::default().fg(theme.primary),
-            ));
-            used += 3 + model_fit.width();
-        }
-    }
-
     if let Some(e) = entry {
         let agent_part = e.viewed_agent_id.as_ref().map(|agent_id| {
             let label = e.viewed_agent_label.as_deref().unwrap_or(agent_id.as_str());
@@ -1066,75 +1037,24 @@ fn build_header_lines(
                 crate::transcript::display_single_line(label)
             )
         });
-        let short = e.id().get(..8).unwrap_or(e.id());
-        let session_base = format!("Session {short}");
         let session_title = e
             .title()
             .map(|t| crate::transcript::display_single_line(&t));
-        let workspace_path = e.workspace_root.clone().or_else(|| {
-            e.session.as_ref().and_then(|s| {
-                s.effective_definition()
-                    .unwrap_or_else(|| s.definition())
-                    .workspace_root
-            })
-        });
-
         let agent_reserve = agent_part.as_ref().map_or(0, |a| 3 + a.width());
-        let title_reserve = session_title.as_ref().map_or(0, |t| 3 + t.width().min(36));
-        let session_reserve = 3 + session_base.width() + title_reserve;
 
-        if let Some(ws) = workspace_path {
-            let remaining = max_width.saturating_sub(used);
-            if remaining > 6 {
-                let reserve_others = if remaining >= session_reserve + agent_reserve + 10 {
-                    session_reserve + agent_reserve
-                } else if remaining >= 3 + session_base.width() + agent_reserve + 10 {
-                    3 + session_base.width() + agent_reserve
-                } else {
-                    0
-                };
-                let ws_cap = if session_title.is_some() { 30 } else { 44 };
-                let ws_budget = remaining
-                    .saturating_sub(3 + reserve_others)
-                    .min(ws_cap)
-                    .max(8)
-                    .min(remaining.saturating_sub(3));
-                let ws_label = format_header_workspace_label(&ws, ws_budget);
-                if !ws_label.is_empty() && used + 3 + ws_label.width() <= max_width {
+        if let Some(title) = session_title
+            && used + 3 < max_width
+        {
+            let avail_for_title = max_width.saturating_sub(used + 3 + agent_reserve);
+            if avail_for_title >= 4 {
+                let short_title = truncate_display_width(&title, avail_for_title);
+                if !short_title.is_empty() && used + 3 + short_title.width() <= max_width {
                     spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
                     spans.push(Span::styled(
-                        ws_label.clone(),
-                        Style::default().fg(theme.muted),
+                        short_title.clone(),
+                        Style::default().fg(theme.primary),
                     ));
-                    used += 3 + ws_label.width();
-                }
-            }
-        }
-
-        if used + 3 < max_width {
-            let after_ws = max_width.saturating_sub(used);
-            let session_label = session_base.clone();
-            if used + 3 + session_label.width() <= max_width {
-                spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-                spans.push(Span::styled(
-                    session_label.clone(),
-                    Style::default().fg(theme.muted),
-                ));
-                used += 3 + session_label.width();
-            }
-            if let Some(title) = session_title {
-                let avail_for_title =
-                    after_ws.saturating_sub(3 + session_label.width() + agent_reserve + 3);
-                if avail_for_title >= 4 && used + 3 < max_width {
-                    let short_title = truncate_display_width(&title, avail_for_title);
-                    if !short_title.is_empty() && used + 3 + short_title.width() <= max_width {
-                        spans.push(Span::styled(" · ", Style::default().fg(theme.muted)));
-                        spans.push(Span::styled(
-                            short_title.clone(),
-                            Style::default().fg(theme.primary),
-                        ));
-                        used += 3 + short_title.width();
-                    }
+                    used += 3 + short_title.width();
                 }
             }
         }
@@ -1187,18 +1107,24 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
             s.push(Span::styled(elapsed, Style::default().fg(theme.muted)));
         }
         s
-    } else if let Some((cmd, started_at)) = &entry.user_shell_running {
+    } else if let Some((cmd, started_at, silent)) = &entry.user_shell_running {
         let elapsed = elapsed_suffix(Some(*started_at), now);
         let suffix = format!("{elapsed} · Ctrl-B background · Esc interrupt");
-        let fixed_cols = 12usize + unicode_width::UnicodeWidthStr::width(suffix.as_str());
+        let (prefix, color) = if *silent {
+            ("!", theme.warn)
+        } else {
+            ("!!", theme.shell_attach)
+        };
+        let fixed_cols =
+            11usize + prefix.len() + unicode_width::UnicodeWidthStr::width(suffix.as_str());
         let escaped_cmd = truncate_display_width(
             &crate::transcript::display_single_line(cmd),
             max_width.saturating_sub(fixed_cols).max(8),
         );
         vec![
             Span::styled(
-                format!("{spinner} Running ! {escaped_cmd}"),
-                Style::default().fg(theme.warn),
+                format!("{spinner} Running {prefix} {escaped_cmd}"),
+                Style::default().fg(color),
             ),
             Span::styled(suffix, Style::default().fg(theme.muted)),
         ]
@@ -1399,12 +1325,33 @@ fn build_child_progress_lines(
         .collect()
 }
 
+fn sticky_user_prompt_line(preview: &str, max_width: usize, theme: &Theme) -> Line<'static> {
+    let width = max_width.max(1);
+    let bg = Style::default().bg(theme.surface);
+    let gutter_style = Style::default().fg(theme.accent).bg(theme.surface);
+    let text_style = Style::default().fg(theme.surface_fg).bg(theme.surface);
+    if width < 6 {
+        let fit = truncate_display_width(preview, width);
+        let pad = " ".repeat(width.saturating_sub(fit.width()));
+        return Line::from(vec![Span::styled(fit, text_style), Span::styled(pad, bg)]);
+    }
+    let body_budget = width.saturating_sub(4);
+    let fit = truncate_display_width(preview, body_budget);
+    let fill = width.saturating_sub(3 + fit.width());
+    Line::from(vec![
+        Span::styled(" › ", gutter_style),
+        Span::styled(fit, text_style),
+        Span::styled(" ".repeat(fill), bg),
+    ])
+}
+
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
     app.transcript_hit_rect.set(Rect::default());
     app.transcript_hits.replace(Vec::new());
     app.transcript_viewport_start.set(0);
     app.transcript_row_indices.replace(Vec::new());
+    app.sticky_prompt_target.set(None);
     if let Some(startup) = &app.startup {
         super::splash::draw(frame, startup, &theme);
         return;
@@ -1499,6 +1446,17 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let mut row_indices: Vec<Option<usize>> = Vec::with_capacity(height);
             let slices = ConversationSlices::new(app, entry, usize::from(regions[1].width), &theme);
             let preview_start = slices.preview_start;
+            let mut sticky_prompt_target = None;
+            if let Some(anchor) = &viewport.sticky_prompt {
+                sticky_prompt_target = Some((lines.len(), anchor.block_start));
+                lines.push(sticky_user_prompt_line(
+                    &anchor.preview,
+                    usize::from(regions[1].width),
+                    &theme,
+                ));
+                hits.push(None);
+                row_indices.push(None);
+            }
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
@@ -1616,6 +1574,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 app.transcript_hits.replace(hits);
                 app.transcript_viewport_start.set(start);
                 app.transcript_row_indices.replace(row_indices);
+                app.sticky_prompt_target.set(sticky_prompt_target);
                 trim_trailing_orphaned_table_border(&mut lines);
                 frame.render_widget(Paragraph::new(lines), regions[1]);
                 render_margin_scrollbar(
@@ -1770,7 +1729,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         } else if app.find.is_some() || has_modal_panel {
             theme.muted
         } else if app.shell_mode {
-            theme.warn
+            shell_mode_color(app, &theme)
         } else {
             theme.accent
         };
@@ -1787,7 +1746,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let (prompt_glyph, prompt_style) = if app.shell_mode && commands_query.is_none() {
             (
                 "!",
-                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(shell_mode_color(app, &theme))
+                    .add_modifier(Modifier::BOLD),
             )
         } else {
             ("❯", Style::default().fg(theme.accent))
@@ -1828,7 +1789,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
         } else if !app.has_active_text_draft() && app.panel.is_none() {
             let placeholder = if app.shell_mode {
-                "Run workspace shell command… (! silent · Esc back)"
+                "Run local shell command… (! attach · Esc back)"
             } else if let Some(entry) = entry {
                 if entry.viewed_agent_id.is_some() {
                     "Read-only child agent view · /agents to return to main"
@@ -2516,10 +2477,19 @@ fn composer_badge(
         .and_then(|s| s.permission_mode())
         .map(|(m, _)| m);
     let mode_label: Option<(&str, Style)> = if app.shell_mode {
-        Some((
-            "shell",
-            Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
-        ))
+        if shell_mode_attach(app) {
+            Some((
+                "shell · attach",
+                Style::default()
+                    .fg(theme.shell_attach)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        } else {
+            Some((
+                "shell",
+                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            ))
+        }
     } else {
         mode.map(|m| (m.as_str(), permission_mode_style(m, theme)))
     };
@@ -2668,13 +2638,6 @@ fn footer(
     theme: &Theme,
 ) {
     let entry = app.entries.get(app.selected);
-    let show_esc_interrupt = entry.is_some_and(|e| {
-        e.is_animating()
-            || e.has_pending_prompt()
-            || e.workspace_rules_trust.is_some()
-            || e.workspace_agents_trust.is_some()
-            || e.workspace_mcp_trust.is_some()
-    });
     let compact_width = area.width < 40;
     let message = if let Some(confirmation) = &app.confirmation {
         match confirmation {
@@ -2701,42 +2664,24 @@ fn footer(
         } else {
             "↑↓ / PageUp PageDown scroll · Esc back"
         }
-    } else if app.panel.is_some() {
-        // Every interactive panel renders its own authoritative key hints inside
-        // the panel header/footer; avoid repeating or contradicting them here.
+    } else if app.panel.is_some() || has_inline_confirm(app) || app.find.is_some() {
+        // Interactive panels, inline approval/trust cards, and `/find` render their own
+        // authoritative key hints; keep the bottom-left footer clean and non-redundant.
         ""
-    } else if has_inline_confirm(app) {
-        "Esc interrupt · Ctrl-C exit"
-    } else if app.find.is_some() {
-        ""
-    } else if compact_width {
-        if app.shell_mode {
-            if show_esc_interrupt {
-                "Esc stop · Ctrl-C"
-            } else {
-                "Enter run · Esc"
-            }
-        } else if show_esc_interrupt {
-            "Esc stop · Ctrl-C"
-        } else {
-            "Enter send"
-        }
     } else if app.shell_mode {
-        if show_esc_interrupt {
-            "Enter run · ! silent · Ctrl-J newline · Esc interrupt · Ctrl-C exit"
+        if shell_mode_attach(app) {
+            if compact_width {
+                "!! attach · Esc"
+            } else {
+                "!! attached to next turn · Esc back"
+            }
+        } else if compact_width {
+            "! attach · Esc"
         } else {
-            "Enter run · ! silent · Ctrl-J newline · Esc back · Ctrl-C exit"
+            "! attach · Esc back"
         }
-    } else if app.has_active_text_draft() {
-        if show_esc_interrupt {
-            "Enter send · Ctrl-J newline · Ctrl-P commands · Esc interrupt · Ctrl-C exit"
-        } else {
-            "Enter send · Ctrl-J newline · Ctrl-P commands · Ctrl-C exit"
-        }
-    } else if show_esc_interrupt {
-        "Enter send · Ctrl-J newline · / commands · Esc interrupt · Ctrl-C exit"
     } else {
-        "Enter send · Ctrl-J newline · / commands · Ctrl-C exit"
+        "/command · @ file/directory"
     };
     let notice_strings = collect_footer_notices(app, entry, terminal_height);
     let notice_rows = notice_strings.len() as u16;
@@ -2790,6 +2735,8 @@ fn footer(
 
     let hint_style = Style::default().fg(if app.confirmation.is_some() {
         theme.warn
+    } else if app.shell_mode {
+        shell_mode_color(app, theme)
     } else {
         theme.muted
     });

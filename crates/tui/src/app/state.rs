@@ -770,10 +770,21 @@ impl UserShellCard {
         let rail_indent = [rail_span.clone()];
         let mut lines = Vec::new();
 
+        let (prefix, prefix_color) = if self.silent {
+            ("! ", theme.warn)
+        } else {
+            ("!! ", theme.shell_attach)
+        };
         let header = Line::from(vec![
             Span::styled(format!("{glyph} "), Style::default().fg(tone_color)),
             Span::styled(
-                format!("! {cmd}"),
+                prefix,
+                Style::default()
+                    .fg(prefix_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                cmd,
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
@@ -788,14 +799,14 @@ impl UserShellCard {
 
         let context_note = if self.background_command_id.is_some() {
             "Local shell · moved to background"
-        } else if self.silent {
-            "Local shell · output stays local (not sent)"
         } else if self.exit_code.is_none()
             && self.signal.is_none()
             && !self.cancelled
             && !self.timed_out
         {
             "Local shell · not executed"
+        } else if self.silent {
+            "Local shell · output stays local (not sent)"
         } else {
             "Output will be included in your next message"
         };
@@ -807,10 +818,21 @@ impl UserShellCard {
         } else {
             format!("{context_note} · unsandboxed")
         };
+        let note_color = if !self.silent
+            && self.background_command_id.is_none()
+            && (self.exit_code.is_some()
+                || self.signal.is_some()
+                || self.cancelled
+                || self.timed_out)
+        {
+            theme.shell_attach
+        } else {
+            theme.muted
+        };
         lines.extend(crate::markdown::wrap_styled_line(
             Line::from(vec![
                 rail_span.clone(),
-                Span::styled(meta_text, Style::default().fg(theme.muted)),
+                Span::styled(meta_text, Style::default().fg(note_color)),
             ]),
             target_width,
             &rail_indent,
@@ -980,7 +1002,7 @@ pub(crate) struct Entry {
     pub(crate) viewed_agent_id: Option<String>,
     pub(crate) viewed_agent_label: Option<String>,
     pub(super) viewed_agent_dirty: bool,
-    pub(crate) user_shell_running: Option<(String, Instant)>,
+    pub(crate) user_shell_running: Option<(String, Instant, bool)>,
     pub(crate) user_shell_cancel: Option<causa::kernel::CancellationToken>,
     pub(crate) user_shell_cards: Vec<UserShellCard>,
     user_shell_width: u16,
@@ -1563,6 +1585,8 @@ pub(crate) struct App {
     pub(crate) transcript_viewport_start: std::cell::Cell<usize>,
     /// Logical conversation row index for each visible screen row in `transcript_hit_rect` (`None` for non-transcript rows).
     pub(crate) transcript_row_indices: std::cell::RefCell<Vec<Option<usize>>>,
+    /// Screen row offset + target scroll row for a sticky pinned user prompt header.
+    pub(crate) sticky_prompt_target: std::cell::Cell<Option<(usize, usize)>>,
     /// Active or recently finalized conversation drag selection.
     pub(crate) text_selection: Option<TextSelection>,
     pub(crate) too_small: bool,
@@ -1705,6 +1729,7 @@ impl App {
             transcript_hits: std::cell::RefCell::new(Vec::new()),
             transcript_viewport_start: std::cell::Cell::new(0),
             transcript_row_indices: std::cell::RefCell::new(Vec::new()),
+            sticky_prompt_target: std::cell::Cell::new(None),
             text_selection: None,
             too_small: false,
             dirty: true,

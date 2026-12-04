@@ -2472,7 +2472,7 @@ fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `1`/`y`/`Enter` · `2`/`s` · `3`/`w` · `n` · `r` — approval: allow, session, workspace, deny, deny with reason",
         "- `/mode [name]` · `Shift-Tab` · `/rules` — inspect or change permission mode and command rules",
         "- `Ctrl-O` / `F6` / `/tools` — expand recorded tool calls and complete results",
-        "- `!` (empty draft) · `Ctrl-B` — workspace shell (`!!` local silent, `Ctrl-B` background running)",
+        "- `!` (empty draft) · `Ctrl-B` — workspace shell (`!` local silent, `!!` attach next turn, `Ctrl-B` background)",
         "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
         "- `/compact` · `/auto_compact` · `/summary` · `/context` — manage compaction and inspect token breakdown",
         "- `/diff` · `/rewind` — inspect workspace changes or rewind to a turn checkpoint",

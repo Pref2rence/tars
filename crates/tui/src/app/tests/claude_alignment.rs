@@ -1385,8 +1385,8 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
         .map(|x| buf80.cell((x, 0)).unwrap().symbol())
         .collect();
     assert!(row0.contains("TARS v"), "{row0}");
-    assert!(row0.contains("workspace-alpha"), "{row0}");
-    assert!(row0.contains("Session "), "{row0}");
+    assert!(!row0.contains("workspace-alpha"), "{row0}");
+    assert!(!row0.contains("Session "), "{row0}");
 
     // Locate `Running` in footer status row and `accept-edits` on composer bottom border.
     let status_y = (0..24u16)
@@ -1394,7 +1394,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
             let row: String = (0..80)
                 .map(|x| buf80.cell((x, y)).unwrap().symbol())
                 .collect();
-            row.contains("Running") && row.contains("Enter send")
+            row.contains("Running") && row.contains("/command · @ file/directory")
         })
         .expect("footer status row with Running");
     let status_row: String = (0..80)
@@ -3452,7 +3452,7 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     );
 
     // Empty draft composer on open session: standalone `▏` cursor before muted `"Ask something…"`,
-    // `'A'` is NOT reversed, no `Esc interrupt`, and quiet footer omitting redundant `Idle` / `Saved`.
+    // `'A'` is NOT reversed, fixed `/command · @ file/directory` bottom-left hint, and quiet footer omitting redundant `Idle` / `Saved`.
     let idle_buf = render_buffer(&app, 100, 24);
     let (prompt_x, prompt_y) = find_prompt_row(&idle_buf).expect("composer prompt");
     let cursor_cell = &idle_buf[(prompt_x + 2, prompt_y)];
@@ -3465,12 +3465,16 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
         .map(|y| row_text(&idle_buf, y))
         .collect();
     assert!(idle_screen.contains("▏Ask something…"), "{idle_screen}");
+    assert!(
+        idle_screen.contains("/command · @ file/directory"),
+        "{idle_screen}"
+    );
     assert!(!idle_screen.contains("Esc interrupt"), "{idle_screen}");
     assert!(!idle_screen.contains("Idle"), "{idle_screen}");
     assert!(!idle_screen.contains("Saved"), "{idle_screen}");
     assert!(idle_screen.contains("ctx "), "{idle_screen}");
 
-    // Typing a draft shows `Ctrl-P commands` instead of `F1 commands`, and `Ctrl-P` opens Commands
+    // Typing a draft keeps the quiet bottom-left hint steady without flickering, and `Ctrl-P` still opens Commands
     // while keeping the draft intact.
     for ch in "hello".chars() {
         app.event(key(KeyCode::Char(ch)));
@@ -3479,7 +3483,10 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     let draft_screen: String = (0..draft_buf.area.height)
         .map(|y| row_text(&draft_buf, y))
         .collect();
-    assert!(draft_screen.contains("Ctrl-P commands"), "{draft_screen}");
+    assert!(
+        draft_screen.contains("/command · @ file/directory"),
+        "{draft_screen}"
+    );
     assert!(!draft_screen.contains("F1 commands"), "{draft_screen}");
     app.event(ctrl('p'));
     assert!(matches!(&app.panel, Some(Panel::Commands { .. })));
@@ -3495,13 +3502,17 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     app.notice.clear();
     app.entries[0].notice.clear();
 
-    // Running turn shows `Esc interrupt` in footer.
+    // Running turn shows `Esc to interrupt` in the activity line while bottom-left stays steady.
     app.entries[0].turn_in_flight = true;
     let run_buf = render_buffer(&app, 100, 24);
     let run_screen: String = (0..run_buf.area.height)
         .map(|y| row_text(&run_buf, y))
         .collect();
-    assert!(run_screen.contains("Esc interrupt"), "{run_screen}");
+    assert!(run_screen.contains("Esc to interrupt"), "{run_screen}");
+    assert!(
+        run_screen.contains("/command · @ file/directory"),
+        "{run_screen}"
+    );
     app.entries[0].turn_in_flight = false;
 
     // `/theme` Tab completion in composer + switching to light invalidates cached rows/error lines.

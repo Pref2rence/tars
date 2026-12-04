@@ -213,6 +213,17 @@ pub(crate) struct RowHit {
     pub(crate) header: bool,
 }
 
+/// Anchor for one committed [`TranscriptSegment::UserTurn`] block inside [`Rows`],
+/// used to pin the active prompt at the top of the conversation viewport when scrolled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserTurnAnchor {
+    pub(crate) block_start: usize,
+    pub(crate) body_start: usize,
+    /// Stop pinning before any compaction boundary divider emitted later in the transcript.
+    pub(crate) boundary_end: Option<usize>,
+    pub(crate) preview: String,
+}
+
 /// Recover a displayable thinking item from a sealed wire part.
 ///
 /// Only known protocol shapes are interpreted; unknown formats and unknown item
@@ -2436,6 +2447,8 @@ pub(crate) struct Rows {
     pub(crate) hits: Vec<Option<RowHit>>,
     /// Wrapped body row count for each expanded thinking block.
     pub(crate) thinking_totals: std::collections::HashMap<BlockId, usize>,
+    /// Row anchors for committed user prompts inside `lines`.
+    pub(crate) user_turns: Vec<UserTurnAnchor>,
     /// Snapshot of the disclosure/scroll state this wrap was built from.
     pub(crate) thinking: ThinkingState,
 }
@@ -2491,14 +2504,19 @@ impl Rows {
         theme: &crate::render::theme::Theme,
         thinking: &ThinkingState,
     ) -> Self {
-        let (lines, hits, thinking_totals) = if transcript.segments.is_empty() {
+        let wrapped = if transcript.segments.is_empty() {
             let lines = if transcript.text.is_empty() {
                 Vec::new()
             } else {
                 wrap_legacy_text(&transcript.text, width, theme)
             };
             let hits = vec![None; lines.len()];
-            (lines, hits, std::collections::HashMap::new())
+            WrappedSegments {
+                lines,
+                hits,
+                thinking_totals: std::collections::HashMap::new(),
+                user_turns: Vec::new(),
+            }
         } else {
             wrap_segments(&transcript.segments, width, theme, thinking)
         };
@@ -2506,12 +2524,20 @@ impl Rows {
             transcript,
             width,
             theme: *theme,
-            lines,
-            hits,
-            thinking_totals,
+            lines: wrapped.lines,
+            hits: wrapped.hits,
+            thinking_totals: wrapped.thinking_totals,
+            user_turns: wrapped.user_turns,
             thinking: thinking.clone(),
         }
     }
+}
+
+struct WrappedSegments {
+    lines: Vec<Line<'static>>,
+    hits: Vec<Option<RowHit>>,
+    thinking_totals: std::collections::HashMap<BlockId, usize>,
+    user_turns: Vec<UserTurnAnchor>,
 }
 
 fn wrap_segments(
@@ -2519,16 +2545,13 @@ fn wrap_segments(
     width: u16,
     theme: &crate::render::theme::Theme,
     thinking: &ThinkingState,
-) -> (
-    Vec<Line<'static>>,
-    Vec<Option<RowHit>>,
-    std::collections::HashMap<BlockId, usize>,
-) {
+) -> WrappedSegments {
     let max_width = usize::from(width.max(1));
     let muted_style = Style::default().fg(theme.muted);
     let mut out = Vec::new();
     let mut hits: Vec<Option<RowHit>> = Vec::new();
     let mut thinking_totals = std::collections::HashMap::new();
+    let mut user_turns = Vec::new();
 
     for (idx, segment) in segments.iter().enumerate() {
         if let TranscriptSegment::Thinking(item) = segment {
@@ -2564,7 +2587,22 @@ fn wrap_segments(
         );
         match segment {
             TranscriptSegment::UserTurn(body) => {
+                let block_start = out.len();
                 wrap_user_turn(body, max_width, theme, &mut out);
+                let body_start = if max_width >= 6 {
+                    block_start + 1
+                } else {
+                    block_start
+                };
+                let preview = display_single_line(body);
+                if out.len() > body_start && !preview.trim().is_empty() {
+                    user_turns.push(UserTurnAnchor {
+                        block_start,
+                        body_start,
+                        boundary_end: None,
+                        preview,
+                    });
+                }
                 push_blank_separator(&mut out);
             }
             TranscriptSegment::AssistantHeader => {}
@@ -2585,6 +2623,12 @@ fn wrap_segments(
                 }
             }
             TranscriptSegment::MutedNotice(notice) => {
+                if notice.starts_with("── Compacted (")
+                    && let Some(last) = user_turns.last_mut()
+                    && last.boundary_end.is_none()
+                {
+                    last.boundary_end = Some(out.len());
+                }
                 for line in notice.split('\n') {
                     out.extend(crate::markdown::wrap_styled_line(
                         Line::from(vec![Span::styled(line.to_owned(), muted_style)]),
@@ -2618,7 +2662,12 @@ fn wrap_segments(
         }
         hits.resize(out.len(), None);
     }
-    (out, hits, thinking_totals)
+    WrappedSegments {
+        lines: out,
+        hits,
+        thinking_totals,
+        user_turns,
+    }
 }
 
 pub(crate) fn estimate_thinking_tokens(body: &str) -> u64 {

@@ -862,8 +862,8 @@ impl App {
         let text = self.expand_active_draft(&raw_text);
         let trimmed = text.trim();
         let (silent, cmd_slice) = match trimmed.strip_prefix('!') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, trimmed),
+            Some(rest) => (false, rest.trim()),
+            None => (true, trimmed),
         };
         if cmd_slice.is_empty() {
             self.set_active_notice("Enter a shell command after !, or Esc to cancel");
@@ -897,12 +897,12 @@ impl App {
         entry.editor = input::editor();
         entry.paste_store.clear();
         entry.reset_history_cursor();
-        entry.user_shell_running = Some((cmd.clone(), now));
+        entry.user_shell_running = Some((cmd.clone(), now, silent));
         entry.user_shell_cancel = Some(cancel.clone());
         entry.notice = if silent {
             "Running local user shell (silent)… Ctrl-B background · Esc cancel".into()
         } else {
-            "Running user shell… Ctrl-B background · Esc cancel".into()
+            "Running user shell (attached to next turn)… Ctrl-B background · Esc cancel".into()
         };
         let key = entry.key.clone();
         self.shell_mode = false;

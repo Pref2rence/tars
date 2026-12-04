@@ -1347,7 +1347,7 @@ impl App {
                         || entry
                             .user_shell_running
                             .as_ref()
-                            .is_some_and(|(running_cmd, _)| running_cmd == &cmd)
+                            .is_some_and(|(running_cmd, _, _)| running_cmd == &cmd)
                     {
                         entry.user_shell_running = None;
                         entry.user_shell_cancel = None;

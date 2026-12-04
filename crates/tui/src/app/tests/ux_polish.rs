@@ -218,10 +218,11 @@ async fn uxp04_uxp05_prelude_files_clean_approval_header_status_and_sessions_ded
         &app.theme(),
     ));
 
-    // Check Header concise path (`…/project-alpha/ws`) & un-parenthesized title + `/status` & footer cleanup.
+    // Check trimmed Header (no model/workspace/Session ID) keeping `/rename` title + child badge cleanly.
     let main_buf = render_buf(&app, 120, 30);
     let header_row = row_text(&main_buf, 0);
-    assert!(header_row.contains("…/project-alpha/ws"), "{header_row}");
+    assert!(!header_row.contains("project-alpha"), "{header_row}");
+    assert!(!header_row.contains("Session "), "{header_row}");
     assert!(
         header_row.contains("· Readable Title Without Brackets"),
         "{header_row}"
@@ -593,4 +594,173 @@ async fn thinking_duration_carries_from_live_preview_to_committed_transcript() {
         "{cold_screen}"
     );
     assert!(!cold_screen.contains("Thought for "), "{cold_screen}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::new().await;
+    let mut app = app(dir.path());
+    create(&mut app, &server.endpoint).await;
+    app.entries[0].title = Some("Sticky Chrome Check".into());
+    app.entries[0].viewed_agent_id = Some("worker-1".into());
+    app.entries[0].viewed_agent_label = Some("Reviewer".into());
+
+    // Build two long turns so scrolling crosses prelude, turn 1, and turn 2.
+    let turn1_answer = (1..=18)
+        .map(|i| format!("Answer one line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let turn2_answer = (1..=20)
+        .map(|i| format!("Answer two line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ctx = Context::from_blocks(vec![
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "Loaded rules block"),
+            BlockMeta::from_source("tars:prelude:instructions"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "First prompt: inspect workspace\nsecond line"),
+            BlockMeta::from_source("user"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::Assistant, &turn1_answer),
+            BlockMeta::from_source("assistant"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "Second prompt: summarize diff"),
+            BlockMeta::from_source("user"),
+        ),
+        ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::Assistant, &turn2_answer),
+            BlockMeta::from_source("assistant"),
+        ),
+    ])
+    .unwrap();
+    app.entries[0].transcript = Arc::new(crate::transcript::Transcript::from_materials(&ctx, &[]));
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap(
+        app.entries[0].transcript.clone(),
+        render::transcript_width(100),
+        &app.theme(),
+    ));
+    app.entries[0].viewed_agent_id = None;
+
+    // 1. Scroll to very top (reading prelude above First prompt): NO sticky prompt pinned,
+    //    and header keeps TARS version + title + read-only child badge (when active) without model/dir/Session ID.
+    app.entries[0].scroll = Some(0);
+    let top_buf = render_buf(&app, 100, 18);
+    let header_row = row_text(&top_buf, 0);
+    assert!(header_row.contains("TARS v"), "{header_row}");
+    assert!(header_row.contains("Sticky Chrome Check"), "{header_row}");
+    assert!(!header_row.contains("Session "), "{header_row}");
+    assert!(!header_row.contains(&app.entries[0].model), "{header_row}");
+    let prelude_row = row_text(&top_buf, 2);
+    assert!(
+        prelude_row.contains("● tars:prelude:instructions"),
+        "{prelude_row}"
+    );
+    assert!(app.sticky_prompt_target.get().is_none());
+
+    // 2. When `viewed_agent_id` is set, header preserves `agent: Reviewer (read-only)`.
+    app.entries[0].viewed_agent_id = Some("worker-1".into());
+    let agent_header = row_text(&render_buf(&app, 100, 18), 0);
+    assert!(
+        agent_header.contains("agent: Reviewer (read-only)"),
+        "{agent_header}"
+    );
+    app.entries[0].viewed_agent_id = None;
+
+    // 3. Scroll past Turn 1's `body_start` (still before Turn 2): sticky Turn 1 prompt pins at conv row 0 (`y = 2`).
+    let anchors = app.entries[0].rows.as_ref().unwrap().user_turns.clone();
+    assert_eq!(anchors.len(), 2);
+    // At exact `body_start`, Turn 1's first line is already visible at top -> NOT duplicated.
+    app.entries[0].scroll = Some(anchors[0].body_start);
+    let exact_body_buf = render_buf(&app, 100, 18);
+    assert!(app.sticky_prompt_target.get().is_none());
+    let top_conv_row = row_text(&exact_body_buf, 2);
+    assert!(
+        top_conv_row.contains("First prompt: inspect workspace"),
+        "{top_conv_row}"
+    );
+
+    // One row further down -> Turn 1 pins cleanly at screen row 2 with `surface` bg.
+    app.entries[0].scroll = Some(anchors[0].body_start + 1);
+    let pinned1_buf = render_buf(&app, 100, 18);
+    assert_eq!(
+        app.sticky_prompt_target.get(),
+        Some((0, anchors[0].block_start))
+    );
+    let pinned1_row = row_text(&pinned1_buf, 2);
+    assert!(
+        pinned1_row.contains("› First prompt: inspect workspace"),
+        "{pinned1_row}"
+    );
+    assert_eq!(pinned1_buf[(2, 2)].bg, app.theme().surface);
+    // Row below the sticky bar starts with Turn 1's wrapped continuation / answer without repeating line 1.
+    let body_row = row_text(&pinned1_buf, 3);
+    assert!(
+        !body_row.contains("First prompt: inspect workspace"),
+        "{body_row}"
+    );
+
+    // 4. Drag-selecting text under the sticky prompt excludes sticky chrome; clicking sticky row jumps back to full prompt.
+    let copied = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = copied.clone();
+    app.clipboard_sink = Some(Box::new(move |bytes| {
+        sink.lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(bytes).into_owned());
+        Ok(())
+    }));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row: 3,
+        modifiers: KeyModifiers::NONE,
+    }));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: 30,
+        row: 7,
+        modifiers: KeyModifiers::NONE,
+    }));
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 30,
+        row: 7,
+        modifiers: KeyModifiers::NONE,
+    }));
+    let pasted = copied.lock().unwrap().last().cloned().unwrap();
+    assert!(pasted.contains("second line"), "{pasted}");
+    assert!(
+        !pasted.contains("First prompt: inspect workspace"),
+        "{pasted}"
+    );
+    app.event(key(KeyCode::Esc));
+
+    // Left-click directly on sticky prompt row (screen row 2) jumps back to Turn 1's `block_start`.
+    app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 6,
+        row: 2,
+        modifiers: KeyModifiers::NONE,
+    }));
+    assert_eq!(app.entries[0].scroll, Some(anchors[0].block_start));
+
+    // 5. Scroll to bottom (`scroll = None`): Turn 2 pins at top AND very last line stays visible (not clipped).
+    app.entries[0].scroll = None;
+    let bottom_text = all_text(&render_buf(&app, 100, 18));
+    assert!(
+        bottom_text.contains("› Second prompt: summarize diff"),
+        "{bottom_text}"
+    );
+    assert!(bottom_text.contains("Answer two line 20"), "{bottom_text}");
 }

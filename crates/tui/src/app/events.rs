@@ -947,6 +947,20 @@ impl App {
                     && hit.header
                 {
                     self.toggle_thinking_block(hit.block_id);
+                } else if let Some(target_row) =
+                    self.sticky_prompt_target_at(mouse.column, mouse.row)
+                {
+                    if let Some(entry) = self.entries.get_mut(self.selected)
+                        && entry.front_prompt_kind().is_none()
+                    {
+                        let end = entry.viewport(self.viewport_height).end;
+                        let clamped = target_row.min(end);
+                        entry.scroll = Some(clamped);
+                        entry.scroll_anchor = None;
+                        if clamped == 0 {
+                            entry.request_earlier_history();
+                        }
+                    }
                 } else if let Some(point) = self.selection_point_at(mouse.column, mouse.row, false)
                 {
                     self.text_selection = Some(super::state::TextSelection {
@@ -1116,6 +1130,22 @@ impl App {
             line: first_line,
             col: 0,
         })
+    }
+
+    fn sticky_prompt_target_at(&self, column: u16, row: u16) -> Option<usize> {
+        let (row_offset, target) = self.sticky_prompt_target.get()?;
+        let rect = self.transcript_hit_rect.get();
+        if rect.width == 0
+            || rect.height == 0
+            || column < rect.x
+            || column >= rect.x.saturating_add(rect.width)
+            || row < rect.y
+            || row >= rect.y.saturating_add(rect.height)
+        {
+            return None;
+        }
+        let offset = usize::from(row - rect.y);
+        (offset == row_offset).then_some(target)
     }
 
     /// Resolve a terminal cell to the thinking row drawn there in the last frame.

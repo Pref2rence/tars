@@ -132,7 +132,7 @@ async fn shell_mode_entry_exit_styling_and_guards() {
     let buf = render_buf(&app, 100, 30);
     let text = buf_text(&buf);
     assert!(
-        text.contains("Run workspace shell command… (! silent · Esc back)"),
+        text.contains("Run local shell command… (! attach · Esc back)"),
         "{text}"
     );
     let theme = app.theme();
@@ -149,6 +149,33 @@ async fn shell_mode_entry_exit_styling_and_guards() {
         has_warn_border,
         "shell mode must render composer border in theme.warn"
     );
+
+    // Typing a second `!` switches to deeper `theme.shell_attach`, `shell · attach` badge,
+    // and attach footer hint across themes.
+    assert_ne!(theme.shell_attach, theme.warn);
+    assert_ne!(
+        crate::render::theme::Theme::light().shell_attach,
+        crate::render::theme::Theme::light().warn
+    );
+    app.event(key(KeyCode::Char('!')));
+    let attach_buf = render_buf(&app, 100, 30);
+    let attach_text = buf_text(&attach_buf);
+    assert!(
+        attach_text.contains("shell · attach"),
+        "expected shell · attach badge: {attach_text}"
+    );
+    assert!(
+        attach_text.contains("!! attached to next turn · Esc back"),
+        "expected !! footer hint: {attach_text}"
+    );
+    assert!(
+        attach_buf
+            .content()
+            .iter()
+            .any(|c| c.symbol() == "─" && c.fg == theme.shell_attach),
+        "!! shell mode must darken composer border to theme.shell_attach"
+    );
+    app.event(key(KeyCode::Backspace));
 
     // 2. Empty Backspace exits shell mode cleanly.
     app.event(key(KeyCode::Backspace));
@@ -303,9 +330,9 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
     def.tools = Vec::new();
     create_with_definition(&mut app, def).await;
 
-    // 1. `!` executes in workspace sandbox, renders card, and queues pending_shell_context.
+    // 1. `!` executes in workspace sandbox locally/silently without queuing `pending_shell_context`.
     app.event(key(KeyCode::Char('!')));
-    type_str(&mut app, "echo hello-bang");
+    type_str(&mut app, "seq 1 20");
     app.event(key(KeyCode::Enter));
     until(&mut app, |a| {
         a.entries[0].user_shell_running.is_none() && a.entries[0].user_shell_cards.len() == 1
@@ -315,23 +342,27 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
         server.requests.lock().unwrap().is_empty(),
         "! must not trigger an LLM turn"
     );
-    assert_eq!(app.entries[0].pending_shell_context.len(), 1);
-    assert!(app.entries[0].pending_shell_context[0].contains("hello-bang"));
+    assert!(
+        app.entries[0].pending_shell_context.is_empty(),
+        "! must stay local and NOT attach to pending_shell_context"
+    );
+    assert!(app.entries[0].user_shell_cards[0].silent);
+    assert_eq!(app.entries[0].user_shell_cards[0].escaped_lines.len(), 20);
 
     let view = screen(&app);
-    assert!(view.contains("▸ ! echo hello-bang"), "{view}");
+    assert!(view.contains("▸ ! seq 1 20"), "{view}");
     assert!(
-        view.contains("Output will be included in your next message"),
+        view.contains("Local shell · output stays local (not sent)"),
         "{view}"
     );
-    assert!(view.contains("hello-bang"), "{view}");
+    assert!(view.contains("8 more line(s) omitted"), "{view}");
 
-    // 2. `!!` runs silent local-only without appending to `pending_shell_context`,
-    //    and respects scrolled-up `has_unread_output` plus bounded 12-line preview.
+    // 2. `!!` attaches output to `pending_shell_context` with deeper `theme.shell_attach` styling,
+    //    and respects scrolled-up `has_unread_output`.
     app.entries[0].scroll = Some(0);
     app.entries[0].has_unread_output = false;
     app.event(key(KeyCode::Char('!')));
-    type_str(&mut app, "!seq 1 20");
+    type_str(&mut app, "!echo hello-double-bang");
     app.event(ctrl('s'));
     until(&mut app, |a| {
         a.entries[0].user_shell_running.is_none() && a.entries[0].user_shell_cards.len() == 2
@@ -342,23 +373,29 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
         "!! must not trigger an LLM turn"
     );
     assert!(app.entries[0].has_unread_output);
-    assert_eq!(
-        app.entries[0].pending_shell_context.len(),
-        1,
-        "!! must NOT attach to pending_shell_context"
-    );
-    assert!(app.entries[0].user_shell_cards[1].silent);
-    assert!(app.entries[0].user_shell_cards[1].escaped_lines.len() == 20);
+    assert_eq!(app.entries[0].pending_shell_context.len(), 1);
+    assert!(app.entries[0].pending_shell_context[0].contains("hello-double-bang"));
+    assert!(!app.entries[0].user_shell_cards[1].silent);
     app.entries[0].scroll = None;
     app.entries[0].has_unread_output = false;
-    let view2 = screen(&app);
+    let attach_buf = render_buf(&app, 100, 30);
+    let view2 = buf_text(&attach_buf);
+    assert!(view2.contains("▸ !! echo hello-double-bang"), "{view2}");
     assert!(
-        view2.contains("Local shell · output stays local (not sent)"),
+        view2.contains("Output will be included in your next message"),
         "{view2}"
     );
-    assert!(view2.contains("8 more line(s) omitted"), "{view2}");
+    assert!(view2.contains("hello-double-bang"), "{view2}");
+    let dark = crate::render::theme::Theme::dark();
+    assert!(
+        attach_buf
+            .content()
+            .iter()
+            .any(|c| c.symbol() == "O" && c.fg == dark.shell_attach),
+        "!! attach note must render in deeper theme.shell_attach"
+    );
 
-    // 3. Subsequent normal turn prepends pending_shell_context (not !!) and clears it.
+    // 3. Subsequent normal turn prepends pending_shell_context (`!!`, not `!`) and clears it.
     type_str(&mut app, "explain that output");
     app.event(key(KeyCode::Enter));
     until(&mut app, |a| {
@@ -367,7 +404,7 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
     .await;
     assert!(app.entries[0].pending_shell_context.is_empty());
     let req_json = serde_json::to_string(&server.requests.lock().unwrap()[0]).unwrap();
-    assert!(req_json.contains("hello-bang"), "{req_json}");
+    assert!(req_json.contains("hello-double-bang"), "{req_json}");
     assert!(req_json.contains("explain that output"), "{req_json}");
     assert!(!req_json.contains("seq 1 20"), "{req_json}");
 

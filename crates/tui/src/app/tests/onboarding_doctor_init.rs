@@ -545,7 +545,7 @@ async fn ft10_welcome_card_trust_badge_f4_switching_and_slash_trust() {
         view.contains("/provider to add a model, or /new (F2)"),
         "{view}"
     );
-    assert!(view.contains("Ctrl-C exit"), "{view}");
+    assert!(view.contains("/command · @ file/directory"), "{view}");
     assert!(view.contains("/provider"), "{view}");
     let trusted_cell = buf
         .content()
