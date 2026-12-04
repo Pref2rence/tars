@@ -64,6 +64,18 @@ pub(super) enum FolderTrustCheck {
     InvalidWorkspace(String),
 }
 
+#[derive(Debug)]
+pub(super) enum ClipboardPayload {
+    Text(String),
+    Image(Option<Vec<u8>>),
+}
+
+#[derive(Debug)]
+pub(super) enum ClipboardReadError {
+    Text(String),
+    Image(String),
+}
+
 pub(super) enum Message {
     RepairInspected(
         Key,
@@ -166,10 +178,10 @@ pub(super) enum Message {
     },
     /// Persisting provider preset & API key from `/provider` finished.
     ProviderSaved(Result<super::provider::ProviderSavedState, String>),
-    /// Reading a raster image from the system clipboard finished.
-    ClipboardImageReady {
-        key: Key,
-        result: Result<Option<Vec<u8>>, String>,
+    /// Reading text or a raster image from the system clipboard finished.
+    ClipboardReady {
+        key: Option<Key>,
+        result: Result<ClipboardPayload, ClipboardReadError>,
     },
     /// Cross-session persistent prompt history finished loading.
     PromptHistoryLoaded {
@@ -1398,55 +1410,114 @@ impl App {
                     self.refresh_viewport_height();
                 }
             }
-            Message::ClipboardImageReady { key, result } => {
+            Message::ClipboardReady { key, result } => {
                 let mut attached = false;
-                if let Some(entry) = self.entry_mut(&key) {
-                    if entry.session.is_none() || entry.viewed_agent_id.is_some() {
-                        return;
-                    }
-                    if entry.busy.is_some() {
-                        entry.notice =
-                            "Wait for the current session operation before attaching images".into();
-                        return;
-                    }
-                    match result {
-                        Ok(None) => {
-                            entry.notice = "Clipboard does not contain an image.".into();
-                        }
-                        Ok(Some(bytes)) => {
-                            let max = tars_core::media::MAX_IMAGES_PER_MESSAGE;
-                            if entry.pending_images.len() >= max {
-                                entry.notice = format!(
-                                    "Cannot attach image: max {max} images per message ({} pending)",
-                                    entry.pending_images.len()
+                match result {
+                    Ok(ClipboardPayload::Text(text)) => {
+                        let active_key = self.entries.get(self.selected).map(|e| &e.key);
+                        if key.as_ref() == active_key {
+                            if key.is_some() {
+                                self.paste_into_composer(&text);
+                            } else {
+                                self.scratch_paste_store.paste(
+                                    &mut self.scratch_editor,
+                                    &text,
+                                    true,
                                 );
-                                return;
                             }
-                            let seq = entry.next_clipboard_image_seq;
-                            let name = format!("clipboard-{seq}.png");
-                            match tars_core::media::prepare_image_from_bytes(bytes, Some(&name)) {
-                                Ok(prepared) => {
-                                    entry.next_clipboard_image_seq = seq.saturating_add(1);
-                                    let size =
-                                        crate::input::image::format_human_size(prepared.size_bytes);
-                                    let media_type = prepared.media_type;
-                                    entry.pending_images.push(prepared);
-                                    entry.notice = format!(
-                                        "Attached {name} ({media_type}, {size}) — {} pending",
-                                        entry.pending_images.len()
-                                    );
-                                    attached = true;
+                            self.sync_at_popup();
+                            self.refresh_viewport_height();
+                        }
+                    }
+                    Ok(ClipboardPayload::Image(maybe_bytes)) => {
+                        let Some(key) = key else {
+                            self.notice = match maybe_bytes {
+                                Some(_) => "Open a session first to attach clipboard images".into(),
+                                None => "Clipboard does not contain text or an image.".into(),
+                            };
+                            return;
+                        };
+                        if let Some(entry) = self.entry_mut(&key) {
+                            match maybe_bytes {
+                                None => {
+                                    entry.notice =
+                                        "Clipboard does not contain text or an image.".into();
                                 }
-                                Err(err) => {
-                                    let sanitized =
-                                        crate::transcript::display_single_line(&err.to_string());
-                                    entry.notice = format!("Clipboard image rejected: {sanitized}");
+                                Some(bytes) => {
+                                    if entry.session.is_none() {
+                                        entry.notice =
+                                            "Open a session first to attach clipboard images"
+                                                .into();
+                                        return;
+                                    }
+                                    if entry.viewed_agent_id.is_some() {
+                                        entry.notice =
+                                            "Viewing child agent (read-only); run /agents main to attach images"
+                                                .into();
+                                        return;
+                                    }
+                                    if entry.busy.is_some() {
+                                        entry.notice =
+                                            "Wait for the current session operation before attaching images"
+                                                .into();
+                                        return;
+                                    }
+                                    let max = tars_core::media::MAX_IMAGES_PER_MESSAGE;
+                                    if entry.pending_images.len() >= max {
+                                        entry.notice = format!(
+                                            "Cannot attach image: max {max} images per message ({} pending)",
+                                            entry.pending_images.len()
+                                        );
+                                        return;
+                                    }
+                                    let seq = entry.next_clipboard_image_seq;
+                                    let name = format!("clipboard-{seq}.png");
+                                    match tars_core::media::prepare_image_from_bytes(
+                                        bytes,
+                                        Some(&name),
+                                    ) {
+                                        Ok(prepared) => {
+                                            entry.next_clipboard_image_seq = seq.saturating_add(1);
+                                            let size = crate::input::image::format_human_size(
+                                                prepared.size_bytes,
+                                            );
+                                            let media_type = prepared.media_type;
+                                            entry.pending_images.push(prepared);
+                                            entry.notice = format!(
+                                                "Attached {name} ({media_type}, {size}) — {} pending",
+                                                entry.pending_images.len()
+                                            );
+                                            attached = true;
+                                        }
+                                        Err(err) => {
+                                            let sanitized = crate::transcript::display_single_line(
+                                                &err.to_string(),
+                                            );
+                                            entry.notice =
+                                                format!("Clipboard image rejected: {sanitized}");
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Err(err) => {
-                            let sanitized = crate::transcript::display_single_line(&err);
-                            entry.notice = format!("Clipboard image failed: {sanitized}");
+                    }
+                    Err(err) => {
+                        let msg = match err {
+                            ClipboardReadError::Text(detail) => {
+                                let sanitized = crate::transcript::display_single_line(&detail);
+                                format!("Clipboard text failed: {sanitized}")
+                            }
+                            ClipboardReadError::Image(detail) => {
+                                let sanitized = crate::transcript::display_single_line(&detail);
+                                format!("Clipboard image failed: {sanitized}")
+                            }
+                        };
+                        if let Some(key) = key
+                            && let Some(entry) = self.entry_mut(&key)
+                        {
+                            entry.notice = msg;
+                        } else {
+                            self.notice = msg;
                         }
                     }
                 }

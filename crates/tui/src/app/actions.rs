@@ -1667,7 +1667,9 @@ impl App {
                 {
                     session.cancel_all_active();
                     entry.notice = "Cancellation requested for active background tasks".into();
-                } else if let Some(work) = &entry.work {
+                } else if entry.turn_in_flight
+                    && let Some(work) = &entry.work
+                {
                     entry.notice = match session.cancel(work) {
                         Ok(()) => "Cancellation requested; waiting for actual result".into(),
                         Err(e) => e.to_string(),
@@ -2775,6 +2777,7 @@ impl App {
                     self.dirty = true;
                 }
             }
+            entry.tools.sync_human_wait(entry.has_pending_prompt(), now);
             if drain_session_events(entry, now) {
                 self.dirty = true;
             }
@@ -3499,44 +3502,33 @@ impl App {
         });
     }
 
-    pub(super) fn paste_clipboard_image(&mut self) {
+    pub(super) fn paste_clipboard(&mut self) {
         if !self.capacity() {
             return;
         }
-        let Some(entry) = self.entries.get_mut(self.selected) else {
-            self.notice = "Open a session first to attach clipboard images".into();
-            return;
-        };
-        if entry.session.is_none() {
-            entry.notice = "Open a session first to attach clipboard images".into();
-            return;
-        }
-        if entry.viewed_agent_id.is_some() {
-            entry.notice =
-                "Viewing child agent (read-only); run /agents main to attach images".into();
-            return;
-        }
-        if entry.busy.is_some() {
-            entry.notice = "Wait for the current session operation before attaching images".into();
-            return;
-        }
-        if entry.pending_images.len() >= tars_core::media::MAX_IMAGES_PER_MESSAGE {
-            entry.notice = format!(
-                "Cannot attach image: max {} images per message",
-                tars_core::media::MAX_IMAGES_PER_MESSAGE
-            );
-            return;
-        }
-        let key = entry.key.clone();
-        let reader = self.clipboard_image_reader.clone();
+        let key = self.entries.get(self.selected).map(|e| e.key.clone());
+        let text_reader = self.clipboard_text_reader.clone();
+        let image_reader = self.clipboard_image_reader.clone();
         self.spawn_job(
-            Some(key.clone()),
+            key.clone(),
             super::jobs::JobKind::ReadClipboardImage,
             async move {
-                let result = super::jobs::blocking(move || reader())
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Clipboard read task failed: {e}")));
-                Message::ClipboardImageReady { key, result }
+                let result = super::jobs::blocking(move || match text_reader() {
+                    Ok(Some(text)) if !text.is_empty() => {
+                        Ok(super::jobs::ClipboardPayload::Text(text))
+                    }
+                    Ok(_) => image_reader()
+                        .map(super::jobs::ClipboardPayload::Image)
+                        .map_err(super::jobs::ClipboardReadError::Image),
+                    Err(err) => Err(super::jobs::ClipboardReadError::Text(err)),
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(super::jobs::ClipboardReadError::Image(format!(
+                        "Clipboard read task failed: {e}"
+                    )))
+                });
+                Message::ClipboardReady { key, result }
             },
         );
     }

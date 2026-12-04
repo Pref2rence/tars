@@ -332,7 +332,7 @@ fn resize_scroll_and_switch_keep_draft_progress_and_do_not_submit() {
 }
 
 #[test]
-fn incremental_wrap_matches_full_grapheme_layout_across_split_unicode() {
+fn incremental_markdown_preview_matches_committed_layout_across_split_unicode() {
     let mut preview = crate::preview::Preview::default();
     preview.start(
         InvocationId {
@@ -341,27 +341,33 @@ fn incremental_wrap_matches_full_grapheme_layout_across_split_unicode() {
         },
         false,
     );
+    let theme = crate::render::theme::Theme::dark();
     for delta in [
-        "你", "好 ", "👩", "\u{200d}", "💻 ", "e", "\u{301}", "\n", "🙂xyz",
+        "你",
+        "好 ",
+        "👩",
+        "\u{200d}",
+        "💻 ",
+        "e",
+        "\u{301}",
+        "\n\n",
+        "## ",
+        "Head",
+        "ing\n\n",
+        "🙂xyz verified",
     ] {
         preview.append(delta, false);
-        preview.layout(6);
-        let full = Rows::wrap(
-            Arc::new(Transcript {
-                text: preview.text.clone(),
-                ..Transcript::default()
-            }),
-            6,
-            &crate::render::theme::Theme::dark(),
-        );
-        let visible = full.len()
-            - usize::from(
-                full.len() > 1 && full.row_text(full.len() - 1).is_some_and(|s| s.is_empty()),
-            );
-        for index in 0..visible {
-            assert_eq!(preview.line(index + 1), full.row_text(index).unwrap());
+        preview.layout_with_theme(12, &theme);
+        let expected = crate::markdown::render_markdown(&preview.text, 12, &theme);
+        for (index, expected_line) in expected.iter().enumerate() {
+            let expected_text: String = expected_line
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            assert_eq!(preview.plain_line_text(index + 1), expected_text);
         }
-        assert_eq!(preview.line_count(), visible + 1);
+        assert_eq!(preview.line_count(), expected.len() + 1);
     }
 }
 
@@ -549,7 +555,7 @@ fn one_row_viewport_warns_about_loss_and_truncation_and_scrolls_earlier_text() {
             &work("a"),
             0,
             ProgressUpdate::Text {
-                delta: "earlier你好\nlatest🙂\n".into(),
+                delta: "aaaaaaaaaaaaa earlier你好 latest🙂".into(),
                 truncated: true,
             },
         ))
@@ -585,7 +591,7 @@ fn warning_headers_share_scroll_geometry_and_pages_never_skip_body_rows() {
             &work("a"),
             0,
             ProgressUpdate::Text {
-                delta: (0..50).map(|i| format!("row-{i:02}\n")).collect(),
+                delta: (0..50).map(|i| format!("row-{i:02}\n\n")).collect(),
                 truncated: true,
             },
         ))

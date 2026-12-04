@@ -10,11 +10,16 @@ use tars_core::permission::escape_untrusted_text;
 
 const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CLIPBOARD_STDERR_BYTES: usize = 4096;
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
 
 /// Injectable reader seam returning `Ok(Some(bytes))`, `Ok(None)` (empty clipboard),
 /// or `Err(message)` without requiring a real desktop clipboard in tests.
 pub(crate) type ClipboardImageReader =
     Arc<dyn Fn() -> Result<Option<Vec<u8>>, String> + Send + Sync>;
+
+/// Injectable reader seam returning `Ok(Some(text))`, `Ok(None)` (no text on clipboard),
+/// or `Err(message)` without requiring a real desktop clipboard in tests.
+pub(crate) type ClipboardTextReader = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
 /// Structured error returned by system clipboard image reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +47,107 @@ pub(crate) type ClipboardImageResult = Result<Option<Vec<u8>>, ClipboardImageErr
 /// Build the default platform system clipboard image reader.
 pub(crate) fn default_clipboard_image_reader() -> ClipboardImageReader {
     Arc::new(|| read_system_clipboard_image().map_err(|err| err.to_string()))
+}
+
+/// Build the default platform system clipboard text reader.
+pub(crate) fn default_clipboard_text_reader() -> ClipboardTextReader {
+    Arc::new(read_system_clipboard_text)
+}
+
+/// Read UTF-8 text from the host clipboard with a 3-second timeout and 1 MiB cap.
+pub(crate) fn read_system_clipboard_text() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        read_macos_clipboard_text()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        read_linux_clipboard_text()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_clipboard_text() -> Result<Option<String>, String> {
+    match run_clipboard_command_with_timeout(
+        "pbpaste",
+        &[],
+        MAX_CLIPBOARD_TEXT_BYTES + 1,
+        CLIPBOARD_READ_TIMEOUT,
+    ) {
+        Ok(bytes) => {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            let text = String::from_utf8(bytes)
+                .map_err(|_| "Clipboard text is not valid UTF-8".to_owned())?;
+            Ok((!text.is_empty()).then_some(text))
+        }
+        Err(ClipboardImageError::Timeout) => Err("Clipboard text read timed out after 3s".into()),
+        Err(ClipboardImageError::TooLarge) => Err("Clipboard text exceeds 1 MiB limit".into()),
+        Err(ClipboardImageError::Unsupported(_)) => Ok(None),
+        Err(ClipboardImageError::Failed(msg)) => Err(msg),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_clipboard_text() -> Result<Option<String>, String> {
+    let max_bytes = MAX_CLIPBOARD_TEXT_BYTES + 1;
+    let map_text = |bytes: Vec<u8>| -> Result<Option<String>, String> {
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let text =
+            String::from_utf8(bytes).map_err(|_| "Clipboard text is not valid UTF-8".to_owned())?;
+        Ok((!text.is_empty()).then_some(text))
+    };
+    let wl_res = run_clipboard_command_with_timeout(
+        "wl-paste",
+        &["--no-newline"],
+        max_bytes,
+        CLIPBOARD_READ_TIMEOUT,
+    );
+    match wl_res {
+        Ok(bytes) => map_text(bytes),
+        Err(ClipboardImageError::Timeout) => Err("Clipboard text read timed out after 3s".into()),
+        Err(ClipboardImageError::TooLarge) => Err("Clipboard text exceeds 1 MiB limit".into()),
+        Err(wl_err) => {
+            let xclip_res = run_clipboard_command_with_timeout(
+                "xclip",
+                &["-selection", "clipboard", "-o"],
+                max_bytes,
+                CLIPBOARD_READ_TIMEOUT,
+            );
+            match xclip_res {
+                Ok(bytes) => map_text(bytes),
+                Err(ClipboardImageError::Timeout) => {
+                    Err("Clipboard text read timed out after 3s".into())
+                }
+                Err(ClipboardImageError::TooLarge) => {
+                    Err("Clipboard text exceeds 1 MiB limit".into())
+                }
+                Err(xclip_err) => {
+                    if is_linux_empty_clipboard_error(&wl_err)
+                        || is_linux_empty_clipboard_error(&xclip_err)
+                    {
+                        return Ok(None);
+                    }
+                    match (&wl_err, &xclip_err) {
+                        (
+                            ClipboardImageError::Unsupported(_),
+                            ClipboardImageError::Unsupported(_),
+                        ) => Ok(None),
+                        (ClipboardImageError::Unsupported(_), err)
+                        | (err, ClipboardImageError::Unsupported(_)) => Err(err.to_string()),
+                        (_, err) => Err(err.to_string()),
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Read raw image bytes from the host clipboard with a 3-second timeout and 5 MiB cap.

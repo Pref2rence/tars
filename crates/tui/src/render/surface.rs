@@ -30,12 +30,12 @@ fn footer_base_rows(width: u16) -> u16 {
 
 #[cfg(test)]
 pub(crate) fn footer_base_height(app: &App) -> u16 {
-    footer_base_height_for(app, u16::MAX)
+    footer_base_height_for(app, u16::MAX, u16::MAX)
 }
 
-fn footer_base_height_for(app: &App, width: u16) -> u16 {
+fn footer_base_height_for(app: &App, width: u16, height: u16) -> u16 {
     let entry = app.entries.get(app.selected);
-    let notice_rows = collect_notice_strings(app, entry).len().min(2) as u16;
+    let notice_rows = collect_footer_notices(app, entry, height).len() as u16;
     footer_base_rows(width) + notice_rows
 }
 
@@ -238,7 +238,7 @@ struct LayoutHeights {
 
 fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let header = header_height(height);
-    let footer_base = footer_base_height_for(app, width);
+    let footer_base = footer_base_height_for(app, width, height);
     if has_inline_confirm(app) {
         let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
         let avail = height.saturating_sub(header + footer_base + queue_bar);
@@ -1152,13 +1152,27 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             let sticky = viewport.sticky;
             let mut lines = Vec::with_capacity(height);
             let mut hits: Vec<Option<RowHit>> = Vec::with_capacity(height);
+            let tool_lines =
+                entry
+                    .tools
+                    .styled_lines(app.clock.now(), app.spinner_tick as usize, &theme);
+            let child_lines = if show_live_root {
+                build_child_progress_lines(app, entry, usize::from(regions[1].width), &theme)
+            } else {
+                Vec::new()
+            };
+            let user_shell_start = committed;
+            let error_start = user_shell_start + user_shell_count;
+            let tools_start = error_start + error_count;
+            let preview_start = tools_start + tool_lines.len();
+            let child_start = preview_start + entry.preview.line_count();
             if sticky && height == 1 {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
                 let label = entry.preview.compact_label();
                 let text = entry
                     .preview
-                    .line(start.saturating_sub(committed + user_shell_count + error_count));
+                    .plain_line_text(start.saturating_sub(preview_start));
                 let space = usize::from(regions[1].width).saturating_sub(label.width());
                 let mut tail = text.len();
                 let mut cells = 0;
@@ -1178,7 +1192,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             theme.muted
                         }),
                     ),
-                    Span::raw(&text[tail..]),
+                    Span::raw(text[tail..].to_owned()),
                 ]));
                 hits.push(None);
             } else if sticky {
@@ -1204,20 +1218,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     hits.push(None);
                 }
             }
-            let tool_lines =
-                entry
-                    .tools
-                    .styled_lines(app.clock.now(), app.spinner_tick as usize, &theme);
-            let child_lines = if show_live_root {
-                build_child_progress_lines(app, entry, usize::from(regions[1].width), &theme)
-            } else {
-                Vec::new()
-            };
-            let user_shell_start = committed;
-            let error_start = user_shell_start + user_shell_count;
-            let preview_start = error_start + error_count;
-            let tools_start = preview_start + entry.preview.line_count();
-            let child_start = tools_start + tool_lines.len();
             let active_find = app.find.as_ref().filter(|f| !f.query.is_empty()).map(|f| {
                 (
                     f.query.to_lowercase(),
@@ -1283,32 +1283,20 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         lines.push(line.clone());
                         hits.push(None);
                     }
-                } else if show_live_root && index < preview_start {
+                } else if show_live_root && index < tools_start {
                     if let Some(line) = entry.last_turn_error_lines.get(index - error_start) {
                         lines.push(line.clone());
                         hits.push(None);
                     }
-                } else if show_live_root && index < tools_start {
-                    let offset = index - preview_start;
-                    let text = entry.preview.line(offset);
-                    let style = match entry.preview.line_kind(offset) {
-                        crate::preview::PreviewLineKind::Label
-                        | crate::preview::PreviewLineKind::Reasoning => {
-                            Style::default().fg(theme.muted)
-                        }
-                        crate::preview::PreviewLineKind::Warning => Style::default().fg(theme.warn),
-                        crate::preview::PreviewLineKind::ToolDraft => {
-                            Style::default().fg(theme.accent)
-                        }
-                        crate::preview::PreviewLineKind::Body => Style::default(),
-                    };
-                    lines.push(Line::styled(text, style));
-                    hits.push(None);
-                } else if show_live_root && index < child_start {
+                } else if show_live_root && index < preview_start {
                     if let Some(line) = tool_lines.get(index - tools_start) {
                         lines.push(line.clone());
                         hits.push(None);
                     }
+                } else if show_live_root && index < child_start {
+                    let offset = index - preview_start;
+                    lines.push(entry.preview.styled_line(offset, &theme));
+                    hits.push(None);
                 } else if show_live_root && let Some(line) = child_lines.get(index - child_start) {
                     lines.push(line.clone());
                     hits.push(None);
@@ -1353,6 +1341,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             {
                 welcome(frame, app, regions[1], Some(entry), &theme);
             } else {
+                trim_trailing_orphaned_table_border(&mut lines);
                 frame.render_widget(Paragraph::new(lines), regions[1]);
             }
         }
@@ -1584,13 +1573,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             frame.render_widget(app.active_editor(), editor_area);
         }
     }
-    footer(frame, app, regions[8], heights.queue_bar > 0, &theme);
+    footer(
+        frame,
+        app,
+        regions[8],
+        area.height,
+        heights.queue_bar > 0,
+        &theme,
+    );
     if let Some(crate::app::Panel::Commands { query, selected }) = &app.panel {
         let matches = app.matching_slash_command_items(query);
+        let max_rows = usize::from(regions[1].height.saturating_sub(2)).clamp(1, 12);
         let desired_rows = if matches.is_empty() {
             if body.width < 33 { 2 } else { 1 }
         } else {
-            matches.len().min(8) as u16
+            matches.len().min(max_rows) as u16
         };
         let show_header = regions[1].height >= 2;
         let popup_height = (desired_rows + u16::from(show_header))
@@ -1629,10 +1626,11 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         && let Some(at_popup) = &app.at_popup
         && regions[1].height > 0
     {
+        let max_rows = usize::from(regions[1].height.saturating_sub(2)).clamp(1, 12);
         let desired_rows = if at_popup.candidates.is_empty() {
             if body.width < 29 { 2 } else { 1 }
         } else {
-            at_popup.candidates.len().min(8) as u16
+            at_popup.candidates.len().min(max_rows) as u16
         };
         let show_header = regions[1].height >= 2;
         let popup_height = (desired_rows + u16::from(show_header))
@@ -2093,14 +2091,19 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
     let waiting_hint = self_waiting.or(other_waiting);
 
     let raw_entry_notice = entry.map_or("", |e| e.notice.as_str());
-    let entry_notice = if raw_entry_notice == "Ready · new session" {
+    let hide_for_info_panel = matches!(app.panel, Some(crate::app::Panel::Info { .. }));
+    let entry_notice = if hide_for_info_panel
+        || raw_entry_notice == "Ready · new session"
+        || raw_entry_notice == "Opened; only materials are restored, not old work records"
+    {
         ""
     } else {
         raw_entry_notice
     };
     let mut notice = if app.notice.starts_with("Exit paused") {
         format!("Exit paused · resolve the save failure to quit.\n{entry_notice}")
-    } else if !app.notice.starts_with("Config:")
+    } else if !hide_for_info_panel
+        && !app.notice.starts_with("Config:")
         && !app.notice.starts_with("F2 ")
         && !app.notice.is_empty()
     {
@@ -2142,6 +2145,56 @@ fn permission_mode_style(mode: tars_core::permission::PermissionMode, theme: &Th
     }
 }
 
+fn trim_trailing_orphaned_table_border(lines: &mut Vec<Line<'_>>) {
+    while let Some(last) = lines.last() {
+        let text: String = last.spans.iter().map(|s| s.content.as_ref()).collect();
+        let trimmed = text.trim();
+        let is_orphaned_border = (trimmed.starts_with('┌') && trimmed.ends_with('┐'))
+            || (trimmed.starts_with('├') && trimmed.ends_with('┤'));
+        if is_orphaned_border {
+            lines.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+fn collect_footer_notices(app: &App, entry: Option<&Entry>, height: u16) -> Vec<String> {
+    let notices = collect_notice_strings(app, entry);
+    if height <= 14 {
+        notices
+            .into_iter()
+            .filter(|line| is_error_notice(line) || is_warning_notice(line))
+            .take(1)
+            .collect()
+    } else {
+        notices.into_iter().take(2).collect()
+    }
+}
+
+fn is_error_notice(line: &str) -> bool {
+    line.contains("failed")
+        || line.contains("Failed")
+        || line.contains("Model error:")
+        || line.contains("rejected")
+        || line.contains("Rejected")
+        || line.contains("timed out")
+        || line.contains("Timed out")
+        || line.contains("UNRESOLVED")
+        || line.starts_with("Error:")
+}
+
+fn is_warning_notice(line: &str) -> bool {
+    !is_error_notice(line)
+        && (line.starts_with("search unavailable:")
+            || line.contains("paused")
+            || line.contains("retained")
+            || line.contains("waiting for confirmation")
+            || line.contains("waiting for clarification")
+            || line.contains("Unknown command")
+            || line.contains("dark terminal"))
+}
+
 /// Permission mode, model, and reasoning effort shown as a legend on the composer's bottom border.
 ///
 /// This is the only place the mode and reasoning effort appear during normal
@@ -2152,7 +2205,10 @@ fn composer_badge(
     max_width: usize,
     theme: &Theme,
 ) -> Option<Line<'static>> {
-    if max_width < 16 {
+    // Subtract 2 border corners (`╰`/`╯`) and 2 horizontal border dashes (`─`) so
+    // the badge never overlaps or overwrites the rounded frame corners.
+    let inner_max = max_width.saturating_sub(4);
+    if inner_max < 7 {
         return None;
     }
     let raw_model = entry
@@ -2163,7 +2219,17 @@ fn composer_badge(
         .and_then(|e| e.session.as_ref())
         .and_then(|s| s.permission_mode())
         .map(|(m, _)| m);
-    let effort = if let Some(e) = entry {
+    let mode_label: Option<(&str, Style)> = if app.shell_mode {
+        Some((
+            "shell",
+            Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        mode.map(|m| (m.as_str(), permission_mode_style(m, theme)))
+    };
+    let effort = if app.shell_mode {
+        None
+    } else if let Some(e) = entry {
         e.session.as_ref().and_then(|session| {
             session.reasoning_effort().and_then(|effort| {
                 let is_off =
@@ -2195,19 +2261,27 @@ fn composer_badge(
                 }
             })
     };
-    let prefix_width = mode.map_or(0, |m| m.as_str().width() + 3);
+    let prefix_width = mode_label.map_or(0, |(label, _)| label.width() + 3);
     let suffix = effort.map(|e| format!(" · {e}")).unwrap_or_default();
-    let budget = max_width.saturating_sub(2 + prefix_width + suffix.width());
-    if budget < 8 {
-        return None;
-    }
+    let budget = inner_max.saturating_sub(2 + prefix_width + suffix.width());
     let muted = Style::default().fg(theme.muted);
+    if budget < 8 {
+        let (label, style) = mode_label?;
+        if label.width() + 2 > inner_max {
+            return None;
+        }
+        return Some(
+            Line::from(vec![
+                Span::styled(" ", muted),
+                Span::styled(label.to_owned(), style),
+                Span::styled(" ", muted),
+            ])
+            .alignment(Alignment::Right),
+        );
+    }
     let mut spans = vec![Span::styled(" ", muted)];
-    if let Some(m) = mode {
-        spans.push(Span::styled(
-            m.as_str().to_owned(),
-            permission_mode_style(m, theme),
-        ));
+    if let Some((label, style)) = mode_label {
+        spans.push(Span::styled(label.to_owned(), style));
         spans.push(Span::styled(" · ", muted));
     }
     spans.push(Span::styled(truncate_display_width(&model, budget), muted));
@@ -2218,7 +2292,14 @@ fn composer_badge(
     Some(Line::from(spans).alignment(Alignment::Right))
 }
 
-fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {
+fn footer(
+    frame: &mut Frame<'_>,
+    app: &App,
+    area: Rect,
+    terminal_height: u16,
+    show_queue: bool,
+    theme: &Theme,
+) {
     let entry = app.entries.get(app.selected);
     let show_esc_interrupt = entry.is_some_and(|e| {
         e.is_animating()
@@ -2227,6 +2308,7 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
             || e.workspace_agents_trust.is_some()
             || e.workspace_mcp_trust.is_some()
     });
+    let compact_width = area.width < 40;
     let message = if let Some(confirmation) = &app.confirmation {
         match confirmation {
             Confirmation::Quit {
@@ -2246,41 +2328,29 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
         }
     } else if app.quitting {
         "Saving and closing sessions; waiting for actual completion..."
-    } else if matches!(app.panel, Some(crate::app::Panel::Repair(_))) {
-        "↑↓ / PageUp/PageDown scroll · Esc back to draft"
-    } else if let Some(crate::app::Panel::Rewind(panel)) = &app.panel {
-        match panel.step {
-            crate::app::RewindStep::SelectPoint => {
-                "↑↓ / j k select · Enter choose mode · Esc close"
-            }
-            crate::app::RewindStep::SelectMode { .. } => {
-                "↑↓ / j k select · Enter rewind · Esc back"
-            }
-            crate::app::RewindStep::ConfirmForce { .. } => "y / Enter overwrite · n / Esc cancel",
-        }
     } else if let Some(crate::app::Panel::Info { title, .. }) = &app.panel {
         if title == crate::app::KEYBOARD_SHORTCUTS_TITLE {
             "↑↓ / PageUp PageDown scroll · ? / Enter / Space / Esc back"
         } else {
             "↑↓ / PageUp PageDown scroll · Esc back"
         }
-    } else if matches!(app.panel, Some(crate::app::Panel::Provider(_))) {
-        "↑↓ / Tab navigate · Enter confirm · Esc back"
-    } else if let Some(crate::app::Panel::Mcp(mcp)) = &app.panel {
-        if mcp.add_form.is_some() {
-            "Tab/↑↓ field · Space toggle · Enter save · Esc back"
-        } else if mcp.expanded {
-            "↑↓/jk select · Enter collapse · PgUp/PgDn scroll · r reconnect · Space toggle · a add · Esc close"
-        } else {
-            "↑↓/jk select · Enter details · r reconnect · Space toggle · a add · Esc close"
-        }
     } else if app.panel.is_some() {
-        "Type to filter · ↑↓ select · Enter choose · Esc back"
+        // Every interactive panel renders its own authoritative key hints inside
+        // the panel header/footer; avoid repeating or contradicting them here.
+        ""
     } else if has_inline_confirm(app) {
-        if app.has_active_text_draft() {
-            "Ctrl-P commands · Esc interrupt · Ctrl-C exit"
+        "Esc interrupt · Ctrl-C exit"
+    } else if compact_width {
+        if app.shell_mode {
+            if show_esc_interrupt {
+                "Esc stop · Ctrl-C"
+            } else {
+                "Enter run · Esc"
+            }
+        } else if show_esc_interrupt {
+            "Esc stop · Ctrl-C"
         } else {
-            "/ commands · Esc interrupt · Ctrl-C exit"
+            "Enter send"
         }
     } else if app.shell_mode {
         if show_esc_interrupt {
@@ -2299,8 +2369,8 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
     } else {
         "Enter send · Ctrl-J newline · / commands · Ctrl-C exit"
     };
-    let notice_strings = collect_notice_strings(app, entry);
-    let notice_rows = notice_strings.len().min(2) as u16;
+    let notice_strings = collect_footer_notices(app, entry, terminal_height);
+    let notice_rows = notice_strings.len() as u16;
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
     let stacked = area.width < FOOTER_STACK_BELOW;
     let chrome_rows = footer_base_rows(area.width);
@@ -2404,25 +2474,9 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
     let notice_lines: Vec<Line<'_>> = notice_strings
         .into_iter()
         .map(|line| {
-            let is_error = line.contains("failed")
-                || line.contains("Failed")
-                || line.contains("Model error:")
-                || line.contains("rejected")
-                || line.contains("Rejected")
-                || line.contains("timed out")
-                || line.contains("Timed out")
-                || line.contains("UNRESOLVED")
-                || line.starts_with("Error:");
-            let warning = !is_error
-                && (line.starts_with("search unavailable:")
-                    || line.contains("paused")
-                    || line.contains("retained")
-                    || line.contains("waiting for confirmation")
-                    || line.contains("waiting for clarification")
-                    || line.contains("Unknown command"));
-            let color = if is_error {
+            let color = if is_error_notice(&line) {
                 theme.err
-            } else if warning {
+            } else if is_warning_notice(&line) {
                 theme.warn
             } else {
                 theme.muted

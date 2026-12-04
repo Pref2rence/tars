@@ -87,6 +87,8 @@ pub(crate) struct Theme {
     pub(crate) primary: Color,
     /// Filled background for quiet blocks (user turns, later approval cards).
     pub(crate) surface: Color,
+    /// Foreground ink inside [`Self::surface`] blocks so contrast stays self-consistent.
+    pub(crate) surface_fg: Color,
     pub(crate) full_access: Color,
     pub(crate) diff_add: Color,
     pub(crate) diff_del: Color,
@@ -118,6 +120,7 @@ impl Theme {
             warn: Color::Yellow,
             primary: Color::Reset,
             surface: Color::Indexed(235),
+            surface_fg: Color::Reset,
             full_access: Color::LightRed,
             diff_add: Color::Green,
             diff_del: Color::Red,
@@ -143,6 +146,7 @@ impl Theme {
             warn: Color::Indexed(130),
             primary: Color::Reset,
             surface: Color::Indexed(255),
+            surface_fg: Color::Indexed(235),
             full_access: Color::Indexed(160),
             diff_add: Color::Indexed(28),
             diff_del: Color::Indexed(160),
@@ -168,6 +172,7 @@ impl Theme {
             warn: Color::LightYellow,
             primary: Color::Reset,
             surface: Color::Indexed(236),
+            surface_fg: Color::Reset,
             full_access: Color::LightRed,
             diff_add: Color::LightGreen,
             diff_del: Color::LightRed,
@@ -228,7 +233,7 @@ pub(crate) const THINKING_GLYPH: &str = "◇";
 /// Geometric glyph for succeeded tool cards in the committed transcript.
 pub(crate) const TOOL_OK_GLYPH: &str = "▸";
 /// Geometric glyph for succeeded live tools in [`crate::app::tool_progress::ToolView`].
-pub(crate) const TOOL_DONE_GLYPH: &str = "✓";
+pub(crate) const TOOL_DONE_GLYPH: &str = "▸";
 /// Geometric glyph for failed or denied tools.
 pub(crate) const TOOL_ERR_GLYPH: &str = "✗";
 /// Geometric glyph for unknown-outcome or not-executed tools.

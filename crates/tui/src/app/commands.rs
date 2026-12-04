@@ -703,7 +703,6 @@ impl App {
                         ),
                         entry.execution.clone(),
                         entry.status.clone(),
-                        entry.notice.clone(),
                     ]);
                     if let Some(status) = entry
                         .session
@@ -759,7 +758,6 @@ impl App {
                         }
                     }
                 }
-                lines.push(self.notice.clone());
                 self.panel = Some(Panel::Info {
                     title: "Session details".into(),
                     kind: InfoKind::Plain,
@@ -1355,10 +1353,11 @@ impl App {
         for entry in &mut self.entries {
             entry.preview.set_show_thinking(next);
         }
+        let theme = self.theme();
         if let Some(entry) = self.entries.get_mut(self.selected)
             && self.view_width > 0
         {
-            entry.preview.layout(self.view_width);
+            entry.preview.layout_with_theme(self.view_width, &theme);
         }
         self.set_active_notice(if next {
             "Streaming thinking preview: expanded (on)"
@@ -1430,6 +1429,9 @@ impl App {
         let resolved = mode.resolved_label(self.detected_terminal_dark);
         let msg = if mode == crate::render::theme::ThemeMode::Auto {
             format!("Theme set to auto ({resolved})")
+        } else if mode == crate::render::theme::ThemeMode::Light && self.detected_terminal_dark {
+            "Theme set to light (dark terminal detected; try /theme auto or /theme dark for contrast)"
+                .to_owned()
         } else {
             format!("Theme set to {resolved}")
         };
@@ -2417,6 +2419,7 @@ fn keyboard_shortcuts_lines() -> Vec<String> {
         "",
         "## Editing & Input",
         "- `Enter` / `Ctrl-S` send (or queue while running) · `Ctrl-J` / `Alt-Enter` newline · `Ctrl-G` / `/edit` external editor",
+        "- `Ctrl-V` / `Alt-V` paste text or image from clipboard (terminal paste also supported)",
         "- `↑` / `↓` prompt history · `Ctrl-R` reverse history search (`Ctrl-S` scope, `Enter` select, `Esc` cancel)",
         "- `Ctrl-Z` undo · `Ctrl-Y` redo",
         "- `Tab` complete `/command`, arguments (`/mode`, `/auto_compact`, `/rules`, `/agents`, `/resume`, `/export-md`, `/image`, `/model`, `/copy`, `/effort`, `/thinking`, `/notify`, `/theme`), or `@workspace/path`",

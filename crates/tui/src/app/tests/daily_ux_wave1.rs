@@ -792,7 +792,7 @@ async fn du10_tui_clipboard_image_paste_ctrl_v_alt_v_validation_and_limits() {
     assert!(app.entries[0].pending_images.is_empty());
     assert_eq!(
         app.entries[0].notice,
-        "Clipboard does not contain an image."
+        "Clipboard does not contain text or an image."
     );
 
     // 2. Ctrl+V attaches valid PNG as clipboard-1.png.

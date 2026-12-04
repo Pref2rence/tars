@@ -6,11 +6,30 @@ use crate::app::{
 };
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
+
+fn popup_overflow_title(
+    selected: usize,
+    total: usize,
+    visible: usize,
+    width: u16,
+) -> Option<Line<'static>> {
+    if total <= visible || visible == 0 {
+        return None;
+    }
+    let pos = selected.min(total - 1) + 1;
+    let hidden = total - visible;
+    let text = if width >= 46 {
+        format!(" {pos}/{total} · +{hidden} more ")
+    } else {
+        format!(" {pos}/{total} ")
+    };
+    Some(Line::from(text).alignment(Alignment::Right))
+}
 
 pub(super) fn commands_popup(
     frame: &mut Frame<'_>,
@@ -22,23 +41,29 @@ pub(super) fn commands_popup(
     theme: &Theme,
 ) {
     frame.render_widget(Clear, area);
+    let matches = app.matching_slash_command_items(query);
     let list_area = if show_header && area.height >= 2 {
         let title = if area.width < 66 {
             " Commands "
         } else {
             " Commands · ↑↓ select · Tab complete · Enter run · Esc close "
         };
-        let block = Block::default()
+        let mut block = Block::default()
             .borders(Borders::TOP)
             .border_style(Style::default().fg(theme.muted))
             .title(Span::styled(title, Style::default().fg(theme.muted)));
+        let visible_rows = usize::from(area.height.saturating_sub(1));
+        if let Some(overflow) =
+            popup_overflow_title(selected, matches.len(), visible_rows, area.width)
+        {
+            block = block.title(overflow.style(Style::default().fg(theme.accent)));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner
     } else {
         area
     };
-    let matches = app.matching_slash_command_items(query);
     if matches.is_empty() {
         let active_notice = app
             .entries
@@ -155,10 +180,19 @@ pub(super) fn at_popup(
         } else {
             " Files · ↑↓ select · Tab/Enter insert · Esc close "
         };
-        let block = Block::default()
+        let mut block = Block::default()
             .borders(Borders::TOP)
             .border_style(Style::default().fg(theme.muted))
             .title(Span::styled(title, Style::default().fg(theme.muted)));
+        let visible_rows = usize::from(area.height.saturating_sub(1));
+        if let Some(overflow) = popup_overflow_title(
+            popup.selected,
+            popup.candidates.len(),
+            visible_rows,
+            area.width,
+        ) {
+            block = block.title(overflow.style(Style::default().fg(theme.accent)));
+        }
         let inner = block.inner(area);
         frame.render_widget(block, area);
         inner

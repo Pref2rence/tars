@@ -6,7 +6,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tars_core::session::{ToolPhase, ToolProgress, ToolProgressSnapshot};
 
 const MAX_CALLS: usize = 128;
@@ -15,6 +15,8 @@ const MAX_CALLS: usize = 128;
 struct ToolTiming {
     started_at: Instant,
     finished_at: Option<Instant>,
+    paused_at: Option<Instant>,
+    paused_duration: Duration,
 }
 
 fn is_terminal_phase(phase: ToolPhase) -> bool {
@@ -44,6 +46,11 @@ impl ToolView {
                 return;
             }
             self.calls[idx] = call.clone();
+            if call.phase != ToolPhase::Waiting
+                && let Some(paused_at) = self.timings[idx].paused_at.take()
+            {
+                self.timings[idx].paused_duration += now.saturating_duration_since(paused_at);
+            }
             if is_terminal_phase(call.phase) {
                 self.timings[idx].finished_at.get_or_insert(now);
             } else {
@@ -54,6 +61,8 @@ impl ToolView {
             self.timings.push(ToolTiming {
                 started_at: now,
                 finished_at: is_terminal_phase(call.phase).then_some(now),
+                paused_at: None,
+                paused_duration: Duration::ZERO,
             });
         } else {
             self.truncated = true;
@@ -74,7 +83,14 @@ impl ToolView {
                 .unwrap_or(ToolTiming {
                     started_at: now,
                     finished_at: None,
+                    paused_at: None,
+                    paused_duration: Duration::ZERO,
                 });
+            if call.phase != ToolPhase::Waiting
+                && let Some(paused_at) = timing.paused_at.take()
+            {
+                timing.paused_duration += now.saturating_duration_since(paused_at);
+            }
             if is_terminal_phase(call.phase) {
                 timing.finished_at.get_or_insert(now);
             } else {
@@ -84,6 +100,19 @@ impl ToolView {
             self.timings.push(timing);
         }
         self.corrected = true;
+    }
+
+    /// Pause elapsed timers on queued/waiting tools while a human confirmation
+    /// or clarification card is open so human reading time is never billed as
+    /// tool execution duration.
+    pub fn sync_human_wait(&mut self, waiting_for_human: bool, now: Instant) {
+        for (call, timing) in self.calls.iter().zip(self.timings.iter_mut()) {
+            if call.phase == ToolPhase::Waiting && waiting_for_human {
+                timing.paused_at.get_or_insert(now);
+            } else if let Some(paused_at) = timing.paused_at.take() {
+                timing.paused_duration += now.saturating_duration_since(paused_at);
+            }
+        }
     }
 
     /// Drop calls already represented by committed materials (paired or unpaired).
@@ -153,11 +182,17 @@ impl ToolView {
             let timing = self.timings.get(idx).copied().unwrap_or(ToolTiming {
                 started_at: now,
                 finished_at: None,
+                paused_at: None,
+                paused_duration: Duration::ZERO,
             });
+            let is_waiting_approval =
+                call.phase == ToolPhase::Waiting && timing.paused_at.is_some();
+            let effective_now = timing.paused_at.unwrap_or(now);
             let elapsed = timing
                 .finished_at
-                .unwrap_or(now)
-                .saturating_duration_since(timing.started_at);
+                .unwrap_or(effective_now)
+                .saturating_duration_since(timing.started_at)
+                .saturating_sub(timing.paused_duration);
             let elapsed_str = format!("{:.1}s", elapsed.as_secs_f64());
 
             let parsed_args =
@@ -238,9 +273,14 @@ impl ToolView {
                 ));
             }
             // Success speaks for itself: no phase label and no `0.0s`.
-            // Problems and active work keep the timing; rule provenance is
-            // always kept so an allowed/denied rule stays visible.
-            if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
+            // When paused for user approval, show explicit waiting status
+            // instead of counting human confirmation time as tool duration.
+            if is_waiting_approval {
+                spans.push(Span::styled(
+                    " · waiting for approval",
+                    Style::default().fg(theme.muted),
+                ));
+            } else if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
                 spans.push(Span::styled(
                     format!(" · {elapsed_str}"),
                     Style::default().fg(theme.muted),

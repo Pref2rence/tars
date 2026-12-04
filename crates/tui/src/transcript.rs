@@ -2048,9 +2048,11 @@ fn truncate_chars(value: &str, max_bytes: usize) -> String {
     format!("{}…", &value[..end])
 }
 
-// Detail panels use the same grapheme/cell wrapping for drawing and scrolling.
+// Detail panels use word-level wrapping (falling back to grapheme wrapping
+// only when a single unbroken token exceeds `width`) for drawing and scrolling.
 // Yield borrowed visible rows; don't join or duplicate full result history on draw.
 pub(crate) fn detail_rows(lines: &[String], width: u16) -> impl Iterator<Item = &str> {
+    let max_width = usize::from(width.max(1));
     lines
         .iter()
         .flat_map(|text| text.split('\n'))
@@ -2058,14 +2060,34 @@ pub(crate) fn detail_rows(lines: &[String], width: u16) -> impl Iterator<Item = 
             let mut remaining = Some(line);
             std::iter::from_fn(move || {
                 let line = remaining.take()?;
-                let mut columns = 0;
+                if line.width() <= max_width {
+                    return Some(line);
+                }
+                let mut columns = 0usize;
+                let mut last_break_offset: Option<(usize, usize)> = None;
+                let mut hard_cut: Option<usize> = None;
                 for (offset, grapheme) in line.grapheme_indices(true) {
                     let cells = grapheme.width();
-                    if columns > 0 && columns + cells > usize::from(width.max(1)) {
-                        remaining = Some(&line[offset..]);
-                        return Some(&line[..offset]);
+                    if columns > 0 && columns + cells > max_width {
+                        hard_cut = Some(offset);
+                        break;
                     }
                     columns += cells;
+                    if grapheme.chars().all(char::is_whitespace) {
+                        last_break_offset = Some((offset, offset + grapheme.len()));
+                    }
+                }
+                if let Some((ws_start, ws_end)) = last_break_offset
+                    && ws_start > 0
+                    && hard_cut.is_some()
+                {
+                    let rest = &line[ws_end..];
+                    remaining = (!rest.is_empty()).then_some(rest);
+                    return Some(&line[..ws_start]);
+                }
+                if let Some(cut) = hard_cut {
+                    remaining = Some(&line[cut..]);
+                    return Some(&line[..cut]);
                 }
                 Some(line)
             })
@@ -2589,7 +2611,7 @@ fn wrap_user_turn(
         return;
     }
 
-    let text_style = Style::default().fg(theme.primary).bg(theme.surface);
+    let text_style = Style::default().fg(theme.surface_fg).bg(theme.surface);
     let gutter_style = Style::default().fg(theme.accent).bg(theme.surface);
     let pad = Line::from(Span::styled(" ".repeat(width), bg));
     let content_width = width - 2; // one column of outer padding on each side
@@ -2625,7 +2647,15 @@ fn wrap_user_turn(
 
 fn wrap_plain_body(body: &str, max_width: usize, out: &mut Vec<Line<'static>>) {
     for raw_line in body.split('\n') {
-        wrap_grapheme_line(raw_line, max_width, Style::default(), out);
+        if raw_line.is_empty() {
+            out.push(Line::default());
+        } else {
+            out.extend(crate::markdown::wrap_styled_line(
+                Line::raw(raw_line.to_owned()),
+                max_width,
+                &[],
+            ));
+        }
     }
 }
 

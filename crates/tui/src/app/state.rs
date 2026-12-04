@@ -1536,6 +1536,8 @@ pub(crate) struct App {
     pub(crate) clipboard_sink: Option<ClipboardSink>,
     /// Injectable system clipboard binary image reader (default spawns platform tool).
     pub(crate) clipboard_image_reader: input::image::ClipboardImageReader,
+    /// Injectable system clipboard UTF-8 text reader (default spawns platform tool).
+    pub(crate) clipboard_text_reader: input::image::ClipboardTextReader,
     /// Scratch composer used when no session entry exists yet.
     pub(crate) scratch_editor: TextArea<'static>,
     /// Collapsed large-paste chips for [`App::scratch_editor`].
@@ -1656,6 +1658,7 @@ impl App {
             recently_deleted: HashSet::new(),
             clipboard_sink: None,
             clipboard_image_reader: input::image::default_clipboard_image_reader(),
+            clipboard_text_reader: input::image::default_clipboard_text_reader(),
             scratch_editor: input::editor(),
             scratch_paste_store: input::PasteStore::default(),
             last_ctrl_c_cancel_at: None,
@@ -1690,6 +1693,14 @@ impl App {
     /// Update the detected terminal background polarity and invalidate cached styled rows.
     pub(crate) fn set_detected_terminal_dark(&mut self, detected_dark: bool) {
         self.detected_terminal_dark = detected_dark;
+        if detected_dark
+            && self.theme_mode == crate::render::theme::ThemeMode::Light
+            && self.notice.is_empty()
+        {
+            self.notice =
+                "Light theme active on dark terminal; run /theme auto or /theme dark for contrast"
+                    .into();
+        }
         self.refresh_theme_caches();
     }
 
@@ -1726,6 +1737,9 @@ impl App {
                 } else {
                     entry.history_rows = None;
                 }
+            }
+            if entry.preview.is_active() && width > 0 {
+                entry.preview.layout_with_theme(width, &theme);
             }
             if entry.last_turn_error.is_some() {
                 entry.rebuild_turn_error_lines(width, &theme);
@@ -1900,6 +1914,10 @@ impl App {
     /// Re-arm the 500 ms window whenever the visible approval or clarification
     /// changes, and mark the UI dirty when it starts or expires so the hint is redrawn.
     pub(crate) fn update_approval_guard(&mut self) {
+        let now = self.clock.now();
+        if let Some(entry) = self.entries.get_mut(self.selected) {
+            entry.tools.sync_human_wait(entry.has_pending_prompt(), now);
+        }
         let current = self.current_visible_approval();
         if current != self.last_visible_approval {
             self.last_visible_approval = current;

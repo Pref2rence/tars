@@ -109,12 +109,12 @@ impl App {
             self.view_height = height;
             self.refresh_size_flags();
             self.viewport_height = render::conversation_height(height, width, self);
+            let theme = self.theme();
             if let Some(entry) = self.entries.get_mut(self.selected)
                 && entry.preview.is_active()
             {
-                entry.preview.layout(self.view_width);
+                entry.preview.layout_with_theme(self.view_width, &theme);
             }
-            let theme = self.theme();
             let view_width = self.view_width;
             if let Some(super::Panel::Info {
                 kind,
@@ -674,7 +674,7 @@ impl App {
         if is_ctrl_v || is_alt_v {
             if key.kind == KeyEventKind::Press {
                 self.at_popup = None;
-                self.paste_clipboard_image();
+                self.paste_clipboard();
             }
             return;
         }
@@ -1570,7 +1570,7 @@ fn scroll_approval(entry: &mut super::Entry, code: KeyCode) {
 }
 
 impl App {
-    fn paste_into_composer(&mut self, text: &str) {
+    pub(super) fn paste_into_composer(&mut self, text: &str) {
         let shell_mode = self.shell_mode;
         let Some(entry) = self.entries.get_mut(self.selected) else {
             return;

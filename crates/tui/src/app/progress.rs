@@ -168,12 +168,15 @@ impl Entry {
     }
     pub fn viewport(&self, height: usize) -> ConversationViewport {
         let total = self.conversation_len();
-        let committed =
-            self.committed_rows() + self.user_shell_line_count() + self.error_line_count();
+        let before_preview = self.committed_rows()
+            + self.user_shell_line_count()
+            + self.error_line_count()
+            + self.tools.line_count();
         let base_end = total.saturating_sub(height);
         let headings = 1 + usize::from(self.preview.warning().is_some());
-        let sticky_at =
-            |start| self.viewed_agent_id.is_none() && self.preview.is_active() && start > committed;
+        let sticky_at = |start| {
+            self.viewed_agent_id.is_none() && self.preview.is_active() && start > before_preview
+        };
         // A one-row viewport combines label and tail text in the same row.
         // Short viewports reserve at most height-1 rows to retain body text.
         let reserve = |start| {
@@ -261,8 +264,9 @@ impl App {
                 break;
             }
         }
+        let theme = self.theme();
         if let Some(entry) = self.entries.get_mut(self.selected) {
-            entry.preview.layout(self.view_width);
+            entry.preview.layout_with_theme(self.view_width, &theme);
         }
     }
 }

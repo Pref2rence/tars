@@ -31,6 +31,7 @@ pub(super) fn app(dir: &std::path::Path) -> App {
         startup_action: StartupAction::Default,
     });
     app.clock = Clock::manual(std::time::Instant::now());
+    app.clipboard_text_reader = Arc::new(|| Ok(None));
     app
 }
 

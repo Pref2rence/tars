@@ -662,7 +662,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
         .unwrap();
     app.poll_progress();
 
-    // While streaming, preview holds plain wrapped text (no Markdown parsing) and label is visible.
+    // While streaming, preview renders live Markdown (headings, bold, fenced code) with the temporary label.
     assert!(app.entries[0].preview.is_active());
     let streaming_buf = render_buffer(&app, 100, 32);
     let streaming_screen = buffer_text(&streaming_buf);
@@ -671,12 +671,20 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
         "{streaming_screen}"
     );
     assert!(
-        streaming_screen.contains("# StreamHeading"),
+        !streaming_screen.contains("# StreamHeading"),
         "{streaming_screen}"
     );
-    assert!(has_styled_text(&streaming_buf, "# StreamHeading", |c| {
-        c.fg == Color::Reset && !c.modifier.contains(Modifier::UNDERLINED)
+    assert!(
+        streaming_screen.contains("StreamHeading"),
+        "{streaming_screen}"
+    );
+    assert!(has_styled_text(&streaming_buf, "StreamHeading", |c| {
+        c.modifier.contains(Modifier::BOLD)
     }));
+    assert!(has_styled_text(&streaming_buf, "stream_bold", |c| {
+        c.modifier.contains(Modifier::BOLD)
+    }));
+    assert!(streaming_screen.contains("╭─ rust"), "{streaming_screen}");
 
     // Turn finishes and commits materials -> preview clears and Markdown rich text renders.
     let result = Arc::new(tars_core::session::WorkResult::Run(

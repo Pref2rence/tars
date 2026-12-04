@@ -722,9 +722,17 @@ impl<'a> Renderer<'a> {
         cont_prefix: &[Span<'static>],
     ) {
         let mut natural = vec![1usize; num_cols];
+        let mut min_widths = vec![1usize; num_cols];
         for (c, cell) in table.headers.iter().enumerate() {
             let w: usize = cell.iter().map(Span::width).sum();
             natural[c] = natural[c].max(w);
+            let max_word = cell
+                .iter()
+                .flat_map(|s| s.content.split_whitespace())
+                .map(UnicodeWidthStr::width)
+                .max()
+                .unwrap_or(1);
+            min_widths[c] = min_widths[c].max(max_word).min(natural[c]);
         }
         for row in &table.rows {
             for (c, cell) in row.iter().enumerate() {
@@ -738,21 +746,30 @@ impl<'a> Renderer<'a> {
         let col_widths = if total_natural <= avail_content {
             natural
         } else {
-            let mut widths = vec![1usize; num_cols];
-            let mut remaining = avail_content.saturating_sub(num_cols);
+            let min_sum: usize = min_widths.iter().sum();
+            let base = if min_sum.saturating_mul(2) <= avail_content {
+                min_widths
+            } else {
+                vec![1usize; num_cols]
+            };
+            let mut widths = base.clone();
+            let mut remaining = avail_content.saturating_sub(base.iter().sum::<usize>());
+            let total_excess: usize = natural
+                .iter()
+                .zip(base.iter())
+                .map(|(&n, &b)| n.saturating_sub(b))
+                .sum();
             for (c, &nat) in natural.iter().enumerate() {
-                let target = if total_natural == 0 {
-                    1
+                let excess = nat.saturating_sub(base[c]);
+                let target_extra = if total_excess == 0 {
+                    0
                 } else {
-                    ((nat as u128 * avail_content as u128) / total_natural as u128) as usize
+                    ((excess as u128 * remaining as u128) / total_excess as u128) as usize
                 };
-                let extra = target
-                    .saturating_sub(1)
-                    .min(nat.saturating_sub(1))
-                    .min(remaining);
+                let extra = target_extra.min(excess);
                 widths[c] += extra;
-                remaining -= extra;
             }
+            remaining = avail_content.saturating_sub(widths.iter().sum::<usize>());
             while remaining > 0 {
                 let mut best: Option<(usize, usize)> = None;
                 for (c, &nat) in natural.iter().enumerate() {
@@ -829,6 +846,12 @@ impl<'a> Renderer<'a> {
 
         // Body rows
         for row in &table.rows {
+            let row_empty = row
+                .iter()
+                .all(|cell| cell.iter().all(|s| s.content.trim().is_empty()));
+            if row_empty {
+                continue;
+            }
             self.push_boxed_table_row(row, &col_widths, &table.alignments, &mut next_prefix);
         }
 

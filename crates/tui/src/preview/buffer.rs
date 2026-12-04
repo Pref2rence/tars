@@ -1,4 +1,9 @@
+use crate::render::theme::Theme;
 use causa::kernel::InvocationId;
+use ratatui::{
+    style::{Modifier, Style},
+    text::Line,
+};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -9,15 +14,6 @@ const MAX_STREAMING_TOOL_CALLS: usize = 32;
 const MAX_TOOL_NAME_BYTES: usize = 128;
 const MAX_TOOL_ARGS_BYTES: usize = 1024;
 const MAX_REASONING_VISIBLE_ROWS: usize = 6;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PreviewLineKind {
-    Label,
-    Warning,
-    Reasoning,
-    ToolDraft,
-    Body,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StreamingToolCall {
@@ -35,7 +31,12 @@ pub(crate) struct Preview {
     pub ready: bool,
     pub truncated: bool,
     pub lost: u64,
-    ranges: Vec<Range<usize>>,
+    stable_body_lines: Vec<Line<'static>>,
+    stable_body_bytes: usize,
+    stable_ends_with_block_break: bool,
+    tail_body_lines: Vec<Line<'static>>,
+    body_lines: Vec<Line<'static>>,
+    body_theme: Theme,
     reasoning_ranges: Vec<Range<usize>>,
     reasoning_header: String,
     tool_call_lines: Vec<String>,
@@ -57,10 +58,12 @@ impl Preview {
 
     pub fn start(&mut self, invocation: InvocationId, show_thinking: bool) {
         let lost = self.lost;
+        let body_theme = self.body_theme;
         *self = Self {
             invocation: Some(invocation),
             lost,
             show_thinking,
+            body_theme,
             ..Self::default()
         };
     }
@@ -71,7 +74,8 @@ impl Preview {
             self.refresh_reasoning_header();
             if self.width > 0 {
                 let width = self.width;
-                self.layout(width);
+                let theme = self.body_theme;
+                self.layout_with_theme(width, &theme);
             }
         }
     }
@@ -175,10 +179,18 @@ impl Preview {
         };
     }
 
+    #[cfg(test)]
     pub fn layout(&mut self, width: u16) {
+        let theme = self.body_theme;
+        self.layout_with_theme(width, &theme);
+    }
+
+    pub fn layout_with_theme(&mut self, width: u16, theme: &Theme) {
         let width = width.max(1);
         let collapsed = self.is_reasoning_collapsed();
-        let text_dirty = self.width != width || self.laid_out_bytes != self.text.len();
+        let theme_changed = self.body_theme != *theme;
+        let text_dirty =
+            self.width != width || theme_changed || self.laid_out_bytes != self.text.len();
         let reasoning_dirty = !self.reasoning.is_empty()
             && !collapsed
             && (self.width != width
@@ -196,18 +208,83 @@ impl Preview {
         }
 
         if text_dirty {
+            if self.width != width || theme_changed || self.stable_body_bytes > self.text.len() {
+                self.stable_body_lines.clear();
+                self.stable_body_bytes = 0;
+                self.stable_ends_with_block_break = false;
+            }
+            self.body_theme = *theme;
+
+            // Freeze finished top-level blocks at safe `\n\n` boundaries so active
+            // streaming only re-parses the tail block/paragraph.
+            while let Some(split_rel) =
+                find_safe_markdown_split(&self.text[self.stable_body_bytes..])
+            {
+                let split_abs = self.stable_body_bytes + split_rel;
+                let chunk = &self.text[self.stable_body_bytes..split_abs];
+                let rendered = crate::markdown::render_markdown(chunk, width, theme);
+                if !rendered.is_empty() {
+                    if !self.stable_body_lines.is_empty() && self.stable_ends_with_block_break {
+                        self.stable_body_lines.push(Line::default());
+                    }
+                    self.stable_body_lines.extend(rendered);
+                }
+                self.stable_body_bytes = split_abs;
+                self.stable_ends_with_block_break = true;
+            }
+
+            // Guard against unbounded O(N^2) re-parsing on a giant single block
+            // without `\n\n` (e.g. dense byte streams or combining-mark runs).
+            if self.text.len().saturating_sub(self.stable_body_bytes) > MAX_REFLOW_TAIL {
+                let mut target = self.text.len() - MAX_REFLOW_TAIL;
+                while target < self.text.len() && !self.text.is_char_boundary(target) {
+                    target += 1;
+                }
+                if target > self.stable_body_bytes && target < self.text.len() {
+                    let search_end = (target + 256).min(self.text.len().saturating_sub(1));
+                    if let Some(rel) = self.text[target..search_end]
+                        .find('\n')
+                        .or_else(|| self.text[target..search_end].find(' '))
+                    {
+                        target += rel + 1;
+                    }
+                    let chunk = &self.text[self.stable_body_bytes..target];
+                    let rendered = crate::markdown::render_markdown(chunk, width, theme);
+                    if !rendered.is_empty() {
+                        if !self.stable_body_lines.is_empty() && self.stable_ends_with_block_break {
+                            self.stable_body_lines.push(Line::default());
+                        }
+                        self.stable_body_lines.extend(rendered);
+                    }
+                    self.stable_body_bytes = target;
+                    self.stable_ends_with_block_break = false;
+                }
+            }
+
+            let tail = &self.text[self.stable_body_bytes..];
             #[cfg(test)]
-            let reflow = Some(&mut self.reflow_bytes);
-            #[cfg(not(test))]
-            let reflow = None;
-            wrap_incremental(
-                &self.text,
-                &mut self.ranges,
-                self.width,
-                self.laid_out_bytes,
-                width,
-                reflow,
-            );
+            {
+                self.reflow_bytes += tail.len();
+            }
+            self.tail_body_lines = crate::markdown::render_markdown(tail, width, theme);
+
+            self.body_lines.clear();
+            let has_other_stream =
+                !self.reasoning.is_empty() || (!self.ready && !self.tool_calls.is_empty());
+            if !self.text.is_empty() || !has_other_stream {
+                self.body_lines
+                    .extend(self.stable_body_lines.iter().cloned());
+                if !self.stable_body_lines.is_empty()
+                    && !self.tail_body_lines.is_empty()
+                    && self.stable_ends_with_block_break
+                {
+                    self.body_lines.push(Line::default());
+                }
+                self.body_lines.extend(self.tail_body_lines.iter().cloned());
+                if self.body_lines.is_empty() && !has_other_stream {
+                    self.body_lines.push(Line::default());
+                }
+            }
         }
 
         self.refresh_reasoning_header();
@@ -249,7 +326,7 @@ impl Preview {
 
     #[cfg(test)]
     pub fn index_bytes(&self) -> usize {
-        self.ranges.capacity() * std::mem::size_of::<Range<usize>>()
+        self.body_lines.capacity() * std::mem::size_of::<Line<'static>>()
     }
 
     pub fn label(&self) -> &'static str {
@@ -300,9 +377,7 @@ impl Preview {
         if self.text.is_empty() && has_other_stream {
             return 0;
         }
-        let trailing_blank =
-            self.ranges.len() > 1 && self.ranges.last().is_some_and(Range::is_empty);
-        self.ranges.len() - usize::from(trailing_blank)
+        self.body_lines.len()
     }
 
     fn visible_tool_draft_rows(&self) -> usize {
@@ -328,23 +403,26 @@ impl Preview {
             + self.visible_tool_draft_rows()
     }
 
-    fn resolve_line(&self, index: usize) -> (&str, PreviewLineKind) {
+    pub fn styled_line(&self, index: usize, theme: &Theme) -> Line<'static> {
         if !self.is_active() {
-            return ("", PreviewLineKind::Body);
+            return Line::default();
         }
         if index == 0 {
-            return (self.label(), PreviewLineKind::Label);
+            return Line::styled(self.label(), Style::default().fg(theme.muted));
         }
         let mut index = index - 1;
         if let Some(warning) = self.warning() {
             if index == 0 {
-                return (warning, PreviewLineKind::Warning);
+                return Line::styled(warning, Style::default().fg(theme.warn));
             }
             index -= 1;
         }
         if !self.reasoning.is_empty() {
             if index == 0 {
-                return (&self.reasoning_header, PreviewLineKind::Reasoning);
+                return Line::styled(
+                    self.reasoning_header.clone(),
+                    Style::default().fg(theme.muted),
+                );
             }
             index -= 1;
             let (tail_start, tail_count) = self.reasoning_tail_window();
@@ -353,34 +431,99 @@ impl Preview {
                     .reasoning_ranges
                     .get(tail_start + index)
                     .map_or("", |range| &self.reasoning[range.clone()]);
-                return (text, PreviewLineKind::Reasoning);
+                return Line::styled(text.to_owned(), Style::default().fg(theme.muted));
             }
             index -= tail_count;
         }
         let body_rows = self.visible_body_rows();
         if index < body_rows {
-            let text = self
-                .ranges
-                .get(index)
-                .map_or("", |range| &self.text[range.clone()]);
-            return (text, PreviewLineKind::Body);
+            return self.body_lines.get(index).cloned().unwrap_or_default();
         }
         index -= body_rows;
         if !self.ready
             && let Some(line) = self.tool_call_lines.get(index)
         {
-            return (line.as_str(), PreviewLineKind::ToolDraft);
+            return Line::styled(
+                line.clone(),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
         }
-        ("", PreviewLineKind::Body)
+        Line::default()
     }
 
-    pub fn line(&self, index: usize) -> &str {
-        self.resolve_line(index).0
+    pub fn plain_line_text(&self, index: usize) -> String {
+        let line = self.styled_line(index, &self.body_theme);
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
     }
+}
 
-    pub fn line_kind(&self, index: usize) -> PreviewLineKind {
-        self.resolve_line(index).1
+fn find_safe_markdown_split(text: &str) -> Option<usize> {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut offset = 0usize;
+    let mut prev_line_trimmed = "";
+    let mut prev_was_blank = false;
+
+    for raw_line in text.split_inclusive('\n') {
+        let line_no_nl = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        let trimmed = line_no_nl.trim();
+
+        if let Some((fc, flen)) = fence {
+            let trimmed_start = line_no_nl.trim_start();
+            let count = trimmed_start.bytes().take_while(|&b| b == fc).count();
+            if count >= flen && trimmed_start[count..].trim().is_empty() {
+                fence = None;
+            }
+            prev_was_blank = false;
+            prev_line_trimmed = trimmed;
+            offset += raw_line.len();
+            continue;
+        }
+
+        if prev_was_blank && !trimmed.is_empty() && raw_line.ends_with('\n') {
+            let safe_next = !line_no_nl.starts_with([' ', '\t', '>', '|', '-', '*', '+'])
+                && !line_no_nl
+                    .bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_digit());
+            let safe_prev = !prev_line_trimmed.starts_with(['>', '|', '-', '*', '+']);
+            if safe_next && safe_prev {
+                return Some(offset);
+            }
+        }
+
+        if let Some((fc, flen)) = parse_fence_open(line_no_nl) {
+            fence = Some((fc, flen));
+        }
+
+        prev_was_blank = trimmed.is_empty() && raw_line.ends_with('\n');
+        if !prev_was_blank {
+            prev_line_trimmed = trimmed;
+        }
+        offset += raw_line.len();
     }
+    None
+}
+
+fn parse_fence_open(line: &str) -> Option<(u8, usize)> {
+    let leading = line.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 {
+        return None;
+    }
+    let rest = &line.as_bytes()[leading..];
+    let fc = *rest.first()?;
+    if fc != b'`' && fc != b'~' {
+        return None;
+    }
+    let count = rest.iter().take_while(|&&b| b == fc).count();
+    if count < 3 {
+        return None;
+    }
+    if fc == b'`' && rest[count..].contains(&b'`') {
+        return None;
+    }
+    Some((fc, count))
 }
 
 fn append_escaped_multiline(

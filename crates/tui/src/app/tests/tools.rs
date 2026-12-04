@@ -184,7 +184,7 @@ async fn three_real_protocols_read_actual_workspace_and_tool_details_are_on_dema
         })
         .await;
         let current = screen(&app);
-        assert!(current.contains("✓ Read"), "{current}");
+        assert!(current.contains("▸ Read"), "{current}");
         assert!(
             app.entries[0]
                 .tools
