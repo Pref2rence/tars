@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+### Added
+
+- **Working Episodes, live intermediate-commentary splitting, and folded activity trails**: Unspoken thinking + tool rounds group into coherent Working Episodes (`◇ Thought for X.Xs, ~N tokens` / `◇ Thinking…` at top, indented tools folded across rounds into `◆ Explored ...` / `◆ Searched ...` / `◆ Ran ... commands`, and `─ Worked for X.Xs ─` before replies); intermediate explanatory text archives prior live episodes mid-turn without waiting for turn end while discarding aborted same-invocation stream retries.
+- **Sticky user prompt pin with `Done` / `interrupted` status badge**: Scrolled active/historical `UserTurn` blocks pin as a 3-row `surface` header (`› <prompt>`) with a click-to-jump target, displaying right-aligned `Done` (once finished with a final reply) or `interrupted` (when interrupted/cancelled/unpaired), omitted while a turn is actively running.
+- **Unified runtime `<system-reminder>` pipeline & workspace raster image reads**: Added unified `<system-reminder>` injection and folded muted display across turns (`e06c22d`), plus bounded workspace raster image inspection in `read_file` (`8d4303f`).
+- **Per-model thinking efforts, `max_output_tokens`, SQLite effort memory, and `-p --effort`**: Added per-model `enabled_reasoning_efforts`, `default_reasoning_effort`, and `max_output_tokens` in Step 4 of `/provider`, SQLite `model_reasoning_preferences` persistence, and `-p --effort` CLI support (`362137d`, `4024c72`, `eadaf8e`).
+- **TUI visual & interaction ergonomics**: Quiet centered borderless transcript blocks with folded/timed thinking history (`6c8f2fe`, `854a4f1`), mouse drag-selection copy via OSC 52 and native clipboard (`854a4f1`), compact header/footer chrome with content-area notices (retiring `"Input accepted; Ctrl-C cancels this work"` from the bottom chrome bar), swapped `!` (local/silent) vs `!!` (attach-next-turn) workspace shell modes (`4a7d5e2`), and `workspace-access` permission mode (replacing `accept-edits` with serde/CLI aliases and narrowing `Shift-Tab` to `ask` ↔ `workspace-access`).
+
+### Changed
+
+- **Non-blocking `Preparing <tool>` & `Running <tool>` ownership in bottom activity bar**: Streaming `ToolCallDelta` drafts (`⠋ Preparing ...`) and active `Waiting` / `Running` tool executions render solely in the fixed bottom activity bar (or inline approval cards) rather than duplicating rows or causing pop-in/pop-out churn inside Working Episodes; finished `run_command` (`Bash`) calls count directly into `commands`.
+- **Async-only subagents, clearer child attribution, and repair guidance**: Made `spawn_agent` / `message_agent` async-only with the reusable `general` preset (`325fee9`), numbered concurrent child agents (`[explore #1]`, `[explore #2]`), raised default timeouts (`ca244f4`), and clarified interrupted-material repair prompts (`c8ae557`).
+- **Docs & CI**: Redesigned `README.md` with CLI reference and benchmark charts (`f2c7a08`), updated `install.sh` upstream URL (`957dd62`), and tuned GitHub Actions workflows with Node 24 actions, Rust caching, concurrency, and workspace non-dev checks (`23486aa`, `379eda5`, `1a02953`).
+
+### Fixed
+
+- **UTF-8 multi-byte streaming safety & blank-gap stability**: Fixed char-boundary clamping past `MAX_REFLOW_TAIL` in `Preview::wrap_incremental` when streaming long CJK text without blank lines, suppressed phantom `Streaming…` banners while body text is empty/whitespace, eliminated blank gaps above child agent progress (`a1e093a`), and retired stale `Tool observations incomplete` warnings once committed materials settle while preserving `tools.corrected` (`efcf017`, `c4ad490`).
+- **TUI theme & layout polish**: Fixed inline code contrast, dark surface ink, `COLORFGBG` fallback (`e248823`), streaming Markdown block alignment, and paused human-approval tool timers (`cd0711b`).
+
 ## [0.2.1] - 2026-12-01
 
 ### Added
