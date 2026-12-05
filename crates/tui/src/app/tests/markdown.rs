@@ -668,7 +668,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     let streaming_buf = render_buffer(&app, 100, 32);
     let streaming_screen = buffer_text(&streaming_buf);
     assert!(
-        streaming_screen.contains("Generating · temporary"),
+        streaming_screen.contains("Streaming…"),
         "{streaming_screen}"
     );
     assert!(
@@ -727,10 +727,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
 
     let final_buf = render_buffer(&app, 100, 32);
     let final_screen = buffer_text(&final_buf);
-    assert!(
-        !final_screen.contains("Generating · temporary"),
-        "{final_screen}"
-    );
+    assert!(!final_screen.contains("Streaming…"), "{final_screen}");
     assert!(!final_screen.contains("# StreamHeading"), "{final_screen}");
     assert!(has_styled_text(&final_buf, "StreamHeading", |c| {
         c.fg == ACCENT && c.modifier.contains(Modifier::BOLD | Modifier::UNDERLINED)

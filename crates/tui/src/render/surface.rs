@@ -1201,6 +1201,42 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
             Span::styled(suffix, Style::default().fg(theme.muted)),
         ]
     } else if entry.preview.is_active()
+        && !entry.preview.ready
+        && !entry.preview.tool_calls.is_empty()
+    {
+        let tool_desc = if entry.preview.tool_calls.len() == 1 {
+            let call = &entry.preview.tool_calls[0];
+            let name = call.name.trim();
+            if name.is_empty() {
+                "Preparing tool".to_owned()
+            } else {
+                let parsed_args = serde_json::from_str::<serde_json::Value>(&call.arguments).ok();
+                let (title, target) = crate::transcript::friendly_tool_title_and_target(
+                    name,
+                    parsed_args.as_ref(),
+                    None,
+                    None,
+                );
+                match target {
+                    Some(target) if !target.is_empty() => format!("Preparing {title} ({target})"),
+                    _ => format!("Preparing {title}"),
+                }
+            }
+        } else {
+            format!("Preparing {} tools", entry.preview.tool_calls.len())
+        };
+        let elapsed = elapsed_suffix(entry.turn_started_at, now);
+        vec![
+            Span::styled(
+                format!("{spinner} {tool_desc}"),
+                Style::default().fg(theme.accent),
+            ),
+            Span::styled(
+                format!("{elapsed}  ·  Esc to interrupt"),
+                Style::default().fg(theme.muted),
+            ),
+        ]
+    } else if entry.preview.is_active()
         && !entry.preview.reasoning.is_empty()
         && entry.preview.text.is_empty()
         && !entry.preview.ready

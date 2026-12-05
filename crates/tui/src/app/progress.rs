@@ -618,7 +618,7 @@ impl Entry {
         }
 
         let committed_tail_tools = tail.map_or(&[][..], |t| t.raw_tools);
-        let mut tool_lines = self.tools.styled_episode_lines(
+        let tool_lines = self.tools.styled_episode_lines(
             committed_tail_tools,
             has_thinking,
             max_width,
@@ -626,16 +626,13 @@ impl Entry {
             spinner_frame,
             theme,
         );
-        if self.preview.is_active() {
-            tool_lines.extend(self.preview.tool_draft_lines(has_thinking, theme));
-        }
         let has_tools = !tool_lines.is_empty();
         for line in tool_lines {
             lines.push(line);
             hits.push(None);
         }
 
-        let show_worked = has_tools && self.preview.is_active() && !self.preview.text.is_empty();
+        let show_worked = has_tools && self.preview.is_active() && self.preview.has_body_surface();
         if show_worked && let Some(elapsed) = self.live_episode.closed_worked_elapsed {
             lines.push(crate::transcript::format_worked_divider_line(
                 elapsed, theme,

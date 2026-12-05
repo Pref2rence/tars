@@ -85,7 +85,7 @@ fn provisional_unicode_is_visible_before_completion_without_mutating_history() {
         .unwrap();
     app.poll_progress();
     let rendered = screen(&app, 80, 24);
-    assert!(rendered.contains("Generating · temporary"), "{rendered}");
+    assert!(rendered.contains("Streaming…"), "{rendered}");
     assert!(
         rendered.contains("你") && rendered.contains("👩‍💻"),
         "{rendered}"
@@ -118,10 +118,7 @@ fn multiple_rounds_reset_preview_and_ready_does_not_claim_commit() {
     app.poll_progress();
     assert!(app.entries[0].preview.ready);
     let rendered = screen(&app, 100, 24);
-    assert!(
-        rendered.contains("Temporary output · awaiting result"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("Finalizing…"), "{rendered}");
     assert_eq!(app.entries[0].execution, "Running");
     sender
         .send(event(&work("a"), 1, ProgressUpdate::ModelStarted))
@@ -216,7 +213,7 @@ fn lag_event_and_preview_limits_are_visible_and_utf8_safe() {
     assert!(preview.text.len() <= MAX_PREVIEW_BYTES);
     assert!(preview.text.is_char_boundary(preview.text.len()));
     let rendered = screen(&app, 80, 24);
-    assert!(rendered.contains("Generating · temporary"), "{rendered}");
+    assert!(rendered.contains("Streaming…"), "{rendered}");
     assert!(rendered.contains("Preview incomplete"), "{rendered}");
     assert!(
         rendered.contains("lost") && rendered.contains("truncated"),
@@ -566,11 +563,11 @@ fn one_row_viewport_warns_about_loss_and_truncation_and_scrolls_earlier_text() {
     app.event(Event::Resize(30, 12));
     assert_eq!(render::conversation_height(12, 30, &app), 1);
     let rendered = screen(&app, 30, 12);
-    assert!(rendered.contains("Temp lost/cut"), "{rendered}");
+    assert!(rendered.contains("Live lost/cut"), "{rendered}");
     assert!(rendered.contains("🙂"), "{rendered}");
     app.event(key(KeyCode::PageUp));
     let rendered = screen(&app, 30, 12);
-    assert!(rendered.contains("Temp lost/cut"), "{rendered}");
+    assert!(rendered.contains("Live lost/cut"), "{rendered}");
     assert!(
         rendered.contains("你") || rendered.contains("好"),
         "{rendered}"
@@ -700,7 +697,7 @@ fn reasoning_streams_up_to_six_rows_and_collapses_when_body_or_ready_arrives() {
 }
 
 #[test]
-fn tool_call_drafts_stream_compact_lines_and_hide_after_ready_or_next_round() {
+fn tool_call_drafts_stream_in_activity_bar_without_scrolling_and_hide_after_ready() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
     app.view_width = render::transcript_width(80);
@@ -710,6 +707,9 @@ fn tool_call_drafts_stream_compact_lines_and_hide_after_ready_or_next_round() {
     sender
         .send(event(&work("t1"), 0, ProgressUpdate::ModelStarted))
         .unwrap();
+    app.poll_progress();
+    let baseline_rows = app.entries[0].conversation_len();
+
     sender
         .send(event(
             &work("t1"),
@@ -723,8 +723,9 @@ fn tool_call_drafts_stream_compact_lines_and_hide_after_ready_or_next_round() {
         ))
         .unwrap();
     app.poll_progress();
+    assert_eq!(app.entries[0].conversation_len(), baseline_rows);
     let rendered = screen(&app, 80, 24);
-    assert!(rendered.contains("⠋ Preparing read_file"), "{rendered}");
+    assert!(rendered.contains("⠋ Preparing Read"), "{rendered}");
 
     sender
         .send(event(
@@ -739,19 +740,37 @@ fn tool_call_drafts_stream_compact_lines_and_hide_after_ready_or_next_round() {
         ))
         .unwrap();
     app.poll_progress();
+    assert_eq!(app.entries[0].conversation_len(), baseline_rows);
     let rendered = screen(&app, 80, 24);
     assert!(
-        rendered.contains("⠋ Preparing read_file: {\"path\": \"src/lib.rs\"}"),
+        rendered.contains("⠋ Preparing Read (src/lib.rs)"),
         "{rendered}"
     );
 
-    // Ready hides Preparing draft lines so formal ToolProgress does not duplicate.
+    sender
+        .send(event(
+            &work("t1"),
+            0,
+            ProgressUpdate::ToolCallDelta {
+                call_index: 1,
+                name_delta: Some("search_text".into()),
+                arguments_delta: None,
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    app.poll_progress();
+    assert_eq!(app.entries[0].conversation_len(), baseline_rows);
+    let rendered = screen(&app, 80, 24);
+    assert!(rendered.contains("⠋ Preparing 2 tools"), "{rendered}");
+
+    // Ready hides Preparing indicator so formal ToolProgress takes over cleanly.
     sender
         .send(event(&work("t1"), 0, ProgressUpdate::ModelOutputReady))
         .unwrap();
     app.poll_progress();
     let rendered = screen(&app, 80, 24);
-    assert!(!rendered.contains("Preparing read_file"), "{rendered}");
+    assert!(!rendered.contains("Preparing "), "{rendered}");
 
     // Next round ModelStarted resets both reasoning and tool drafts cleanly.
     sender
@@ -986,5 +1005,129 @@ fn ep01_ep02_ep03_ep04_multi_round_episode_merges_thinking_folds_reads_and_close
     assert!(
         thought_pos < tools_pos && tools_pos < worked_pos && worked_pos < answer_pos,
         "{reply_screen}"
+    );
+}
+
+#[test]
+fn long_multibyte_chinese_stream_without_blank_lines_never_panics() {
+    let mut preview = crate::preview::Preview::default();
+    preview.start(
+        InvocationId {
+            turn_id: TurnId::new("cn"),
+            round_id: RoundId(0),
+        },
+        false,
+    );
+    let theme = crate::render::theme::Theme::dark();
+    // Stream multi-byte 3-byte Chinese characters past MAX_REFLOW_TAIL (4096 bytes) so
+    // `target + 256` traverses inside '全' across successive byte offsets.
+    let chunk = "全";
+    for i in 0..2100 {
+        preview.append(chunk, false);
+        if i >= 1350 {
+            preview.layout_with_theme(80, &theme);
+        }
+    }
+    assert!(preview.text.len() > 5000);
+    assert!(preview.line_count() > 1);
+}
+
+#[test]
+fn preview_lost_without_text_does_not_show_streaming_banner_or_blank_gap_before_child() {
+    use causa::kernel::ToolResultStatus;
+    use tars_core::session::{ToolPhase, ToolProgress};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+    let (entry, sender) = entry("c1", app.view_width, 128);
+    app.entries.push(entry);
+
+    sender
+        .send(event(&work("c1"), 0, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("c1"),
+            0,
+            ProgressUpdate::Reasoning {
+                delta: "checking recall mechanism".into(),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    sender
+        .send(event(
+            &work("c1"),
+            0,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("c1").turn_id,
+                    round_id: RoundId(0),
+                },
+                call_block_id: causa::runtime::new_block_id(),
+                tool_name: "read_file".into(),
+                arguments_summary: "{\"path\":\"src/lib.rs\"}".into(),
+                phase: ToolPhase::Committed,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+
+    app.entries[0].preview.lost = 41;
+    app.entries[0]
+        .child_progress
+        .push(crate::app::state::ChildAgentLiveState {
+            agent_id: "child-1".into(),
+            name: "explore".into(),
+            operation_id: "op-1".into(),
+            status_label: "Thinking".into(),
+            started_at: app.clock.now(),
+        });
+
+    let terminal_rows = |app: &crate::app::App| -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| render::draw(frame, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+            .collect()
+    };
+
+    let rows = terminal_rows(&app);
+    let joined = rows.join("\n");
+    assert!(!joined.contains("Streaming…"), "{joined}");
+    assert!(!joined.contains("Preview incomplete"), "{joined}");
+    let explore_idx = rows
+        .iter()
+        .position(|line| line.contains("[explore]"))
+        .expect("[explore] child progress row must render");
+    assert!(
+        explore_idx > 0 && rows[explore_idx - 1].contains("Read"),
+        "expected [explore] immediately below episode tool row without blank line:\n{joined}"
+    );
+
+    // Even once body text begins (even with trailing blank lines), no blank line precedes [explore].
+    sender
+        .send(event(&work("c1"), 0, text("Analysis heading\n\n")))
+        .unwrap();
+    app.poll_progress();
+    let rows = terminal_rows(&app);
+    let joined = rows.join("\n");
+    assert!(joined.contains("Streaming…"), "{joined}");
+    assert!(joined.contains("Preview incomplete"), "{joined}");
+    let explore_idx = rows
+        .iter()
+        .position(|line| line.contains("[explore]"))
+        .expect("[explore] child progress row must render");
+    assert!(
+        explore_idx > 0 && rows[explore_idx - 1].contains("Analysis heading"),
+        "expected [explore] immediately below preview body without blank line:\n{joined}"
     );
 }

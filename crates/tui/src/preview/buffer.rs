@@ -1,9 +1,6 @@
 use crate::render::theme::Theme;
 use causa::kernel::InvocationId;
-use ratatui::{
-    style::{Modifier, Style},
-    text::Line,
-};
+use ratatui::{style::Style, text::Line};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -39,14 +36,11 @@ pub(crate) struct Preview {
     body_theme: Theme,
     reasoning_ranges: Vec<Range<usize>>,
     reasoning_header: String,
-    tool_call_lines: Vec<String>,
     width: u16,
     laid_out_bytes: usize,
     reasoning_laid_out_bytes: usize,
     reasoning_collapsed_laid_out: bool,
     show_thinking: bool,
-    tool_calls_dirty: bool,
-    layout_ready: bool,
     reasoning_started_at: Option<std::time::Instant>,
     pub(crate) reasoning_elapsed: Option<std::time::Duration>,
     reasoning_duration_recorded: bool,
@@ -85,7 +79,6 @@ impl Preview {
 
     pub fn mark_ready(&mut self) {
         self.ready = true;
-        self.tool_call_lines.clear();
         self.refresh_reasoning_header();
     }
 
@@ -185,7 +178,6 @@ impl Preview {
                 &mut self.truncated,
             );
         }
-        self.tool_calls_dirty = true;
     }
 
     pub(crate) fn is_reasoning_collapsed(&self) -> bool {
@@ -193,7 +185,7 @@ impl Preview {
     }
 
     pub(crate) fn has_body_surface(&self) -> bool {
-        !self.text.is_empty() || self.warning().is_some()
+        !self.text.trim().is_empty()
     }
 
     pub(crate) fn reasoning_live_elapsed(
@@ -248,14 +240,8 @@ impl Preview {
             && (self.width != width
                 || self.reasoning_laid_out_bytes != self.reasoning.len()
                 || self.reasoning_collapsed_laid_out);
-        let tool_dirty =
-            self.width != width || self.tool_calls_dirty || self.layout_ready != self.ready;
 
-        if !text_dirty
-            && !reasoning_dirty
-            && !tool_dirty
-            && self.reasoning_collapsed_laid_out == collapsed
-        {
+        if !text_dirty && !reasoning_dirty && self.reasoning_collapsed_laid_out == collapsed {
             return;
         }
 
@@ -293,7 +279,10 @@ impl Preview {
                     target += 1;
                 }
                 if target > self.stable_body_bytes && target < self.text.len() {
-                    let search_end = (target + 256).min(self.text.len().saturating_sub(1));
+                    let mut search_end = (target + 256).min(self.text.len());
+                    while search_end > target && !self.text.is_char_boundary(search_end) {
+                        search_end -= 1;
+                    }
                     if let Some(rel) = self.text[target..search_end]
                         .find('\n')
                         .or_else(|| self.text[target..search_end].find(' '))
@@ -321,9 +310,7 @@ impl Preview {
             self.tail_body_lines = crate::markdown::render_markdown(tail, width, theme);
 
             self.body_lines.clear();
-            let has_other_stream =
-                !self.reasoning.is_empty() || (!self.ready && !self.tool_calls.is_empty());
-            if !self.text.is_empty() || !has_other_stream {
+            if !self.text.trim().is_empty() {
                 self.body_lines
                     .extend(self.stable_body_lines.iter().cloned());
                 if !self.stable_body_lines.is_empty()
@@ -333,8 +320,12 @@ impl Preview {
                     self.body_lines.push(Line::default());
                 }
                 self.body_lines.extend(self.tail_body_lines.iter().cloned());
-                if self.body_lines.is_empty() && !has_other_stream {
-                    self.body_lines.push(Line::default());
+                while self
+                    .body_lines
+                    .last()
+                    .is_some_and(|line| line.spans.iter().all(|s| s.content.trim().is_empty()))
+                {
+                    self.body_lines.pop();
                 }
             }
         }
@@ -358,22 +349,10 @@ impl Preview {
             );
         }
 
-        if self.ready || self.tool_calls.is_empty() {
-            self.tool_call_lines.clear();
-        } else if tool_dirty {
-            self.tool_call_lines = self
-                .tool_calls
-                .iter()
-                .map(|call| format_tool_draft(call, usize::from(width)))
-                .collect();
-        }
-
         self.width = width;
         self.laid_out_bytes = self.text.len();
         self.reasoning_laid_out_bytes = self.reasoning.len();
         self.reasoning_collapsed_laid_out = collapsed;
-        self.tool_calls_dirty = false;
-        self.layout_ready = self.ready;
     }
 
     #[cfg(test)]
@@ -383,19 +362,19 @@ impl Preview {
 
     pub fn label(&self) -> &'static str {
         if self.ready {
-            "● Temporary output · awaiting result"
+            "● Finalizing…"
         } else {
-            "● Generating · temporary"
+            "● Streaming…"
         }
     }
 
     pub fn compact_label(&self) -> &'static str {
         match (self.lost > 0, self.truncated) {
-            (true, true) => "● Temp lost/cut: ",
-            (true, false) => "● Temp lost: ",
-            (false, true) => "● Temp cut: ",
-            _ if self.ready => "● Temp ready: ",
-            _ => "● Generating temp: ",
+            (true, true) => "● Live lost/cut: ",
+            (true, false) => "● Live lost: ",
+            (false, true) => "● Live cut: ",
+            _ if self.ready => "● Finalizing: ",
+            _ => "● Streaming: ",
         }
     }
 
@@ -424,20 +403,10 @@ impl Preview {
     }
 
     fn visible_body_rows(&self) -> usize {
-        let has_other_stream =
-            !self.reasoning.is_empty() || (!self.ready && !self.tool_calls.is_empty());
-        if self.text.is_empty() && has_other_stream {
-            return 0;
-        }
-        self.body_lines.len()
-    }
-
-    #[cfg(test)]
-    fn visible_tool_draft_rows(&self) -> usize {
-        if self.ready {
+        if !self.has_body_surface() {
             0
         } else {
-            self.tool_call_lines.len()
+            self.body_lines.len()
         }
     }
 
@@ -453,24 +422,6 @@ impl Preview {
                     .get(tail_start + i)
                     .map_or("", |range| &self.reasoning[range.clone()]);
                 Line::styled(format!("  {text}"), Style::default().fg(theme.muted))
-            })
-            .collect()
-    }
-
-    pub(crate) fn tool_draft_lines(&self, indented: bool, theme: &Theme) -> Vec<Line<'static>> {
-        if self.ready {
-            return Vec::new();
-        }
-        let prefix = if indented { "  " } else { "" };
-        self.tool_call_lines
-            .iter()
-            .map(|line| {
-                Line::styled(
-                    format!("{prefix}{line}"),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                )
             })
             .collect()
     }
@@ -514,7 +465,7 @@ impl Preview {
         } else {
             0
         };
-        reasoning_rows + header_and_body + self.visible_tool_draft_rows()
+        reasoning_rows + header_and_body
     }
 
     #[cfg(test)]
@@ -556,17 +507,6 @@ impl Preview {
             if index < body_rows {
                 return self.body_lines.get(index).cloned().unwrap_or_default();
             }
-            index -= body_rows;
-        }
-        if !self.ready
-            && let Some(line) = self.tool_call_lines.get(index)
-        {
-            return Line::styled(
-                line.clone(),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            );
         }
         Line::default()
     }
@@ -697,41 +637,6 @@ fn append_escaped_compact(
         }
         buffer.push(mapped);
     }
-}
-
-fn format_tool_draft(call: &StreamingToolCall, max_cells: usize) -> String {
-    let name = call.name.trim();
-    let display_name = if name.is_empty() { "tool" } else { name };
-    let args = call.arguments.trim();
-    let raw = if args.is_empty() {
-        format!("⠋ Preparing {display_name}")
-    } else {
-        format!("⠋ Preparing {display_name}: {args}")
-    };
-    truncate_cells(&raw, max_cells)
-}
-
-fn truncate_cells(text: &str, max_cells: usize) -> String {
-    if text.width() <= max_cells {
-        return text.to_owned();
-    }
-    if max_cells == 0 {
-        return String::new();
-    }
-    let budget = max_cells.saturating_sub(1);
-    let mut end = 0;
-    let mut cells = 0;
-    for (offset, grapheme) in text.grapheme_indices(true) {
-        let w = grapheme.width();
-        if cells + w > budget {
-            break;
-        }
-        cells += w;
-        end = offset + grapheme.len();
-    }
-    let mut out = text[..end].to_owned();
-    out.push('…');
-    out
 }
 
 fn wrap_incremental(
