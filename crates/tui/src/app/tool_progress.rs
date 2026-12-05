@@ -136,7 +136,6 @@ impl ToolView {
         if self.calls.is_empty() {
             self.lost = 0;
             self.truncated = false;
-            self.corrected = false;
         }
     }
 

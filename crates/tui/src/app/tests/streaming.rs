@@ -1418,12 +1418,14 @@ fn running_bash_shows_only_in_activity_bar_then_folds_into_commands_without_row_
     );
     assert!(!done_screen.contains("Running Bash"), "{done_screen}");
 
-    // Once committed materials retire all remaining live calls, stale loss banners also clear.
+    // Once committed materials retire all remaining live calls, stale loss banners also clear
+    // while retaining the reconciled `corrected` provenance flag.
     app.entries[0].tools.lost = 12;
     app.entries[0].tools.corrected = true;
     let all_ids: std::collections::HashSet<_> = [call1, call2, call3].into_iter().collect();
     app.entries[0].tools.retain_calls_not_in(&all_ids);
     assert!(app.entries[0].tools.calls.is_empty());
     assert_eq!(app.entries[0].tools.lost, 0);
-    assert!(!app.entries[0].tools.corrected);
+    assert!(app.entries[0].tools.corrected);
+    assert!(!screen(&app, 100, 24).contains("Tool observations incomplete"));
 }
