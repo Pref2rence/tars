@@ -609,6 +609,28 @@ async fn wm17_mode_switching_cycle_and_command() {
             .permission_mode()
             .unwrap()
             .0,
+        PermissionMode::Ask
+    );
+    let view = screen(&app);
+    assert!(view.contains(" ask "), "{view}");
+    assert!(!view.contains("mode ask"), "{view}");
+    assert!(app.notice.is_empty(), "{}", app.notice);
+
+    // read-only is excluded from the Shift-Tab cycle and still reachable via /mode;
+    // pressing Shift-Tab from read-only returns to ask.
+    app.event(key(KeyCode::Char('/')));
+    for c in "mode read-only".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    app.event(key(KeyCode::Enter));
+    assert_eq!(
+        app.entries[0]
+            .session
+            .as_ref()
+            .unwrap()
+            .permission_mode()
+            .unwrap()
+            .0,
         PermissionMode::ReadOnly
     );
     let view = screen(&app);
@@ -627,9 +649,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .0,
         PermissionMode::Ask
     );
-    let view = screen(&app);
-    assert!(view.contains(" ask "), "{view}");
-    assert!(!view.contains("mode ask"), "{view}");
+    assert!(screen(&app).contains(" ask "));
     assert!(app.notice.is_empty(), "{}", app.notice);
 
     app.event(key(KeyCode::Char('/')));

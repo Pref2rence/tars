@@ -3190,13 +3190,9 @@ impl App {
             tars_core::permission::PermissionMode::Ask => {
                 tars_core::permission::PermissionMode::AcceptEdits
             }
-            tars_core::permission::PermissionMode::AcceptEdits => {
-                tars_core::permission::PermissionMode::ReadOnly
-            }
-            tars_core::permission::PermissionMode::ReadOnly => {
-                tars_core::permission::PermissionMode::Ask
-            }
-            tars_core::permission::PermissionMode::FullAccess => {
+            tars_core::permission::PermissionMode::AcceptEdits
+            | tars_core::permission::PermissionMode::ReadOnly
+            | tars_core::permission::PermissionMode::FullAccess => {
                 tars_core::permission::PermissionMode::Ask
             }
         };

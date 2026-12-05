@@ -90,7 +90,7 @@ Waiting for confirmation does not count against a single tool's execution deadli
 
 The initial mode is chosen when creating a session through the preset `permission_mode` or CLI `--permission-mode` (and inherited by in-place `/new` from the active session or preset). While running:
 
-- In the TUI, `/mode <name>` switches, and `Shift-Tab` cycles between `read-only`, `ask` and `accept-edits`. `full-access` is not in the cycle and can only be entered with `/mode full-access`.
+- In the TUI, `/mode` (or `/mode <name>`) switches among all four modes, while `Shift-Tab` toggles between `ask` and `accept-edits`. Neither `read-only` nor `full-access` is in the `Shift-Tab` cycle (pressing `Shift-Tab` from either returns to `ask`); both can be entered explicitly with `/mode`.
 - CLI `session run --permission-mode <name>` changes and saves the current mode.
 - A switch affects only calls whose decision is made afterwards, including calls in the current batch that have not yet reached their turn to ask; a confirmation already displayed still waits for the user's answer.
 - The current mode is saved with the record and restored on reopen; when it is currently `full-access` and the initial mode was not, reopening yields `ask`.
