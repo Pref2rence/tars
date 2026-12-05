@@ -352,8 +352,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                     "Ask for confirmation before write tools or prompted MCP tools (default)",
                 ),
                 (
-                    "accept-edits",
-                    "Workspace write tools execute without asking; ask for prompted tools",
+                    "workspace-access",
+                    "Execute workspace writes and sandboxed commands; ask for outside/MCP tools",
                 ),
                 ("full-access", "All tools execute without asking"),
             ];

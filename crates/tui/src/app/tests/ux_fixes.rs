@@ -173,12 +173,12 @@ async fn uxb03_composer_badge_preserves_corners_and_shell_mode_at_30x12() {
     let screen30 = all_text(&buf30);
     assert!(!screen30.contains("Opened; only materials"), "{screen30}");
 
-    // Even with long permission mode `accept-edits`, corners remain intact at 30x12.
+    // Even with long permission mode `workspace-access`, corners remain intact at 30x12.
     app.entries[0]
         .session
         .as_ref()
         .unwrap()
-        .set_permission_mode(tars_core::permission::PermissionMode::AcceptEdits)
+        .set_permission_mode(tars_core::permission::PermissionMode::WorkspaceAccess)
         .unwrap();
     let buf30_accept = render_buf(&app, 30, 12);
     let bottom_y2 = (0..buf30_accept.area.height)
@@ -188,12 +188,12 @@ async fn uxb03_composer_badge_preserves_corners_and_shell_mode_at_30x12() {
     assert_eq!(buf30_accept.cell((3, bottom_y2)).unwrap().symbol(), "─");
     assert_eq!(buf30_accept.cell((27, bottom_y2)).unwrap().symbol(), "╯");
 
-    // Shell mode badge shows `shell` instead of `ask` / `accept-edits` (empty landing omits redundant model ID; active conversation includes it).
+    // Shell mode badge shows `shell` instead of `ask` / `workspace-access` (empty landing omits redundant model ID; active conversation includes it).
     app.shell_mode = true;
     let buf80 = render_buf(&app, 80, 24);
     let screen80 = all_text(&buf80);
     assert!(screen80.contains(" shell ╯"), "{screen80}");
-    assert!(!screen80.contains("accept-edits"), "{screen80}");
+    assert!(!screen80.contains("workspace-access"), "{screen80}");
 
     app.entries[0].transcript = std::sync::Arc::new(
         app.entries[0]
@@ -207,7 +207,7 @@ async fn uxb03_composer_badge_preserves_corners_and_shell_mode_at_30x12() {
         "{screen80_active}"
     );
     assert!(
-        !screen80_active.contains("accept-edits ·"),
+        !screen80_active.contains("workspace-access ·"),
         "{screen80_active}"
     );
 

@@ -219,7 +219,7 @@ async fn ask_user_runs_to_completion_in_all_four_permission_modes() {
     let modes = [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ];
 

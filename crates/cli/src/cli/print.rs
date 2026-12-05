@@ -54,7 +54,7 @@ Transient model & tool options (cannot be used with -c / --resume):
 
 Common options:
   --reasoning-effort, --effort  off | low | medium | high | xhigh | max | default
-  --permission-mode   read-only | ask | accept-edits | full-access
+  --permission-mode   read-only | ask | workspace-access | full-access
   --config FILE       Shared TOML configuration file
   --no-config         Ignore global configuration (requires --store with -c/--resume)
   -h, --help          Show this help
@@ -503,7 +503,7 @@ impl PrintCommand {
                 .map(|value| {
                     value.parse::<PermissionMode>().map_err(|_| {
                         CliError::argument(
-                            "--permission-mode must be read-only, ask, accept-edits, or full-access",
+                            "--permission-mode must be read-only, ask, workspace-access, or full-access",
                         )
                     })
                 })

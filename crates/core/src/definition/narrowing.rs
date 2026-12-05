@@ -139,12 +139,12 @@ pub enum NarrowingError {
     InvalidChildDefinition(#[from] DefinitionError),
 }
 
-/// Monotonic strictness rank for [`PermissionMode`] (`ReadOnly < Ask < AcceptEdits < FullAccess`).
+/// Monotonic strictness rank for [`PermissionMode`] (`ReadOnly < Ask < WorkspaceAccess < FullAccess`).
 pub const fn permission_mode_rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::ReadOnly => 0,
         PermissionMode::Ask => 1,
-        PermissionMode::AcceptEdits => 2,
+        PermissionMode::WorkspaceAccess => 2,
         PermissionMode::FullAccess => 3,
     }
 }
@@ -528,7 +528,7 @@ mod tests {
             ],
             tool_limits: WorkspaceToolLimits::default(),
             write_limits: Some(WriteToolLimits::default()),
-            permission_mode: Some(PermissionMode::AcceptEdits),
+            permission_mode: Some(PermissionMode::WorkspaceAccess),
             command: Some(CommandSettings {
                 network: CommandNetwork::None,
                 default_timeout_secs: 60,

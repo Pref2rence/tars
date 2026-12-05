@@ -1122,7 +1122,7 @@ fn cli_import_legacy_imports_v2_4_history_artifacts_and_rejects_duplicates_or_mi
         "last_commit_id": commit_id,
         "title": "Imported Session",
         "updated_at_ms": 123456,
-        "permission_mode": "accept-edits",
+        "permission_mode": "workspace-access",
         "definition": {
             "provider": "openai-chat",
             "model": "legacy-model",
@@ -1245,7 +1245,7 @@ fn cli_import_legacy_imports_v2_4_history_artifacts_and_rejects_duplicates_or_mi
     assert!(hist_stdout.contains(&art_id), "{hist_stdout}");
 
     let stored = record(&store, conv_id);
-    assert_eq!(stored["permission_mode"], "accept-edits");
+    assert_eq!(stored["permission_mode"], "workspace-access");
 }
 
 #[test]

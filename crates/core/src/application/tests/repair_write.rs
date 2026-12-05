@@ -712,7 +712,7 @@ async fn wm09_read_and_write_cancelled_before_rename_adopts_both_warns_write_onl
     def.tools = vec![WorkspaceTool::ReadFile, WorkspaceTool::WriteFile];
     def.max_model_rounds = Some(4);
     def.max_tool_calls = Some(4);
-    def.permission_mode = Some(PermissionMode::AcceptEdits);
+    def.permission_mode = Some(PermissionMode::WorkspaceAccess);
     // Limit concurrency to 1 so read_file finishes and is recorded in the batch
     // before write_file reaches the test gate.
     def.tool_limits.max_concurrent_operations = 1;

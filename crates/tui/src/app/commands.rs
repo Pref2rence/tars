@@ -591,7 +591,7 @@ impl App {
                             let selected_idx = match current_mode {
                                 tars_core::permission::PermissionMode::ReadOnly => 0,
                                 tars_core::permission::PermissionMode::Ask => 1,
-                                tars_core::permission::PermissionMode::AcceptEdits => 2,
+                                tars_core::permission::PermissionMode::WorkspaceAccess => 2,
                                 tars_core::permission::PermissionMode::FullAccess => 3,
                             };
                             self.panel = Some(Panel::ModeSelect {
@@ -1862,7 +1862,7 @@ impl App {
                 const MODES: [tars_core::permission::PermissionMode; 4] = [
                     tars_core::permission::PermissionMode::ReadOnly,
                     tars_core::permission::PermissionMode::Ask,
-                    tars_core::permission::PermissionMode::AcceptEdits,
+                    tars_core::permission::PermissionMode::WorkspaceAccess,
                     tars_core::permission::PermissionMode::FullAccess,
                 ];
                 match key.code {

@@ -305,7 +305,7 @@ fn dynamic_diff_emits_only_changes_handles_removal_tombstones_and_is_tolerant_at
     assert!(turn2.diagnostics.is_empty());
 
     // Turn 3: change only permission mode -> only tars:prelude:update:env emitted
-    state.permission_mode = PermissionMode::AcceptEdits;
+    state.permission_mode = PermissionMode::WorkspaceAccess;
     let turn3 = evaluate_dynamic_updates(&blocks, &def, &state, &budget);
     assert_eq!(turn3.blocks.len(), 1);
     assert_eq!(
@@ -313,7 +313,7 @@ fn dynamic_diff_emits_only_changes_handles_removal_tombstones_and_is_tolerant_at
         Some(DynamicSection::Env.update_source())
     );
     assert!(block_text(&turn3.blocks[0]).contains("<env updated=\"true\">"));
-    assert!(block_text(&turn3.blocks[0]).contains("permission_mode: accept-edits"));
+    assert!(block_text(&turn3.blocks[0]).contains("permission_mode: workspace-access"));
     blocks.extend(turn3.blocks);
 
     // Turn 4: unchanged after update -> 0 update blocks

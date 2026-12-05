@@ -635,8 +635,8 @@ fn build_permission_mode_item(previous: PermissionMode, current: PermissionMode)
         PermissionMode::Ask => {
             "File edits and shell commands require user approval unless covered by allow rules."
         }
-        PermissionMode::AcceptEdits => {
-            "Workspace file edits are auto-approved; shell commands still follow approval rules."
+        PermissionMode::WorkspaceAccess => {
+            "Workspace writes and sandboxed commands execute directly; outside-sandbox commands and prompted MCP calls require approval."
         }
         PermissionMode::FullAccess => {
             "Workspace file edits and commands run without interactive approval prompts."

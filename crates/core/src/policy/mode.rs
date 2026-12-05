@@ -11,8 +11,9 @@ pub enum PermissionMode {
     /// Ask mode: write tools require approval before execution.
     #[default]
     Ask,
-    /// Accept edits mode: workspace write tools execute without asking.
-    AcceptEdits,
+    /// Workspace access mode: workspace writes and sandboxed commands execute without asking.
+    #[serde(alias = "accept-edits")]
+    WorkspaceAccess,
     /// Full access mode: all tools execute without asking.
     FullAccess,
 }
@@ -23,7 +24,7 @@ impl PermissionMode {
         match self {
             Self::ReadOnly => "read-only",
             Self::Ask => "ask",
-            Self::AcceptEdits => "accept-edits",
+            Self::WorkspaceAccess => "workspace-access",
             Self::FullAccess => "full-access",
         }
     }
@@ -38,7 +39,7 @@ impl std::fmt::Display for PermissionMode {
 /// Error returned when parsing an unrecognized permission mode string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "unknown permission mode: '{0}' (expected 'read-only', 'ask', 'accept-edits', or 'full-access')"
+    "unknown permission mode: '{0}' (expected 'read-only', 'ask', 'workspace-access', or 'full-access')"
 )]
 pub struct ParsePermissionModeError(pub String);
 
@@ -49,9 +50,35 @@ impl std::str::FromStr for PermissionMode {
         match s {
             "read-only" => Ok(Self::ReadOnly),
             "ask" => Ok(Self::Ask),
-            "accept-edits" => Ok(Self::AcceptEdits),
+            "workspace-access" | "accept-edits" => Ok(Self::WorkspaceAccess),
             "full-access" => Ok(Self::FullAccess),
             other => Err(ParsePermissionModeError(other.to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PermissionMode;
+
+    #[test]
+    fn workspace_access_is_canonical_and_accept_edits_alias_is_accepted() {
+        assert_eq!(PermissionMode::WorkspaceAccess.as_str(), "workspace-access");
+        assert_eq!(
+            "workspace-access".parse::<PermissionMode>(),
+            Ok(PermissionMode::WorkspaceAccess)
+        );
+        assert_eq!(
+            "accept-edits".parse::<PermissionMode>(),
+            Ok(PermissionMode::WorkspaceAccess)
+        );
+        assert_eq!(
+            serde_json::to_string(&PermissionMode::WorkspaceAccess).unwrap(),
+            "\"workspace-access\""
+        );
+        assert_eq!(
+            serde_json::from_str::<PermissionMode>("\"accept-edits\"").unwrap(),
+            PermissionMode::WorkspaceAccess
+        );
     }
 }

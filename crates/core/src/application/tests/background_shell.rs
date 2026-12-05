@@ -138,7 +138,7 @@ fn command_definition(
     def.tools = tools;
     def.max_model_rounds = Some(16);
     def.max_tool_calls = Some(32);
-    def.permission_mode = Some(PermissionMode::AcceptEdits);
+    def.permission_mode = Some(PermissionMode::WorkspaceAccess);
     def
 }
 

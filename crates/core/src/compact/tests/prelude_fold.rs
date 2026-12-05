@@ -56,7 +56,7 @@ fn test_si04_leading_system_end_vs_fixed_prefix_end_and_estimate() {
     let upd_env = prelude_block(
         Role::User,
         DynamicSection::Env.update_source(),
-        "<env updated=\"true\">\npermission_mode: accept-edits\n</env>",
+        "<env updated=\"true\">\npermission_mode: workspace-access\n</env>",
     );
 
     let blocks = vec![
@@ -151,7 +151,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
     let upd_env_latest = prelude_block(
         Role::User,
         DynamicSection::Env.update_source(),
-        "<env updated=\"true\">\nplatform: linux\nworkspace_root: (none)\npermission_mode: accept-edits\ncapabilities: (none)\n</env>",
+        "<env updated=\"true\">\nplatform: linux\nworkspace_root: (none)\npermission_mode: workspace-access\ncapabilities: (none)\n</env>",
     );
     let upd_dyn_removed = prelude_block(
         Role::User,
@@ -214,7 +214,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
     assert_eq!(after[4].meta().source.as_deref(), Some(PRELUDE_ENV_SOURCE));
     assert!(text_of(&after[4]).contains("<env>\n"));
     assert!(!text_of(&after[4]).contains("updated=\"true\""));
-    assert!(text_of(&after[4]).contains("permission_mode: accept-edits"));
+    assert!(text_of(&after[4]).contains("permission_mode: workspace-access"));
 
     assert_eq!(segment::fixed_prefix_end(after), 5);
     assert!(matches!(after[5].content(), BlockContent::ToolChange(_)));
@@ -238,7 +238,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
     };
     let p_state = PreludeRuntimeState {
         workspace_root: None,
-        permission_mode: crate::permission::PermissionMode::AcceptEdits,
+        permission_mode: crate::permission::PermissionMode::WorkspaceAccess,
         capabilities: BTreeSet::new(),
         platform: "linux".into(),
         discovered_instruction_dirs: BTreeSet::new(),

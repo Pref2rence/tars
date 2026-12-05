@@ -76,7 +76,7 @@ pub(crate) fn decide(mode: PermissionMode, category: ToolPermissionClass) -> Per
             | ToolPermissionClass::CommandOutsideSandbox
             | ToolPermissionClass::McpPrompt => PermissionVerdict::Ask,
         },
-        PermissionMode::AcceptEdits => match category {
+        PermissionMode::WorkspaceAccess => match category {
             ToolPermissionClass::KnownReadOnly
             | ToolPermissionClass::BuiltinWrite
             | ToolPermissionClass::BuiltinCommand

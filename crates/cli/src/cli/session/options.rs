@@ -665,7 +665,7 @@ impl SessionCommand {
                     .map(|value| {
                         value
                             .parse::<tars_core::permission::PermissionMode>()
-                            .map_err(|_| "--permission-mode must be read-only, ask, accept-edits, or full-access".to_owned())
+                            .map_err(|_| "--permission-mode must be read-only, ask, workspace-access, or full-access".to_owned())
                     })
                     .transpose()?;
                 Ok(Self::Run {

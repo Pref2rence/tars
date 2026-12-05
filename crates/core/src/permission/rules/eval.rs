@@ -10,7 +10,7 @@ use serde::Deserialize;
 pub enum RuleDecision {
     /// Allow matching commands without prompting (except in `read-only` mode).
     Allow,
-    /// Require confirmation for matching commands (even in `accept-edits` or `full-access`).
+    /// Require confirmation for matching commands (even in `workspace-access` or `full-access`).
     Ask,
     /// Reject matching commands in every mode (including `full-access`).
     Deny,

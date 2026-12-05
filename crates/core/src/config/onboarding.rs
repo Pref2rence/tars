@@ -290,7 +290,7 @@ mod tests {
             api_key_env: " CUSTOM_KEY_1 ".into(),
             endpoint: Some("  https://api.example.com/v1/\"path\"  ".into()),
             max_output_tokens: Some(2048),
-            permission_mode: PermissionMode::AcceptEdits,
+            permission_mode: PermissionMode::WorkspaceAccess,
         };
         let rendered = render_initial_config(&input).unwrap();
         assert!(rendered.contains("api_key_env = \"CUSTOM_KEY_1\""));
@@ -304,7 +304,10 @@ mod tests {
             Some("https://api.example.com/v1/\"path\"")
         );
         assert_eq!(def.max_output_tokens, Some(2048));
-        assert_eq!(def.initial_permission_mode(), PermissionMode::AcceptEdits);
+        assert_eq!(
+            def.initial_permission_mode(),
+            PermissionMode::WorkspaceAccess
+        );
     }
 
     #[test]

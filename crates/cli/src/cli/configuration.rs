@@ -352,7 +352,7 @@ pub(super) fn definition(
                     .parse::<tars_core::permission::PermissionMode>()
                     .map_err(|_| {
                         CliError::argument(
-                            "--permission-mode must be read-only, ask, accept-edits, or full-access",
+                            "--permission-mode must be read-only, ask, workspace-access, or full-access",
                         )
                     })
             })

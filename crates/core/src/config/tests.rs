@@ -350,7 +350,7 @@ fn config_preset_sets_permission_mode_and_write_limits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let text = format!(
-        "{CONFIG}permission_mode = \"accept-edits\"
+        "{CONFIG}permission_mode = \"workspace-access\"
 [profiles.local.write_limits]
 max_write_bytes = 500000
 max_edit_file_bytes = 1000000
@@ -362,7 +362,7 @@ max_edit_segments = 10
     let def = config
         .definition(None, DefinitionOverrides::default())
         .unwrap();
-    assert_eq!(def.permission_mode, Some(PermissionMode::AcceptEdits));
+    assert_eq!(def.permission_mode, Some(PermissionMode::WorkspaceAccess));
     let wl = def.write_limits.unwrap();
     assert_eq!(wl.max_write_bytes, 500000);
     assert_eq!(wl.max_edit_file_bytes, 1000000);
@@ -374,7 +374,7 @@ fn config_explicit_overrides_permission_mode_and_write_limits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     let text = format!(
-        "{CONFIG}permission_mode = \"accept-edits\"
+        "{CONFIG}permission_mode = \"workspace-access\"
 "
     );
     std::fs::write(&path, text).unwrap();
@@ -462,7 +462,7 @@ async fn modifying_config_file_does_not_affect_reopened_session() {
     let storage = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");
     let text1 = format!(
-        "{CONFIG}permission_mode = \"accept-edits\"
+        "{CONFIG}permission_mode = \"workspace-access\"
 "
     );
     std::fs::write(&cfg_path, &text1).unwrap();
@@ -472,7 +472,7 @@ async fn modifying_config_file_does_not_affect_reopened_session() {
         .definition(None, DefinitionOverrides::default())
         .unwrap();
     def.credential = CredentialRef::Environment("PATH".into());
-    assert_eq!(def.permission_mode, Some(PermissionMode::AcceptEdits));
+    assert_eq!(def.permission_mode, Some(PermissionMode::WorkspaceAccess));
 
     let host = SessionHost::new(Some(storage.path().to_owned()));
     let prepared = PreparedCreate::persistent(def, causa::kernel::Context::default());
@@ -480,7 +480,7 @@ async fn modifying_config_file_does_not_affect_reopened_session() {
     let session = host.create(prepared).await.unwrap();
     assert_eq!(
         session.permission_mode(),
-        Some((PermissionMode::AcceptEdits, 0))
+        Some((PermissionMode::WorkspaceAccess, 0))
     );
     host.close(&session.target(), ClosePolicy::Save)
         .await
@@ -496,11 +496,11 @@ async fn modifying_config_file_does_not_affect_reopened_session() {
     let reopened = host.open(id).await.unwrap();
     assert_eq!(
         reopened.definition().permission_mode,
-        Some(PermissionMode::AcceptEdits)
+        Some(PermissionMode::WorkspaceAccess)
     );
     assert_eq!(
         reopened.permission_mode(),
-        Some((PermissionMode::AcceptEdits, 0))
+        Some((PermissionMode::WorkspaceAccess, 0))
     );
 }
 

@@ -309,7 +309,7 @@ async fn ptc03_four_permission_modes_run_without_approval_and_zero_ambient_capab
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         let js = r#"
@@ -454,7 +454,7 @@ return {
             WorkspaceTool::EditFile,
         ],
     );
-    def.permission_mode = Some(PermissionMode::AcceptEdits);
+    def.permission_mode = Some(PermissionMode::WorkspaceAccess);
     let session = host
         .create(PreparedCreate::transient(def, Context::default()))
         .await

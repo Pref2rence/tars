@@ -369,7 +369,7 @@ fn test_si04_trim_frame_protects_latest_prelude_updates_and_preserves_be27() {
     let env_v2 = prelude_block(
         Role::User,
         DynamicSection::Env.update_source(),
-        "<env updated=\"true\">\npermission_mode: accept-edits\n</env>",
+        "<env updated=\"true\">\npermission_mode: workspace-access\n</env>",
     );
     let ws_removed = prelude_block(
         Role::User,

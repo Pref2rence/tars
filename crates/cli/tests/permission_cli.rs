@@ -185,7 +185,7 @@ fn accept_edits_mode_executes_write_without_asking() {
             tools::tool(
                 "openai-chat",
                 "write_file",
-                json!({"path": "accepted.txt", "content": "written by accept-edits"}),
+                json!({"path": "accepted.txt", "content": "written by workspace-access"}),
                 "call_1",
             ),
             tools::answer_with_text("openai-chat", "write succeeded"),
@@ -211,7 +211,7 @@ fn accept_edits_mode_executes_write_without_asking() {
             "--tools",
             "read_file,write_file",
             "--permission-mode",
-            "accept-edits",
+            "workspace-access",
             "--input",
             "Write the file",
             "--json",
@@ -233,7 +233,7 @@ fn accept_edits_mode_executes_write_without_asking() {
     assert!(target_file.exists(), "target file must be created");
     assert_eq!(
         fs::read_to_string(target_file).unwrap(),
-        "written by accept-edits"
+        "written by workspace-access"
     );
 
     let stderr_str = String::from_utf8_lossy(&output.stderr);
@@ -330,7 +330,7 @@ fn permission_mode_invalid_values_and_inapplicable_subcommands() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("read-only"));
     assert!(stderr.contains("ask"));
-    assert!(stderr.contains("accept-edits"));
+    assert!(stderr.contains("workspace-access"));
     assert!(stderr.contains("full-access"));
 
     // 2. Invalid permission mode on session create
@@ -349,7 +349,7 @@ fn permission_mode_invalid_values_and_inapplicable_subcommands() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("read-only"));
     assert!(stderr.contains("ask"));
-    assert!(stderr.contains("accept-edits"));
+    assert!(stderr.contains("workspace-access"));
     assert!(stderr.contains("full-access"));
 
     // 3. Invalid permission mode on session run
@@ -371,7 +371,7 @@ fn permission_mode_invalid_values_and_inapplicable_subcommands() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("read-only"));
     assert!(stderr.contains("ask"));
-    assert!(stderr.contains("accept-edits"));
+    assert!(stderr.contains("workspace-access"));
     assert!(stderr.contains("full-access"));
 
     // 4. session list does not accept --permission-mode
@@ -397,7 +397,7 @@ fn permission_mode_invalid_values_and_inapplicable_subcommands() {
             "--store",
             store.to_str().unwrap(),
             "--permission-mode",
-            "accept-edits",
+            "workspace-access",
         ])
         .output()
         .unwrap();
@@ -452,7 +452,7 @@ fn session_preset_accept_edits_unaffected_by_config_change_to_read_only() {
         endpoint = '{}'\n\
         workspace_root = '{}'\n\
         tools = ['read_file', 'write_file']\n\
-        permission_mode = 'accept-edits'\n",
+        permission_mode = 'workspace-access'\n",
         fixture.endpoint,
         workspace.display()
     );
@@ -494,7 +494,7 @@ fn session_preset_accept_edits_unaffected_by_config_change_to_read_only() {
     );
     fs::write(&config_path, &modified_config).unwrap();
 
-    // session run should still execute write because the session definition retains accept-edits
+    // session run should still execute write because the session definition retains workspace-access
     let child = Command::new(env!("CARGO_BIN_EXE_tars"))
         .args([
             "session",
@@ -524,7 +524,7 @@ fn session_preset_accept_edits_unaffected_by_config_change_to_read_only() {
     let target_file = workspace.join("preset.txt");
     assert!(
         target_file.exists(),
-        "file must be written under session definition accept-edits"
+        "file must be written under session definition workspace-access"
     );
     assert_eq!(fs::read_to_string(target_file).unwrap(), "preset content");
 }
@@ -544,7 +544,7 @@ fn session_lifecycle_modes_create_ask_run_accept_edits_then_rerun_without_flag()
             tools::tool(
                 "openai-chat",
                 "write_file",
-                json!({"path": "file1.txt", "content": "from accept-edits"}),
+                json!({"path": "file1.txt", "content": "from workspace-access"}),
                 "call_1",
             ),
             tools::answer_with_text("openai-chat", "first write done"),
@@ -597,7 +597,7 @@ fn session_lifecycle_modes_create_ask_run_accept_edits_then_rerun_without_flag()
             "--store",
             store.to_str().unwrap(),
             "--permission-mode",
-            "accept-edits",
+            "workspace-access",
             "--input",
             "run 1",
             "--json",
@@ -617,7 +617,7 @@ fn session_lifecycle_modes_create_ask_run_accept_edits_then_rerun_without_flag()
     assert!(workspace.join("file1.txt").exists());
     assert_eq!(
         fs::read_to_string(workspace.join("file1.txt")).unwrap(),
-        "from accept-edits"
+        "from workspace-access"
     );
 
     let child2 = Command::new(env!("CARGO_BIN_EXE_tars"))
@@ -847,7 +847,7 @@ fn session_run_mode_change_save_failure_does_not_submit_and_exits_code_1() {
             "--store",
             store.to_str().unwrap(),
             "--permission-mode",
-            "accept-edits",
+            "workspace-access",
             "--input",
             "submit text",
         ])
@@ -874,7 +874,7 @@ fn session_run_mode_change_save_failure_does_not_submit_and_exits_code_1() {
             "--store",
             store.to_str().unwrap(),
             "--permission-mode",
-            "accept-edits",
+            "workspace-access",
             "--input",
             "submit json",
             "--json",
@@ -922,15 +922,15 @@ fn session_run_mode_change_save_failure_does_not_submit_and_exits_code_1() {
     assert_eq!(policy_val["format"], "tars-session-v2.4");
     assert!(def_val.get("permission_mode").is_none());
     assert!(usage_json.is_none());
-    // DiscardLocal must drop accept-edits; Ask stays implicit in the record.
+    // DiscardLocal must drop workspace-access; Ask stays implicit in the record.
     assert!(
         perm_mode.is_none(),
         "record must omit permission_mode when current mode is creation mode (ask)"
     );
     assert_ne!(
         perm_mode.as_deref(),
-        Some("accept-edits"),
-        "DiscardLocal must not leave accept-edits in record"
+        Some("workspace-access"),
+        "DiscardLocal must not leave workspace-access in record"
     );
 
     let out_list = Command::new(env!("CARGO_BIN_EXE_tars"))

@@ -120,7 +120,7 @@ async fn four_modes_table_write_and_read() {
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -196,7 +196,7 @@ async fn four_modes_table_write_and_read() {
                 let d = obs.tools.calls[1].permission_decision.as_ref().unwrap();
                 assert_eq!(d.kind, PermissionDecisionKind::AskedAndAllowed);
             }
-            PermissionMode::AcceptEdits | PermissionMode::FullAccess => {
+            PermissionMode::WorkspaceAccess | PermissionMode::FullAccess => {
                 let work = submit(&session, "batch direct execution");
                 let obs = finish(&session, &work).await;
 
@@ -217,7 +217,7 @@ async fn four_modes_table_write_and_read() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn direct_modes_refuse_writes_into_version_control_metadata() {
-    for mode in [PermissionMode::AcceptEdits, PermissionMode::FullAccess] {
+    for mode in [PermissionMode::WorkspaceAccess, PermissionMode::FullAccess] {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".git")).unwrap();
         std::fs::write(root.path().join(".git/config"), "[core]\n").unwrap();
@@ -993,13 +993,16 @@ async fn runtime_mode_switch_wm17() {
         assert_eq!(path, "file1.txt");
         // Switch mid-batch, before replying.
         let (mode, rev) = session_clone
-            .set_permission_mode(PermissionMode::AcceptEdits)
+            .set_permission_mode(PermissionMode::WorkspaceAccess)
             .unwrap();
-        assert_eq!(mode, PermissionMode::AcceptEdits);
+        assert_eq!(mode, PermissionMode::WorkspaceAccess);
         assert_eq!(rev, 1);
         req.reply.send(ApprovalDecision::Allow).unwrap();
         let next = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await;
-        assert!(next.is_err(), "second write must not ask under AcceptEdits");
+        assert!(
+            next.is_err(),
+            "second write must not ask under WorkspaceAccess"
+        );
         rx
     });
 
@@ -1025,7 +1028,7 @@ async fn runtime_mode_switch_wm17() {
     assert_eq!(d0.kind, PermissionDecisionKind::AskedAndAllowed);
 
     let d1 = obs1.tools.calls[1].permission_decision.as_ref().unwrap();
-    assert_eq!(d1.mode, PermissionMode::AcceptEdits);
+    assert_eq!(d1.mode, PermissionMode::WorkspaceAccess);
     assert_eq!(d1.revision, 1);
     assert_eq!(d1.kind, PermissionDecisionKind::DirectExecution);
 
@@ -1146,9 +1149,9 @@ async fn processor_chain_order_and_hints_wm17() {
     assert_eq!(m1, PermissionMode::ReadOnly);
     assert_eq!(r1, 1);
     let (m2, r2) = session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
-    assert_eq!(m2, PermissionMode::AcceptEdits);
+    assert_eq!(m2, PermissionMode::WorkspaceAccess);
     assert_eq!(r2, 2);
 
     let verifier = Arc::new(VerifyingProcessor {
@@ -1169,7 +1172,7 @@ async fn processor_chain_order_and_hints_wm17() {
     let seen_mode = *verifier.seen_mode.lock().unwrap();
     let seen_rev = *verifier.seen_revision.lock().unwrap();
 
-    assert_eq!(seen_mode, Some(PermissionMode::AcceptEdits));
+    assert_eq!(seen_mode, Some(PermissionMode::WorkspaceAccess));
     assert_eq!(seen_rev, Some(2));
 
     // The mode and revision read by the test processor must match every decision.
@@ -1231,7 +1234,7 @@ async fn prompts_and_materials_unaffected_by_mode_switch_wm17() {
     let materials_before = session.read_materials().unwrap().context;
 
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
 
     let materials_after = session.read_materials().unwrap().context;
@@ -1251,7 +1254,7 @@ async fn prompts_and_materials_unaffected_by_mode_switch_wm17() {
         let req0_str = requests[0].to_string();
         for forbidden in [
             "read-only",
-            "accept-edits",
+            "workspace-access",
             "full-access",
             "PermissionMode",
             "PermissionView",
@@ -1262,7 +1265,7 @@ async fn prompts_and_materials_unaffected_by_mode_switch_wm17() {
             );
         }
 
-        // Turn 2 (after switching ask -> accept-edits): appends a delta `<system-reminder>`
+        // Turn 2 (after switching ask -> workspace-access): appends a delta `<system-reminder>`
         // without rewriting earlier messages or leaking internal Rust type names.
         let req1_str = requests[1].to_string();
         for forbidden in [
@@ -1279,7 +1282,7 @@ async fn prompts_and_materials_unaffected_by_mode_switch_wm17() {
         assert!(
             req1_str.contains("<system-reminder>")
                 && req1_str.contains("[permission-mode]")
-                && req1_str.contains("accept-edits"),
+                && req1_str.contains("workspace-access"),
             "post-switch model request must carry delta permission-mode reminder: {req1_str}"
         );
     }
@@ -1546,7 +1549,7 @@ async fn field_writing_rules_and_omissions() {
     assert!(json_a["definition"].get("write_limits").is_none());
 
     let mut def_b = base_definition("https://example.test", dir.path());
-    def_b.permission_mode = Some(PermissionMode::AcceptEdits);
+    def_b.permission_mode = Some(PermissionMode::WorkspaceAccess);
 
     let prepared_b = PreparedCreate::persistent(def_b, Context::default());
     let id_b = prepared_b.conversation_id().clone();
@@ -1554,7 +1557,7 @@ async fn field_writing_rules_and_omissions() {
     session_b.wait_saved().await.unwrap();
 
     let json_b = crate::application::tests::support::saved_record(&storage, id_b.as_str());
-    assert_eq!(json_b["definition"]["permission_mode"], "accept-edits");
+    assert_eq!(json_b["definition"]["permission_mode"], "workspace-access");
     assert!(json_b.get("permission_mode").is_none());
 
     session_b
@@ -1566,7 +1569,7 @@ async fn field_writing_rules_and_omissions() {
     assert_eq!(json_b2["permission_mode"], "read-only");
 
     session_b
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     session_b.wait_saved().await.unwrap();
 
@@ -1632,12 +1635,16 @@ async fn wm17_reopen_permission_mode_recovery() {
     let p1 = PreparedCreate::persistent(def1, Context::default());
     let id1 = p1.conversation_id().clone();
     let s1 = host.create(p1).await.unwrap();
-    s1.set_permission_mode(PermissionMode::AcceptEdits).unwrap();
+    s1.set_permission_mode(PermissionMode::WorkspaceAccess)
+        .unwrap();
     s1.wait_saved().await.unwrap();
     host.close(&s1.target(), ClosePolicy::Save).await.unwrap();
 
     let r1 = host.open(id1).await.unwrap();
-    assert_eq!(r1.permission_mode(), Some((PermissionMode::AcceptEdits, 0)));
+    assert_eq!(
+        r1.permission_mode(),
+        Some((PermissionMode::WorkspaceAccess, 0))
+    );
     host.close(&r1.target(), ClosePolicy::Save).await.unwrap();
 
     let def2 = base_definition("https://example.test", dir.path());
@@ -1683,7 +1690,8 @@ async fn saving_scenario_1_idle_switch_triggers_save_context_unchanged_revision_
 
     let before_blocks = s.read_materials().unwrap().context.blocks().to_vec();
 
-    s.set_permission_mode(PermissionMode::AcceptEdits).unwrap();
+    s.set_permission_mode(PermissionMode::WorkspaceAccess)
+        .unwrap();
     let after_status = s.wait_saved().await.unwrap();
     let after_rev = match after_status {
         SaveStatus::Saved { revision, .. } => revision,
@@ -1723,7 +1731,7 @@ async fn saving_scenario_2_switch_during_active_work_saved_after_work() {
         .set_permission_mode(PermissionMode::ReadOnly)
         .unwrap();
     s_clone
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
 
     req.reply.send(ApprovalDecision::Allow).unwrap();
@@ -1732,7 +1740,7 @@ async fn saving_scenario_2_switch_during_active_work_saved_after_work() {
     assert_eq!(obs.tools.calls[0].status, Some(ToolResultStatus::Succeeded));
 
     let json_val = crate::application::tests::support::saved_record(&storage, id.as_str());
-    assert_eq!(json_val["permission_mode"], "accept-edits");
+    assert_eq!(json_val["permission_mode"], "workspace-access");
 
     host.close(&s.target(), ClosePolicy::Save).await.unwrap();
 }
@@ -1772,7 +1780,8 @@ async fn saving_scenario_3_switch_with_pending_failed_commit_retries_original_th
     let pending_commit_id = s.pending_commit_id().unwrap();
     assert_eq!(s.pending_commit_permission_mode(), Some(None));
 
-    s.set_permission_mode(PermissionMode::AcceptEdits).unwrap();
+    s.set_permission_mode(PermissionMode::WorkspaceAccess)
+        .unwrap();
 
     assert_eq!(s.pending_commit_id().unwrap(), pending_commit_id);
     assert_eq!(s.pending_commit_permission_mode(), Some(None));
@@ -1783,7 +1792,7 @@ async fn saving_scenario_3_switch_with_pending_failed_commit_retries_original_th
     assert!(matches!(retry_status, SaveStatus::Saved { .. }));
 
     let json_val = crate::application::tests::support::saved_record(&storage, id.as_str());
-    assert_eq!(json_val["permission_mode"], "accept-edits");
+    assert_eq!(json_val["permission_mode"], "workspace-access");
 
     host.close(&s.target(), ClosePolicy::Save).await.unwrap();
 }
@@ -1800,14 +1809,15 @@ async fn saving_scenario_4_close_save_guarantees_latest_mode_saved() {
     let s = host.create(p).await.unwrap();
     s.wait_saved().await.unwrap();
 
-    s.set_permission_mode(PermissionMode::AcceptEdits).unwrap();
+    s.set_permission_mode(PermissionMode::WorkspaceAccess)
+        .unwrap();
     let outcome = host.close(&s.target(), ClosePolicy::Save).await.unwrap();
     assert!(matches!(outcome.save, SaveStatus::Saved { .. }));
 
     let reopened = host.open(id).await.unwrap();
     assert_eq!(
         reopened.permission_mode(),
-        Some((PermissionMode::AcceptEdits, 0))
+        Some((PermissionMode::WorkspaceAccess, 0))
     );
     host.close(&reopened.target(), ClosePolicy::Save)
         .await
@@ -1824,7 +1834,8 @@ async fn saving_scenario_5_transient_session_switch_does_not_save() {
     let p = PreparedCreate::transient(def, Context::default());
     let s = host.create(p).await.unwrap();
 
-    s.set_permission_mode(PermissionMode::AcceptEdits).unwrap();
+    s.set_permission_mode(PermissionMode::WorkspaceAccess)
+        .unwrap();
     let status = s.wait_saved().await.unwrap();
     assert!(matches!(status, SaveStatus::NotTracked));
 
@@ -1858,7 +1869,7 @@ async fn wm03_reopen_requires_read_before_edit() {
 
     let fixture = Fixture::new("openai-chat", replies, None);
     let mut def = base_definition(&fixture.endpoint, &ws_dir);
-    def.permission_mode = Some(PermissionMode::AcceptEdits);
+    def.permission_mode = Some(PermissionMode::WorkspaceAccess);
 
     let host = SessionHost::new(Some(storage.clone()));
     let prepared = PreparedCreate::persistent(def.clone(), Context::default());
@@ -2079,7 +2090,7 @@ async fn wm01_wm02_precheck_negative_cases_and_directory_creation_through_chain(
 fn wm17_decide_24_cells_exhaustive() {
     use crate::permission::{PermissionMode, PermissionVerdict, ToolPermissionClass, decide};
 
-    use PermissionMode::{AcceptEdits, Ask, FullAccess, ReadOnly};
+    use PermissionMode::{Ask, FullAccess, ReadOnly, WorkspaceAccess};
     use PermissionVerdict::{Ask as AskUser, Execute, Reject};
     use ToolPermissionClass::{
         BuiltinCommand, BuiltinWrite, CommandOutsideSandbox, KnownReadOnly, McpApprove, McpPrompt,
@@ -2098,12 +2109,12 @@ fn wm17_decide_24_cells_exhaustive() {
         (Ask, CommandOutsideSandbox, AskUser),
         (Ask, McpPrompt, AskUser),
         (Ask, McpApprove, Execute),
-        (AcceptEdits, KnownReadOnly, Execute),
-        (AcceptEdits, BuiltinWrite, Execute),
-        (AcceptEdits, BuiltinCommand, Execute),
-        (AcceptEdits, CommandOutsideSandbox, AskUser),
-        (AcceptEdits, McpPrompt, AskUser),
-        (AcceptEdits, McpApprove, Execute),
+        (WorkspaceAccess, KnownReadOnly, Execute),
+        (WorkspaceAccess, BuiltinWrite, Execute),
+        (WorkspaceAccess, BuiltinCommand, Execute),
+        (WorkspaceAccess, CommandOutsideSandbox, AskUser),
+        (WorkspaceAccess, McpPrompt, AskUser),
+        (WorkspaceAccess, McpApprove, Execute),
         (FullAccess, KnownReadOnly, Execute),
         (FullAccess, BuiltinWrite, Execute),
         (FullAccess, BuiltinCommand, Execute),
@@ -3022,7 +3033,7 @@ async fn command_outside_sandbox_accept_edits_asks_and_allows_with_a_route() {
         .await
         .unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     let mut rx = session.connect_approvals();
     let approval = tokio::spawn(async move {
@@ -3036,7 +3047,7 @@ async fn command_outside_sandbox_accept_edits_asks_and_allows_with_a_route() {
         ));
         request.reply.send(ApprovalDecision::Allow).unwrap();
     });
-    let work = submit(&session, "accept-edits outside command");
+    let work = submit(&session, "workspace-access outside command");
     let observation = finish(&session, &work).await;
     approval.await.unwrap();
     assert_eq!(
@@ -3216,9 +3227,9 @@ async fn command_outside_sandbox_accept_edits_without_a_route_rejects_only_the_o
         .await
         .unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
-    let work = submit(&session, "accept-edits outside batch");
+    let work = submit(&session, "workspace-access outside batch");
     let observation = finish(&session, &work).await;
     assert_eq!(observation.tools.calls.len(), 2);
     assert_eq!(
@@ -3272,9 +3283,9 @@ async fn command_accept_edits_runs_sandboxed_commands() {
         .await
         .unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
-    let work = submit(&session, "accept-edits command");
+    let work = submit(&session, "workspace-access command");
     let observation = finish(&session, &work).await;
     assert_eq!(
         observation.tools.calls[0].status,
@@ -3316,7 +3327,7 @@ async fn malformed_outside_flag_in_accept_edits_is_gated_as_outside() {
         .await
         .unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     let work = submit(&session, "malformed outside flag");
     let observation = finish(&session, &work).await;
@@ -3360,9 +3371,9 @@ async fn command_accept_edits_runs_sandboxed_commands_with_the_open_setting() {
         .await
         .unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
-    let work = submit(&session, "accept-edits command with open network");
+    let work = submit(&session, "workspace-access command with open network");
     let observation = finish(&session, &work).await;
     assert_eq!(
         observation.tools.calls[0].status,
@@ -3639,7 +3650,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         for (command, outside, expected_kind, expected_rule) in [
@@ -3667,7 +3678,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
                 match mode {
                     PermissionMode::ReadOnly => PermissionDecisionKind::ModeRefused,
                     PermissionMode::Ask => PermissionDecisionKind::RuleAllowed,
-                    PermissionMode::AcceptEdits | PermissionMode::FullAccess => {
+                    PermissionMode::WorkspaceAccess | PermissionMode::FullAccess => {
                         PermissionDecisionKind::DirectExecution
                     }
                 },
@@ -3684,7 +3695,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
                 true,
                 match mode {
                     PermissionMode::ReadOnly => PermissionDecisionKind::ModeRefused,
-                    PermissionMode::Ask | PermissionMode::AcceptEdits => {
+                    PermissionMode::Ask | PermissionMode::WorkspaceAccess => {
                         PermissionDecisionKind::NoConfirmationRoute
                     }
                     PermissionMode::FullAccess => PermissionDecisionKind::DirectExecution,
@@ -3696,13 +3707,13 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
                 true,
                 match mode {
                     PermissionMode::ReadOnly => PermissionDecisionKind::ModeRefused,
-                    PermissionMode::Ask | PermissionMode::AcceptEdits => {
+                    PermissionMode::Ask | PermissionMode::WorkspaceAccess => {
                         PermissionDecisionKind::RuleAllowed
                     }
                     PermissionMode::FullAccess => PermissionDecisionKind::DirectExecution,
                 },
                 match mode {
-                    PermissionMode::Ask | PermissionMode::AcceptEdits => Some(RuleSource {
+                    PermissionMode::Ask | PermissionMode::WorkspaceAccess => Some(RuleSource {
                         scope: RuleScope::Workspace,
                         prefix: vec!["git".into(), "push".into()],
                     }),
@@ -3715,7 +3726,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
                 match mode {
                     PermissionMode::ReadOnly => PermissionDecisionKind::ModeRefused,
                     PermissionMode::Ask
-                    | PermissionMode::AcceptEdits
+                    | PermissionMode::WorkspaceAccess
                     | PermissionMode::FullAccess => PermissionDecisionKind::NoConfirmationRoute,
                 },
                 match mode {
@@ -3943,7 +3954,7 @@ async fn rc03_end_to_end_command_rules_execution_and_grants() {
             "command": "mkdir allowed_dir"
         }))]),
         Reply::Answer,
-        // 5. AcceptEdits + outside_sandbox with allow(outside=false) vs allow(outside=true)
+        // 5. WorkspaceAccess + outside_sandbox with allow(outside=false) vs allow(outside=true)
         Reply::Calls(vec![
             call_command_outside(
                 &format!("mkdir '{}'", outside_blocked.display()),
@@ -4033,9 +4044,9 @@ async fn rc03_end_to_end_command_rules_execution_and_grants() {
     );
     assert!(root.path().join("allowed_dir").is_dir());
 
-    // 5. AcceptEdits + outside_sandbox
+    // 5. WorkspaceAccess + outside_sandbox
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     let obs5 = finish(&session, &submit(&session, "turn 5")).await;
     assert_eq!(obs5.tools.calls.len(), 2);
@@ -4075,7 +4086,7 @@ async fn tl04_t7_unselected_builtin_tools_match_unknown_tools_with_unavailable_d
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -4614,7 +4625,7 @@ async fn find_files_executes_without_approval_across_all_modes_and_chains_with_r
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         let root = tempfile::tempdir().unwrap();

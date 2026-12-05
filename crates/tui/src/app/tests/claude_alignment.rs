@@ -1375,7 +1375,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
         .session
         .as_ref()
         .unwrap()
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
 
     let mut term80 = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -1388,7 +1388,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     assert!(!row0.contains("workspace-alpha"), "{row0}");
     assert!(!row0.contains("Session "), "{row0}");
 
-    // Locate `Running` in footer status row and `accept-edits` on composer bottom border.
+    // Locate `Running` in footer status row and `workspace-access` on composer bottom border.
     let status_y = (0..24u16)
         .find(|&y| {
             let row: String = (0..80)
@@ -1400,7 +1400,10 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     let status_row: String = (0..80)
         .map(|x| buf80.cell((x, status_y)).unwrap().symbol())
         .collect();
-    assert!(!status_row.contains("mode accept-edits"), "{status_row}");
+    assert!(
+        !status_row.contains("mode workspace-access"),
+        "{status_row}"
+    );
     assert!(!status_row.contains("Saved"), "{status_row}");
     let run_x = status_row.find("Running").unwrap() as u16;
     let run_cell = buf80.cell((run_x, status_y)).unwrap();
@@ -1412,13 +1415,13 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
             let row: String = (0..80)
                 .map(|x| buf80.cell((x, y)).unwrap().symbol())
                 .collect();
-            row.contains(" accept-edits ")
+            row.contains(" workspace-access ")
         })
-        .expect("composer border row with accept-edits");
+        .expect("composer border row with workspace-access");
     let badge_row: String = (0..80)
         .map(|x| buf80.cell((x, badge_y)).unwrap().symbol())
         .collect();
-    let mode_byte_x = badge_row.find("accept-edits").unwrap();
+    let mode_byte_x = badge_row.find("workspace-access").unwrap();
     let mode_x = unicode_width::UnicodeWidthStr::width(&badge_row[..mode_byte_x]) as u16;
     assert_eq!(buf80.cell((mode_x, badge_y)).unwrap().fg, dark.accent);
 
@@ -2568,7 +2571,7 @@ models = ["gpt-5.4", "shared-model"]
 api_key_env = "PATH"
 workspace_root = {:?}
 tools = ["read_file"]
-permission_mode = "accept-edits"
+permission_mode = "workspace-access"
 prompt_cache = false
 
 [profiles.openai.code_execution]
@@ -2609,7 +2612,7 @@ api_key_env = "PATH"
     assert_eq!(orig_def.model, "gpt-5.4");
     assert_eq!(
         orig_def.permission_mode,
-        Some(tars_core::permission::PermissionMode::AcceptEdits)
+        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
     );
     assert!(!orig_def.prompt_cache);
     assert_eq!(orig_def.code_execution.unwrap().timeout_secs, 42);
@@ -2737,7 +2740,7 @@ api_key_env = "PATH"
     assert_eq!(switched_def.model, "shared-model");
     assert_eq!(
         switched_def.permission_mode,
-        Some(tars_core::permission::PermissionMode::AcceptEdits)
+        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
     );
     assert!(!switched_def.prompt_cache);
     assert_eq!(switched_def.code_execution.unwrap().timeout_secs, 42);

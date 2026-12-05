@@ -278,7 +278,7 @@ async fn tab_completion_completes_slash_commands_and_at_paths_without_stealing_s
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
     assert_eq!(app.entries[app.selected].editor.lines(), &["@sr"]);
 

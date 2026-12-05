@@ -372,7 +372,7 @@ fn rc03_apply_command_rule_truth_table() {
     for mode in [
         PermissionMode::ReadOnly,
         PermissionMode::Ask,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::FullAccess,
     ] {
         for class in [

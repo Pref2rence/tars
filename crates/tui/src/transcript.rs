@@ -5411,7 +5411,7 @@ mod tests {
             causa::runtime::new_block_id(),
             BlockContent::text(
                 Role::User,
-                "<system-reminder>\n[permission-mode]\nMode switched to accept-edits\x1b[31m.\n</system-reminder>",
+                "<system-reminder>\n[permission-mode]\nMode switched to workspace-access\x1b[31m.\n</system-reminder>",
             ),
             BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
         );
@@ -5485,7 +5485,7 @@ mod tests {
         assert!(expanded.segments.iter().any(|seg| matches!(
             seg,
             TranscriptSegment::PlainBody(body)
-                if body.contains("Mode switched to accept-edits\\x1b[31m.") && !body.contains('\x1b')
+                if body.contains("Mode switched to workspace-access\\x1b[31m.") && !body.contains('\x1b')
         )));
         assert!(!expanded.segments.iter().any(|seg| matches!(
             seg,

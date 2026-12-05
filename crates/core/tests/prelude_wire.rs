@@ -469,7 +469,7 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
 
     // Turn 9: switch permission mode at runtime -> update:env + S1 permission-mode reminder emitted
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     session.wait_saved().await.unwrap();
     run_turn(&session, "t9", "turn 9").await;
@@ -480,14 +480,14 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
         added_t9[0].meta().source.as_deref(),
         Some(DynamicSection::Env.update_source())
     );
-    assert!(text_of(&added_t9[0]).contains("permission_mode: accept-edits"));
+    assert!(text_of(&added_t9[0]).contains("permission_mode: workspace-access"));
     assert_eq!(
         added_t9[2].meta().source.as_deref(),
         Some(tars_core::SYSTEM_REMINDER_SOURCE)
     );
     assert!(
         text_of(&added_t9[2]).contains("[permission-mode]")
-            && text_of(&added_t9[2]).contains("accept-edits")
+            && text_of(&added_t9[2]).contains("workspace-access")
     );
 
     // Close, modify AGENTS.md while closed, and reopen (read-only: zero writes / zero updates!).
@@ -616,7 +616,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
     // Modify WS AGENTS.md + switch permission mode before Turn 2
     fs::write(ws.join("AGENTS.md"), "WS rule v2 folded").unwrap();
     session
-        .set_permission_mode(PermissionMode::AcceptEdits)
+        .set_permission_mode(PermissionMode::WorkspaceAccess)
         .unwrap();
     session.wait_saved().await.unwrap();
 
@@ -677,7 +677,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
         .iter()
         .find(|b| b.meta().source.as_deref() == Some(PRELUDE_ENV_SOURCE))
         .unwrap();
-    assert!(text_of(env_folded).contains("permission_mode: accept-edits"));
+    assert!(text_of(env_folded).contains("permission_mode: workspace-access"));
 
     // No update blocks remain in the compacted Context
     assert!(!blocks.iter().any(|b| {
@@ -688,7 +688,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
     }));
 
     // Turn 3 with unchanged state must append 0 prelude update blocks (only the
-    // user input, 1 S5 post-compaction reminder for non-default `accept-edits`
+    // user input, 1 S5 post-compaction reminder for non-default `workspace-access`
     // mode, and the assistant reply).
     let before_t3_len = blocks.len();
     let w3 = session
@@ -729,7 +729,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
             })
             .count(),
         1,
-        "Turn 3 after manual compact in accept-edits mode emits 1 post-compaction reminder"
+        "Turn 3 after manual compact in workspace-access mode emits 1 post-compaction reminder"
     );
     assert_eq!(after_t3.len(), before_t3_len + 3);
 
@@ -744,7 +744,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
     );
     let t3_msgs = serde_json::to_string(&t3_body["messages"]).unwrap();
     assert!(t3_msgs.contains("WS rule v2 folded"));
-    assert!(t3_msgs.contains("permission_mode: accept-edits"));
+    assert!(t3_msgs.contains("permission_mode: workspace-access"));
     assert!(!t3_msgs.contains("WS rule v1"));
 
     // Expanded conversation preserves v1 dynamic prefix as Original + updates inside Summarized

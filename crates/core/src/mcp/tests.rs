@@ -964,7 +964,7 @@ async fn wm13_writes_annotated_lookup_mutate_wipe() {
         None,
     );
     let mut def_ae = definition(&fixture_ae.endpoint, root.path(), vec![fx.clone()]);
-    def_ae.permission_mode = Some(PermissionMode::AcceptEdits);
+    def_ae.permission_mode = Some(PermissionMode::WorkspaceAccess);
     let (host_ae, session_ae) = open(def_ae).await;
     let mut rx = session_ae.connect_approvals();
     let approval_task_ae = tokio::spawn(async move {
@@ -982,7 +982,7 @@ async fn wm13_writes_annotated_lookup_mutate_wipe() {
         assert_eq!(tool, "wipe");
         req2.reply.send(ApprovalDecision::Allow).unwrap();
     });
-    let obs_ae = run(&session_ae, "test writes in accept-edits").await;
+    let obs_ae = run(&session_ae, "test writes in workspace-access").await;
     approval_task_ae.await.unwrap();
     assert_eq!(obs_ae.tools.calls.len(), 3);
     assert_eq!(
@@ -1560,7 +1560,7 @@ async fn wm17_four_modes_six_categories_session_integration() {
                 fixture_executed: false,
             },
         ],
-        // AcceptEdits
+        // WorkspaceAccess
         [
             Expected {
                 asked: false,
@@ -1681,7 +1681,7 @@ async fn wm17_four_modes_six_categories_session_integration() {
 
     let modes = [
         PermissionMode::ReadOnly,
-        PermissionMode::AcceptEdits,
+        PermissionMode::WorkspaceAccess,
         PermissionMode::Ask,
         PermissionMode::FullAccess,
     ];
@@ -1884,16 +1884,16 @@ async fn wm17_accept_edits_does_not_affect_mcp_prompt_but_full_access_does() {
             panic!()
         };
         assert_eq!(tool, "echo");
-        // McpPrompt still asks under AcceptEdits.
+        // McpPrompt still asks under WorkspaceAccess.
         session_clone
-            .set_permission_mode(PermissionMode::AcceptEdits)
+            .set_permission_mode(PermissionMode::WorkspaceAccess)
             .unwrap();
         req1.reply.send(ApprovalDecision::Allow).unwrap();
 
         let req2 = rx
             .recv()
             .await
-            .expect("req2 must still ask under accept-edits");
+            .expect("req2 must still ask under workspace-access");
         let ApprovalSubject::McpCall { tool, .. } = &req2.subject else {
             panic!()
         };

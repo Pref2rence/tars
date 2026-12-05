@@ -580,7 +580,7 @@ fn s1_permission_mode_transition_and_paired_revocation_and_noop_negative() {
     assert!(reminder_blocks_in(ctx.blocks()).is_empty());
 
     // Leaving read-only -> MUST include explicit revocation of read-only restriction.
-    perms.set(PermissionMode::AcceptEdits);
+    perms.set(PermissionMode::WorkspaceAccess);
     assert!(
         runtime
             .evaluate_and_append(&mut ctx, 2, Some(128_000))
@@ -595,14 +595,14 @@ fn s1_permission_mode_transition_and_paired_revocation_and_noop_negative() {
     );
     assert!(
         reminders[0].contains("read-only")
-            && reminders[0].contains("accept-edits")
+            && reminders[0].contains("workspace-access")
             && reminders[0].contains("revoked"),
         "expected paired revocation text: {}",
         reminders[0]
     );
 
     // Repeating same mode emits nothing.
-    perms.set(PermissionMode::AcceptEdits);
+    perms.set(PermissionMode::WorkspaceAccess);
     assert!(
         !runtime
             .evaluate_and_append(&mut ctx, 3, Some(128_000))
@@ -619,7 +619,7 @@ fn s1_permission_mode_transition_and_paired_revocation_and_noop_negative() {
     );
     let reminders = reminder_blocks_in(ctx.blocks());
     assert_eq!(reminders.len(), 2);
-    assert!(reminders[1].contains("`accept-edits` to `read-only`"));
+    assert!(reminders[1].contains("`workspace-access` to `read-only`"));
     assert!(!reminders[1].contains("revoked"));
 }
 
@@ -1300,11 +1300,11 @@ async fn end_to_end_mid_turn_s1_revocation_and_s2_subdir_injection_in_same_turn(
         .await
         .unwrap();
 
-    // Simulate user pressing Shift+Tab mid-turn during round 0 to switch ReadOnly -> AcceptEdits.
+    // Simulate user pressing Shift+Tab mid-turn during round 0 to switch ReadOnly -> WorkspaceAccess.
     let session_for_hook = session.clone();
     *gateway.on_round_zero.lock().unwrap() = Some(Box::new(move || {
         session_for_hook
-            .set_permission_mode(PermissionMode::AcceptEdits)
+            .set_permission_mode(PermissionMode::WorkspaceAccess)
             .unwrap();
     }));
 

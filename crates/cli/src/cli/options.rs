@@ -39,7 +39,7 @@ Options:
   --tools             Comma-separated list_directory,read_file,search_text,find_files,write_file,edit_file,run_command (default empty)
   --command-network   Command network: none or open (default none)
   --mcp               Comma-separated ids from mcp.json (default: profile; empty disables)
-  --permission-mode   read-only | ask | accept-edits | full-access (default: profile or ask)
+  --permission-mode   read-only | ask | workspace-access | full-access (default: profile or ask)
   --system            Inline static custom system prompt (conflicts with --system-file)
   --system-file       UTF-8 static custom system prompt file, relative to cwd
   --dynamic-context       Inline dynamic custom context (conflicts with --dynamic-context-file)

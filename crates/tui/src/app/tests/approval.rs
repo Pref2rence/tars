@@ -593,11 +593,11 @@ async fn wm17_mode_switching_cycle_and_command() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
     let view = screen(&app);
-    assert!(view.contains(" accept-edits "), "{view}");
-    assert!(!view.contains("mode accept-edits"), "{view}");
+    assert!(view.contains(" workspace-access "), "{view}");
+    assert!(!view.contains("mode workspace-access"), "{view}");
     assert!(app.notice.is_empty(), "{}", app.notice);
 
     app.event(key(KeyCode::BackTab));
@@ -691,7 +691,7 @@ async fn wm17_mode_switching_cycle_and_command() {
         app.panel,
         Some(crate::app::Panel::ModeSelect { .. })
     ));
-    // Ask is listed second, so Down selects accept-edits.
+    // Ask is listed second, so Down selects workspace-access.
     app.event(key(KeyCode::Down));
     app.event(key(KeyCode::Enter));
     assert!(app.panel.is_none());
@@ -703,7 +703,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
 
     // /mode bogus shows the legal names and leaves the mode unchanged.
@@ -714,7 +714,7 @@ async fn wm17_mode_switching_cycle_and_command() {
     app.event(key(KeyCode::Enter));
     assert!(app.notice.contains("read-only"));
     assert!(app.notice.contains("ask"));
-    assert!(app.notice.contains("accept-edits"));
+    assert!(app.notice.contains("workspace-access"));
     assert!(app.notice.contains("full-access"));
     assert_eq!(
         app.entries[0]
@@ -724,7 +724,7 @@ async fn wm17_mode_switching_cycle_and_command() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
 }
 
@@ -780,7 +780,7 @@ async fn wm17_mode_switch_inside_panel() {
     // Shift-Tab changes the mode while the panel is open.
     app.event(key(KeyCode::BackTab));
     let view = screen(&app);
-    assert!(view.contains("Permission mode changed to accept-edits"));
+    assert!(view.contains("Permission mode changed to workspace-access"));
 
     app.event(key(KeyCode::Enter));
 
@@ -979,7 +979,7 @@ async fn wm17_permission_mode_persistence() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
 
     app1.close(0, ClosePolicy::Save);
@@ -999,7 +999,7 @@ async fn wm17_permission_mode_persistence() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
 
     // full-access is only kept when it was the creation mode, so it reverts.
@@ -1060,7 +1060,7 @@ async fn wm17_permission_mode_and_write_limits_preserved_on_new() {
                 provider: Some(tars_core::definition::Provider::OpenAiChat),
                 model: Some("fixture-model".into()),
                 api_key_env: Some("PATH".into()),
-                permission_mode: Some(PermissionMode::AcceptEdits),
+                permission_mode: Some(PermissionMode::WorkspaceAccess),
                 write_limits: Some(WriteToolLimits {
                     max_edit_file_bytes: 8192,
                     max_write_bytes: 4096,
@@ -1071,7 +1071,7 @@ async fn wm17_permission_mode_and_write_limits_preserved_on_new() {
         )
         .unwrap();
     def.validate().unwrap();
-    assert_eq!(def.permission_mode, Some(PermissionMode::AcceptEdits));
+    assert_eq!(def.permission_mode, Some(PermissionMode::WorkspaceAccess));
     assert_eq!(def.write_limits.as_ref().unwrap().max_write_bytes, 4096);
 
     let mut app = app(dir.path());
@@ -1082,7 +1082,10 @@ async fn wm17_permission_mode_and_write_limits_preserved_on_new() {
     })
     .await;
     let inherited = app.entries[1].session.as_ref().unwrap().definition();
-    assert_eq!(inherited.permission_mode, Some(PermissionMode::AcceptEdits));
+    assert_eq!(
+        inherited.permission_mode,
+        Some(PermissionMode::WorkspaceAccess)
+    );
     assert_eq!(
         inherited.write_limits.as_ref().unwrap().max_write_bytes,
         4096
@@ -1758,6 +1761,6 @@ async fn wm18_user_opened_panels_respond_immediately_without_window() {
             .permission_mode()
             .unwrap()
             .0,
-        PermissionMode::AcceptEdits
+        PermissionMode::WorkspaceAccess
     );
 }

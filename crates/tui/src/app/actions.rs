@@ -3188,9 +3188,9 @@ impl App {
             .map_or(tars_core::permission::PermissionMode::Ask, |(m, _)| m);
         let next_mode = match current_mode {
             tars_core::permission::PermissionMode::Ask => {
-                tars_core::permission::PermissionMode::AcceptEdits
+                tars_core::permission::PermissionMode::WorkspaceAccess
             }
-            tars_core::permission::PermissionMode::AcceptEdits
+            tars_core::permission::PermissionMode::WorkspaceAccess
             | tars_core::permission::PermissionMode::ReadOnly
             | tars_core::permission::PermissionMode::FullAccess => {
                 tars_core::permission::PermissionMode::Ask

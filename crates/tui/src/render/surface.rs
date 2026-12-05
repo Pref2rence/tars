@@ -2473,7 +2473,7 @@ fn permission_mode_style(mode: tars_core::permission::PermissionMode, theme: &Th
         tars_core::permission::PermissionMode::FullAccess => Style::default()
             .fg(theme.full_access)
             .add_modifier(Modifier::BOLD),
-        tars_core::permission::PermissionMode::AcceptEdits => Style::default().fg(theme.accent),
+        tars_core::permission::PermissionMode::WorkspaceAccess => Style::default().fg(theme.accent),
         tars_core::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
         tars_core::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
     }

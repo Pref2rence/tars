@@ -60,7 +60,7 @@ Options:
   --tools             Comma-separated list_directory,read_file,search_text,find_files,write_file,edit_file,run_command (default empty)
   --command-network   Command network: none or open (default none)
   --mcp               Comma-separated MCP server ids from mcp.json (default: profile; empty disables)
-  --permission-mode   read-only | ask | accept-edits | full-access (default: profile or ask)
+  --permission-mode   read-only | ask | workspace-access | full-access (default: profile or ask)
   --system            Inline static custom system prompt (conflicts with --system-file)
   --system-file       UTF-8 static custom system prompt file, relative to cwd
   --dynamic-context       Inline dynamic custom context (conflicts with --dynamic-context-file)
@@ -88,7 +88,7 @@ Options:
   --input             User text; mutually exclusive with --stdin
   --stdin             Read UTF-8 user text until EOF
   --image             Attach a local PNG/JPEG/GIF/WebP image file (repeatable, max 8)
-  --permission-mode   read-only | ask | accept-edits | full-access
+  --permission-mode   read-only | ask | workspace-access | full-access
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
   --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
@@ -315,7 +315,7 @@ Create options:
   --tools             Comma-separated list_directory,read_file,search_text,find_files,write_file,edit_file,run_command (default empty)
   --command-network   Command network: none or open (default none)
   --mcp               Comma-separated MCP server ids from mcp.json (default: profile; empty disables)
-  --permission-mode   read-only | ask | accept-edits | full-access (default: profile or ask)
+  --permission-mode   read-only | ask | workspace-access | full-access (default: profile or ask)
                       Initial permission mode saved in the definition. In ask mode, asks
                       when stdin and stderr are terminals and input is not from --stdin;
                       otherwise rejects without blocking.
@@ -346,7 +346,7 @@ Run options:
   --stream            Stream incremental response text to stdout and status to stderr
   --stream-json       Stream NDJSON progress events and terminal result to stdout
   --output-format     text | json | stream-json (conflicts with --json/--stream/--stream-json)
-  --permission-mode   read-only | ask | accept-edits | full-access
+  --permission-mode   read-only | ask | workspace-access | full-access
                       Change and save the current permission mode for this session.
                       Reopening reverts full-access to ask unless created as full-access.
   --trust-workspace-rules

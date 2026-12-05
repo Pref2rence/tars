@@ -803,7 +803,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
             new_block_id(),
             BlockContent::text(
                 Role::User,
-                "<system-reminder>\n[permission-mode]\nMode switched to accept-edits.\n</system-reminder>",
+                "<system-reminder>\n[permission-mode]\nMode switched to workspace-access.\n</system-reminder>",
             ),
             BlockMeta::from_source(crate::SYSTEM_REMINDER_SOURCE),
         ),
@@ -839,7 +839,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
         new_block_id(),
         BlockContent::text(
             Role::User,
-            "<env updated=\"true\">\nmode: accept-edits\n</env>",
+            "<env updated=\"true\">\nmode: workspace-access\n</env>",
         ),
         BlockMeta::from_source("tars:prelude:update:env"),
     ));
@@ -1065,14 +1065,14 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
     let history_entry = history_doc.index_entry();
 
     let mut def = definition();
-    def.permission_mode = Some(crate::policy::PermissionMode::AcceptEdits);
+    def.permission_mode = Some(crate::policy::PermissionMode::WorkspaceAccess);
     let record = SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(2),
         def,
         Context::from_blocks(vec![summary_block, current_user]).unwrap(),
-        Some(crate::policy::PermissionMode::AcceptEdits),
+        Some(crate::policy::PermissionMode::WorkspaceAccess),
         Some(false),
         Some(80),
         vec![history_entry],

@@ -449,10 +449,10 @@ async fn test_sr07_three_protocol_mid_turn_reminder_wire_payloads() {
             .unwrap();
 
         // Pause during round 0 model call and switch permission mode mid-turn
-        // (ReadOnly -> AcceptEdits) before releasing the tool call response.
+        // (ReadOnly -> WorkspaceAccess) before releasing the tool call response.
         fixture.wait_for_requests(1).await;
         session
-            .set_permission_mode(PermissionMode::AcceptEdits)
+            .set_permission_mode(PermissionMode::WorkspaceAccess)
             .unwrap();
         fixture.release();
 
@@ -493,7 +493,8 @@ async fn test_sr07_three_protocol_mid_turn_reminder_wire_payloads() {
         );
         let wire_reminder = &wire_reminders[0];
         assert!(
-            wire_reminder.contains("[permission-mode]") && wire_reminder.contains("accept-edits"),
+            wire_reminder.contains("[permission-mode]")
+                && wire_reminder.contains("workspace-access"),
             "{name}: expected S1 permission-mode delta in wire reminder: {wire_reminder}"
         );
         assert!(

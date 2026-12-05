@@ -438,7 +438,7 @@ pub(crate) fn complete_theme_arg(arg_prefix: &str) -> ModelArgCompletion {
 }
 
 pub(crate) fn complete_mode_arg(arg_prefix: &str) -> ModelArgCompletion {
-    const MODE_CHOICES: [&str; 4] = ["ask", "accept-edits", "read-only", "full-access"];
+    const MODE_CHOICES: [&str; 4] = ["ask", "workspace-access", "read-only", "full-access"];
     complete_fixed_subcommand("Mode", "mode", &MODE_CHOICES, arg_prefix)
 }
 
@@ -734,12 +734,12 @@ mod tests {
     fn complete_mode_auto_compact_and_rules_args() {
         let ctx = CompletionContext::default();
 
-        let mut ed = editor_with("/mode ac");
+        let mut ed = editor_with("/mode wo");
         assert!(matches!(
             complete_editor(&mut ed, &ctx),
             CompleteResult::Modified { notice: None }
         ));
-        assert_eq!(ed.lines(), &["/mode accept-edits"]);
+        assert_eq!(ed.lines(), &["/mode workspace-access"]);
 
         let mut ed = editor_with("/mode ");
         match complete_editor(&mut ed, &ctx) {

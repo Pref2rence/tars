@@ -533,7 +533,7 @@ model = "wm10-model"
 api_key_env = "{secret_env}"
 workspace_root = "{}"
 tools = ["read_file", "write_file", "edit_file"]
-permission_mode = "accept-edits"
+permission_mode = "workspace-access"
 
 [profiles.wm10.write_limits]
 max_write_bytes = 524288
@@ -612,7 +612,7 @@ max_edit_segments = 16
         def["tools"],
         serde_json::json!(["read_file", "write_file", "edit_file"])
     );
-    assert_eq!(def["permission_mode"], "accept-edits");
+    assert_eq!(def["permission_mode"], "workspace-access");
     assert_eq!(def["write_limits"]["max_write_bytes"], 524288);
     assert_eq!(def["write_limits"]["max_edit_file_bytes"], 1048576);
     assert_eq!(def["write_limits"]["max_edit_segments"], 16);
@@ -643,7 +643,7 @@ max_edit_segments = 16
     );
     assert_eq!(
         record_summary.definition.permission_mode,
-        Some(tars_core::permission::PermissionMode::AcceptEdits)
+        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
     );
     assert_eq!(
         record_summary.definition.write_limits,

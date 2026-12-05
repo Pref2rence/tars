@@ -102,7 +102,7 @@ _tars_completions() {
             return 0
             ;;
         --permission-mode)
-            COMPREPLY=( $(compgen -W "read-only ask accept-edits full-access" -- "$cur") )
+            COMPREPLY=( $(compgen -W "read-only ask workspace-access full-access" -- "$cur") )
             return 0
             ;;
         --reasoning-effort|--effort)
@@ -339,7 +339,7 @@ _tars() {
         '--recovery-dir[Recovery export directory]:dir:_files -/'
         '--workspace[Workspace root directory]:dir:_files -/'
         '--tools[Comma-separated workspace tools]:tools:'
-        '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
+        '--permission-mode[Permission mode]:mode:(read-only ask workspace-access full-access)'
         '--max-output-tokens[Output token limit per model call]:tokens:'
         '--max-tokens[Legacy alias for --max-output-tokens]:tokens:'
         '--reasoning-effort[Thinking effort]:effort:(off low medium high xhigh max default)'
@@ -403,7 +403,7 @@ _tars() {
                 '--stream[Stream incremental text]' \
                 '--stream-json[Stream NDJSON events]' \
                 '--output-format[Output format]:format:(text json stream-json)' \
-                '--permission-mode[Permission mode]:mode:(read-only ask accept-edits full-access)'
+                '--permission-mode[Permission mode]:mode:(read-only ask workspace-access full-access)'
         '--max-output-tokens[Output token limit per model call]:tokens:'
         '--max-tokens[Legacy alias for --max-output-tokens]:tokens:'
         '--reasoning-effort[Thinking effort]:effort:(off low medium high xhigh max default)'
@@ -621,7 +621,7 @@ complete -c tars -l store -r -a "(__fish_complete_directories)" -d "Session stor
 complete -c tars -l recovery-dir -r -a "(__fish_complete_directories)" -d "Recovery export directory"
 complete -c tars -l workspace -r -a "(__fish_complete_directories)" -d "Workspace root directory"
 complete -c tars -l tools -r -d "Comma-separated workspace tools"
-complete -c tars -l permission-mode -r -a "read-only ask accept-edits full-access" -d "Permission mode"
+complete -c tars -l permission-mode -r -a "read-only ask workspace-access full-access" -d "Permission mode"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from run; or __fish_seen_subcommand_from session" -l max-output-tokens -r -d "Output token limit per model call"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from run; or __fish_seen_subcommand_from session" -l max-tokens -r -d "Legacy alias for --max-output-tokens"
 complete -c tars -l reasoning-effort -r -a "off low medium high xhigh max default" -d "Thinking effort"
