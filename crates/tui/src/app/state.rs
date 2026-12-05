@@ -919,6 +919,22 @@ impl From<&str> for QueuedPrompt {
     }
 }
 
+/// Per-turn unspoken Working Episode tracking across multiple tool rounds.
+#[derive(Default)]
+pub(crate) struct LiveEpisode {
+    pub(crate) started_at: Option<Instant>,
+    pub(crate) round_reasonings: Vec<(String, std::time::Duration)>,
+    pub(crate) tool_ids: Vec<causa::kernel::BlockId>,
+    pub(crate) closed_worked_elapsed: Option<std::time::Duration>,
+    pub(crate) closed_by_text_in_round: bool,
+}
+
+impl LiveEpisode {
+    pub(crate) fn reset_turn(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub(crate) struct Entry {
     pub(super) key: Key,
     pub title: Option<String>,
@@ -974,6 +990,13 @@ pub(crate) struct Entry {
     pub(crate) thinking: crate::transcript::ThinkingState,
     /// Pending `(normalized_body, duration)` records captured from live streaming rounds.
     pub(crate) pending_thinking_durations: VecDeque<(String, std::time::Duration)>,
+    /// Pending `(episode_tool_ids, duration)` worked records waiting for transcript commit.
+    pub(crate) pending_worked_durations:
+        VecDeque<(Vec<causa::kernel::BlockId>, std::time::Duration)>,
+    /// Live working-episode state spanning unspoken tool rounds of the active turn.
+    pub(crate) live_episode: LiveEpisode,
+    /// Last known conversation width used for wrapping live episode lines outside `draw`.
+    pub(crate) live_view_width: u16,
     pub(crate) has_unread_output: bool,
     pub(super) material_version: Option<MaterialVersion>,
     pub(super) requested_material_version: Option<MaterialVersion>,
@@ -1065,6 +1088,9 @@ impl Entry {
             scroll: None,
             thinking: crate::transcript::ThinkingState::default(),
             pending_thinking_durations: VecDeque::new(),
+            pending_worked_durations: VecDeque::new(),
+            live_episode: LiveEpisode::default(),
+            live_view_width: 80,
             has_unread_output: false,
             material_version: None,
             requested_material_version: None,
@@ -1116,31 +1142,83 @@ impl Entry {
         self.pending_thinking_durations.push_back((body, elapsed));
     }
 
-    pub(crate) fn sync_pending_thinking_durations(&mut self) {
-        if self.pending_thinking_durations.is_empty() {
+    pub(crate) fn record_pending_worked_duration(
+        &mut self,
+        tool_ids: Vec<causa::kernel::BlockId>,
+        elapsed: std::time::Duration,
+    ) {
+        if tool_ids.is_empty() {
             return;
         }
-        for segment in &self.transcript.segments {
-            let crate::transcript::TranscriptSegment::Thinking(thinking) = segment else {
-                continue;
-            };
-            if thinking.kind != crate::transcript::ThinkingKind::Text
-                || self.thinking.duration(thinking.block_id).is_some()
-            {
-                continue;
+        if self.pending_worked_durations.len() >= 32 {
+            self.pending_worked_durations.pop_front();
+        }
+        self.pending_worked_durations.push_back((tool_ids, elapsed));
+    }
+
+    pub(crate) fn sync_pending_thinking_durations(&mut self) {
+        let match_chunk = |pending: &mut VecDeque<(String, std::time::Duration)>,
+                           target: &str|
+         -> Option<std::time::Duration> {
+            let pos = pending.iter().position(|(recorded, _)| {
+                recorded == target
+                    || (recorded.len() >= crate::preview::MAX_REASONING_BYTES.saturating_sub(256)
+                        && target.starts_with(recorded.as_str()))
+            })?;
+            pending.remove(pos).map(|(_, elapsed)| elapsed)
+        };
+
+        if !self.pending_thinking_durations.is_empty() {
+            for segment in &self.transcript.segments {
+                let crate::transcript::TranscriptSegment::Thinking(thinking) = segment else {
+                    continue;
+                };
+                if thinking.kind != crate::transcript::ThinkingKind::Text {
+                    continue;
+                }
+                if let Some((_, chunks)) = self
+                    .transcript
+                    .merged_thinking_bodies
+                    .iter()
+                    .find(|(id, _)| *id == thinking.block_id)
+                {
+                    for (chunk_idx, chunk_body) in chunks.iter().enumerate() {
+                        if let Some(elapsed) =
+                            match_chunk(&mut self.pending_thinking_durations, chunk_body)
+                        {
+                            self.thinking
+                                .add_chunk_duration(thinking.block_id, chunk_idx, elapsed);
+                        }
+                    }
+                    continue;
+                }
+                if self.thinking.duration(thinking.block_id).is_some() {
+                    continue;
+                }
+                if let Some(elapsed) =
+                    match_chunk(&mut self.pending_thinking_durations, &thinking.body)
+                {
+                    self.thinking.record_duration(thinking.block_id, elapsed);
+                }
             }
-            if let Some(pos) = self
-                .pending_thinking_durations
-                .iter()
-                .position(|(recorded, _)| {
-                    recorded == &thinking.body
-                        || (recorded.len()
-                            >= crate::preview::MAX_REASONING_BYTES.saturating_sub(256)
-                            && thinking.body.starts_with(recorded.as_str()))
-                })
-                && let Some((_, elapsed)) = self.pending_thinking_durations.remove(pos)
-            {
-                self.thinking.record_duration(thinking.block_id, elapsed);
+        }
+
+        if !self.pending_worked_durations.is_empty() {
+            for (anchor_block_id, episode_tool_ids) in &self.transcript.closed_episode_tools {
+                if self.thinking.worked_duration(*anchor_block_id).is_some() {
+                    continue;
+                }
+                if let Some(pos) =
+                    self.pending_worked_durations
+                        .iter()
+                        .position(|(recorded_ids, _)| {
+                            recorded_ids.iter().any(|id| episode_tool_ids.contains(id))
+                        })
+                    && let Some((_, elapsed)) = self.pending_worked_durations.remove(pos)
+                {
+                    self.thinking
+                        .record_worked_duration(*anchor_block_id, elapsed);
+                }
             }
         }
     }
@@ -1857,6 +1935,7 @@ impl App {
                 }
             }
             if entry.preview.is_active() && width > 0 {
+                entry.live_view_width = width;
                 entry.preview.layout_with_theme(width, &theme);
             }
             if entry.last_turn_error.is_some() {

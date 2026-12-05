@@ -654,11 +654,11 @@ fn reasoning_streams_up_to_six_rows_and_collapses_when_body_or_ready_arrives() {
         rendered.contains("◇") && rendered.contains("Thinking…"),
         "{rendered}"
     );
-    assert!(rendered.contains("thought line 9"), "{rendered}");
-    assert!(rendered.contains("thought line 4"), "{rendered}");
-    assert!(!rendered.contains("thought line 3"), "{rendered}");
+    // Default (`show_thinking == false`) stays folded on 1 row so body arrival causes zero height jump.
+    assert!(!rendered.contains("thought line 9"), "{rendered}");
+    let rows_before_body = app.entries[0].conversation_len();
 
-    // Body arrival collapses reasoning to one compact timed + token-estimated line.
+    // Body arrival switches label to timed Thought/Thinking without collapsing any body rows.
     sender
         .send(event(&work("r1"), 0, text("final body")))
         .unwrap();
@@ -670,6 +670,22 @@ fn reasoning_streams_up_to_six_rows_and_collapses_when_body_or_ready_arrives() {
     );
     assert!(!rendered.contains("thought line 9"), "{rendered}");
     assert!(rendered.contains("final body"), "{rendered}");
+    assert!(app.entries[0].conversation_len() >= rows_before_body);
+
+    // Explicit `/thinking on` expands buffered reasoning lines cleanly.
+    app.event(Event::Paste("/thinking on".into()));
+    app.event(key(KeyCode::Enter));
+    let expanded_rendered = screen(&app, 80, 24);
+    assert!(
+        expanded_rendered.contains("thought line 0"),
+        "{expanded_rendered}"
+    );
+    assert!(
+        expanded_rendered.contains("thought line 9"),
+        "{expanded_rendered}"
+    );
+    app.event(Event::Paste("/thinking off".into()));
+    app.event(key(KeyCode::Enter));
 
     // ModelOutputReady switches label to Thought for Xs, ~Y tokens.
     sender
@@ -785,5 +801,190 @@ fn reasoning_and_tool_drafts_are_panic_free_at_min_height_and_escape_controls() 
     assert!(!app.entries[0].preview.tool_calls[0].name.contains('\x1b'));
     app.event(Event::Resize(30, 12));
     let rendered = screen(&app, 30, 12);
-    assert!(rendered.contains("Generating"), "{rendered}");
+    assert!(
+        rendered.contains("Thought") && rendered.contains("Preparing search"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn ep01_ep02_ep03_ep04_multi_round_episode_merges_thinking_folds_reads_and_closes_without_jump() {
+    use causa::kernel::{
+        BlockContent, BlockMeta, ContentPart, Role, SealedPart, TextPayload, ToolCallPayload,
+        ToolOutput, ToolResultPayload, ToolResultStatus,
+    };
+    use tars_core::session::{ToolPhase, ToolProgress};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+    let (entry, sender) = entry("ep1", app.view_width, 128);
+    app.entries.push(entry);
+
+    let call1 = causa::runtime::new_block_id();
+    let call2 = causa::runtime::new_block_id();
+
+    // Round 0: Reasoning -> Read a.rs (Committed live)
+    sender
+        .send(event(&work("ep1"), 0, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("ep1"),
+            0,
+            ProgressUpdate::Reasoning {
+                delta: "think line 1\nthink line 2\nthink line 3\nthink line 4".into(),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    app.poll_progress();
+    let len_after_r0_reasoning = app.entries[0].conversation_len();
+
+    sender
+        .send(event(
+            &work("ep1"),
+            0,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("ep1").turn_id,
+                    round_id: RoundId(0),
+                },
+                call_block_id: call1,
+                tool_name: "read_file".into(),
+                arguments_summary: "{\"path\":\"src/a.rs\"}".into(),
+                phase: ToolPhase::Committed,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+    let len_after_r0_tool = app.entries[0].conversation_len();
+    assert!(
+        len_after_r0_tool >= len_after_r0_reasoning,
+        "transition from reasoning to tools must never shrink conversation height"
+    );
+
+    // Simulate Round 0 committed into entry.transcript while Round 1 runs live.
+    let committed_r0 = causa::kernel::Context::from_blocks(vec![
+        causa::kernel::ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::User,
+                parts: vec![ContentPart::Text(TextPayload::new("inspect"))],
+            },
+            BlockMeta::from_source("user"),
+        ),
+        causa::kernel::ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![ContentPart::Sealed(SealedPart::new(
+                    "anthropic_messages",
+                    serde_json::json!({"type": "thinking", "thinking": "think line 1\nthink line 2\nthink line 3\nthink line 4"}),
+                ))],
+            },
+            BlockMeta::from_source("assistant"),
+        ),
+        causa::kernel::ContextBlock::new(
+            call1,
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "read_file",
+                serde_json::json!({"path": "src/a.rs"}),
+            )),
+            BlockMeta::default(),
+        ),
+        causa::kernel::ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolResult(ToolResultPayload::new(
+                call1,
+                ToolResultStatus::Succeeded,
+                ToolOutput::new(serde_json::json!({"content": "ok"})),
+            )),
+            BlockMeta::default(),
+        ),
+    ])
+    .unwrap();
+    app.entries[0].transcript = Arc::new(Transcript::from_materials(&committed_r0, &[]));
+    app.entries[0].sync_pending_thinking_durations();
+    app.entries[0].rows = Some(Rows::wrap_with_thinking(
+        app.entries[0].transcript.clone(),
+        app.view_width,
+        &app.theme(),
+        &app.entries[0].thinking,
+    ));
+    let committed_tools = app.entries[0].transcript.committed_tool_calls.clone();
+    app.entries[0].tools.retain_calls_not_in(&committed_tools);
+
+    // Round 1: more thinking + second Read b.rs -> folds together with committed Read a.rs,
+    // keeping ONE Thought header at top and `  ◆ Explored 2 files` indented underneath.
+    sender
+        .send(event(&work("ep1"), 1, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("ep1"),
+            1,
+            ProgressUpdate::Reasoning {
+                delta: "more reasoning".into(),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    sender
+        .send(event(
+            &work("ep1"),
+            1,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("ep1").turn_id,
+                    round_id: RoundId(1),
+                },
+                call_block_id: call2,
+                tool_name: "read_file".into(),
+                arguments_summary: "{\"path\":\"src/b.rs\"}".into(),
+                phase: ToolPhase::Committed,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+
+    let mid_screen = screen(&app, 100, 24);
+    assert_eq!(
+        mid_screen.matches("◇ Thinking… (~23 tokens)").count(),
+        1,
+        "{mid_screen}"
+    );
+    assert!(mid_screen.contains("  ◆ Explored 2 files"), "{mid_screen}");
+    assert!(!mid_screen.contains("src/a.rs"), "{mid_screen}");
+    assert!(!mid_screen.contains("src/b.rs"), "{mid_screen}");
+    let thought_pos = mid_screen.find("◇ Thinking… (~23 tokens)").unwrap();
+    let tools_pos = mid_screen.find("◆ Explored 2 files").unwrap();
+    assert!(thought_pos < tools_pos, "{mid_screen}");
+
+    // Spoken reply closes the episode with `─ Worked for Xs ─` without shrinking rows above.
+    let len_before_reply = app.entries[0].conversation_len();
+    sender
+        .send(event(&work("ep1"), 1, text("All done.")))
+        .unwrap();
+    app.poll_progress();
+    assert!(app.entries[0].conversation_len() > len_before_reply);
+    let reply_screen = screen(&app, 100, 24);
+    assert!(
+        reply_screen.contains("◇ Thinking for ") || reply_screen.contains("◇ Thought"),
+        "{reply_screen}"
+    );
+    let worked_pos = reply_screen
+        .find("─ Worked for ")
+        .expect("worked divider must render when episode closes before reply");
+    let answer_pos = reply_screen.find("All done.").unwrap();
+    assert!(
+        thought_pos < tools_pos && tools_pos < worked_pos && worked_pos < answer_pos,
+        "{reply_screen}"
+    );
 }

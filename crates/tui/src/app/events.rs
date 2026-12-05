@@ -111,10 +111,11 @@ impl App {
             self.refresh_size_flags();
             self.viewport_height = render::conversation_height(height, width, self);
             let theme = self.theme();
-            if let Some(entry) = self.entries.get_mut(self.selected)
-                && entry.preview.is_active()
-            {
-                entry.preview.layout_with_theme(self.view_width, &theme);
+            if let Some(entry) = self.entries.get_mut(self.selected) {
+                entry.live_view_width = self.view_width;
+                if entry.preview.is_active() {
+                    entry.preview.layout_with_theme(self.view_width, &theme);
+                }
             }
             let view_width = self.view_width;
             if let Some(super::Panel::Info {

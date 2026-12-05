@@ -812,13 +812,14 @@ fn slice_line_cells(line: &Line<'_>, from_col: usize, to_col: usize) -> String {
 struct ConversationSlices {
     history: usize,
     committed: usize,
+    merge_committed_tail: bool,
     show_live_root: bool,
     user_shell_start: usize,
     error_start: usize,
-    tools_start: usize,
+    active_episode_start: usize,
     preview_start: usize,
     child_start: usize,
-    tool_lines: Vec<Line<'static>>,
+    active_episode: crate::app::ActiveEpisodeRendered,
     child_lines: Vec<Line<'static>>,
 }
 
@@ -828,7 +829,14 @@ impl ConversationSlices {
             .history_rows
             .as_ref()
             .map_or(0, crate::transcript::Rows::len);
-        let current = entry.rows.as_ref().map_or(0, crate::transcript::Rows::len);
+        let merge_committed_tail = entry.should_merge_committed_tail();
+        let current = entry.rows.as_ref().map_or(0, |rows| {
+            if merge_committed_tail {
+                rows.tail_episode_row_start
+            } else {
+                rows.len()
+            }
+        });
         let committed = history + current;
         let show_live_root = entry.viewed_agent_id.is_none();
         let user_shell_count = if show_live_root {
@@ -841,10 +849,20 @@ impl ConversationSlices {
         } else {
             0
         };
-        let tool_lines =
-            entry
-                .tools
-                .styled_lines(app.clock.now(), app.spinner_tick as usize, theme);
+        let active_episode = if show_live_root {
+            entry.active_episode_rendered(
+                app.clock.now(),
+                app.spinner_tick as usize,
+                u16::try_from(width).unwrap_or(u16::MAX),
+                theme,
+            )
+        } else {
+            crate::app::ActiveEpisodeRendered {
+                lines: Vec::new(),
+                hits: Vec::new(),
+                body_header_offset: None,
+            }
+        };
         let child_lines = if show_live_root {
             build_child_progress_lines(app, entry, width, theme)
         } else {
@@ -852,19 +870,23 @@ impl ConversationSlices {
         };
         let user_shell_start = committed;
         let error_start = user_shell_start + user_shell_count;
-        let tools_start = error_start + error_count;
-        let preview_start = tools_start + tool_lines.len();
-        let child_start = preview_start + entry.preview.line_count();
+        let active_episode_start = error_start + error_count;
+        let preview_start = active_episode_start
+            + active_episode
+                .body_header_offset
+                .unwrap_or(active_episode.lines.len());
+        let child_start = active_episode_start + active_episode.lines.len();
         Self {
             history,
             committed,
+            merge_committed_tail,
             show_live_root,
             user_shell_start,
             error_start,
-            tools_start,
+            active_episode_start,
             preview_start,
             child_start,
-            tool_lines,
+            active_episode,
             child_lines,
         }
     }
@@ -873,7 +895,7 @@ impl ConversationSlices {
         &self,
         entry: &Entry,
         index: usize,
-        theme: &Theme,
+        _theme: &Theme,
     ) -> Option<(Line<'static>, Option<RowHit>)> {
         if index < self.history {
             let line = entry
@@ -885,26 +907,29 @@ impl ConversationSlices {
             Some((line, hit))
         } else if index < self.committed {
             let rel = index - self.history;
-            let line = entry.rows.as_ref().and_then(|rows| rows.line(rel))?.clone();
-            let hit = entry.rows.as_ref().and_then(|rows| rows.hit(rel));
+            let rows = entry.rows.as_ref()?;
+            if self.merge_committed_tail && rel >= rows.tail_episode_row_start {
+                return None;
+            }
+            let line = rows.line(rel)?.clone();
+            let hit = rows.hit(rel);
             Some((line, hit))
         } else if self.show_live_root && index < self.error_start {
             let line =
                 user_shell_card_line(&entry.user_shell_cards, index - self.user_shell_start)?
                     .clone();
             Some((line, None))
-        } else if self.show_live_root && index < self.tools_start {
+        } else if self.show_live_root && index < self.active_episode_start {
             let line = entry
                 .last_turn_error_lines
                 .get(index - self.error_start)?
                 .clone();
             Some((line, None))
-        } else if self.show_live_root && index < self.preview_start {
-            let line = self.tool_lines.get(index - self.tools_start)?.clone();
-            Some((line, None))
         } else if self.show_live_root && index < self.child_start {
-            let offset = index - self.preview_start;
-            Some((entry.preview.styled_line(offset, theme), None))
+            let offset = index - self.active_episode_start;
+            let line = self.active_episode.lines.get(offset)?.clone();
+            let hit = self.active_episode.hits.get(offset).copied().flatten();
+            Some((line, hit))
         } else if self.show_live_root {
             let line = self.child_lines.get(index - self.child_start)?.clone();
             Some((line, None))
@@ -1491,9 +1516,22 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 // At minimum terminal height, retain both the temporary label and
                 // the latest text instead of spending the sole row on a heading.
                 let label = entry.preview.compact_label();
-                let text = entry
-                    .preview
-                    .plain_line_text(start.saturating_sub(preview_start));
+                let body_offset = slices
+                    .active_episode
+                    .body_header_offset
+                    .unwrap_or(slices.active_episode.lines.len());
+                let rel_offset = body_offset + start.saturating_sub(preview_start);
+                let text: String = slices
+                    .active_episode
+                    .lines
+                    .get(rel_offset)
+                    .map(|line| {
+                        line.spans
+                            .iter()
+                            .map(|s| s.content.as_ref())
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default();
                 let space = usize::from(regions[1].width).saturating_sub(label.width());
                 let mut tail = text.len();
                 let mut cells = 0;

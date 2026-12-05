@@ -147,21 +147,88 @@ impl ToolView {
             .filter(|call| matches!(call.phase, ToolPhase::Waiting | ToolPhase::Running))
     }
 
-    pub fn line_count(&self) -> usize {
-        usize::from(self.lost > 0 || self.truncated) + self.calls.len()
+    pub(crate) fn is_foldable_success(&self, idx: usize) -> bool {
+        let Some(call) = self.calls.get(idx) else {
+            return false;
+        };
+        matches!(call.phase, ToolPhase::Returned | ToolPhase::Committed)
+            && !call.operation_not_started
+            && call.status == Some(ToolResultStatus::Succeeded)
+            && !matches!(call.tool_name.as_str(), "write_file" | "edit_file")
+            && call
+                .permission_decision
+                .as_ref()
+                .and_then(|decision| decision.rule_summary())
+                .is_none()
     }
 
+    pub(crate) fn friendly_title_at(&self, idx: usize) -> String {
+        let call = &self.calls[idx];
+        let parsed_args = serde_json::from_str::<serde_json::Value>(&call.arguments_summary).ok();
+        let (title, _) = crate::transcript::friendly_tool_title_and_target(
+            &call.tool_name,
+            parsed_args.as_ref(),
+            Some(&call.arguments_summary),
+            None,
+        );
+        title
+    }
+
+    #[cfg(test)]
     pub fn styled_lines(
         &self,
         now: Instant,
         spinner_frame: usize,
         theme: &Theme,
     ) -> Vec<Line<'static>> {
-        let mut lines = Vec::with_capacity(self.line_count());
+        self.styled_episode_lines(&[], false, usize::MAX, now, spinner_frame, theme)
+    }
+
+    /// Render `committed_tail` cards followed by active/live `self.calls` inside one
+    /// Working Episode, folding contiguous successful rail-free calls across both.
+    pub(crate) fn styled_episode_lines(
+        &self,
+        committed_tail: &[crate::transcript::ToolCardData],
+        indented: bool,
+        max_width: usize,
+        now: Instant,
+        spinner_frame: usize,
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
+        enum Item<'a> {
+            Committed {
+                card: &'a crate::transcript::ToolCardData,
+                foldable: bool,
+            },
+            Live {
+                idx: usize,
+                title: String,
+                foldable: bool,
+            },
+        }
+        impl Item<'_> {
+            fn foldable_title(&self) -> Option<&str> {
+                match self {
+                    Self::Committed {
+                        card,
+                        foldable: true,
+                    } => Some(card.title.as_str()),
+                    Self::Live {
+                        title,
+                        foldable: true,
+                        ..
+                    } => Some(title.as_str()),
+                    _ => None,
+                }
+            }
+        }
+
+        let mut lines = Vec::new();
         if self.lost > 0 || self.truncated {
+            let prefix = if indented { "  " } else { "" };
             lines.push(Line::styled(
                 format!(
-                    "Tool observations incomplete · {} lost{}{}",
+                    "{prefix}Tool observations incomplete · {} lost{}{}",
                     self.lost,
                     if self.truncated {
                         " · bounded view"
@@ -177,121 +244,210 @@ impl ToolView {
                 Style::default().fg(theme.warn),
             ));
         }
-        let spinner = theme::SPINNER_FRAMES[spinner_frame % theme::SPINNER_FRAMES.len()];
-        for (idx, call) in self.calls.iter().enumerate() {
-            let timing = self.timings.get(idx).copied().unwrap_or(ToolTiming {
-                started_at: now,
-                finished_at: None,
-                paused_at: None,
-                paused_duration: Duration::ZERO,
+
+        let mut items: Vec<Item<'_>> = Vec::with_capacity(committed_tail.len() + self.calls.len());
+        for card in committed_tail {
+            let foldable =
+                card.tone == crate::transcript::ToolCardTone::Ok && card.rail_lines.is_empty();
+            items.push(Item::Committed { card, foldable });
+        }
+        for idx in 0..self.calls.len() {
+            let live_id = self.calls[idx].call_block_id;
+            if committed_tail
+                .iter()
+                .any(|card| card.call_block_id == Some(live_id))
+            {
+                continue;
+            }
+            items.push(Item::Live {
+                idx,
+                title: self.friendly_title_at(idx),
+                foldable: self.is_foldable_success(idx),
             });
-            let is_waiting_approval =
-                call.phase == ToolPhase::Waiting && timing.paused_at.is_some();
-            let effective_now = timing.paused_at.unwrap_or(now);
-            let elapsed = timing
-                .finished_at
-                .unwrap_or(effective_now)
-                .saturating_duration_since(timing.started_at)
-                .saturating_sub(timing.paused_duration);
-            let elapsed_str = format!("{:.1}s", elapsed.as_secs_f64());
+        }
 
-            let parsed_args =
-                serde_json::from_str::<serde_json::Value>(&call.arguments_summary).ok();
-            let (title, target) = crate::transcript::friendly_tool_title_and_target(
-                &call.tool_name,
-                parsed_args.as_ref(),
-                Some(&call.arguments_summary),
-                None,
-            );
+        let spinner = theme::SPINNER_FRAMES[spinner_frame % theme::SPINNER_FRAMES.len()];
+        let wrap_width = max_width.max(1);
+        let mut cursor = 0;
+        while cursor < items.len() {
+            if items[cursor].foldable_title().is_some() {
+                let mut end = cursor + 1;
+                while end < items.len() && items[end].foldable_title().is_some() {
+                    end += 1;
+                }
+                if end - cursor >= 2 {
+                    let parts = crate::transcript::fold_activity_parts(
+                        items[cursor..end].iter().filter_map(Item::foldable_title),
+                    );
+                    if max_width == usize::MAX {
+                        let mut dummy = Vec::new();
+                        crate::transcript::wrap_activity_parts(
+                            &parts,
+                            indented,
+                            usize::MAX / 2,
+                            theme,
+                            &mut dummy,
+                        );
+                        lines.extend(dummy);
+                    } else {
+                        crate::transcript::wrap_activity_parts(
+                            &parts, indented, wrap_width, theme, &mut lines,
+                        );
+                    }
+                    cursor = end;
+                    continue;
+                }
+            }
+            match &items[cursor] {
+                Item::Committed { card, .. } => {
+                    let mut owned = (*card).clone();
+                    owned.indented = indented;
+                    if max_width == usize::MAX {
+                        crate::transcript::wrap_tool_card(
+                            &owned,
+                            usize::MAX / 2,
+                            theme,
+                            &mut lines,
+                        );
+                    } else {
+                        crate::transcript::wrap_tool_card(&owned, wrap_width, theme, &mut lines);
+                    }
+                }
+                Item::Live { idx, .. } => {
+                    lines.push(self.format_live_call_line(*idx, indented, now, spinner, theme));
+                }
+            }
+            cursor += 1;
+        }
+        lines
+    }
 
-            let (glyph, glyph_color, phase_label, is_active) = match call.phase {
-                ToolPhase::Waiting | ToolPhase::Running => (spinner, theme.accent, None, true),
-                ToolPhase::Returned | ToolPhase::Committed if call.operation_not_started => (
-                    theme::TOOL_WARN_GLYPH,
-                    theme.warn,
-                    Some("not executed"),
-                    false,
-                ),
-                ToolPhase::Returned | ToolPhase::Committed
-                    if call.status == Some(ToolResultStatus::UnknownOutcome) =>
-                {
-                    (
-                        theme::TOOL_WARN_GLYPH,
-                        theme.warn,
-                        Some("result unknown"),
-                        false,
-                    )
-                }
-                ToolPhase::Returned | ToolPhase::Committed => {
-                    let (g, c) = terminal_status_glyph(&call.status, theme);
-                    (g, c, friendly_status_label(&call.status), false)
-                }
-                ToolPhase::NotStarted => (
-                    theme::TOOL_WARN_GLYPH,
-                    theme.warn,
-                    Some("not executed"),
-                    false,
-                ),
-                ToolPhase::Unknown => (
+    fn format_live_call_line(
+        &self,
+        idx: usize,
+        indented: bool,
+        now: Instant,
+        spinner: &'static str,
+        theme: &Theme,
+    ) -> Line<'static> {
+        let call = &self.calls[idx];
+        let timing = self.timings.get(idx).copied().unwrap_or(ToolTiming {
+            started_at: now,
+            finished_at: None,
+            paused_at: None,
+            paused_duration: Duration::ZERO,
+        });
+        let is_waiting_approval = call.phase == ToolPhase::Waiting && timing.paused_at.is_some();
+        let effective_now = timing.paused_at.unwrap_or(now);
+        let elapsed = timing
+            .finished_at
+            .unwrap_or(effective_now)
+            .saturating_duration_since(timing.started_at)
+            .saturating_sub(timing.paused_duration);
+        let elapsed_str = format!("{:.1}s", elapsed.as_secs_f64());
+
+        let parsed_args = serde_json::from_str::<serde_json::Value>(&call.arguments_summary).ok();
+        let (title, target) = crate::transcript::friendly_tool_title_and_target(
+            &call.tool_name,
+            parsed_args.as_ref(),
+            Some(&call.arguments_summary),
+            None,
+        );
+
+        let (glyph, glyph_color, phase_label, is_active) = match call.phase {
+            ToolPhase::Waiting | ToolPhase::Running => (spinner, theme.accent, None, true),
+            ToolPhase::Returned | ToolPhase::Committed if call.operation_not_started => (
+                theme::TOOL_WARN_GLYPH,
+                theme.warn,
+                Some("not executed"),
+                false,
+            ),
+            ToolPhase::Returned | ToolPhase::Committed
+                if call.status == Some(ToolResultStatus::UnknownOutcome) =>
+            {
+                (
                     theme::TOOL_WARN_GLYPH,
                     theme.warn,
                     Some("result unknown"),
                     false,
-                ),
-            };
+                )
+            }
+            ToolPhase::Returned | ToolPhase::Committed => {
+                let (g, c) = terminal_status_glyph(&call.status, theme);
+                (g, c, friendly_status_label(&call.status), false)
+            }
+            ToolPhase::NotStarted => (
+                theme::TOOL_WARN_GLYPH,
+                theme.warn,
+                Some("not executed"),
+                false,
+            ),
+            ToolPhase::Unknown => (
+                theme::TOOL_WARN_GLYPH,
+                theme.warn,
+                Some("result unknown"),
+                false,
+            ),
+        };
 
-            let provenance = call
-                .permission_decision
-                .as_ref()
-                .and_then(|decision| decision.rule_summary())
-                .map(|summary| format!(" · {}", crate::transcript::display_single_line(&summary)))
-                .unwrap_or_default();
+        let provenance = call
+            .permission_decision
+            .as_ref()
+            .and_then(|decision| decision.rule_summary())
+            .map(|summary| format!(" · {}", crate::transcript::display_single_line(&summary)))
+            .unwrap_or_default();
 
-            let mut spans = vec![
-                Span::styled(format!("{glyph} "), Style::default().fg(glyph_color)),
-                Span::styled(title, Style::default().add_modifier(Modifier::BOLD)),
-            ];
-            if let Some(target) = target
-                && !target.is_empty()
-            {
-                spans.push(Span::styled(
-                    format!("  {target}"),
-                    Style::default().fg(theme.muted),
-                ));
-            }
-            let meta_color = if glyph_color == theme.err {
-                theme.err
-            } else if glyph_color == theme.warn {
-                theme.warn
-            } else {
-                theme.muted
-            };
-            if let Some(label) = phase_label {
-                spans.push(Span::styled(
-                    format!(" · {label}"),
-                    Style::default().fg(meta_color),
-                ));
-            }
-            // Success speaks for itself: no phase label and no `0.0s`.
-            // When paused for user approval, show explicit waiting status
-            // instead of counting human confirmation time as tool duration.
-            if is_waiting_approval {
-                spans.push(Span::styled(
-                    " · waiting for approval",
-                    Style::default().fg(theme.muted),
-                ));
-            } else if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
-                spans.push(Span::styled(
-                    format!(" · {elapsed_str}"),
-                    Style::default().fg(theme.muted),
-                ));
-            }
-            if !provenance.is_empty() {
-                spans.push(Span::styled(provenance, Style::default().fg(theme.muted)));
-            }
-            lines.push(Line::from(spans));
+        let mut spans = Vec::new();
+        if indented {
+            spans.push(Span::raw("  "));
         }
-        lines
+        spans.push(Span::styled(
+            format!("{glyph} "),
+            Style::default().fg(glyph_color),
+        ));
+        spans.push(Span::styled(
+            title,
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        if let Some(target) = target
+            && !target.is_empty()
+        {
+            spans.push(Span::styled(
+                format!("  {target}"),
+                Style::default().fg(theme.muted),
+            ));
+        }
+        let meta_color = if glyph_color == theme.err {
+            theme.err
+        } else if glyph_color == theme.warn {
+            theme.warn
+        } else {
+            theme.muted
+        };
+        if let Some(label) = phase_label {
+            spans.push(Span::styled(
+                format!(" · {label}"),
+                Style::default().fg(meta_color),
+            ));
+        }
+        // Success speaks for itself: no phase label and no `0.0s`.
+        // When paused for user approval, show explicit waiting status
+        // instead of counting human confirmation time as tool duration.
+        if is_waiting_approval {
+            spans.push(Span::styled(
+                " · waiting for approval",
+                Style::default().fg(theme.muted),
+            ));
+        } else if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
+            spans.push(Span::styled(
+                format!(" · {elapsed_str}"),
+                Style::default().fg(theme.muted),
+            ));
+        }
+        if !provenance.is_empty() {
+            spans.push(Span::styled(provenance, Style::default().fg(theme.muted)));
+        }
+        Line::from(spans)
     }
 
     #[cfg(test)]

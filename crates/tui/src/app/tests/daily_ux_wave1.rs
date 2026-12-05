@@ -581,10 +581,10 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
         false,
     );
     preview.layout(80);
-    // Default (`show_thinking == false`): clamped to 6 rows when no body text.
-    assert!(!preview.is_reasoning_collapsed());
-    assert_eq!(preview.reasoning_tail_window(), (2, 6));
-    // Body text arrives -> auto-collapses when `show_thinking == false`.
+    // Default (`show_thinking == false`): remains single-row collapsed during streaming to prevent scroll jumps.
+    assert!(preview.is_reasoning_collapsed());
+    assert_eq!(preview.reasoning_tail_window(), (0, 0));
+    // Body text arrives -> remains single-row collapsed when `show_thinking == false`.
     preview.append("answer", false);
     preview.layout(80);
     assert!(preview.is_reasoning_collapsed());

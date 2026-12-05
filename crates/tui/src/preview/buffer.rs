@@ -189,7 +189,21 @@ impl Preview {
     }
 
     pub(crate) fn is_reasoning_collapsed(&self) -> bool {
-        !self.show_thinking && (!self.text.is_empty() || self.ready)
+        !self.show_thinking
+    }
+
+    pub(crate) fn has_body_surface(&self) -> bool {
+        !self.text.is_empty() || self.warning().is_some()
+    }
+
+    pub(crate) fn reasoning_live_elapsed(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        self.reasoning_elapsed.or_else(|| {
+            self.reasoning_started_at
+                .map(|started_at| now.saturating_duration_since(started_at))
+        })
     }
 
     fn refresh_reasoning_header(&mut self) {
@@ -418,6 +432,7 @@ impl Preview {
         self.body_lines.len()
     }
 
+    #[cfg(test)]
     fn visible_tool_draft_rows(&self) -> usize {
         if self.ready {
             0
@@ -426,6 +441,65 @@ impl Preview {
         }
     }
 
+    pub(crate) fn reasoning_expanded_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+        if self.reasoning.is_empty() || self.is_reasoning_collapsed() {
+            return Vec::new();
+        }
+        let (tail_start, tail_count) = self.reasoning_tail_window();
+        (0..tail_count)
+            .map(|i| {
+                let text = self
+                    .reasoning_ranges
+                    .get(tail_start + i)
+                    .map_or("", |range| &self.reasoning[range.clone()]);
+                Line::styled(format!("  {text}"), Style::default().fg(theme.muted))
+            })
+            .collect()
+    }
+
+    pub(crate) fn tool_draft_lines(&self, indented: bool, theme: &Theme) -> Vec<Line<'static>> {
+        if self.ready {
+            return Vec::new();
+        }
+        let prefix = if indented { "  " } else { "" };
+        self.tool_call_lines
+            .iter()
+            .map(|line| {
+                Line::styled(
+                    format!("{prefix}{line}"),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn body_section_line_count(&self) -> usize {
+        if !self.is_active() {
+            return 0;
+        }
+        if !self.has_body_surface() {
+            return 0;
+        }
+        1 + usize::from(self.warning().is_some()) + self.visible_body_rows()
+    }
+
+    pub(crate) fn body_section_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+        if !self.is_active() || !self.has_body_surface() {
+            return Vec::new();
+        }
+        let mut lines = Vec::with_capacity(self.body_section_line_count());
+        lines.push(Line::styled(self.label(), Style::default().fg(theme.muted)));
+        if let Some(warning) = self.warning() {
+            lines.push(Line::styled(warning, Style::default().fg(theme.warn)));
+        }
+        let body_rows = self.visible_body_rows();
+        lines.extend(self.body_lines.iter().take(body_rows).cloned());
+        lines
+    }
+
+    #[cfg(test)]
     pub fn line_count(&self) -> usize {
         if !self.is_active() {
             return 0;
@@ -435,26 +509,20 @@ impl Preview {
         } else {
             1 + self.reasoning_tail_window().1
         };
-        1 + usize::from(self.warning().is_some())
-            + reasoning_rows
-            + self.visible_body_rows()
-            + self.visible_tool_draft_rows()
+        let header_and_body = if self.has_body_surface() {
+            1 + usize::from(self.warning().is_some()) + self.visible_body_rows()
+        } else {
+            0
+        };
+        reasoning_rows + header_and_body + self.visible_tool_draft_rows()
     }
 
+    #[cfg(test)]
     pub fn styled_line(&self, index: usize, theme: &Theme) -> Line<'static> {
         if !self.is_active() {
             return Line::default();
         }
-        if index == 0 {
-            return Line::styled(self.label(), Style::default().fg(theme.muted));
-        }
-        let mut index = index - 1;
-        if let Some(warning) = self.warning() {
-            if index == 0 {
-                return Line::styled(warning, Style::default().fg(theme.warn));
-            }
-            index -= 1;
-        }
+        let mut index = index;
         if !self.reasoning.is_empty() {
             if index == 0 {
                 return Line::styled(
@@ -473,11 +541,23 @@ impl Preview {
             }
             index -= tail_count;
         }
-        let body_rows = self.visible_body_rows();
-        if index < body_rows {
-            return self.body_lines.get(index).cloned().unwrap_or_default();
+        if self.has_body_surface() {
+            if index == 0 {
+                return Line::styled(self.label(), Style::default().fg(theme.muted));
+            }
+            index -= 1;
+            if let Some(warning) = self.warning() {
+                if index == 0 {
+                    return Line::styled(warning, Style::default().fg(theme.warn));
+                }
+                index -= 1;
+            }
+            let body_rows = self.visible_body_rows();
+            if index < body_rows {
+                return self.body_lines.get(index).cloned().unwrap_or_default();
+            }
+            index -= body_rows;
         }
-        index -= body_rows;
         if !self.ready
             && let Some(line) = self.tool_call_lines.get(index)
         {
@@ -491,6 +571,7 @@ impl Preview {
         Line::default()
     }
 
+    #[cfg(test)]
     pub fn plain_line_text(&self, index: usize) -> String {
         let line = self.styled_line(index, &self.body_theme);
         line.spans.iter().map(|s| s.content.as_ref()).collect()

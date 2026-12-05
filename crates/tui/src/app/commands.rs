@@ -1366,6 +1366,7 @@ impl App {
         if let Some(entry) = self.entries.get_mut(self.selected)
             && self.view_width > 0
         {
+            entry.live_view_width = self.view_width;
             entry.preview.layout_with_theme(self.view_width, &theme);
         }
         self.set_active_notice(if next {

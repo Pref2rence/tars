@@ -23,6 +23,7 @@ pub(crate) use commands::{
     InfoKind, KEYBOARD_SHORTCUTS_TITLE, Panel, SlashCommandItem, SlashCommandKind,
 };
 pub(crate) use mcp::{McpAddField, McpDetailLineKind, McpPanelState};
+pub(crate) use progress::ActiveEpisodeRendered;
 pub(crate) use rewind::{RewindPanelState, RewindStep};
 pub(crate) use startup::Startup;
 #[cfg(test)]

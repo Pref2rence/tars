@@ -68,12 +68,14 @@ pub(crate) enum ToolRailLine {
 /// Structured tool card rendered in the main conversation transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolCardData {
+    pub call_block_id: Option<BlockId>,
     pub tone: ToolCardTone,
     pub glyph: &'static str,
     pub title: String,
     pub target: Option<String>,
     pub summary: Option<String>,
     pub rail_lines: Vec<ToolRailLine>,
+    pub indented: bool,
 }
 
 impl ToolCardData {
@@ -129,6 +131,10 @@ pub(crate) enum TranscriptSegment {
     ToolCard(ToolCardData),
     /// One persisted model-thinking item, folded to a single clickable header by default.
     Thinking(ThinkingSegment),
+    /// Approach-A closure line rendered between a closed tool episode and spoken reply.
+    EpisodeWorked {
+        anchor_block_id: BlockId,
+    },
 }
 
 /// Which kind of sealed thinking item produced a [`ThinkingSegment`].
@@ -154,6 +160,12 @@ pub(crate) struct ThinkingSegment {
 /// inside the block instead of growing the conversation.
 pub(crate) const MAX_THINKING_ROWS: usize = 12;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ThinkingEpisodeData {
+    recorded_chunks: std::collections::HashSet<(BlockId, usize)>,
+    worked_durations: std::collections::HashMap<BlockId, std::time::Duration>,
+}
+
 /// Per-conversation UI state for persisted thinking blocks: which ones are open,
 /// how far their bounded body has been scrolled, and optional live-captured durations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -161,6 +173,7 @@ pub(crate) struct ThinkingState {
     open: std::collections::HashSet<BlockId>,
     scroll: std::collections::HashMap<BlockId, usize>,
     durations: std::collections::HashMap<BlockId, std::time::Duration>,
+    episode_data: Option<Box<ThinkingEpisodeData>>,
 }
 
 impl ThinkingState {
@@ -178,6 +191,41 @@ impl ThinkingState {
 
     pub(crate) fn record_duration(&mut self, block_id: BlockId, elapsed: std::time::Duration) {
         self.durations.entry(block_id).or_insert(elapsed);
+    }
+
+    /// Accumulate one live-timed chunk into an episode thinking header once per chunk index.
+    pub(crate) fn add_chunk_duration(
+        &mut self,
+        episode_block_id: BlockId,
+        chunk_index: usize,
+        elapsed: std::time::Duration,
+    ) {
+        let data = self.episode_data.get_or_insert_with(Box::default);
+        if data.recorded_chunks.insert((episode_block_id, chunk_index)) {
+            let entry = self
+                .durations
+                .entry(episode_block_id)
+                .or_insert(std::time::Duration::ZERO);
+            *entry += elapsed;
+        }
+    }
+
+    pub(crate) fn worked_duration(&self, anchor_block_id: BlockId) -> Option<std::time::Duration> {
+        self.episode_data
+            .as_ref()
+            .and_then(|data| data.worked_durations.get(&anchor_block_id).copied())
+    }
+
+    pub(crate) fn record_worked_duration(
+        &mut self,
+        anchor_block_id: BlockId,
+        elapsed: std::time::Duration,
+    ) {
+        self.episode_data
+            .get_or_insert_with(Box::default)
+            .worked_durations
+            .entry(anchor_block_id)
+            .or_insert(elapsed);
     }
 
     /// Flip one block's disclosure state.
@@ -333,52 +381,65 @@ pub(crate) struct ActivityPart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolActivity {
     pub(crate) parts: Vec<ActivityPart>,
+    pub(crate) indented: bool,
+}
+
+/// Group friendly tool titles (`Read`, `Find`, `Bash`, etc.) into folded activity parts.
+pub(crate) fn fold_activity_parts<'a>(
+    titles: impl IntoIterator<Item = &'a str>,
+) -> Vec<ActivityPart> {
+    let mut counts = [0usize; 7];
+    for title in titles {
+        let category = match title {
+            "Read" => 0,
+            "Find" | "Search" | "List" => 1,
+            "Edit" | "Write" => 2,
+            "Bash" => 3,
+            "Code" => 4,
+            "ask_user" => 5,
+            _ => 6,
+        };
+        counts[category] += 1;
+    }
+    const SPECS: [(&str, &str, &str); 7] = [
+        ("Explored", "file", "files"),
+        ("Searched", "search", "searches"),
+        ("Edited", "file", "files"),
+        ("Ran", "command", "commands"),
+        ("Ran", "code snippet", "code snippets"),
+        ("Asked", "question", "questions"),
+        ("Used", "tool", "tools"),
+    ];
+    counts
+        .iter()
+        .enumerate()
+        .filter(|(_, count)| **count > 0)
+        .map(|(index, count)| ActivityPart {
+            verb: SPECS[index].0,
+            count: *count,
+            noun: if *count == 1 {
+                SPECS[index].1
+            } else {
+                SPECS[index].2
+            },
+        })
+        .collect()
 }
 
 impl ToolActivity {
-    fn from_cards(cards: &[TranscriptSegment]) -> Self {
-        let mut counts = [0usize; 7];
-        for segment in cards {
-            let TranscriptSegment::ToolCard(card) = segment else {
-                continue;
-            };
-            let category = match card.title.as_str() {
-                "Read" => 0,
-                "Find" | "Search" | "List" => 1,
-                "Edit" | "Write" => 2,
-                "Bash" => 3,
-                "Code" => 4,
-                "ask_user" => 5,
-                _ => 6,
-            };
-            counts[category] += 1;
-        }
-        const SPECS: [(&str, &str, &str); 7] = [
-            ("Explored", "file", "files"),
-            ("Searched", "search", "searches"),
-            ("Edited", "file", "files"),
-            ("Ran", "command", "commands"),
-            ("Ran", "code snippet", "code snippets"),
-            ("Asked", "question", "questions"),
-            ("Used", "tool", "tools"),
-        ];
+    fn from_cards(cards: &[ToolCardData], indented: bool) -> Self {
         Self {
-            parts: counts
-                .iter()
-                .enumerate()
-                .filter(|(_, count)| **count > 0)
-                .map(|(index, count)| ActivityPart {
-                    verb: SPECS[index].0,
-                    count: *count,
-                    noun: if *count == 1 {
-                        SPECS[index].1
-                    } else {
-                        SPECS[index].2
-                    },
-                })
-                .collect(),
+            parts: fold_activity_parts(cards.iter().map(|card| card.title.as_str())),
+            indented,
         }
     }
+}
+
+/// Borrowed view of an unspoken trailing working episode in [`Transcript`].
+#[derive(Clone, Copy)]
+pub(crate) struct OpenEpisodeTail<'a> {
+    pub(crate) thinking: Option<&'a ThinkingSegment>,
+    pub(crate) raw_tools: &'a [ToolCardData],
 }
 
 #[derive(Default)]
@@ -400,6 +461,32 @@ pub(crate) struct Transcript {
     /// The live tool strip uses this set to drop calls that material cards now
     /// show, so a completed turn never renders the same call twice.
     pub committed_tool_calls: std::collections::HashSet<causa::kernel::BlockId>,
+    /// Source thinking chunk bodies for merged multi-round episodes, keyed by anchor BlockId.
+    pub(crate) merged_thinking_bodies: Vec<(BlockId, Vec<String>)>,
+    /// Tool call IDs belonging to each closed working episode, keyed by anchor BlockId.
+    pub(crate) closed_episode_tools: Vec<(BlockId, Vec<BlockId>)>,
+    /// Segment index where an unspoken trailing episode begins, if any.
+    pub(crate) tail_episode_seg_start: Option<usize>,
+    /// Raw uncollapsed tool cards inside that trailing unspoken episode.
+    pub(crate) tail_episode_raw_tools: Vec<ToolCardData>,
+}
+
+impl Transcript {
+    /// Returns the trailing unspoken working episode when committed materials already
+    /// hold thinking/tools that have not yet been closed by assistant text.
+    pub(crate) fn trailing_open_episode(&self) -> Option<OpenEpisodeTail<'_>> {
+        let seg_start = self.tail_episode_seg_start?;
+        let thinking = self.segments[seg_start..]
+            .iter()
+            .find_map(|segment| match segment {
+                TranscriptSegment::Thinking(thinking) => Some(thinking),
+                _ => None,
+            });
+        Some(OpenEpisodeTail {
+            thinking,
+            raw_tools: &self.tail_episode_raw_tools,
+        })
+    }
 }
 
 pub(crate) fn is_prelude_notice_text(notice: &str) -> bool {
@@ -588,6 +675,7 @@ impl Transcript {
         }
 
         // 3. Current part (blocks after history_run)
+        let prefix_seg_count = head.segments.len();
         let tail = Self::build(current_part, true, true);
         head.text.push_str(&tail.text);
         head.segments.extend(tail.segments);
@@ -595,6 +683,13 @@ impl Transcript {
         head.tool_details.extend(tail.tool_details);
         head.tool_detail_meta.extend(tail.tool_detail_meta);
         head.tool_artifacts.extend(tail.tool_artifacts);
+        head.merged_thinking_bodies
+            .extend(tail.merged_thinking_bodies);
+        head.closed_episode_tools.extend(tail.closed_episode_tools);
+        head.tail_episode_seg_start = tail
+            .tail_episode_seg_start
+            .map(|offset| prefix_seg_count + offset);
+        head.tail_episode_raw_tools = tail.tail_episode_raw_tools;
         if let Some(tail_summary) = tail.summary {
             if let Some(existing) = &mut head.summary {
                 existing.push_str("\n\n");
@@ -689,6 +784,10 @@ impl Transcript {
             summary: self.summary.clone(),
             history_range: self.history_range.clone(),
             committed_tool_calls: self.committed_tool_calls.clone(),
+            merged_thinking_bodies: self.merged_thinking_bodies.clone(),
+            closed_episode_tools: self.closed_episode_tools.clone(),
+            tail_episode_seg_start: None,
+            tail_episode_raw_tools: Vec::new(),
         }
     }
 
@@ -926,7 +1025,7 @@ impl Transcript {
                             None
                         }
                     });
-                let card = build_tool_card(Some(call), paired_result);
+                let card = build_tool_card(Some(block.id()), Some(call), paired_result);
                 push_tool_card(&mut text, &mut segments, card);
                 index += 1;
                 continue;
@@ -943,7 +1042,7 @@ impl Transcript {
                     continue;
                 }
                 consumed_results[index] = true;
-                let card = build_tool_card(None, Some(result));
+                let card = build_tool_card(Some(result.call_block_id), None, Some(result));
                 push_tool_card(&mut text, &mut segments, card);
                 index += 1;
                 continue;
@@ -1159,7 +1258,7 @@ impl Transcript {
             }
             index += 1;
         }
-        collapse_successful_tool_runs(&mut segments);
+        let episode_meta = organize_working_episodes(&mut segments);
         // Provider text is content, never a stream of terminal control commands.
         // The same escaping as confirmation panels keeps bidi controls and line
         // separators visible without changing ordinary text or newlines.
@@ -1173,6 +1272,10 @@ impl Transcript {
             summary: summary_text,
             history_range: 0..0,
             committed_tool_calls,
+            merged_thinking_bodies: episode_meta.merged_thinking_bodies,
+            closed_episode_tools: episode_meta.closed_episode_tools,
+            tail_episode_seg_start: episode_meta.tail_episode_seg_start,
+            tail_episode_raw_tools: episode_meta.tail_episode_raw_tools,
         }
     }
 }
@@ -1770,6 +1873,7 @@ fn push_diff_and_media_rails(
 }
 
 fn build_tool_card(
+    call_block_id: Option<BlockId>,
     call: Option<&causa::kernel::ToolCallPayload>,
     result: Option<&causa::kernel::ToolResultPayload>,
 ) -> ToolCardData {
@@ -1800,18 +1904,21 @@ fn build_tool_card(
             let diff_lines = collect_inline_diff_lines(Some(call), result);
             push_diff_and_media_rails(&mut rail_lines, diff_lines, &result.media);
             ToolCardData {
+                call_block_id,
                 tone,
                 glyph,
                 title,
                 target,
                 summary,
                 rail_lines,
+                indented: false,
             }
         }
         (Some(call), None) => {
             let (title, target) =
                 friendly_tool_title_and_target(&call.tool_name, Some(&call.arguments), None, None);
             ToolCardData {
+                call_block_id,
                 tone: ToolCardTone::Unpaired,
                 glyph: theme::TOOL_UNPAIRED_GLYPH,
                 title,
@@ -1821,6 +1928,7 @@ fn build_tool_card(
                     text: "Interrupted before completion".to_owned(),
                     tone: ToolRailTone::Warn,
                 }],
+                indented: false,
             }
         }
         (None, Some(result)) => {
@@ -1836,12 +1944,14 @@ fn build_tool_card(
             let diff_lines = collect_inline_diff_lines(None, result);
             push_diff_and_media_rails(&mut rail_lines, diff_lines, &result.media);
             ToolCardData {
+                call_block_id,
                 tone,
                 glyph,
                 title: "Result".to_owned(),
                 target,
                 summary,
                 rail_lines,
+                indented: false,
             }
         }
         (None, None) => unreachable!("tool card requires at least a call or a result"),
@@ -2526,6 +2636,8 @@ pub(crate) struct Rows {
     pub(crate) thinking_totals: std::collections::HashMap<BlockId, usize>,
     /// Row anchors for committed user prompts inside `lines`.
     pub(crate) user_turns: Vec<UserTurnAnchor>,
+    /// Row index where a trailing unspoken working episode starts (or `lines.len()`).
+    pub(crate) tail_episode_row_start: usize,
     /// Snapshot of the disclosure/scroll state this wrap was built from.
     pub(crate) thinking: ThinkingState,
 }
@@ -2587,15 +2699,23 @@ impl Rows {
             } else {
                 wrap_legacy_text(&transcript.text, width, theme)
             };
-            let hits = vec![None; lines.len()];
+            let len = lines.len();
+            let hits = vec![None; len];
             WrappedSegments {
                 lines,
                 hits,
                 thinking_totals: std::collections::HashMap::new(),
                 user_turns: Vec::new(),
+                tail_episode_row_start: len,
             }
         } else {
-            wrap_segments(&transcript.segments, width, theme, thinking)
+            wrap_segments(
+                &transcript.segments,
+                transcript.tail_episode_seg_start,
+                width,
+                theme,
+                thinking,
+            )
         };
         Self {
             transcript,
@@ -2605,6 +2725,7 @@ impl Rows {
             hits: wrapped.hits,
             thinking_totals: wrapped.thinking_totals,
             user_turns: wrapped.user_turns,
+            tail_episode_row_start: wrapped.tail_episode_row_start,
             thinking: thinking.clone(),
         }
     }
@@ -2615,10 +2736,12 @@ struct WrappedSegments {
     hits: Vec<Option<RowHit>>,
     thinking_totals: std::collections::HashMap<BlockId, usize>,
     user_turns: Vec<UserTurnAnchor>,
+    tail_episode_row_start: usize,
 }
 
 fn wrap_segments(
     segments: &[TranscriptSegment],
+    tail_episode_seg_start: Option<usize>,
     width: u16,
     theme: &crate::render::theme::Theme,
     thinking: &ThinkingState,
@@ -2629,15 +2752,27 @@ fn wrap_segments(
     let mut hits: Vec<Option<RowHit>> = Vec::new();
     let mut thinking_totals = std::collections::HashMap::new();
     let mut user_turns = Vec::new();
+    let mut tail_episode_row_start = None;
 
     for (idx, segment) in segments.iter().enumerate() {
+        if tail_episode_seg_start == Some(idx) {
+            tail_episode_row_start = Some(out.len());
+        }
         if let TranscriptSegment::Thinking(item) = segment {
             let start = out.len();
+            let next_is_episode_child = matches!(
+                segments.get(idx + 1),
+                Some(TranscriptSegment::Activity(a)) if a.indented
+            ) || matches!(
+                segments.get(idx + 1),
+                Some(TranscriptSegment::ToolCard(c)) if c.indented
+            );
             let (header_rows, body_rows) = wrap_thinking(
                 item,
                 max_width,
                 theme,
                 thinking,
+                next_is_episode_child,
                 &mut out,
                 &mut thinking_totals,
             );
@@ -2662,6 +2797,14 @@ fn wrap_segments(
             segments.get(idx + 1),
             Some(TranscriptSegment::PlainBody(_) | TranscriptSegment::MarkdownBody(_))
         );
+        let next_is_episode_tail = matches!(
+            segments.get(idx + 1),
+            Some(
+                TranscriptSegment::ToolCard(_)
+                    | TranscriptSegment::Activity(_)
+                    | TranscriptSegment::EpisodeWorked { .. }
+            )
+        );
         match segment {
             TranscriptSegment::UserTurn(body) => {
                 let block_start = out.len();
@@ -2685,7 +2828,9 @@ fn wrap_segments(
             TranscriptSegment::AssistantHeader => {}
             TranscriptSegment::Activity(activity) => {
                 wrap_activity(activity, max_width, theme, &mut out);
-                push_blank_separator(&mut out);
+                if !next_is_episode_tail {
+                    push_blank_separator(&mut out);
+                }
             }
             TranscriptSegment::RoleHeader(header) => {
                 for line in header.split('\n') {
@@ -2734,22 +2879,38 @@ fn wrap_segments(
             }
             TranscriptSegment::ToolCard(card) => {
                 wrap_tool_card(card, max_width, theme, &mut out);
-                let next_is_tool_card =
-                    matches!(segments.get(idx + 1), Some(TranscriptSegment::ToolCard(_)));
-                if !next_is_tool_card || !card.rail_lines.is_empty() {
+                if !next_is_episode_tail || !card.rail_lines.is_empty() {
                     push_blank_separator(&mut out);
                 }
+            }
+            TranscriptSegment::EpisodeWorked { anchor_block_id } => {
+                if let Some(elapsed) = thinking.worked_duration(*anchor_block_id) {
+                    out.push(format_worked_divider_line(elapsed, theme));
+                }
+                push_blank_separator(&mut out);
             }
             TranscriptSegment::Thinking(_) => unreachable!("thinking handled before the match"),
         }
         hits.resize(out.len(), None);
     }
+    let tail_episode_row_start = tail_episode_row_start.unwrap_or(out.len());
     WrappedSegments {
         lines: out,
         hits,
         thinking_totals,
         user_turns,
+        tail_episode_row_start,
     }
+}
+
+pub(crate) fn format_worked_divider_line(
+    elapsed: std::time::Duration,
+    theme: &crate::render::theme::Theme,
+) -> Line<'static> {
+    Line::styled(
+        format!("─ Worked for {:.1}s ─", elapsed.as_secs_f64()),
+        Style::default().fg(theme.muted),
+    )
 }
 
 pub(crate) fn estimate_thinking_tokens(body: &str) -> u64 {
@@ -2779,6 +2940,7 @@ fn wrap_thinking(
     max_width: usize,
     theme: &crate::render::theme::Theme,
     thinking: &ThinkingState,
+    next_is_episode_child: bool,
     out: &mut Vec<Line<'static>>,
     totals: &mut std::collections::HashMap<BlockId, usize>,
 ) -> (usize, usize) {
@@ -2829,11 +2991,13 @@ fn wrap_thinking(
     let header_rows = out.len() - header_start;
     out.extend(body_rows[start..end].iter().cloned());
     let visible = end - start;
-    push_blank_separator(out);
+    if !next_is_episode_child || visible > 0 {
+        push_blank_separator(out);
+    }
     (header_rows, visible)
 }
 
-fn wrap_tool_card(
+pub(crate) fn wrap_tool_card(
     card: &ToolCardData,
     max_width: usize,
     theme: &crate::render::theme::Theme,
@@ -2845,13 +3009,18 @@ fn wrap_tool_card(
         ToolCardTone::Warn => (theme.warn, theme.warn),
         ToolCardTone::Unpaired => (theme.warn, theme.muted),
     };
-    let mut header_spans = vec![
-        Span::styled(format!("{} ", card.glyph), Style::default().fg(glyph_color)),
-        Span::styled(
-            card.title.clone(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut header_spans = Vec::new();
+    if card.indented {
+        header_spans.push(Span::raw("  "));
+    }
+    header_spans.push(Span::styled(
+        format!("{} ", card.glyph),
+        Style::default().fg(glyph_color),
+    ));
+    header_spans.push(Span::styled(
+        card.title.clone(),
+        Style::default().add_modifier(Modifier::BOLD),
+    ));
     if let Some(target) = &card.target
         && !target.is_empty()
     {
@@ -2865,16 +3034,23 @@ fn wrap_tool_card(
             Style::default().fg(summary_color),
         ));
     }
+    let continuation = if card.indented {
+        vec![Span::raw("    ")]
+    } else {
+        Vec::new()
+    };
     out.extend(crate::markdown::wrap_styled_line(
         Line::from(header_spans),
         max_width,
-        &[],
+        &continuation,
     ));
 
-    let rail_span = Span::styled(
-        crate::render::theme::RAIL_PREFIX,
-        Style::default().fg(theme.muted),
-    );
+    let rail_prefix = if card.indented {
+        format!("  {}", crate::render::theme::RAIL_PREFIX)
+    } else {
+        crate::render::theme::RAIL_PREFIX.to_owned()
+    };
+    let rail_span = Span::styled(rail_prefix, Style::default().fg(theme.muted));
     for rail in &card.rail_lines {
         match rail {
             ToolRailLine::Note { text, tone } => {
@@ -2924,40 +3100,178 @@ fn push_blank_separator(lines: &mut Vec<Line<'static>>) {
     }
 }
 
+struct EpisodeOrganizeMeta {
+    merged_thinking_bodies: Vec<(BlockId, Vec<String>)>,
+    closed_episode_tools: Vec<(BlockId, Vec<BlockId>)>,
+    tail_episode_seg_start: Option<usize>,
+    tail_episode_raw_tools: Vec<ToolCardData>,
+}
+
+/// Group unspoken assistant working sequences (`Thinking` + `ToolCard` runs before
+/// spoken output or boundary) into coherent Working Episodes: merged thinking at top,
+/// indented tools underneath with contiguous rail-free successes folded across
+/// thinking boundaries, and an `EpisodeWorked` closure divider before spoken reply.
+fn organize_working_episodes(segments: &mut Vec<TranscriptSegment>) -> EpisodeOrganizeMeta {
+    let mut out = Vec::with_capacity(segments.len());
+    let mut merged_thinking_bodies = Vec::new();
+    let mut closed_episode_tools = Vec::new();
+    let mut tail_episode_seg_start = None;
+    let mut tail_episode_raw_tools = Vec::new();
+
+    let is_episode_member = |segment: &TranscriptSegment| {
+        matches!(
+            segment,
+            TranscriptSegment::Thinking(_)
+                | TranscriptSegment::ToolCard(_)
+                | TranscriptSegment::AssistantHeader
+        )
+    };
+
+    let mut index = 0;
+    while index < segments.len() {
+        if !is_episode_member(&segments[index]) {
+            out.push(segments[index].clone());
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < segments.len() && is_episode_member(&segments[end]) {
+            end += 1;
+        }
+
+        let mut has_assistant_header = false;
+        let mut thinkings: Vec<ThinkingSegment> = Vec::new();
+        let mut raw_tools: Vec<ToolCardData> = Vec::new();
+        for segment in &segments[index..end] {
+            match segment {
+                TranscriptSegment::AssistantHeader => has_assistant_header = true,
+                TranscriptSegment::Thinking(item) => thinkings.push(item.clone()),
+                TranscriptSegment::ToolCard(card) => raw_tools.push(card.clone()),
+                _ => {}
+            }
+        }
+
+        if thinkings.is_empty() && raw_tools.is_empty() {
+            if has_assistant_header {
+                out.push(TranscriptSegment::AssistantHeader);
+            }
+            index = end;
+            continue;
+        }
+
+        let is_tail = end == segments.len();
+        if raw_tools.is_empty() {
+            if is_tail && !thinkings.is_empty() {
+                tail_episode_seg_start = Some(out.len());
+            }
+            for segment in &segments[index..end] {
+                out.push(segment.clone());
+            }
+            index = end;
+            continue;
+        }
+
+        let closed_by_speech = matches!(
+            segments.get(end),
+            Some(TranscriptSegment::MarkdownBody(_) | TranscriptSegment::PlainBody(_))
+        );
+        if is_tail {
+            tail_episode_seg_start = Some(out.len());
+            tail_episode_raw_tools = raw_tools.clone();
+        }
+        if has_assistant_header {
+            out.push(TranscriptSegment::AssistantHeader);
+        }
+
+        let merged_thinking = merge_episode_thinkings(&thinkings, &mut merged_thinking_bodies);
+        let has_thinking = merged_thinking.is_some();
+        if let Some(thinking) = merged_thinking {
+            out.push(TranscriptSegment::Thinking(thinking));
+        }
+
+        let tool_ids: Vec<BlockId> = raw_tools
+            .iter()
+            .filter_map(|card| card.call_block_id)
+            .collect();
+        push_folded_tools(&raw_tools, has_thinking, &mut out);
+
+        if closed_by_speech && let Some(&anchor_block_id) = tool_ids.first() {
+            out.push(TranscriptSegment::EpisodeWorked { anchor_block_id });
+            closed_episode_tools.push((anchor_block_id, tool_ids));
+        }
+        index = end;
+    }
+
+    *segments = out;
+    EpisodeOrganizeMeta {
+        merged_thinking_bodies,
+        closed_episode_tools,
+        tail_episode_seg_start,
+        tail_episode_raw_tools,
+    }
+}
+
+fn merge_episode_thinkings(
+    thinkings: &[ThinkingSegment],
+    merged_thinking_bodies: &mut Vec<(BlockId, Vec<String>)>,
+) -> Option<ThinkingSegment> {
+    if thinkings.is_empty() {
+        return None;
+    }
+    let text_items: Vec<&ThinkingSegment> = thinkings
+        .iter()
+        .filter(|t| t.kind == ThinkingKind::Text && !t.body.trim().is_empty())
+        .collect();
+    if let Some(first) = text_items.first() {
+        let mut combined_body = String::new();
+        let mut chunk_bodies = Vec::with_capacity(text_items.len());
+        for item in &text_items {
+            if !combined_body.is_empty() {
+                combined_body.push_str("\n\n");
+            }
+            combined_body.push_str(&item.body);
+            chunk_bodies.push(item.body.clone());
+        }
+        if chunk_bodies.len() > 1 {
+            merged_thinking_bodies.push((first.block_id, chunk_bodies));
+        }
+        return Some(ThinkingSegment {
+            block_id: first.block_id,
+            body: combined_body,
+            kind: ThinkingKind::Text,
+        });
+    }
+    Some(thinkings[0].clone())
+}
+
 /// Fold each contiguous batch of successful, rail-free tool cards into one
 /// activity sentence. Failures, warnings, unpaired calls, and cards with inline
 /// diffs/media stay as cards so problems and diffs remain visible.
-fn collapse_successful_tool_runs(segments: &mut Vec<TranscriptSegment>) {
-    let mut out = Vec::with_capacity(segments.len());
+fn push_folded_tools(cards: &[ToolCardData], indented: bool, out: &mut Vec<TranscriptSegment>) {
     let mut index = 0;
-    while index < segments.len() {
-        if let TranscriptSegment::ToolCard(card) = &segments[index]
-            && card.tone == ToolCardTone::Ok
-            && card.rail_lines.is_empty()
-        {
+    while index < cards.len() {
+        if cards[index].tone == ToolCardTone::Ok && cards[index].rail_lines.is_empty() {
             let mut end = index + 1;
-            while end < segments.len() {
-                match &segments[end] {
-                    TranscriptSegment::ToolCard(next)
-                        if next.tone == ToolCardTone::Ok && next.rail_lines.is_empty() =>
-                    {
-                        end += 1;
-                    }
-                    _ => break,
-                }
+            while end < cards.len()
+                && cards[end].tone == ToolCardTone::Ok
+                && cards[end].rail_lines.is_empty()
+            {
+                end += 1;
             }
             if end - index >= 2 {
                 out.push(TranscriptSegment::Activity(ToolActivity::from_cards(
-                    &segments[index..end],
+                    &cards[index..end],
+                    indented,
                 )));
                 index = end;
                 continue;
             }
         }
-        out.push(segments[index].clone());
+        let mut card = cards[index].clone();
+        card.indented = indented;
+        out.push(TranscriptSegment::ToolCard(card));
         index += 1;
     }
-    *segments = out;
 }
 
 fn wrap_activity(
@@ -2966,11 +3280,25 @@ fn wrap_activity(
     theme: &crate::render::theme::Theme,
     out: &mut Vec<Line<'static>>,
 ) {
-    if activity.parts.is_empty() {
+    wrap_activity_parts(&activity.parts, activity.indented, max_width, theme, out);
+}
+
+pub(crate) fn wrap_activity_parts(
+    parts: &[ActivityPart],
+    indented: bool,
+    max_width: usize,
+    theme: &crate::render::theme::Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    if parts.is_empty() {
         return;
     }
-    let mut spans = vec![Span::styled("◆ ", Style::default().fg(theme.accent))];
-    for (index, part) in activity.parts.iter().enumerate() {
+    let mut spans = Vec::new();
+    if indented {
+        spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled("◆ ", Style::default().fg(theme.accent)));
+    for (index, part) in parts.iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled(", ", Style::default().fg(theme.muted)));
         } else {
@@ -2985,7 +3313,11 @@ fn wrap_activity(
         spans.push(Span::raw(" "));
         spans.push(Span::styled(part.noun, Style::default().fg(theme.muted)));
     }
-    let continuation = [Span::styled("  ", Style::default())];
+    let continuation = if indented {
+        [Span::styled("    ", Style::default())]
+    } else {
+        [Span::styled("  ", Style::default())]
+    };
     out.extend(crate::markdown::wrap_styled_line(
         Line::from(spans),
         max_width.max(1),
@@ -5336,17 +5668,99 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("missing {needle} in {:?}", transcript.segments))
         };
-        let first_thinking = position("round one");
+        let ep1_thinking = position("round one");
+        let ep1_thinking_two = position("round two");
         let tool_card = position("Read");
-        let second_thinking = position("round two");
         let final_text = position("final answer");
-        assert!(
-            first_thinking < tool_card
-                && tool_card < second_thinking
-                && second_thinking < final_text,
-            "{first_thinking} {tool_card} {second_thinking} {final_text}: {:?}",
-            transcript.segments
+        // Both unspoken thinking chunks merge at the top of the Episode above indented Read.
+        assert_eq!(ep1_thinking, ep1_thinking_two);
+        assert!(ep1_thinking < tool_card && tool_card < final_text);
+        assert!(matches!(
+            &transcript.segments[tool_card],
+            TranscriptSegment::ToolCard(card) if card.indented
+        ));
+
+        // Speaking mid-turn closes Episode 1 and opens a fresh Episode 2 afterward.
+        let spoken = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![
+                    thinking("before speech"),
+                    ContentPart::Text(TextPayload::new("mid update")),
+                ],
+            },
+            BlockMeta::from_source("assistant"),
         );
+        let call_two_id = causa::runtime::new_block_id();
+        let after_speech_thought = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![thinking("episode two")],
+            },
+            BlockMeta::from_source("assistant"),
+        );
+        let call_two = ContextBlock::new(
+            call_two_id,
+            BlockContent::ToolCall(ToolCallPayload::new(
+                "read_file",
+                serde_json::json!({"path": "other.txt"}),
+            )),
+            BlockMeta::default(),
+        );
+        let res_two = ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::ToolResult(ToolResultPayload::new(
+                call_two_id,
+                ToolResultStatus::Succeeded,
+                ToolOutput::new(serde_json::json!({"content": "ok"})),
+            )),
+            BlockMeta::default(),
+        );
+        let split_ctx = Context::from_blocks(vec![
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::Message {
+                    role: Role::User,
+                    parts: vec![ContentPart::Text(TextPayload::new("go"))],
+                },
+                BlockMeta::from_source("user"),
+            ),
+            spoken,
+            after_speech_thought,
+            call_two,
+            res_two,
+        ])
+        .unwrap();
+        let split_tr = Transcript::from_materials(&split_ctx, &[]);
+        let before_pos = split_tr
+            .segments
+            .iter()
+            .position(
+                |s| matches!(s, TranscriptSegment::Thinking(t) if t.body.contains("before speech")),
+            )
+            .unwrap();
+        let mid_pos = split_tr
+            .segments
+            .iter()
+            .position(
+                |s| matches!(s, TranscriptSegment::MarkdownBody(b) if b.contains("mid update")),
+            )
+            .unwrap();
+        let ep2_pos = split_tr
+            .segments
+            .iter()
+            .position(
+                |s| matches!(s, TranscriptSegment::Thinking(t) if t.body.contains("episode two")),
+            )
+            .unwrap();
+        let tool2_pos = split_tr
+            .segments
+            .iter()
+            .position(|s| matches!(s, TranscriptSegment::ToolCard(c) if c.indented))
+            .unwrap();
+        assert!(before_pos < mid_pos && mid_pos < ep2_pos && ep2_pos < tool2_pos);
     }
 
     #[test]
@@ -5453,5 +5867,114 @@ mod tests {
 
         let expanded = Transcript::from_history_blocks(ctx.blocks());
         assert!(expanded.text.contains("removed_declaration_ids"));
+    }
+
+    #[test]
+    fn ep04_worked_divider_requires_live_timing_and_tools() {
+        use causa::kernel::{
+            BlockMeta, Role, SealedPart, TextPayload, ToolCallPayload, ToolOutput,
+            ToolResultPayload, ToolResultStatus,
+        };
+        use serde_json::json;
+
+        let theme = crate::render::theme::Theme::dark();
+        let thinking = ContentPart::Sealed(SealedPart::new(
+            "anthropic_messages",
+            json!({"type": "thinking", "thinking": "check"}),
+        ));
+
+        // 1. Thinking -> Answer with zero tools never emits EpisodeWorked.
+        let no_tools_ctx = Context::from_blocks(vec![ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::Message {
+                role: Role::Assistant,
+                parts: vec![thinking.clone(), ContentPart::Text(TextPayload::new("hi"))],
+            },
+            BlockMeta::from_source("assistant"),
+        )])
+        .unwrap();
+        let no_tools_tr = Arc::new(Transcript::from_materials(&no_tools_ctx, &[]));
+        assert!(
+            !no_tools_tr
+                .segments
+                .iter()
+                .any(|s| matches!(s, TranscriptSegment::EpisodeWorked { .. }))
+        );
+
+        // 2. Episode with tools emits EpisodeWorked, stays silent when cold (no live timing),
+        //    and renders `─ Worked for X.Xs ─` once live worked duration is attached.
+        let c1 = causa::runtime::new_block_id();
+        let c2 = causa::runtime::new_block_id();
+        let tools_ctx = Context::from_blocks(vec![
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::Message {
+                    role: Role::Assistant,
+                    parts: vec![thinking],
+                },
+                BlockMeta::from_source("assistant"),
+            ),
+            ContextBlock::new(
+                c1,
+                BlockContent::ToolCall(ToolCallPayload::new("read_file", json!({"path": "a.rs"}))),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    c1,
+                    ToolResultStatus::Succeeded,
+                    ToolOutput::new(json!({"content": "1"})),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                c2,
+                BlockContent::ToolCall(ToolCallPayload::new("read_file", json!({"path": "b.rs"}))),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::ToolResult(ToolResultPayload::new(
+                    c2,
+                    ToolResultStatus::Succeeded,
+                    ToolOutput::new(json!({"content": "2"})),
+                )),
+                BlockMeta::default(),
+            ),
+            ContextBlock::new(
+                causa::runtime::new_block_id(),
+                BlockContent::Message {
+                    role: Role::Assistant,
+                    parts: vec![ContentPart::Text(TextPayload::new("done"))],
+                },
+                BlockMeta::from_source("assistant"),
+            ),
+        ])
+        .unwrap();
+        let tools_tr = Arc::new(Transcript::from_materials(&tools_ctx, &[]));
+        let cold_rows = Rows::wrap(tools_tr.clone(), 80, &theme);
+        let cold_text: Vec<String> = (0..cold_rows.len())
+            .map(|i| cold_rows.row_text(i).unwrap())
+            .collect();
+        assert!(
+            cold_text.iter().any(|l| l == "  ◆ Explored 2 files"),
+            "{cold_text:?}"
+        );
+        assert!(
+            !cold_text.iter().any(|l| l.contains("Worked for ")),
+            "{cold_text:?}"
+        );
+
+        let mut state = ThinkingState::default();
+        state.record_worked_duration(c1, std::time::Duration::from_millis(3700));
+        let timed_rows = Rows::wrap_with_thinking(tools_tr, 80, &theme, &state);
+        let timed_text: Vec<String> = (0..timed_rows.len())
+            .map(|i| timed_rows.row_text(i).unwrap())
+            .collect();
+        assert!(
+            timed_text.iter().any(|l| l == "─ Worked for 3.7s ─"),
+            "{timed_text:?}"
+        );
     }
 }
