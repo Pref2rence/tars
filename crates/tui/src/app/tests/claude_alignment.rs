@@ -1015,49 +1015,34 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
 
     let dark = theme::Theme::dark();
     let t1 = t0 + Duration::from_millis(1200);
-    let lines_f0 = view.styled_lines(t1, 0, &dark);
-    let lines_f1 = view.styled_lines(t1, 1, &dark);
+    // Active Waiting/Running calls stay out of Episode content lines (owned by activity bar / approval prompt).
+    assert!(view.styled_lines(t1, &dark).is_empty());
+    assert_eq!(view.active_calls().count(), 1);
     assert_eq!(
-        lines_f0[0].spans[0].content,
-        format!("{} ", theme::SPINNER_FRAMES[0])
+        view.call_elapsed(read_id, t1),
+        Some(Duration::from_millis(1200))
     );
-    assert_eq!(lines_f0[0].spans[0].style.fg, Some(dark.accent));
-    assert_eq!(
-        lines_f1[0].spans[0].content,
-        format!("{} ", theme::SPINNER_FRAMES[1])
-    );
-    let text_f0: String = lines_f0[0]
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
-    assert!(text_f0.contains("Read  src/lib.rs:1-10"), "{text_f0}");
-    assert!(text_f0.contains("1.2s"), "{text_f0}");
-    assert!(!text_f0.contains("Waiting"), "{text_f0}");
-    assert!(!text_f0.contains(&read_id.0.to_string()), "{text_f0}");
 
     // Transitioning to Running preserves started_at (`t0`).
     read_call.phase = ToolPhase::Running;
     view.apply(&read_call, t1);
     let t2 = t0 + Duration::from_millis(2500);
-    let running_text: String = view.styled_lines(t2, 12, &dark)[0]
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
-    assert!(
-        running_text.starts_with(theme::SPINNER_FRAMES[2]),
-        "{running_text}"
+    assert!(view.styled_lines(t2, &dark).is_empty());
+    assert_eq!(
+        view.call_elapsed(read_id, t2),
+        Some(Duration::from_millis(2500))
     );
-    assert!(running_text.contains("· 2.5s"), "{running_text}");
-    assert!(!running_text.contains("Running"), "{running_text}");
 
     // Committed freezes elapsed time at `t2` even when queried later at `t3`.
     read_call.phase = ToolPhase::Committed;
     read_call.status = Some(ToolResultStatus::Succeeded);
     view.apply(&read_call, t2);
     let t3 = t2 + Duration::from_secs(5);
-    let committed_lines = view.styled_lines(t3, 0, &dark);
+    assert_eq!(
+        view.call_elapsed(read_id, t3),
+        Some(Duration::from_millis(2500))
+    );
+    let committed_lines = view.styled_lines(t3, &dark);
     assert_eq!(
         committed_lines[0].spans[0].content,
         format!("{} ", theme::TOOL_DONE_GLYPH)
@@ -1102,7 +1087,7 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
         },
         t3,
     );
-    let final_lines = view.styled_lines(t3 + Duration::from_secs(3), 0, &dark);
+    let final_lines = view.styled_lines(t3 + Duration::from_secs(3), &dark);
     assert_eq!(final_lines.len(), 2);
     assert_eq!(
         final_lines[1].spans[0].content,
@@ -3497,11 +3482,31 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     app.event(key(KeyCode::Esc));
     app.entries[0].editor = crate::input::editor();
 
-    // Dynamic notice footer height (1 idle -> 2 with 1 notice -> 3 with 2 notices).
+    // Notices print inside the content area above the composer while bottom footer chrome stays steady at 1 row.
     app.notice = "Notice one".into();
-    assert_eq!(render::footer_base_height(&app), 2);
     app.entries[0].notice = "Notice two".into();
-    assert_eq!(render::footer_base_height(&app), 3);
+    assert_eq!(render::footer_base_height(&app), 1);
+    let notice_buf = render_buffer(&app, 100, 24);
+    let notice_rows: Vec<String> = (0..notice_buf.area.height)
+        .map(|y| row_text(&notice_buf, y))
+        .collect();
+    let one_y = notice_rows
+        .iter()
+        .position(|r| r.contains("Notice one"))
+        .expect("Notice one rendered in content area");
+    let two_y = notice_rows
+        .iter()
+        .position(|r| r.contains("Notice two"))
+        .expect("Notice two rendered in content area");
+    let chrome_y = notice_rows
+        .iter()
+        .position(|r| r.contains("/command · @ file/directory"))
+        .expect("bottom chrome row present");
+    assert!(
+        one_y < chrome_y && two_y < chrome_y,
+        "notices must render inside content area above bottom chrome:\n{}",
+        notice_rows.join("\n")
+    );
     app.notice.clear();
     app.entries[0].notice.clear();
 

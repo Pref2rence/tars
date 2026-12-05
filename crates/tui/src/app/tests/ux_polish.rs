@@ -616,7 +616,7 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
     let turn2_answer = (1..=20)
         .map(|i| format!("Answer two line {i}"))
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n\n");
     let ctx = Context::from_blocks(vec![
         ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -716,6 +716,10 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
         pinned1_row.contains("› First prompt: inspect workspace"),
         "{pinned1_row}"
     );
+    assert!(
+        pinned1_row.trim_end().ends_with("Done"),
+        "completed turn sticky bar must show Done on the right: {pinned1_row}"
+    );
     assert!(pinned1_bottom_pad.trim().is_empty(), "{pinned1_bottom_pad}");
     assert_eq!(pinned1_buf[(hit_rect.x, 2)].bg, app.theme().surface);
     assert_eq!(pinned1_buf[(hit_rect.x, 3)].bg, app.theme().surface);
@@ -777,14 +781,80 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
     }));
     assert_eq!(app.entries[0].scroll, Some(anchors[0].block_start));
 
-    // 5. Scroll to bottom (`scroll = None`): Turn 2 pins at top AND very last line stays visible (not clipped).
+    // 5. Scroll to bottom (`scroll = None`): Turn 2 pins at top AND shows `Done` when idle,
+    //    hides the badge while running, and shows `interrupted` when interrupted/cancelled.
+    app.entries[0].notice.clear();
     app.entries[0].scroll = None;
     let bottom_text = all_text(&render_buf(&app, 100, 18));
     assert!(
         bottom_text.contains("› Second prompt: summarize diff"),
         "{bottom_text}"
     );
+    assert!(bottom_text.contains("Done"), "{bottom_text}");
     assert!(bottom_text.contains("Answer two line 20"), "{bottom_text}");
+
+    app.entries[0].turn_in_flight = true;
+    app.entries[0].execution = "Running".into();
+    let running_sticky = row_text(&render_buf(&app, 100, 18), 3);
+    assert!(!running_sticky.contains("Done"), "{running_sticky}");
+    assert!(!running_sticky.contains("interrupted"), "{running_sticky}");
+
+    // Cancelled/interrupted turn without trailing final reply displays `interrupted` on the right.
+    let interrupted_ctx = causa::kernel::Context::from_blocks(vec![
+        causa::kernel::ContextBlock::new(
+            causa::runtime::new_block_id(),
+            causa::kernel::BlockContent::text(
+                causa::kernel::Role::User,
+                "Second prompt: interrupted run\nsecond line",
+            ),
+            causa::kernel::BlockMeta::from_source("user"),
+        ),
+        causa::kernel::ContextBlock::new(
+            causa::runtime::new_block_id(),
+            causa::kernel::BlockContent::text(
+                causa::kernel::Role::Assistant,
+                (1..=18)
+                    .map(|i| format!("partial output {i}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+            causa::kernel::BlockMeta::from_source("assistant"),
+        ),
+    ])
+    .unwrap();
+    // Simulate a turn interrupted with an unpaired call (committed transcript signal) as well as Cancelled state.
+    let unpaired_call_id = causa::runtime::new_block_id();
+    let mut interrupted_blocks = interrupted_ctx.blocks().to_vec();
+    interrupted_blocks.push(causa::kernel::ContextBlock::new(
+        unpaired_call_id,
+        causa::kernel::BlockContent::ToolCall(causa::kernel::ToolCallPayload::new(
+            "read_file",
+            serde_json::json!({"path": "src/lib.rs"}),
+        )),
+        causa::kernel::BlockMeta::default(),
+    ));
+    let interrupted_full = causa::kernel::Context::from_blocks(interrupted_blocks).unwrap();
+    app.entries[0].turn_in_flight = false;
+    app.entries[0].execution = "Cancelled".into();
+    app.entries[0].transcript = Arc::new(crate::transcript::Transcript::from_materials(
+        &interrupted_full,
+        &[],
+    ));
+    app.entries[0].rows = Some(crate::transcript::Rows::wrap(
+        app.entries[0].transcript.clone(),
+        render::transcript_width(100),
+        &app.theme(),
+    ));
+    let interrupted_buf = render_buf(&app, 100, 18);
+    let interrupted_rect = app.transcript_hit_rect.get();
+    let interrupted_sticky: String = (interrupted_rect.x..interrupted_rect.right())
+        .map(|x| interrupted_buf[(x, 3)].symbol())
+        .collect();
+    assert!(
+        interrupted_sticky.trim_end().ends_with("interrupted"),
+        "{interrupted_sticky}"
+    );
+    assert!(!interrupted_sticky.contains("Done"), "{interrupted_sticky}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -802,11 +872,17 @@ async fn parallel_spawn_agent_cards_and_child_progress_stay_distinct() {
         round_id: causa::kernel::RoundId(1),
     };
     let tasks = [
-        "analyze the tool-output spill / artifact mechanism",
-        "analyze the history record storage layer",
-        "analyze the compaction runtime lifecycle",
+        (
+            "analyze the tool-output spill / artifact mechanism",
+            "tool-output spill",
+        ),
+        ("analyze the history record storage layer", "history record"),
+        (
+            "analyze the compaction runtime lifecycle",
+            "compaction runtim",
+        ),
     ];
-    for (idx, task) in tasks.iter().enumerate() {
+    for (idx, (task, expected_snippet)) in tasks.iter().enumerate() {
         let prompt = format!(
             "In the TARS repo at workspace root, {task}. {}",
             "read details ".repeat(25)
@@ -820,6 +896,30 @@ async fn parallel_spawn_agent_cards_and_child_progress_stay_distinct() {
             ),
         })
         .to_string();
+
+        // Each solo spawn_agent summary renders cleanly without leaking raw JSON.
+        let mut single_view = crate::app::tool_progress::ToolView::default();
+        single_view.apply(
+            &ToolProgress {
+                invocation_id: inv.clone(),
+                call_block_id: causa::runtime::new_block_id(),
+                tool_name: "spawn_agent".into(),
+                arguments_summary: compact_summary.clone(),
+                phase: ToolPhase::Committed,
+                status: Some(causa::kernel::ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            },
+            now,
+        );
+        let single_line: String = single_view.lines().join("\n");
+        assert!(single_line.contains("Agent  explore · "), "{single_line}");
+        assert!(single_line.contains(expected_snippet), "{single_line}");
+        assert!(
+            !single_line.contains("{\"agent\":\"explore\""),
+            "{single_line}"
+        );
+
         app.entries[0].tools.apply(
             &ToolProgress {
                 invocation_id: inv.clone(),
@@ -846,12 +946,8 @@ async fn parallel_spawn_agent_cards_and_child_progress_stay_distinct() {
     app.entries[0].execution = "Running".into();
 
     let rendered = all_text(&render_buf(&app, 120, 24));
-    assert!(rendered.contains("Agent  explore · "), "{rendered}");
-    assert!(rendered.contains("tool-output spill"), "{rendered}");
-    assert!(rendered.contains("history record"), "{rendered}");
-    assert!(rendered.contains("compaction runtim"), "{rendered}");
-    assert!(!rendered.contains("{\"agent\":\"explore\""), "{rendered}");
     assert!(rendered.contains("[explore #1]"), "{rendered}");
     assert!(rendered.contains("[explore #2]"), "{rendered}");
     assert!(rendered.contains("[explore #3]"), "{rendered}");
+    assert!(rendered.contains("Running 3 tools"), "{rendered}");
 }

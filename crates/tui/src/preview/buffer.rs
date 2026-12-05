@@ -56,11 +56,31 @@ impl Preview {
     pub fn start(&mut self, invocation: InvocationId, show_thinking: bool) {
         let lost = self.lost;
         let body_theme = self.body_theme;
+        let width = self.width;
         *self = Self {
             invocation: Some(invocation),
             lost,
             show_thinking,
             body_theme,
+            width,
+            ..Self::default()
+        };
+    }
+
+    /// Clear current round buffers after archiving a mid-round episode while keeping
+    /// the same invocation active for trailing tool calls in this round.
+    pub(crate) fn clear_for_next_episode(&mut self) {
+        let invocation = self.invocation.clone();
+        let lost = self.lost;
+        let show_thinking = self.show_thinking;
+        let body_theme = self.body_theme;
+        let width = self.width;
+        *self = Self {
+            invocation,
+            lost,
+            show_thinking,
+            body_theme,
+            width,
             ..Self::default()
         };
     }

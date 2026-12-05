@@ -133,6 +133,11 @@ impl ToolView {
                 index += 1;
             }
         }
+        if self.calls.is_empty() {
+            self.lost = 0;
+            self.truncated = false;
+            self.corrected = false;
+        }
     }
 
     pub fn has_active_calls(&self) -> bool {
@@ -175,24 +180,47 @@ impl ToolView {
     }
 
     #[cfg(test)]
-    pub fn styled_lines(
-        &self,
-        now: Instant,
-        spinner_frame: usize,
-        theme: &Theme,
-    ) -> Vec<Line<'static>> {
-        self.styled_episode_lines(&[], false, usize::MAX, now, spinner_frame, theme)
+    pub fn styled_lines(&self, now: Instant, theme: &Theme) -> Vec<Line<'static>> {
+        self.styled_episode_lines_for(&[], |_| true, true, false, usize::MAX, now, theme)
     }
 
-    /// Render `committed_tail` cards followed by active/live `self.calls` inside one
-    /// Working Episode, folding contiguous successful rail-free calls across both.
-    pub(crate) fn styled_episode_lines(
+    #[cfg(test)]
+    pub(crate) fn call_elapsed(
+        &self,
+        call_block_id: causa::kernel::BlockId,
+        now: Instant,
+    ) -> Option<Duration> {
+        let idx = self
+            .calls
+            .iter()
+            .position(|call| call.call_block_id == call_block_id)?;
+        let timing = self.timings.get(idx)?;
+        let effective_now = timing.paused_at.unwrap_or(now);
+        Some(
+            timing
+                .finished_at
+                .unwrap_or(effective_now)
+                .saturating_duration_since(timing.started_at)
+                .saturating_sub(timing.paused_duration),
+        )
+    }
+
+    /// Render settled `committed_tail` cards followed by settled/terminal `self.calls`
+    /// scoped to one archived or trailing Working Episode, folding contiguous successful
+    /// rail-free calls.
+    ///
+    /// Active (`Waiting` / `Running`) calls stay out of the Episode transcript area and
+    /// are surfaced in the bottom activity bar / approval card instead, avoiding both
+    /// duplicate live command rows and pop-in/pop-out height churn.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn styled_episode_lines_for(
         &self,
         committed_tail: &[crate::transcript::ToolCardData],
+        include_call_id: impl Fn(causa::kernel::BlockId) -> bool,
+        show_warnings: bool,
         indented: bool,
         max_width: usize,
         now: Instant,
-        spinner_frame: usize,
         theme: &Theme,
     ) -> Vec<Line<'static>> {
         enum Item<'a> {
@@ -224,7 +252,7 @@ impl ToolView {
         }
 
         let mut lines = Vec::new();
-        if self.lost > 0 || self.truncated {
+        if show_warnings && (self.lost > 0 || self.truncated) {
             let prefix = if indented { "  " } else { "" };
             lines.push(Line::styled(
                 format!(
@@ -252,10 +280,15 @@ impl ToolView {
             items.push(Item::Committed { card, foldable });
         }
         for idx in 0..self.calls.len() {
-            let live_id = self.calls[idx].call_block_id;
-            if committed_tail
-                .iter()
-                .any(|card| card.call_block_id == Some(live_id))
+            let call = &self.calls[idx];
+            if matches!(call.phase, ToolPhase::Waiting | ToolPhase::Running) {
+                continue;
+            }
+            let live_id = call.call_block_id;
+            if !include_call_id(live_id)
+                || committed_tail
+                    .iter()
+                    .any(|card| card.call_block_id == Some(live_id))
             {
                 continue;
             }
@@ -266,7 +299,6 @@ impl ToolView {
             });
         }
 
-        let spinner = theme::SPINNER_FRAMES[spinner_frame % theme::SPINNER_FRAMES.len()];
         let wrap_width = max_width.max(1);
         let mut cursor = 0;
         while cursor < items.len() {
@@ -314,7 +346,7 @@ impl ToolView {
                     }
                 }
                 Item::Live { idx, .. } => {
-                    lines.push(self.format_live_call_line(*idx, indented, now, spinner, theme));
+                    lines.push(self.format_live_call_line(*idx, indented, now, theme));
                 }
             }
             cursor += 1;
@@ -327,7 +359,6 @@ impl ToolView {
         idx: usize,
         indented: bool,
         now: Instant,
-        spinner: &'static str,
         theme: &Theme,
     ) -> Line<'static> {
         let call = &self.calls[idx];
@@ -337,7 +368,6 @@ impl ToolView {
             paused_at: None,
             paused_duration: Duration::ZERO,
         });
-        let is_waiting_approval = call.phase == ToolPhase::Waiting && timing.paused_at.is_some();
         let effective_now = timing.paused_at.unwrap_or(now);
         let elapsed = timing
             .finished_at
@@ -354,40 +384,24 @@ impl ToolView {
             None,
         );
 
-        let (glyph, glyph_color, phase_label, is_active) = match call.phase {
-            ToolPhase::Waiting | ToolPhase::Running => (spinner, theme.accent, None, true),
-            ToolPhase::Returned | ToolPhase::Committed if call.operation_not_started => (
-                theme::TOOL_WARN_GLYPH,
-                theme.warn,
-                Some("not executed"),
-                false,
-            ),
+        let (glyph, glyph_color, phase_label) = match call.phase {
+            ToolPhase::Returned | ToolPhase::Committed if call.operation_not_started => {
+                (theme::TOOL_WARN_GLYPH, theme.warn, Some("not executed"))
+            }
             ToolPhase::Returned | ToolPhase::Committed
                 if call.status == Some(ToolResultStatus::UnknownOutcome) =>
             {
-                (
-                    theme::TOOL_WARN_GLYPH,
-                    theme.warn,
-                    Some("result unknown"),
-                    false,
-                )
+                (theme::TOOL_WARN_GLYPH, theme.warn, Some("result unknown"))
             }
             ToolPhase::Returned | ToolPhase::Committed => {
                 let (g, c) = terminal_status_glyph(&call.status, theme);
-                (g, c, friendly_status_label(&call.status), false)
+                (g, c, friendly_status_label(&call.status))
             }
-            ToolPhase::NotStarted => (
-                theme::TOOL_WARN_GLYPH,
-                theme.warn,
-                Some("not executed"),
-                false,
-            ),
-            ToolPhase::Unknown => (
-                theme::TOOL_WARN_GLYPH,
-                theme.warn,
-                Some("result unknown"),
-                false,
-            ),
+            ToolPhase::NotStarted => (theme::TOOL_WARN_GLYPH, theme.warn, Some("not executed")),
+            ToolPhase::Unknown => (theme::TOOL_WARN_GLYPH, theme.warn, Some("result unknown")),
+            ToolPhase::Waiting | ToolPhase::Running => {
+                unreachable!("active tool calls are filtered out of episode content lines")
+            }
         };
 
         let provenance = call
@@ -431,14 +445,7 @@ impl ToolView {
             ));
         }
         // Success speaks for itself: no phase label and no `0.0s`.
-        // When paused for user approval, show explicit waiting status
-        // instead of counting human confirmation time as tool duration.
-        if is_waiting_approval {
-            spans.push(Span::styled(
-                " · waiting for approval",
-                Style::default().fg(theme.muted),
-            ));
-        } else if (is_active || phase_label.is_some()) && elapsed.as_millis() >= 100 {
+        if phase_label.is_some() && elapsed.as_millis() >= 100 {
             spans.push(Span::styled(
                 format!(" · {elapsed_str}"),
                 Style::default().fg(theme.muted),
@@ -458,7 +465,7 @@ impl ToolView {
             .filter_map(|t| t.finished_at.or(Some(t.started_at)))
             .max()
             .unwrap_or_else(Instant::now);
-        self.styled_lines(now, 0, &Theme::dark())
+        self.styled_lines(now, &Theme::dark())
             .into_iter()
             .map(|line| {
                 line.spans

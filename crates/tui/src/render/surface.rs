@@ -30,14 +30,12 @@ fn footer_base_rows(width: u16) -> u16 {
 
 #[cfg(test)]
 pub(crate) fn footer_base_height(app: &App) -> u16 {
-    footer_base_height_for(app, u16::MAX, u16::MAX)
+    let _ = app;
+    footer_base_rows(u16::MAX)
 }
 
-fn footer_base_height_for(app: &App, width: u16, height: u16) -> u16 {
-    let entry = app.entries.get(app.selected);
-    let notices = collect_footer_notices(app, entry, height);
-    let notice_rows = footer_notice_row_count(&notices, width);
-    footer_base_rows(width) + notice_rows
+fn footer_base_height_for(width: u16) -> u16 {
+    footer_base_rows(width)
 }
 
 fn has_inline_confirm(app: &App) -> bool {
@@ -239,7 +237,7 @@ struct LayoutHeights {
 
 fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
     let header = header_height(height);
-    let footer_base = footer_base_height_for(app, width, height);
+    let footer_base = footer_base_height_for(width);
     if has_inline_confirm(app) {
         let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
         let avail = height.saturating_sub(header + footer_base + queue_bar);
@@ -595,8 +593,34 @@ pub(crate) fn format_queued_prompt_preview(
     format!("{badge_prefix}{text_preview}")
 }
 
+fn content_notice_lines_and_height(
+    app: &App,
+    entry: Option<&Entry>,
+    avail_width: u16,
+    avail_height: u16,
+    terminal_height: u16,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, u16) {
+    if avail_height <= 1 || avail_width == 0 {
+        return (Vec::new(), 0);
+    }
+    let notice_strings = collect_content_notices(app, entry, terminal_height);
+    let notice_lines = content_notice_visual_lines(&notice_strings, avail_width, theme);
+    if notice_lines.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let max_notice = (avail_height / 2)
+        .max(1)
+        .min(avail_height.saturating_sub(1));
+    let notice_height = u16::try_from(notice_lines.len())
+        .unwrap_or(u16::MAX)
+        .min(max_notice);
+    (notice_lines, notice_height)
+}
+
 pub(crate) fn conversation_height(height: u16, width: u16, app: &App) -> usize {
-    let h = layout_heights(app, width, height);
+    let body_width = inset(Rect::new(0, 0, width, height)).width;
+    let h = layout_heights(app, body_width, height);
     let non_conv = h.header
         + h.scroll_bar
         + h.activity_bar
@@ -610,7 +634,15 @@ pub(crate) fn conversation_height(height: u16, width: u16, app: &App) -> usize {
     if has_inline_confirm(app) {
         usize::from(height.saturating_sub(non_conv))
     } else {
-        usize::from(height.saturating_sub(non_conv).max(1))
+        let region_height = height.saturating_sub(non_conv).max(1);
+        let notice_height = if app.panel.is_none() && app.at_popup.is_none() {
+            let entry = app.entries.get(app.selected);
+            let theme = app.theme();
+            content_notice_lines_and_height(app, entry, body_width, region_height, height, &theme).1
+        } else {
+            0
+        };
+        usize::from(region_height.saturating_sub(notice_height).max(1))
     }
 }
 
@@ -852,7 +884,6 @@ impl ConversationSlices {
         let active_episode = if show_live_root {
             entry.active_episode_rendered(
                 app.clock.now(),
-                app.spinner_tick as usize,
                 u16::try_from(width).unwrap_or(u16::MAX),
                 theme,
             )
@@ -1406,16 +1437,45 @@ fn build_child_progress_lines(
         .collect()
 }
 
-fn sticky_user_prompt_lines(preview: &str, max_width: usize, theme: &Theme) -> Vec<Line<'static>> {
+fn sticky_user_prompt_lines(
+    preview: &str,
+    status: crate::transcript::StickyPromptStatus,
+    max_width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let width = max_width.max(1);
     let bg = Style::default().bg(theme.surface);
     let pad = Line::from(Span::styled(" ".repeat(width), bg));
     let gutter_style = Style::default().fg(theme.accent).bg(theme.surface);
     let text_style = Style::default().fg(theme.surface_fg).bg(theme.surface);
+    let badge = match status {
+        crate::transcript::StickyPromptStatus::None => None,
+        crate::transcript::StickyPromptStatus::Done => {
+            Some(("Done", Style::default().fg(theme.ok).bg(theme.surface)))
+        }
+        crate::transcript::StickyPromptStatus::Interrupted => Some((
+            "interrupted",
+            Style::default().fg(theme.warn).bg(theme.surface),
+        )),
+    };
     let content = if width < 6 {
         let fit = truncate_display_width(preview, width);
         let fill = " ".repeat(width.saturating_sub(fit.width()));
         Line::from(vec![Span::styled(fit, text_style), Span::styled(fill, bg)])
+    } else if let Some((label, badge_style)) = badge
+        && width >= label.len() + 8
+    {
+        // Reserve `" › "` (3), two-space gap + `" "` right outer padding (label.len() + 3).
+        let body_budget = width.saturating_sub(3 + label.len() + 3);
+        let fit = truncate_display_width(preview, body_budget);
+        let gap = width.saturating_sub(3 + fit.width() + label.len() + 1);
+        Line::from(vec![
+            Span::styled(" › ", gutter_style),
+            Span::styled(fit, text_style),
+            Span::styled(" ".repeat(gap), bg),
+            Span::styled(label, badge_style),
+            Span::styled(" ", bg),
+        ])
     } else {
         let body_budget = width.saturating_sub(4);
         let fit = truncate_display_width(preview, body_budget);
@@ -1518,24 +1578,46 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
     let between_header_and_footer = regions[8].y.saturating_sub(regions[1].y);
     let mut active_viewport_stats: Option<(usize, usize)> = None;
+    let show_content_notices =
+        !inline_confirm && app.panel.is_none() && app.at_popup.is_none() && regions[1].height > 0;
+    let (content_notice_lines, notice_height) = if show_content_notices {
+        content_notice_lines_and_height(
+            app,
+            entry,
+            regions[1].width,
+            regions[1].height,
+            area.height,
+            &theme,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
+    let (conv_area, content_notice_area) = if notice_height > 0 {
+        let split = Layout::vertical([Constraint::Min(0), Constraint::Length(notice_height)])
+            .split(regions[1]);
+        (split[0], Some(split[1]))
+    } else {
+        (regions[1], None)
+    };
     if let Some(entry) = entry {
-        let height = usize::from(regions[1].height);
+        let height = usize::from(conv_area.height);
         let viewport = entry.viewport(height);
         active_viewport_stats = Some((viewport.start, viewport.end));
-        if regions[1].height > 0 {
+        if conv_area.height > 0 {
             let start = viewport.start;
             let sticky = viewport.sticky;
             let mut lines = Vec::with_capacity(height);
             let mut hits: Vec<Option<RowHit>> = Vec::with_capacity(height);
             let mut row_indices: Vec<Option<usize>> = Vec::with_capacity(height);
-            let slices = ConversationSlices::new(app, entry, usize::from(regions[1].width), &theme);
+            let slices = ConversationSlices::new(app, entry, usize::from(conv_area.width), &theme);
             let preview_start = slices.preview_start;
             let mut sticky_prompt_target = None;
             if let Some(anchor) = &viewport.sticky_prompt {
                 let row_start = lines.len();
                 lines.extend(sticky_user_prompt_lines(
                     &anchor.preview,
-                    usize::from(regions[1].width),
+                    anchor.status,
+                    usize::from(conv_area.width),
                     &theme,
                 ));
                 let row_end = lines.len();
@@ -1568,7 +1650,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                             .collect::<String>()
                     })
                     .unwrap_or_default();
-                let space = usize::from(regions[1].width).saturating_sub(label.width());
+                let space = usize::from(conv_area.width).saturating_sub(label.width());
                 let mut tail = text.len();
                 let mut cells = 0;
                 for (offset, grapheme) in text.grapheme_indices(true).rev() {
@@ -1645,7 +1727,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 hits.push(hit);
                 row_indices.push(Some(index));
             }
-            app.transcript_hit_rect.set(regions[1]);
+            app.transcript_hit_rect.set(conv_area);
             if entry.viewed_agent_id.is_some() && entry.transcript.text.is_empty() {
                 let label = entry
                     .viewed_agent_label
@@ -1670,21 +1752,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         ),
                     ])
                     .wrap(Wrap { trim: false }),
-                    regions[1],
+                    conv_area,
                 );
             } else if is_empty_landing(Some(entry)) {
-                welcome(frame, app, regions[1], Some(entry), &theme);
+                welcome(frame, app, conv_area, Some(entry), &theme);
             } else {
                 app.transcript_hits.replace(hits);
                 app.transcript_viewport_start.set(start);
                 app.transcript_row_indices.replace(row_indices);
                 app.sticky_prompt_target.set(sticky_prompt_target);
                 trim_trailing_orphaned_table_border(&mut lines);
-                frame.render_widget(Paragraph::new(lines), regions[1]);
+                frame.render_widget(Paragraph::new(lines), conv_area);
                 render_margin_scrollbar(
                     frame,
                     area,
-                    regions[1],
+                    conv_area,
                     entry.conversation_len(),
                     viewport.start,
                     viewport.sticky,
@@ -1692,8 +1774,17 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 );
             }
         }
-    } else if regions[1].height > 0 {
-        welcome(frame, app, regions[1], None, &theme);
+    } else if conv_area.height > 0 {
+        welcome(frame, app, conv_area, None, &theme);
+    }
+    if let Some(notice_area) = content_notice_area {
+        let visible_count = usize::from(notice_area.height);
+        let lines = if content_notice_lines.len() > visible_count {
+            content_notice_lines[content_notice_lines.len() - visible_count..].to_vec()
+        } else {
+            content_notice_lines
+        };
+        frame.render_widget(Paragraph::new(lines), notice_area);
     }
     if heights.scroll_bar > 0
         && let Some(entry) = entry
@@ -1923,14 +2014,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             frame.render_widget(app.active_editor(), editor_area);
         }
     }
-    footer(
-        frame,
-        app,
-        regions[8],
-        area.height,
-        heights.queue_bar > 0,
-        &theme,
-    );
+    footer(frame, app, regions[8], heights.queue_bar > 0, &theme);
     if let Some(crate::app::Panel::Commands { query, selected }) = &app.panel {
         let matches = app.matching_slash_command_items(query);
         let max_rows = usize::from(regions[1].height.saturating_sub(2)).clamp(1, 12);
@@ -1961,17 +2045,40 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             &theme,
         );
     } else if let Some(panel) = &app.panel {
+        let (panel_notices, panel_notice_h) = content_notice_lines_and_height(
+            app,
+            entry,
+            body.width,
+            between_header_and_footer,
+            area.height,
+            &theme,
+        );
+        let panel_height = between_header_and_footer.saturating_sub(panel_notice_h);
         super::panels::draw(
             frame,
             app,
             panel,
             Rect {
                 y: regions[1].y,
-                height: between_header_and_footer,
+                height: panel_height,
                 ..body
             },
             &theme,
         );
+        if panel_notice_h > 0 {
+            let notice_area = Rect {
+                y: regions[1].y + panel_height,
+                height: panel_notice_h,
+                ..body
+            };
+            let visible_count = usize::from(notice_area.height);
+            let lines = if panel_notices.len() > visible_count {
+                panel_notices[panel_notices.len() - visible_count..].to_vec()
+            } else {
+                panel_notices
+            };
+            frame.render_widget(Paragraph::new(lines), notice_area);
+        }
     } else if !inline_confirm
         && let Some(at_popup) = &app.at_popup
         && regions[1].height > 0
@@ -2529,19 +2636,13 @@ fn trim_trailing_orphaned_table_border(lines: &mut Vec<Line<'_>>) {
     }
 }
 
-const MAX_FOOTER_NOTICE_ROWS: usize = 4;
+const MAX_CONTENT_NOTICE_ROWS: usize = 4;
 
-fn footer_notice_row_count(notices: &[String], width: u16) -> u16 {
-    if notices.is_empty() || width == 0 {
-        return 0;
-    }
-    let rows: usize = crate::transcript::detail_rows(notices, width)
-        .take(MAX_FOOTER_NOTICE_ROWS)
-        .count();
-    rows as u16
-}
-
-fn footer_notice_visual_lines(notices: &[String], width: u16, theme: &Theme) -> Vec<Line<'static>> {
+fn content_notice_visual_lines(
+    notices: &[String],
+    width: u16,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     if notices.is_empty() || width == 0 {
         return Vec::new();
     }
@@ -2556,7 +2657,7 @@ fn footer_notice_visual_lines(notices: &[String], width: u16, theme: &Theme) -> 
         };
         let style = Style::default().fg(color);
         for wrapped in crate::transcript::detail_rows(std::slice::from_ref(notice), width) {
-            if out.len() >= MAX_FOOTER_NOTICE_ROWS {
+            if out.len() >= MAX_CONTENT_NOTICE_ROWS {
                 return out;
             }
             out.push(Line::styled(wrapped.to_owned(), style));
@@ -2565,7 +2666,7 @@ fn footer_notice_visual_lines(notices: &[String], width: u16, theme: &Theme) -> 
     out
 }
 
-fn collect_footer_notices(app: &App, entry: Option<&Entry>, height: u16) -> Vec<String> {
+fn collect_content_notices(app: &App, entry: Option<&Entry>, height: u16) -> Vec<String> {
     let notices = collect_notice_strings(app, entry);
     if height <= 14 {
         notices
@@ -2778,14 +2879,7 @@ fn render_margin_scrollbar(
     );
 }
 
-fn footer(
-    frame: &mut Frame<'_>,
-    app: &App,
-    area: Rect,
-    terminal_height: u16,
-    show_queue: bool,
-    theme: &Theme,
-) {
+fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme: &Theme) {
     let entry = app.entries.get(app.selected);
     let compact_width = area.width < 40;
     let message = if let Some(confirmation) = &app.confirmation {
@@ -2832,18 +2926,12 @@ fn footer(
     } else {
         "/command · @ file/directory"
     };
-    let notice_strings = collect_footer_notices(app, entry, terminal_height);
-    let notice_rows = footer_notice_row_count(&notice_strings, area.width);
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
     let stacked = area.width < FOOTER_STACK_BELOW;
     let chrome_rows = footer_base_rows(area.width);
-    let (chrome_area, notice_area) = if has_queue {
-        let sections = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(chrome_rows),
-            Constraint::Length(notice_rows),
-        ])
-        .split(area);
+    let chrome_area = if has_queue {
+        let sections =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(chrome_rows)]).split(area);
         if let Some(e) = entry {
             let count = e.queued_prompts.len();
             let (prefix, suffix) = if e.queue_paused {
@@ -2872,14 +2960,9 @@ fn footer(
                 sections[0],
             );
         }
-        (sections[1], sections[2])
+        sections[1]
     } else {
-        let sections = Layout::vertical([
-            Constraint::Length(chrome_rows),
-            Constraint::Length(notice_rows),
-        ])
-        .split(area);
-        (sections[0], sections[1])
+        area
     };
 
     let hint_style = Style::default().fg(if app.confirmation.is_some() {
@@ -2931,13 +3014,6 @@ fn footer(
             columns[1],
         );
     }
-
-    if notice_area.height == 0 {
-        return;
-    }
-
-    let notice_lines = footer_notice_visual_lines(&notice_strings, notice_area.width, theme);
-    frame.render_widget(Paragraph::new(notice_lines), notice_area);
 }
 
 #[cfg(test)]

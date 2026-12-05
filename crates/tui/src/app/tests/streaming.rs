@@ -1131,3 +1131,299 @@ fn preview_lost_without_text_does_not_show_streaming_banner_or_blank_gap_before_
         "expected [explore] immediately below preview body without blank line:\n{joined}"
     );
 }
+
+#[test]
+fn live_intermediate_commentary_separates_episodes_without_waiting_for_turn_finish() {
+    use causa::kernel::{InvocationId, RoundId, ToolResultStatus};
+    use tars_core::session::{ToolPhase, ToolProgress};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+    let (entry, sender) = entry("split", app.view_width, 128);
+    app.entries.push(entry);
+
+    let call1 = causa::runtime::new_block_id();
+    let call2 = causa::runtime::new_block_id();
+    let call3 = causa::runtime::new_block_id();
+    let call4 = causa::runtime::new_block_id();
+
+    // Episode 1 (Round 0): Reasoning -> 2 Reads committed.
+    sender
+        .send(event(&work("split"), 0, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            0,
+            ProgressUpdate::Reasoning {
+                delta: "phase 1 thought".into(),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    for (id, path) in [(call1, "src/a.rs"), (call2, "src/b.rs")] {
+        sender
+            .send(event(
+                &work("split"),
+                0,
+                ProgressUpdate::Tool(ToolProgress {
+                    invocation_id: InvocationId {
+                        turn_id: work("split").turn_id,
+                        round_id: RoundId(0),
+                    },
+                    call_block_id: id,
+                    tool_name: "read_file".into(),
+                    arguments_summary: format!("{{\"path\":\"{path}\"}}"),
+                    phase: ToolPhase::Committed,
+                    status: Some(ToolResultStatus::Succeeded),
+                    operation_not_started: false,
+                    permission_decision: None,
+                }),
+            ))
+            .unwrap();
+    }
+    app.poll_progress();
+
+    // Round 1: emits intermediate commentary AND a new tool call in the same round ->
+    // Episode 1 seals with `Worked for ...` + commentary, and Episode 2 starts below it.
+    sender
+        .send(event(&work("split"), 1, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            1,
+            text("Stage 1 summary before running command."),
+        ))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            1,
+            ProgressUpdate::ToolCallDelta {
+                call_index: 0,
+                name_delta: Some("run_command".into()),
+                arguments_delta: Some("{\"command\":\"cargo test\"}".into()),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            1,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("split").turn_id,
+                    round_id: RoundId(1),
+                },
+                call_block_id: call3,
+                tool_name: "run_command".into(),
+                arguments_summary: "{\"command\":\"cargo test\"}".into(),
+                phase: ToolPhase::Returned,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+
+    // Round 2: adds Search to Episode 2, leaving Episode 1 separated above commentary.
+    sender
+        .send(event(&work("split"), 2, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            2,
+            ProgressUpdate::Reasoning {
+                delta: "phase 2 thought".into(),
+                truncated: false,
+            },
+        ))
+        .unwrap();
+    sender
+        .send(event(
+            &work("split"),
+            2,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("split").turn_id,
+                    round_id: RoundId(2),
+                },
+                call_block_id: call4,
+                tool_name: "search_text".into(),
+                arguments_summary: "{\"query\":\"recall\"}".into(),
+                phase: ToolPhase::Committed,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+
+    let mid = screen(&app, 100, 30);
+    let ep1_pos = mid.find("◆ Explored 2 files").expect(&mid);
+    let worked_pos = mid.find("─ Worked for ").expect(&mid);
+    let commentary_pos = mid
+        .find("Stage 1 summary before running command.")
+        .expect(&mid);
+    let ep2_think_pos = mid
+        .find("phase 2 thought")
+        .or_else(|| mid.find("◇ Thought"));
+    let ep2_tools_pos = mid.find("◆ Searched 1 search, 1 command").expect(&mid);
+    assert!(
+        ep1_pos < worked_pos && worked_pos < commentary_pos && commentary_pos < ep2_tools_pos,
+        "{mid}"
+    );
+    assert!(
+        ep2_think_pos.is_some() && !mid.contains("Streaming…"),
+        "archived intermediate commentary must not show Streaming… banner:\n{mid}"
+    );
+
+    // Same-invocation stream retry must discard partial aborted text instead of archiving it.
+    sender
+        .send(event(&work("split"), 3, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(&work("split"), 3, text("aborted attempt")))
+        .unwrap();
+    app.poll_progress();
+    sender
+        .send(event(&work("split"), 3, ProgressUpdate::ModelStarted))
+        .unwrap();
+    sender
+        .send(event(&work("split"), 3, text("Final reply.")))
+        .unwrap();
+    app.poll_progress();
+    let final_live = screen(&app, 100, 30);
+    assert!(!final_live.contains("aborted attempt"), "{final_live}");
+    assert!(final_live.contains("Stage 1 summary"), "{final_live}");
+    assert!(final_live.contains("Final reply."), "{final_live}");
+}
+
+#[test]
+fn running_bash_shows_only_in_activity_bar_then_folds_into_commands_without_row_churn() {
+    use causa::kernel::{InvocationId, RoundId, ToolResultStatus};
+    use tars_core::session::{ToolPhase, ToolProgress};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.view_width = render::transcript_width(100);
+    let (mut entry, sender) = entry("bash", app.view_width, 128);
+    let now = app.clock.now();
+    entry.turn_in_flight = true;
+    entry.turn_started_at = Some(now);
+    app.entries.push(entry);
+
+    let call1 = causa::runtime::new_block_id();
+    let call2 = causa::runtime::new_block_id();
+    let call3 = causa::runtime::new_block_id();
+
+    for (id, tool_name, args) in [
+        (call1, "read_file", "{\"path\":\"src/a.rs\"}"),
+        (
+            call2,
+            "run_command",
+            "{\"command\":\"echo existing command\"}",
+        ),
+    ] {
+        sender
+            .send(event(
+                &work("bash"),
+                0,
+                ProgressUpdate::Tool(ToolProgress {
+                    invocation_id: InvocationId {
+                        turn_id: work("bash").turn_id,
+                        round_id: RoundId(0),
+                    },
+                    call_block_id: id,
+                    tool_name: tool_name.into(),
+                    arguments_summary: args.into(),
+                    phase: ToolPhase::Committed,
+                    status: Some(ToolResultStatus::Succeeded),
+                    operation_not_started: false,
+                    permission_decision: None,
+                }),
+            ))
+            .unwrap();
+    }
+    sender
+        .send(event(
+            &work("bash"),
+            0,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("bash").turn_id,
+                    round_id: RoundId(0),
+                },
+                call_block_id: call3,
+                tool_name: "run_command".into(),
+                arguments_summary: "{\"command\":\"sleep 60; echo waited\"}".into(),
+                phase: ToolPhase::Running,
+                status: None,
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+
+    let rows_before_len = app.entries[0].conversation_len();
+    let running_screen = screen(&app, 100, 24);
+    assert!(
+        running_screen.contains("◆ Explored 1 file, 1 command"),
+        "{running_screen}"
+    );
+    // Activity bar owns the active command; Episode content area does not duplicate it.
+    assert!(
+        running_screen.contains("Running Bash (sleep 60; echo waited)"),
+        "{running_screen}"
+    );
+    assert_eq!(
+        running_screen.matches("sleep 60; echo waited").count(),
+        1,
+        "running Bash must appear only in the activity bar, never duplicated in content:\n{running_screen}"
+    );
+
+    // Completing the Bash call counts straight into `2 commands` with zero row height change.
+    sender
+        .send(event(
+            &work("bash"),
+            0,
+            ProgressUpdate::Tool(ToolProgress {
+                invocation_id: InvocationId {
+                    turn_id: work("bash").turn_id,
+                    round_id: RoundId(0),
+                },
+                call_block_id: call3,
+                tool_name: "run_command".into(),
+                arguments_summary: "{\"command\":\"sleep 60; echo waited\"}".into(),
+                phase: ToolPhase::Returned,
+                status: Some(ToolResultStatus::Succeeded),
+                operation_not_started: false,
+                permission_decision: None,
+            }),
+        ))
+        .unwrap();
+    app.poll_progress();
+    assert_eq!(app.entries[0].conversation_len(), rows_before_len);
+    let done_screen = screen(&app, 100, 24);
+    assert!(
+        done_screen.contains("◆ Explored 1 file, 2 commands"),
+        "{done_screen}"
+    );
+    assert!(!done_screen.contains("Running Bash"), "{done_screen}");
+
+    // Once committed materials retire all remaining live calls, stale loss banners also clear.
+    app.entries[0].tools.lost = 12;
+    app.entries[0].tools.corrected = true;
+    let all_ids: std::collections::HashSet<_> = [call1, call2, call3].into_iter().collect();
+    app.entries[0].tools.retain_calls_not_in(&all_ids);
+    assert!(app.entries[0].tools.calls.is_empty());
+    assert_eq!(app.entries[0].tools.lost, 0);
+    assert!(!app.entries[0].tools.corrected);
+}

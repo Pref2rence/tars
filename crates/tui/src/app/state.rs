@@ -919,9 +919,21 @@ impl From<&str> for QueuedPrompt {
     }
 }
 
+/// Settled Working Episode + intermediate assistant commentary archived mid-turn
+/// when new tool work starts after spoken text.
+pub(crate) struct ArchivedLiveEpisode {
+    pub(crate) include_committed_tail: bool,
+    pub(crate) thinking_body: String,
+    pub(crate) thinking_elapsed: Option<std::time::Duration>,
+    pub(crate) owned_tool_ids: std::collections::HashSet<causa::kernel::BlockId>,
+    pub(crate) worked_elapsed: Option<std::time::Duration>,
+    pub(crate) commentary_text: String,
+}
+
 /// Per-turn unspoken Working Episode tracking across multiple tool rounds.
 #[derive(Default)]
 pub(crate) struct LiveEpisode {
+    pub(crate) archived: Vec<ArchivedLiveEpisode>,
     pub(crate) started_at: Option<Instant>,
     pub(crate) round_reasonings: Vec<(String, std::time::Duration)>,
     pub(crate) tool_ids: Vec<causa::kernel::BlockId>,

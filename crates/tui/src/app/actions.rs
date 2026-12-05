@@ -1182,7 +1182,7 @@ impl App {
                 entry.work = Some(receipt.work.clone());
                 entry.bind_progress(progress);
                 entry.execution = "Running".into();
-                entry.notice = "Input accepted; Ctrl-C cancels this work".into();
+                entry.notice.clear();
                 entry.scroll = None;
                 entry.has_unread_output = false;
                 let key = entry.key.clone();

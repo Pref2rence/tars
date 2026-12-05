@@ -79,15 +79,15 @@ async fn uxb01_light_theme_surface_fg_and_dark_terminal_warning() {
     }
     assert!(found_user_cell, "{}", all_text(&buf));
 
-    // The dark-terminal contrast warning renders in theme.warn across wrapped footer notice rows.
-    let (notice_y, notice_line) = (buf.area.height.saturating_sub(2)..buf.area.height)
+    // The dark-terminal contrast warning renders in theme.warn inside the content area above the composer.
+    let (notice_y, notice_line) = (0..buf.area.height)
         .find_map(|y| {
             let line = row_text(&buf, y);
-            line.contains("dark terminal").then_some((y, line))
+            line.contains("dark terminal detected").then_some((y, line))
         })
         .unwrap_or_else(|| {
             panic!(
-                "expected warning in wrapped footer notice: {}",
+                "expected warning in content notice area: {}",
                 all_text(&buf)
             )
         });
@@ -461,25 +461,24 @@ async fn uxb07_uxb08_notice_lifecycle_status_isolation_and_approval_wait_timer()
     advance_past_approval_window(&mut app);
     // Human spends 70 seconds reviewing the approval card.
     app.advance_clock(Duration::from_secs(70));
-    let paused_lines = app.entries[0]
-        .tools
-        .styled_lines(app.clock.now(), 0, &app.theme());
-    let paused_text: String = paused_lines[0]
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
     assert!(
-        paused_text.contains("waiting for approval"),
-        "{paused_text}"
+        app.entries[0]
+            .tools
+            .styled_lines(app.clock.now(), &app.theme())
+            .is_empty(),
+        "waiting call should not render duplicate row while approval card is shown"
     );
-    assert!(!paused_text.contains("70.0s"), "{paused_text}");
+    assert_eq!(
+        app.entries[0].tools.call_elapsed(call_id, app.clock.now()),
+        Some(Duration::ZERO),
+        "approval wait must stay paused while human reviews"
+    );
 
-    // Approve and run for 0.3s -> elapsed reflects ~0.3s, NOT 70.3s.
+    // Approve, run for 0.3s, and settle -> elapsed reflects ~0.3s, NOT 70.3s.
     app.event(key(KeyCode::Char('y')));
     app.entries[0].tools.apply(
         &ToolProgress {
-            invocation_id: inv,
+            invocation_id: inv.clone(),
             call_block_id: call_id,
             tool_name: "write_file".into(),
             arguments_summary: "{\"path\":\"notes/todo.md\"}".into(),
@@ -491,16 +490,29 @@ async fn uxb07_uxb08_notice_lifecycle_status_isolation_and_approval_wait_timer()
         app.clock.now(),
     );
     app.advance_clock(Duration::from_millis(300));
-    let running_lines = app.entries[0]
+    app.entries[0].tools.apply(
+        &ToolProgress {
+            invocation_id: inv,
+            call_block_id: call_id,
+            tool_name: "write_file".into(),
+            arguments_summary: "{\"path\":\"notes/todo.md\"}".into(),
+            phase: ToolPhase::Returned,
+            status: Some(causa::kernel::ToolResultStatus::Failed),
+            operation_not_started: false,
+            permission_decision: None,
+        },
+        app.clock.now(),
+    );
+    let settled_lines = app.entries[0]
         .tools
-        .styled_lines(app.clock.now(), 0, &app.theme());
-    let running_text: String = running_lines[0]
+        .styled_lines(app.clock.now(), &app.theme());
+    let settled_text: String = settled_lines[0]
         .spans
         .iter()
         .map(|s| s.content.as_ref())
         .collect();
-    assert!(running_text.contains("0.3s"), "{running_text}");
-    assert!(!running_text.contains("70."), "{running_text}");
+    assert!(settled_text.contains("0.3s"), "{settled_text}");
+    assert!(!settled_text.contains("70."), "{settled_text}");
 
     app.quitting = true;
     until(&mut app, |a| a.done).await;

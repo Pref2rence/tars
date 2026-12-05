@@ -877,9 +877,7 @@ impl App {
                         entry.notice = notice;
                     } else {
                         entry.set_turn_error(None, view_width, &theme);
-                        if entry.notice.starts_with("Input accepted")
-                            || entry.notice.starts_with("Cancellation requested")
-                        {
+                        if entry.notice.starts_with("Cancellation requested") {
                             entry.notice.clear();
                         }
                     }

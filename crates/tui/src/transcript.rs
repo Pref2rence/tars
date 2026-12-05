@@ -261,6 +261,14 @@ pub(crate) struct RowHit {
     pub(crate) header: bool,
 }
 
+/// Completion / interruption status shown on the right side of a pinned user prompt bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StickyPromptStatus {
+    None,
+    Done,
+    Interrupted,
+}
+
 /// Anchor for one committed [`TranscriptSegment::UserTurn`] block inside [`Rows`],
 /// used to pin the active prompt at the top of the conversation viewport when scrolled.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,6 +278,7 @@ pub(crate) struct UserTurnAnchor {
     /// Stop pinning before any compaction boundary divider emitted later in the transcript.
     pub(crate) boundary_end: Option<usize>,
     pub(crate) preview: String,
+    pub(crate) status: StickyPromptStatus,
 }
 
 /// Recover a displayable thinking item from a sealed wire part.
@@ -2751,14 +2760,31 @@ fn wrap_segments(
     let mut out = Vec::new();
     let mut hits: Vec<Option<RowHit>> = Vec::new();
     let mut thinking_totals = std::collections::HashMap::new();
-    let mut user_turns = Vec::new();
+    let mut user_turns: Vec<UserTurnAnchor> = Vec::new();
     let mut tail_episode_row_start = None;
+    let mut current_turn_reply = false;
+    let mut current_turn_interrupted = false;
+
+    let finalize_turn_status = |turns: &mut [UserTurnAnchor], reply: bool, interrupted: bool| {
+        if let Some(last) = turns.last_mut() {
+            last.status = if reply {
+                StickyPromptStatus::Done
+            } else if interrupted {
+                StickyPromptStatus::Interrupted
+            } else {
+                StickyPromptStatus::None
+            };
+        }
+    };
 
     for (idx, segment) in segments.iter().enumerate() {
         if tail_episode_seg_start == Some(idx) {
             tail_episode_row_start = Some(out.len());
         }
         if let TranscriptSegment::Thinking(item) = segment {
+            if !user_turns.is_empty() {
+                current_turn_reply = false;
+            }
             let start = out.len();
             let next_is_episode_child = matches!(
                 segments.get(idx + 1),
@@ -2807,6 +2833,13 @@ fn wrap_segments(
         );
         match segment {
             TranscriptSegment::UserTurn(body) => {
+                finalize_turn_status(
+                    &mut user_turns,
+                    current_turn_reply,
+                    current_turn_interrupted,
+                );
+                current_turn_reply = false;
+                current_turn_interrupted = false;
                 let block_start = out.len();
                 wrap_user_turn(body, max_width, theme, &mut out);
                 let body_start = if max_width >= 6 {
@@ -2821,12 +2854,16 @@ fn wrap_segments(
                         body_start,
                         boundary_end: None,
                         preview,
+                        status: StickyPromptStatus::None,
                     });
                 }
                 push_blank_separator(&mut out);
             }
             TranscriptSegment::AssistantHeader => {}
             TranscriptSegment::Activity(activity) => {
+                if !user_turns.is_empty() {
+                    current_turn_reply = false;
+                }
                 wrap_activity(activity, max_width, theme, &mut out);
                 if !next_is_episode_tail {
                     push_blank_separator(&mut out);
@@ -2851,6 +2888,12 @@ fn wrap_segments(
                 {
                     last.boundary_end = Some(out.len());
                 }
+                if notice.contains("⚠ Interrupted")
+                    || (notice.contains("● Session repaired") && notice.contains("removed "))
+                {
+                    current_turn_interrupted = true;
+                    current_turn_reply = false;
+                }
                 for line in notice.split('\n') {
                     let style = if line.starts_with("⚠ ") {
                         Style::default().fg(theme.warn)
@@ -2872,18 +2915,32 @@ fn wrap_segments(
                 }
             }
             TranscriptSegment::MarkdownBody(body) => {
+                if let Some(last) = user_turns.last()
+                    && last.boundary_end.is_none()
+                {
+                    current_turn_reply = true;
+                }
                 out.extend(crate::markdown::render_markdown(body, width, theme));
                 if !next_is_body {
                     push_blank_separator(&mut out);
                 }
             }
             TranscriptSegment::ToolCard(card) => {
+                if !user_turns.is_empty() {
+                    current_turn_reply = false;
+                    if card.tone == ToolCardTone::Unpaired {
+                        current_turn_interrupted = true;
+                    }
+                }
                 wrap_tool_card(card, max_width, theme, &mut out);
                 if !next_is_episode_tail || !card.rail_lines.is_empty() {
                     push_blank_separator(&mut out);
                 }
             }
             TranscriptSegment::EpisodeWorked { anchor_block_id } => {
+                if !user_turns.is_empty() {
+                    current_turn_reply = false;
+                }
                 if let Some(elapsed) = thinking.worked_duration(*anchor_block_id) {
                     out.push(format_worked_divider_line(elapsed, theme));
                 }
@@ -2893,6 +2950,11 @@ fn wrap_segments(
         }
         hits.resize(out.len(), None);
     }
+    finalize_turn_status(
+        &mut user_turns,
+        current_turn_reply,
+        current_turn_interrupted,
+    );
     let tail_episode_row_start = tail_episode_row_start.unwrap_or(out.len());
     WrappedSegments {
         lines: out,
