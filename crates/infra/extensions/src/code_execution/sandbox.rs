@@ -1,5 +1,6 @@
+//! QuickJS-NG (`rquickjs`) stateless ES2020 sandbox execution loop and output bounding.
+
 use super::host::{SubcallError, SubcallHost, SubcallSession, SubcallStats};
-use crate::definition::CodeExecutionSettings;
 use causa::kernel::{CallControl, ControlError};
 use rquickjs::convert::Coerced;
 use rquickjs::function::Rest;
@@ -12,19 +13,27 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tars_kernel::definition::CodeExecutionSettings;
 use tars_kernel::ids::{ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id};
 use tokio::runtime::Handle;
 
 /// Execution result of one stateless `run_code` sandbox invocation.
 #[derive(Clone, Debug)]
-pub(crate) struct SandboxOutcome {
-    pub(crate) ok: bool,
-    pub(crate) output: String,
-    pub(crate) truncated: bool,
-    pub(crate) error: Option<String>,
-    pub(crate) stats: SubcallStats,
-    pub(crate) cancelled: bool,
-    pub(crate) timed_out: bool,
+pub struct SandboxOutcome {
+    /// Whether the script finished without uncaught error or fatal abort.
+    pub ok: bool,
+    /// Bounded output string returned to the model.
+    pub output: String,
+    /// Whether `output` was truncated to fit `max_output_bytes`.
+    pub truncated: bool,
+    /// Optional error message when `ok == false`.
+    pub error: Option<String>,
+    /// Subcall count, per-tool breakdown, peak concurrency, and duration telemetry.
+    pub stats: SubcallStats,
+    /// Whether execution terminated due to cancellation.
+    pub cancelled: bool,
+    /// Whether execution terminated due to timeout.
+    pub timed_out: bool,
 }
 
 fn js_val_to_json<'js>(ctx: &Ctx<'js>, val: &JsValue<'js>) -> Result<Value, String> {
@@ -433,7 +442,8 @@ fn floor_char_boundary(text: &str, max_bytes: usize) -> usize {
     end
 }
 
-pub(crate) fn bound_output_payload(
+/// Bound serialized tool output string to fit inside `max_output_bytes` alongside telemetry.
+pub fn bound_output_payload(
     raw_output: String,
     stats: &SubcallStats,
     max_output_bytes: usize,
@@ -475,7 +485,7 @@ pub(crate) fn bound_output_payload(
 }
 
 /// Run the QuickJS-NG sandbox synchronously on the current blocking worker thread.
-pub(crate) fn run_quickjs_blocking(
+pub fn run_quickjs_blocking(
     host: Arc<SubcallHost>,
     code: String,
     settings: CodeExecutionSettings,

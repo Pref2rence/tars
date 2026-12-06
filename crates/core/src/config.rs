@@ -14,7 +14,6 @@ pub use tars_config::{
     parse_mcp, parse_tools, remove_mcp_server, render_initial_config, resolve_mcp_config_path,
     upsert_mcp_server, upsert_profile_in_config, user_tars_dir, write_initial_config,
 };
-pub(crate) use tars_config::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
 #[cfg(test)]
 use tars_config::{resolve_mcp_config_path_with_env, resolve_user_tars_dir};
 

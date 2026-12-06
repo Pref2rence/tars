@@ -2,14 +2,9 @@
 
 use super::permissions::McpPermissionTable;
 use super::source::McpServerSource;
-use super::status::{McpServerStatus, McpTransport, bounded_reason};
-use super::stderr::StderrCapture;
-use crate::definition::{
-    McpServerConfig, SessionDefinition, expand_template_recording, redact_substitutions,
-    valid_http_endpoint,
-};
-use crate::tools::code_execution::{ReadOnlySubcallProvider, SandboxToolDescriptor, SubcallError};
-use causa::extension::McpToolSource;
+use super::status::{MAX_MCP_SERVERS, McpServerStatus, McpTransport};
+use super::transport::connect_server;
+use crate::code_execution::{ReadOnlySubcallProvider, SandboxToolDescriptor, SubcallError};
 use causa::kernel::{
     BlockId, CallControl, DynamicToolSource, ToolCallContext, ToolCallPayload, ToolExecutionError,
     ToolResultPayload, ToolResultStatus,
@@ -19,18 +14,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-
-/// Maximum number of MCP servers allowed in one session (definition + workspace combined).
-pub(crate) const MAX_MCP_SERVERS: usize = 8;
-
-/// Bounded wait for the stderr reader to reach end of file after a failure.
-const STDERR_WAIT: Duration = Duration::from_secs(1);
+use tars_kernel::definition::{McpServerConfig, SessionDefinition};
 
 /// Why starting a required MCP server prevented the session from opening.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpStartError {
-    pub(crate) server_id: String,
-    pub(crate) reason: String,
+    /// Configured identifier of the server that failed to start.
+    pub server_id: String,
+    /// Bounded, redacted reason the server failed to start.
+    pub reason: String,
 }
 
 impl McpStartError {
@@ -117,7 +109,7 @@ fn disabled_status(config: &McpServerConfig) -> McpServerStatus {
 }
 
 /// All MCP connections of one open session, in definition + workspace order.
-pub(crate) struct McpRuntime {
+pub struct McpRuntime {
     servers: RwLock<Vec<ServerSlot>>,
     lifecycle_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
@@ -126,7 +118,7 @@ pub(crate) struct McpRuntime {
 
 impl McpRuntime {
     /// Create an empty runtime ready to accept dynamically trusted workspace servers.
-    pub(crate) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             servers: RwLock::new(Vec::new()),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -140,9 +132,7 @@ impl McpRuntime {
     /// A non-required server that fails keeps its status and stays absent;
     /// a required failure closes every connection started so far and returns
     /// an error naming the server and its bounded reason.
-    pub(crate) async fn start(
-        definition: &SessionDefinition,
-    ) -> Result<Option<Arc<Self>>, McpStartError> {
+    pub async fn start(definition: &SessionDefinition) -> Result<Option<Arc<Self>>, McpStartError> {
         if definition.mcp_servers.is_empty() {
             return Ok(None);
         }
@@ -189,7 +179,7 @@ impl McpRuntime {
     }
 
     /// Registered sources of the servers that started, in slot order.
-    pub(crate) fn sources(&self) -> Vec<Arc<dyn DynamicToolSource>> {
+    pub fn sources(&self) -> Vec<Arc<dyn DynamicToolSource>> {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
@@ -202,7 +192,7 @@ impl McpRuntime {
     }
 
     /// Whether at least one enabled, connected MCP server slot is active.
-    pub(crate) fn has_enabled_servers(&self) -> bool {
+    pub fn has_enabled_servers(&self) -> bool {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
@@ -210,15 +200,14 @@ impl McpRuntime {
             .any(|slot| matches!(slot.state, SlotState::Ready(_)))
     }
 
-    /// Read-only handle to the shared MCP permission table.
-    #[cfg(test)]
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-    pub(crate) fn permission_table(&self) -> Arc<McpPermissionTable> {
+    /// Read-only handle to the shared MCP permission table (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn permission_table(&self) -> Arc<McpPermissionTable> {
         self.permission_table.clone()
     }
 
     /// Largest per-call deadline among currently enabled, connected servers.
-    pub(crate) fn max_tool_timeout(&self) -> Option<Duration> {
+    pub fn max_tool_timeout(&self) -> Option<Duration> {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
@@ -231,7 +220,7 @@ impl McpRuntime {
     }
 
     /// Snapshot of every configured server, started, failed, or disabled, in slot order.
-    pub(crate) fn status(&self) -> Vec<McpServerStatus> {
+    pub fn status(&self) -> Vec<McpServerStatus> {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
@@ -241,7 +230,7 @@ impl McpRuntime {
     }
 
     /// Reconnect one configured server in place without mutating the saved definition.
-    pub(crate) async fn reconnect(
+    pub async fn reconnect(
         &self,
         server_id: &str,
         workspace_root: Option<&Path>,
@@ -254,7 +243,7 @@ impl McpRuntime {
     }
 
     /// Enable or disable one server slot for the remainder of the open session.
-    pub(crate) async fn set_enabled(
+    pub async fn set_enabled(
         &self,
         server_id: &str,
         enabled: bool,
@@ -288,7 +277,7 @@ impl McpRuntime {
     }
 
     /// Validate whether `servers` can be merged into this runtime without exceeding `MAX_MCP_SERVERS`.
-    pub(crate) fn preflight_merge_workspace_servers(
+    pub fn preflight_merge_workspace_servers(
         &self,
         servers: &[McpServerConfig],
     ) -> Result<(), String> {
@@ -324,7 +313,7 @@ impl McpRuntime {
     }
 
     /// Merge newly trusted workspace `.tars/mcp.json` servers without overwriting definition servers.
-    pub(crate) async fn merge_trusted_workspace_servers(
+    pub async fn merge_trusted_workspace_servers(
         &self,
         servers: Vec<McpServerConfig>,
         workspace_root: Option<&Path>,
@@ -445,7 +434,7 @@ impl McpRuntime {
 
     /// Close every connection, waiting for the child processes or HTTP sessions
     /// to end. Repeated calls are no-ops and individual failures are ignored.
-    pub(crate) async fn close(self: &Arc<Self>) {
+    pub async fn close(self: &Arc<Self>) {
         let _lifecycle = self.lifecycle_lock.lock().await;
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
@@ -490,22 +479,6 @@ impl McpRuntime {
                 _ => None,
             })
     }
-}
-
-/// Test a single MCP server configuration with an isolated one-shot connection,
-/// discovering its tools and cleanly shutting down before returning.
-pub async fn test_mcp_server_connection(
-    config: &McpServerConfig,
-    workspace_root: Option<&Path>,
-) -> Result<McpServerStatus, String> {
-    config
-        .validate()
-        .map_err(|_| "invalid MCP server configuration".to_owned())?;
-    let permission_table = Arc::new(McpPermissionTable::new());
-    let source = connect_server(config, workspace_root, &permission_table).await?;
-    let status = source.status();
-    source.shutdown().await;
-    Ok(status)
 }
 
 #[async_trait::async_trait]
@@ -646,196 +619,4 @@ async fn shutdown_sources(sources: Vec<Arc<McpServerSource>>) {
         shutdowns.spawn(async move { source.shutdown().await });
     }
     while shutdowns.join_next().await.is_some() {}
-}
-
-async fn connect_server(
-    config: &McpServerConfig,
-    workspace_root: Option<&Path>,
-    permission_table: &Arc<McpPermissionTable>,
-) -> Result<McpServerSource, String> {
-    let startup = Duration::from_secs(config.startup_timeout_sec);
-    let mut capture = None;
-    let mut substitutions = Vec::new();
-    let attempt = if let Some(program) = config.command.as_deref() {
-        match std::io::pipe() {
-            Ok((reader, writer)) => {
-                let sink = StderrCapture::start(reader);
-                capture = Some(sink.clone());
-                match stdio_command(program, config, workspace_root, &mut substitutions) {
-                    Ok(command) => {
-                        match tokio::time::timeout(
-                            startup,
-                            connect_stdio(
-                                config,
-                                command,
-                                writer,
-                                sink,
-                                substitutions.clone(),
-                                permission_table.clone(),
-                            ),
-                        )
-                        .await
-                        {
-                            Ok(result) => result,
-                            Err(_) => Err(format!(
-                                "startup timed out after {}s",
-                                config.startup_timeout_sec
-                            )),
-                        }
-                    }
-                    Err(reason) => Err(reason),
-                }
-            }
-            Err(error) => Err(format!("could not create a stderr pipe: {error}")),
-        }
-    } else {
-        match tokio::time::timeout(
-            startup,
-            connect_http(config, &mut substitutions, permission_table.clone()),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(format!(
-                "startup timed out after {}s",
-                config.startup_timeout_sec
-            )),
-        }
-    };
-    match attempt {
-        Ok(source) => Ok(source),
-        Err(reason) => {
-            let stderr = match &capture {
-                Some(capture) => capture.text(STDERR_WAIT).await,
-                None => None,
-            };
-            Err(failure_reason(&reason, stderr.as_deref(), &substitutions))
-        }
-    }
-}
-
-async fn connect_stdio(
-    config: &McpServerConfig,
-    command: tokio::process::Command,
-    writer: std::io::PipeWriter,
-    stderr: Arc<StderrCapture>,
-    substitutions: Vec<(String, String)>,
-    permission_table: Arc<McpPermissionTable>,
-) -> Result<McpServerSource, String> {
-    let inner = McpToolSource::connect_stdio_with_stderr(&config.id, command, writer)
-        .await
-        .map_err(|error| error.to_string())?;
-    let source = McpServerSource::new(
-        config.clone(),
-        inner,
-        Some(stderr),
-        substitutions,
-        permission_table,
-    );
-    if let Err(err) = source.refresh().await {
-        source.shutdown().await;
-        return Err(err);
-    }
-    Ok(source)
-}
-
-async fn connect_http(
-    config: &McpServerConfig,
-    substitutions: &mut Vec<(String, String)>,
-    permission_table: Arc<McpPermissionTable>,
-) -> Result<McpServerSource, String> {
-    let url_template = config
-        .url
-        .as_deref()
-        .ok_or_else(|| "missing server URL".to_owned())?;
-    let mut url_substitutions = Vec::new();
-    let url = expand_template_recording(url_template, &mut url_substitutions)?;
-    // Connection errors quote the URL after percent-encoding and host
-    // normalization, so a value changed that way would escape redaction.
-    if url_substitutions
-        .iter()
-        .any(|(_, value)| !value.bytes().all(url_safe_byte))
-    {
-        return Err(
-            "a variable in the URL expands to characters that are not allowed there".to_string(),
-        );
-    }
-    substitutions.extend(url_substitutions);
-    if !valid_http_endpoint(&url) {
-        return Err("expanded URL is not a valid HTTP endpoint".to_string());
-    }
-    let mut headers = Vec::new();
-    for (name, val_template) in &config.headers {
-        let val = expand_template_recording(val_template, substitutions)?;
-        headers.push((name.as_str(), val));
-    }
-    let inner = McpToolSource::connect_http_with_headers(&config.id, url, headers)
-        .await
-        .map_err(|error| error.to_string())?;
-    let source = McpServerSource::new(
-        config.clone(),
-        inner,
-        None,
-        substitutions.clone(),
-        permission_table,
-    );
-    if let Err(err) = source.refresh().await {
-        source.shutdown().await;
-        return Err(err);
-    }
-    Ok(source)
-}
-
-/// Printable ASCII that the URL parser keeps as written in every component
-/// a valid endpoint can have.
-fn url_safe_byte(byte: u8) -> bool {
-    byte.is_ascii_graphic()
-        && !matches!(
-            byte,
-            b'"' | b'<' | b'>' | b'`' | b'{' | b'}' | b'\'' | b'\\'
-        )
-}
-
-/// A child gets only the minimal inherited environment plus the configured
-/// literals and expanded variable values. Everything else stays with TARS.
-fn stdio_command(
-    program: &str,
-    config: &McpServerConfig,
-    workspace_root: Option<&Path>,
-    substitutions: &mut Vec<(String, String)>,
-) -> Result<tokio::process::Command, String> {
-    let mut command = tokio::process::Command::new(program);
-    // Causa bounds its close at two seconds; rmcp may still drain in-flight
-    // responses for up to two seconds, close stdin, then wait three seconds
-    // before killing the child. `kill_on_drop` covers a runtime that ends
-    // before that kill runs.
-    command.kill_on_drop(true);
-    let mut expanded_args = Vec::with_capacity(config.args.len());
-    for arg in &config.args {
-        expanded_args.push(expand_template_recording(arg, substitutions)?);
-    }
-    command.args(&expanded_args);
-    command.env_clear();
-    for name in ["PATH", "HOME", "LANG"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
-    for (name, value_template) in &config.env {
-        let value = expand_template_recording(value_template, substitutions)?;
-        command.env(name, value);
-    }
-    if let Some(root) = workspace_root {
-        command.current_dir(root);
-    }
-    Ok(command)
-}
-
-fn failure_reason(base: &str, stderr: Option<&str>, substitutions: &[(String, String)]) -> String {
-    let text = match stderr.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(stderr) => format!("{base}: {stderr}"),
-        None => base.to_owned(),
-    };
-    let redacted = redact_substitutions(&text, substitutions);
-    bounded_reason(&redacted)
 }

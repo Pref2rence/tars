@@ -6,8 +6,6 @@ use super::status::{
     McpTransport, bounded_description, bounded_name, bounded_reason,
 };
 use super::stderr::StderrCapture;
-use crate::definition::{BuiltinTool, McpServerConfig, redact_substitutions};
-use crate::tools::ManagedTool;
 use causa::extension::{McpToolAnnotations, McpToolSource};
 use causa::kernel::{
     ArtifactStore, CallControl, DynamicToolSource, SourceError, ToolCallContext, ToolDefinition,
@@ -17,12 +15,14 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tars_kernel::definition::{BuiltinTool, McpServerConfig, redact_substitutions};
+use tars_kernel::tool::ManagedTool;
 use tokio::sync::RwLock;
 
 /// Longest model-facing tool name a provider can be asked to call.
 const MAX_TOOL_NAME_BYTES: usize = 64;
 /// Largest serialized tool result kept intact; longer results lose their middle.
-pub(crate) const MAX_RESULT_BYTES: usize = 64 * 1024;
+pub const MAX_RESULT_BYTES: usize = 64 * 1024;
 /// Room for the omitted-byte count, which grows the notice after measuring.
 const NOTICE_DIGITS_MARGIN: usize = 24;
 /// Bound on an orderly MCP shutdown, including waiting for a stdio child.
@@ -349,9 +349,10 @@ impl DynamicToolSource for McpServerSource {
 /// Longest error text a server can put in front of the model. Errors carry
 /// the server's own message and data, so they get the same middle cut as
 /// results, well inside [`MAX_RESULT_BYTES`] once wrapped.
-pub(crate) const MAX_ERROR_BYTES: usize = 16 * 1024;
+pub const MAX_ERROR_BYTES: usize = 16 * 1024;
 
-pub(crate) fn limit_error(error: ToolExecutionError) -> ToolExecutionError {
+/// Truncate oversized MCP error text from the middle to fit within [`MAX_ERROR_BYTES`].
+pub fn limit_error(error: ToolExecutionError) -> ToolExecutionError {
     match error {
         ToolExecutionError::Protocol(text) => ToolExecutionError::Protocol(cut_middle(text)),
         ToolExecutionError::Unavailable(text) => ToolExecutionError::Unavailable(cut_middle(text)),
@@ -381,7 +382,7 @@ fn cut_middle(text: String) -> String {
 /// Keep the whole serialized result within [`MAX_RESULT_BYTES`] as one string
 /// holding the head, a notice naming the omitted bytes, and the tail, each end
 /// cut on a character boundary.
-pub(crate) fn limit_result(payload: &mut ToolResultPayload) {
+pub fn limit_result(payload: &mut ToolResultPayload) {
     if serialized_len(payload) <= MAX_RESULT_BYTES {
         return;
     }
@@ -480,8 +481,8 @@ fn skip_reason_for(prefix: &str, config: &McpServerConfig, name: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::skip_reason_for;
-    use crate::definition::{BuiltinTool, McpApproval, McpServerConfig};
     use std::collections::BTreeMap;
+    use tars_kernel::definition::{BuiltinTool, McpApproval, McpServerConfig};
 
     fn test_config() -> McpServerConfig {
         McpServerConfig {

@@ -1,0 +1,28 @@
+[package]
+name = "tars-extensions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "MCP server runtime adapter and QuickJS-NG sandboxed code_execution (run_code) for TARS"
+
+[features]
+# Exposes permission table mutation helpers and sandbox/truncation internals for tests.
+test-support = []
+
+[dependencies]
+tars-kernel.workspace = true
+tars-execution.workspace = true
+tars-context.workspace = true
+tars-config.workspace = true
+tars-tools.workspace = true
+causa = { workspace = true, features = ["extensions"] }
+rquickjs.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true

@@ -1,23 +1,23 @@
 //! Shared MCP tool permission classification registry and lifecycle adapter.
 
-use crate::definition::McpApproval;
-use crate::policy::ToolPermissionClass;
 use async_trait::async_trait;
 use causa::extension::McpToolAnnotations;
 use causa::kernel::ToolCallContext;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use tars_kernel::definition::McpApproval;
+use tars_kernel::policy::ToolPermissionClass;
 use tars_kernel::tool::{ApprovalPreview, ManagedTool, PreparedCall, ToolCallIntent};
 
 /// Information about an allowed MCP tool recorded during catalog refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct McpToolInfo {
+pub struct McpToolInfo {
     /// Server identifier.
-    pub(crate) server_id: String,
+    pub server_id: String,
     /// Original tool name advertised by the server.
-    pub(crate) raw_tool_name: String,
+    pub raw_tool_name: String,
     /// Categorization for permission checks.
-    pub(crate) category: ToolPermissionClass,
+    pub category: ToolPermissionClass,
 }
 
 /// Metadata for a currently discoverable `KnownReadOnly` MCP tool.
@@ -38,7 +38,7 @@ pub(crate) struct McpReadOnlyToolDescriptor {
 /// Server annotations can only relax confirmation when frozen configuration selects `writes`
 /// and the tool explicitly declares `read_only = true` without `destructive = true`.
 /// When frozen configuration selects `prompt` (`ask`) or `approve`, server annotations cannot override it.
-pub(crate) fn classify_mcp_tool(
+pub fn classify_mcp_tool(
     approval: McpApproval,
     annotations: Option<&McpToolAnnotations>,
 ) -> ToolPermissionClass {
@@ -73,12 +73,13 @@ pub(crate) fn format_mcp_arguments(value: &serde_json::Value) -> String {
 
 /// Managed lifecycle adapter for one registered MCP tool.
 #[derive(Clone, Debug)]
-pub(crate) struct McpToolAdapter {
+pub struct McpToolAdapter {
     info: McpToolInfo,
 }
 
 impl McpToolAdapter {
-    pub(crate) fn new(info: McpToolInfo) -> Self {
+    /// Wrap resolved MCP tool classification metadata as a [`ManagedTool`].
+    pub fn new(info: McpToolInfo) -> Self {
         Self { info }
     }
 }
@@ -114,7 +115,7 @@ struct McpToolEntry {
 
 /// Shared thread-safe registry of allowed MCP tools and their lifecycle adapters.
 #[derive(Default)]
-pub(crate) struct McpPermissionTable {
+pub struct McpPermissionTable {
     tools: RwLock<HashMap<String, McpToolEntry>>,
 }
 
@@ -123,8 +124,9 @@ impl McpPermissionTable {
         Self::default()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn update_server_tools(
+    /// Replace all registered tools for `server_id` in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn update_server_tools(
         &self,
         server_id: &str,
         new_tools: impl IntoIterator<Item = (String, McpToolInfo)>,

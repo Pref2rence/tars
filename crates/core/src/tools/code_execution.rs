@@ -1,21 +1,12 @@
-//! Sandboxed read-only JavaScript orchestration (`run_code`) powered by `rquickjs`.
-//!
-//! Each `run_code` call executes a fresh, stateless ES2020 async script inside a
-//! dedicated `rquickjs::AsyncRuntime` / `AsyncContext` hosted on a blocking thread
-//! with a single-threaded Tokio runtime and `LocalSet`. Read-only subcalls bridge
-//! back to the outer Tokio runtime and reuse the session's real
-//! [`WorkspaceTools`](super::WorkspaceTools) and [`RecallTool`](crate::compact::RecallTool)
-//! implementations without emitting `ToolReporter` snapshots or triggering inner
-//! `OutputSpillProcessor` spills.
+//! Sandboxed read-only JavaScript orchestration (`run_code`) re-exported from `tars-extensions`.
 
-mod host;
-mod sandbox;
-mod tool;
-
-pub(crate) use host::{
-    BuiltinBindings, ReadOnlySubcallProvider, SandboxToolDescriptor, SubcallError, SubcallHost,
+#[allow(unused_imports)]
+pub(crate) use tars_extensions::code_execution::{
+    BuiltinBindings, ReadOnlySubcallProvider, RunCodeTool, SandboxToolDescriptor, SubcallError,
+    SubcallHost,
 };
-pub(crate) use tool::RunCodeTool;
+#[cfg(test)]
+pub(crate) use tars_extensions::code_execution::{host, sandbox, tool};
 
 #[cfg(test)]
 mod tests;

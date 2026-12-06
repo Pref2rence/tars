@@ -1,10 +1,5 @@
-use crate::compact::RecallTool;
-use crate::compact::recall::recall_tool_definition;
-use crate::definition::{
-    BuiltinTool, CodeExecutionSettings, CommandSettings, WorkspaceTool, WorkspaceToolLimits,
-    WriteToolLimits,
-};
-use crate::tools::{WorkspaceTools, workspace_tool_definition};
+//! Read-only subcall host, frozen builtin bindings, and dynamic tool extension point.
+
 use async_trait::async_trait;
 use causa::kernel::{CallControl, ToolDefinition, ToolResultStatus};
 use serde::{Deserialize, Serialize};
@@ -13,21 +8,33 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tars_context::compact::RecallTool;
+use tars_context::compact::recall::recall_tool_definition;
+use tars_kernel::definition::{
+    BuiltinTool, CodeExecutionSettings, CommandSettings, WorkspaceTool, WorkspaceToolLimits,
+    WriteToolLimits,
+};
+use tars_tools::execute::{WorkspaceTools, workspace_tool_definition};
 use tokio::sync::Semaphore;
 
 /// Frozen built-in read-only bindings exposed to `run_code` in this session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct BuiltinBindings {
-    pub(crate) list_directory: bool,
-    pub(crate) read_file: bool,
-    pub(crate) search_text: bool,
-    pub(crate) find_files: bool,
-    pub(crate) recall: bool,
+pub struct BuiltinBindings {
+    /// Whether `list_directory` is bound inside the sandbox.
+    pub list_directory: bool,
+    /// Whether `read_file` is bound inside the sandbox.
+    pub read_file: bool,
+    /// Whether `search_text` is bound inside the sandbox.
+    pub search_text: bool,
+    /// Whether `find_files` is bound inside the sandbox.
+    pub find_files: bool,
+    /// Whether `recall` is bound inside the sandbox.
+    pub recall: bool,
 }
 
 impl BuiltinBindings {
     /// Construct frozen bindings from the session's selected workspace tools and recall availability.
-    pub(crate) fn from_session(workspace_tools: &[WorkspaceTool], has_recall: bool) -> Self {
+    pub fn from_session(workspace_tools: &[WorkspaceTool], has_recall: bool) -> Self {
         Self {
             list_directory: workspace_tools.contains(&WorkspaceTool::ListDirectory),
             read_file: workspace_tools.contains(&WorkspaceTool::ReadFile),
@@ -38,12 +45,12 @@ impl BuiltinBindings {
     }
 
     /// Whether at least one built-in read-only tool is available.
-    pub(crate) fn any(&self) -> bool {
+    pub fn any(&self) -> bool {
         self.list_directory || self.read_file || self.search_text || self.find_files || self.recall
     }
 
     /// Ordered list of bound built-in read-only tool names.
-    pub(crate) fn bound_names(&self) -> Vec<&'static str> {
+    pub fn bound_names(&self) -> Vec<&'static str> {
         let mut names = Vec::with_capacity(5);
         if self.list_directory {
             names.push(WorkspaceTool::ListDirectory.name());
@@ -66,37 +73,44 @@ impl BuiltinBindings {
 
 /// Execution telemetry returned alongside every `run_code` result.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SubcallStats {
+pub struct SubcallStats {
     /// Total number of subcalls admitted in this `run_code` execution.
-    pub(crate) subcalls: usize,
+    pub subcalls: usize,
     /// Per-tool admitted subcall counts.
-    pub(crate) by_tool: BTreeMap<String, usize>,
+    pub by_tool: BTreeMap<String, usize>,
     /// Peak concurrent in-flight subcalls observed during this execution.
-    pub(crate) max_in_flight: usize,
+    pub max_in_flight: usize,
     /// Wall-clock execution duration in milliseconds.
-    pub(crate) duration_ms: u64,
+    pub duration_ms: u64,
 }
 
 /// Summary of a read-only tool returned by `tools.list()`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct SandboxToolSummary {
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) source: String,
+pub struct SandboxToolSummary {
+    /// Model-facing tool name.
+    pub name: String,
+    /// Tool description exposed to the script.
+    pub description: String,
+    /// Origin label (`"builtin"` or `"mcp"`).
+    pub source: String,
 }
 
 /// Full descriptor for a read-only tool exposed inside the sandbox (`tools.describe()`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct SandboxToolDescriptor {
-    pub(crate) name: String,
-    pub(crate) description: String,
-    pub(crate) parameters: Value,
-    pub(crate) source: String,
+pub struct SandboxToolDescriptor {
+    /// Model-facing tool name.
+    pub name: String,
+    /// Tool description exposed to the script.
+    pub description: String,
+    /// JSON Schema for tool arguments.
+    pub parameters: Value,
+    /// Origin label (`"builtin"` or `"mcp"`).
+    pub source: String,
 }
 
-/// Extension point for dynamic read-only tool discovery and invocation (e.g. Phase 1b MCP).
+/// Extension point for dynamic read-only tool discovery and invocation (e.g. MCP).
 #[async_trait]
-pub(crate) trait ReadOnlySubcallProvider: Send + Sync {
+pub trait ReadOnlySubcallProvider: Send + Sync {
     /// List currently discoverable read-only tools.
     async fn list_tools(&self) -> Vec<SandboxToolDescriptor>;
     /// Describe one tool by name if currently discoverable and read-only.
@@ -112,7 +126,7 @@ pub(crate) trait ReadOnlySubcallProvider: Send + Sync {
 
 /// Error produced by an inner read-only subcall.
 #[derive(Debug, Clone)]
-pub(crate) enum SubcallError {
+pub enum SubcallError {
     /// Uncatchable sandbox termination (subcall budget exhausted, cancelled, or timed out).
     Fatal(String),
     /// Catchable tool parameter, path, or validation refusal.
@@ -130,7 +144,7 @@ impl std::fmt::Display for SubcallError {
 }
 
 /// Shared host resources bound to a session work for `run_code` subcalls.
-pub(crate) struct SubcallHost {
+pub struct SubcallHost {
     settings: CodeExecutionSettings,
     bindings: BuiltinBindings,
     workspace_tools: Option<Arc<WorkspaceTools>>,
@@ -140,7 +154,7 @@ pub(crate) struct SubcallHost {
 
 impl SubcallHost {
     /// Create a host backed by the session's bound `WorkspaceTools` and `RecallTool`.
-    pub(crate) fn new(
+    pub fn new(
         settings: CodeExecutionSettings,
         bindings: BuiltinBindings,
         workspace_tools: Option<Arc<WorkspaceTools>>,
@@ -155,8 +169,8 @@ impl SubcallHost {
         })
     }
 
-    /// Attach an optional dynamic read-only subcall provider (extension point for Phase 1b).
-    pub(crate) fn with_extra_provider(
+    /// Attach an optional dynamic read-only subcall provider (e.g. `McpRuntime`).
+    pub fn with_extra_provider(
         mut self: Arc<Self>,
         provider: Arc<dyn ReadOnlySubcallProvider>,
     ) -> Arc<Self> {
@@ -166,7 +180,8 @@ impl SubcallHost {
         self
     }
 
-    pub(crate) fn bindings(&self) -> BuiltinBindings {
+    /// Return the frozen built-in tool bindings for this host.
+    pub fn bindings(&self) -> BuiltinBindings {
         self.bindings
     }
 
@@ -213,7 +228,8 @@ impl SubcallHost {
         })
     }
 
-    pub(crate) fn new_run_session(self: &Arc<Self>) -> Arc<SubcallSession> {
+    /// Create a per-invocation subcall session bound to this host.
+    pub fn new_run_session(self: &Arc<Self>) -> Arc<SubcallSession> {
         Arc::new(SubcallSession {
             host: Arc::clone(self),
             subcalls: AtomicUsize::new(0),
@@ -229,7 +245,7 @@ impl SubcallHost {
 }
 
 /// Per-invocation subcall budget, concurrency gate, and fatal-abort state.
-pub(crate) struct SubcallSession {
+pub struct SubcallSession {
     host: Arc<SubcallHost>,
     subcalls: AtomicUsize,
     by_tool: Mutex<BTreeMap<String, usize>>,
@@ -278,7 +294,8 @@ impl SubcallSession {
             .clone()
     }
 
-    pub(crate) fn stats(&self) -> SubcallStats {
+    /// Return subcall execution counts, per-tool breakdown, peak concurrency, and elapsed time.
+    pub fn stats(&self) -> SubcallStats {
         let by_tool = self
             .by_tool
             .lock()
@@ -379,7 +396,8 @@ impl SubcallSession {
         )))
     }
 
-    pub(crate) async fn call_tool(
+    /// Dispatch a single read-only subcall against bound built-ins or `extra_provider`.
+    pub async fn call_tool(
         &self,
         name: &str,
         arguments: Value,

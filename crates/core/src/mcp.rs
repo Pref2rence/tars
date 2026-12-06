@@ -1,20 +1,4 @@
-//! MCP servers attached to one open session.
-//!
-//! A frozen session definition names the MCP servers to connect when the
-//! session opens. Each connection becomes a dynamic tool source for the
-//! model; the servers' tools are filtered against the frozen allow/exclude
-//! lists and bounded to the model-facing naming and result limits before the
-//! model sees them. Closing the session closes those connections.
-//!
-//! MCP servers run as separate processes or remote endpoints with the user's
-//! authority. TARS's workspace boundary does not constrain them.
-
-mod permissions;
-mod runtime;
-mod source;
-mod status;
-mod stderr;
-mod workspace;
+//! MCP servers attached to one open session (re-exported from `tars-extensions`).
 
 // The tests start a stdio fixture process and probe it with `kill`.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -25,11 +9,19 @@ mod tests;
     not(any(target_os = "linux", target_os = "macos")),
     allow(unused_imports)
 )]
-pub(crate) use permissions::{McpToolAdapter, McpToolInfo, classify_mcp_tool};
-pub(crate) use runtime::McpRuntime;
-pub use runtime::{McpStartError, test_mcp_server_connection};
-pub use status::{McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpTransport};
-pub(crate) use workspace::{
-    LoadedWorkspaceMcp, WorkspaceMcpSnapshot, load_workspace_mcp_snapshot, workspace_mcp_diff,
+pub(crate) use tars_extensions::mcp::source;
+#[allow(unused_imports)]
+pub(crate) use tars_extensions::mcp::{
+    LoadedWorkspaceMcp, McpRuntime, WorkspaceMcpSnapshot, load_workspace_mcp_snapshot,
+    workspace_mcp_diff,
 };
-pub use workspace::{WorkspaceMcpReport, WorkspaceMcpTrustPrompt};
+pub use tars_extensions::mcp::{
+    McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpStartError, McpTransport,
+    WorkspaceMcpReport, WorkspaceMcpTrustPrompt, test_mcp_server_connection,
+};
+#[cfg(test)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    allow(unused_imports)
+)]
+pub(crate) use tars_extensions::mcp::{McpToolAdapter, McpToolInfo, classify_mcp_tool};

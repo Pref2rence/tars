@@ -25,11 +25,11 @@ pub(crate) use execute::StagedCheckpointFile;
 pub(crate) use execute::TestGate;
 pub use execute::WorkspaceTools;
 pub(crate) use execute::workspace_tool_definition;
+pub(crate) use lifecycle::ExecutionGrant;
 #[cfg(test)]
 pub(crate) use lifecycle::{
-    BatchPrepareState, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata,
+    BatchPrepareState, ManagedTool, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata,
 };
-pub(crate) use lifecycle::{ExecutionGrant, ManagedTool};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub use resources::ToolMetrics;

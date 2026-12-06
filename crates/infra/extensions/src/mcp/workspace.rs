@@ -5,11 +5,10 @@
 //! Untrusted or malformed files start zero processes and never expand `${VAR}`
 //! templates before user trust confirmation.
 
-use super::runtime::MAX_MCP_SERVERS;
-use super::status::bounded_reason;
-use crate::config::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
-use crate::definition::McpServerConfig;
+use super::status::{MAX_MCP_SERVERS, bounded_reason};
 use std::path::{Path, PathBuf};
+use tars_config::mcp::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
+use tars_kernel::definition::McpServerConfig;
 
 /// Pending user trust prompt for `<workspace_root>/.tars/mcp.json`.
 ///
@@ -54,31 +53,44 @@ impl Default for WorkspaceMcpReport {
 
 /// Open-time snapshot of `<workspace_root>/.tars/mcp.json` used for TOCTOU-safe trust acceptance.
 #[derive(Clone, Debug)]
-pub(crate) struct WorkspaceMcpSnapshot {
+pub struct WorkspaceMcpSnapshot {
+    /// Canonicalized workspace root containing `.tars/mcp.json`.
     pub workspace_root: PathBuf,
+    /// Raw UTF-8 JSON bytes read from `.tars/mcp.json`.
     pub raw_text: String,
+    /// Validated workspace MCP server definitions parsed from `raw_text`.
     pub servers: Vec<McpServerConfig>,
+    /// Validation or I/O failure reason when malformed, if any.
     pub malformed_reason: Option<String>,
 }
 
 /// Result of safely inspecting `<workspace_root>/.tars/mcp.json` on disk.
-pub(crate) enum LoadedWorkspaceMcp {
+pub enum LoadedWorkspaceMcp {
+    /// `.tars/mcp.json` was read and validated without expanding templates.
     Valid {
+        /// Canonicalized workspace root containing `.tars/mcp.json`.
         workspace_root: PathBuf,
+        /// Full path to `.tars/mcp.json`.
         file_path: PathBuf,
+        /// Raw UTF-8 JSON content.
         raw_text: String,
+        /// Parsed and validated server definitions.
         servers: Vec<McpServerConfig>,
     },
+    /// `.tars/mcp.json` or `.tars/` failed validation or symlink checks.
     Malformed {
+        /// Workspace root containing the rejected configuration.
         workspace_root: PathBuf,
+        /// Expected `.tars/mcp.json` path.
         file_path: PathBuf,
+        /// Bounded error summary safe to display without secret leakage.
         reason: String,
     },
 }
 
 /// Compute a unified diff between `previous_trusted` and `current_text` for
 /// `<workspace_root>/.tars/mcp.json`.
-pub(crate) fn workspace_mcp_diff(previous_trusted: &str, current_text: &str) -> String {
+pub fn workspace_mcp_diff(previous_trusted: &str, current_text: &str) -> String {
     similar::TextDiff::from_lines(previous_trusted, current_text)
         .unified_diff()
         .context_radius(3)
@@ -88,7 +100,7 @@ pub(crate) fn workspace_mcp_diff(previous_trusted: &str, current_text: &str) -> 
 
 /// Inspect `<workspace_root>/.tars/mcp.json` safely without expanding templates
 /// or starting any MCP server processes.
-pub(crate) fn load_workspace_mcp_snapshot(workspace_root: &Path) -> Option<LoadedWorkspaceMcp> {
+pub fn load_workspace_mcp_snapshot(workspace_root: &Path) -> Option<LoadedWorkspaceMcp> {
     let canonical_root = match std::fs::canonicalize(workspace_root) {
         Ok(path) => path,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,

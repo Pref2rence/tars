@@ -1,11 +1,7 @@
+//! Built-in read-only `run_code` [`ManagedTool`] adapter.
+
 use super::host::{BuiltinBindings, SubcallHost};
 use super::sandbox::{SandboxOutcome, bound_output_payload, run_quickjs_blocking};
-use crate::definition::{BuiltinTool, CodeExecutionSettings};
-use crate::policy::ToolPermissionClass;
-use crate::tools::lifecycle::{
-    BatchPrepareState, ManagedTool, PrepareRejection, PreparedCall, ToolCallIntent,
-    managed_tool_metadata,
-};
 use async_trait::async_trait;
 use causa::kernel::{
     CallAttachments, CallControl, Tool, ToolCallContext, ToolDefinition, ToolMetadata, ToolOutput,
@@ -16,10 +12,16 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tars_execution::session::ToolReporter;
+use tars_kernel::definition::{BuiltinTool, CodeExecutionSettings};
+use tars_kernel::policy::ToolPermissionClass;
+use tars_kernel::tool::{
+    BatchPrepareState, ExecutionGrant, ManagedTool, PrepareRejection, PreparedCall, ToolCallIntent,
+    managed_tool_metadata,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Maximum accepted script length in bytes (64 KiB).
-pub(crate) const MAX_CODE_BYTES: usize = 64 * 1024;
+pub const MAX_CODE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,7 +59,7 @@ struct AttachedCode(String);
 
 /// Built-in read-only `run_code` tool executing ES2020 scripts inside QuickJS-NG.
 #[derive(Clone)]
-pub(crate) struct RunCodeTool {
+pub struct RunCodeTool {
     host: Arc<SubcallHost>,
     settings: CodeExecutionSettings,
     reporter: ToolReporter,
@@ -65,7 +67,7 @@ pub(crate) struct RunCodeTool {
 
 impl RunCodeTool {
     /// Construct a `run_code` tool bound to the session's read-only subcall host.
-    pub(crate) fn new(
+    pub fn new(
         host: Arc<SubcallHost>,
         settings: CodeExecutionSettings,
         reporter: ToolReporter,
@@ -84,7 +86,7 @@ impl RunCodeTool {
 }
 
 /// Build the static `ToolDefinition` for `run_code` from the session's frozen bindings.
-pub(crate) fn run_code_tool_definition(bindings: BuiltinBindings) -> ToolDefinition {
+pub fn run_code_tool_definition(bindings: BuiltinBindings) -> ToolDefinition {
     let mut helpers = Vec::new();
     if bindings.list_directory {
         helpers.push(
@@ -172,7 +174,7 @@ impl ManagedTool for RunCodeTool {
         &self,
         attachments: &mut CallAttachments,
         prepared: PreparedCall,
-        _grant: crate::tools::ExecutionGrant,
+        _grant: ExecutionGrant,
     ) {
         if let Some(params) = prepared.downcast::<RunCodeParams>() {
             attachments.insert(AttachedCode(params.code));

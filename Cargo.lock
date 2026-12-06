@@ -2535,7 +2535,6 @@ dependencies = [
  "futures-util",
  "regex",
  "rmcp",
- "rquickjs",
  "rusqlite",
  "rustix",
  "serde",
@@ -2546,6 +2545,7 @@ dependencies = [
  "tars-config",
  "tars-context",
  "tars-execution",
+ "tars-extensions",
  "tars-governance",
  "tars-kernel",
  "tars-sandbox",
@@ -2571,6 +2571,26 @@ dependencies = [
  "tars-catalog",
  "tars-kernel",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "tars-extensions"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "causa",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "similar",
+ "tars-config",
+ "tars-context",
+ "tars-execution",
+ "tars-kernel",
+ "tars-tools",
  "tokio",
  "tokio-util",
  "uuid",

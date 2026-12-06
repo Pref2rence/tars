@@ -301,6 +301,11 @@ fn ring_two_infra_crates_have_zero_intra_crate_cycles() {
         &root.join("crates/infra/store-sqlite/src"),
         &["crate::"],
     );
+    assert_zero_cycles(
+        "tars-extensions",
+        &root.join("crates/infra/extensions/src"),
+        &["crate::"],
+    );
 }
 
 #[test]

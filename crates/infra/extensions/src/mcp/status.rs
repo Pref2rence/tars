@@ -1,7 +1,10 @@
-//! Bounded, display-safe runtime state for MCP servers.
+//! Bounded, display-safe runtime state and limits for MCP servers.
 
-use crate::definition::McpApproval;
-use crate::policy::escape_untrusted_text;
+use tars_kernel::definition::McpApproval;
+use tars_kernel::policy::escape_untrusted_text;
+
+/// Maximum number of MCP servers allowed in one session (definition + workspace combined).
+pub const MAX_MCP_SERVERS: usize = 8;
 
 /// Longest failure reason retained for display, in bytes.
 pub(crate) const MAX_REASON_BYTES: usize = 512;
