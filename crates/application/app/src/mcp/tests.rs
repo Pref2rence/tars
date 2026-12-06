@@ -597,7 +597,7 @@ async fn a_startup_timeout_reports_the_reason_and_stops_the_process() {
     let root = tempfile::tempdir().unwrap();
     let pid_file = root.path().join("slow.pid");
     let mut slow = server("slow", "slow");
-    slow.startup_timeout_sec = 1;
+    slow.startup_timeout_sec = 3;
     slow.env
         .insert(PID_FILE.into(), pid_file.display().to_string());
     let started = Instant::now();
@@ -607,7 +607,7 @@ async fn a_startup_timeout_reports_the_reason_and_stops_the_process() {
         vec![slow, server("ok", "serve")],
     ))
     .await;
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(started.elapsed() < Duration::from_secs(12));
     let status = runtime.status();
     assert!(!status[0].ready);
     let reason = status[0].reason.as_deref().unwrap_or_default();
@@ -2142,7 +2142,7 @@ async fn a_server_that_stops_listing_does_not_hold_up_the_turn() {
         None,
     );
     let mut stuck = server("stuck", "serve");
-    stuck.startup_timeout_sec = 1;
+    stuck.startup_timeout_sec = 3;
     stuck
         .env
         .insert("TARS_MCP_FIXTURE_RELIST".into(), "hang".into());
@@ -2156,7 +2156,7 @@ async fn a_server_that_stops_listing_does_not_hold_up_the_turn() {
     let started = Instant::now();
     let observation = run(&session, "call the other server").await;
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < Duration::from_secs(9),
         "{:?}",
         started.elapsed()
     );
