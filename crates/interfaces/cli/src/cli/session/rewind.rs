@@ -1,6 +1,6 @@
 use crate::cli::{
-    command::output,
     execute::{application_error_message, early_failure},
+    io::output,
     managed_execution,
 };
 use serde_json::json;

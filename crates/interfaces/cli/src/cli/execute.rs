@@ -1,4 +1,4 @@
-use super::command::{failure, output};
+use super::io::{failure, output};
 use super::managed_execution;
 use super::options::RunOptions;
 use super::output_format::OutputFormat;

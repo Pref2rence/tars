@@ -1,5 +1,5 @@
 use super::execute::{close_value, report_confirmation, revision};
-use crate::cli::{command::output, execute::early_failure, managed_execution};
+use crate::cli::{execute::early_failure, io::output, managed_execution};
 use serde_json::json;
 use std::{
     io::{self, Write},

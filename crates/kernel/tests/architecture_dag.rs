@@ -319,6 +319,16 @@ fn ring_three_app_crate_has_zero_intra_crate_cycles() {
 }
 
 #[test]
+fn ring_four_cli_crate_has_zero_intra_crate_cycles() {
+    let root = workspace_root();
+    assert_zero_cycles(
+        "tars-cli",
+        &root.join("crates/interfaces/cli/src/cli"),
+        &["crate::cli::", "super::"],
+    );
+}
+
+#[test]
 fn legacy_crates_strictly_match_shrinking_allowlist() {
     let root = workspace_root();
 
@@ -331,23 +341,6 @@ fn legacy_crates_strictly_match_shrinking_allowlist() {
             ("app", "render"),
             ("app", "transcript"),
             ("render", "transcript"),
-        ],
-    );
-
-    assert_matches_shrinking_allowlist(
-        "tars-cli",
-        &root.join("crates/interfaces/cli/src/cli"),
-        &["crate::cli::", "super::"],
-        &[
-            ("auth", "command"),
-            ("command", "completions"),
-            ("command", "doctor"),
-            ("command", "execute"),
-            ("command", "mcp"),
-            ("command", "print"),
-            ("command", "session"),
-            ("command", "tools"),
-            ("command", "trust"),
         ],
     );
 }

@@ -1,7 +1,7 @@
 //! Static shell completion script generator (`tars completions <bash|zsh|fish>`).
 
-use super::command::output;
 use super::configuration::CliError;
+use super::io::output;
 use std::ffi::OsString;
 use std::process::ExitCode;
 use tars_app::permission::escape_untrusted_text;

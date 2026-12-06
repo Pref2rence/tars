@@ -1,7 +1,7 @@
 //! Read-only, zero-network diagnostic subcommand (`tars doctor`).
 
-use super::command::output;
 use super::configuration::{self, CliError};
+use super::io::output;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;

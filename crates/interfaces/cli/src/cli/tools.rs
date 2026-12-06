@@ -5,8 +5,8 @@
 //! network, and `install` downloads only after an explicit yes from the
 //! terminal or `--yes` on the command line.
 
-use super::command::output;
 use super::configuration::CliError;
+use super::io::output;
 use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;

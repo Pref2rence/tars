@@ -128,10 +128,10 @@ pub(super) async fn compact(
         }
     }
     if json_output {
-        if crate::cli::command::output(&format!("{value}\n")) != ExitCode::SUCCESS {
+        if crate::cli::io::output(&format!("{value}\n")) != ExitCode::SUCCESS {
             return ExitCode::FAILURE;
         }
-    } else if crate::cli::command::output(&text) != ExitCode::SUCCESS {
+    } else if crate::cli::io::output(&text) != ExitCode::SUCCESS {
         return ExitCode::FAILURE;
     }
     ExitCode::from(code)

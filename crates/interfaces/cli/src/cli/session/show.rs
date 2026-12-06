@@ -1,7 +1,7 @@
 //! Read-only report of one saved session's current state.
 
-use crate::cli::command::output;
 use crate::cli::execute::early_failure;
+use crate::cli::io::output;
 use crate::cli::managed_execution;
 use serde_json::json;
 use std::path::PathBuf;

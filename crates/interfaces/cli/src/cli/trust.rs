@@ -1,7 +1,7 @@
 //! Workspace folder trust listing and revocation (`tars trust`).
 
-use super::command::{failure, output};
 use super::configuration::{self, CliError};
+use super::io::{failure, output};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;

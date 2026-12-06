@@ -1,7 +1,7 @@
 //! Isolated `0600` model credential store management (`tars auth`).
 
-use super::command::{failure, output};
 use super::configuration::CliError;
+use super::io::{failure, output};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};

@@ -7,6 +7,7 @@ mod completions;
 mod configuration;
 mod doctor;
 mod execute;
+mod io;
 mod managed_execution;
 mod mcp;
 mod options;
