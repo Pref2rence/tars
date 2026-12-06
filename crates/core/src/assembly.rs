@@ -1,13 +1,19 @@
 //! Resolve fixed definitions into runtime resources; never persist plaintext keys.
 
+mod gateway;
+mod model_slot;
 pub(crate) mod preparer;
 mod provider;
+mod resources;
 mod retry;
+mod workspace_binding;
 
 #[cfg(test)]
-pub(crate) use provider::protocol_gateway;
-pub(crate) use provider::{AssembledSession, RuntimeModelSlot, SessionResources, assemble};
-pub use provider::{AssemblyError, CredentialUnavailableReason};
+pub(crate) use gateway::protocol_gateway;
+pub use gateway::{AssemblyError, CredentialUnavailableReason};
+pub(crate) use model_slot::RuntimeModelSlot;
+pub(crate) use provider::{AssembledSession, assemble};
+pub(crate) use resources::SessionResources;
 pub(crate) use retry::StreamRetryHook;
 
 #[cfg(test)]

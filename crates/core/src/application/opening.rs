@@ -354,9 +354,10 @@ pub(super) async fn initialize(
     };
 
     #[cfg(test)]
-    let (owner, permissions) = if let Some(assemble) = fixture {
+    let (owner, permissions, runtime_model_slot) = if let Some(assemble) = fixture {
         (
             assemble(&definition, entry.target.conversation_id.clone(), context)?,
+            None,
             None,
         )
     } else {
@@ -391,10 +392,11 @@ pub(super) async fn initialize(
         (
             assembled_session.session,
             Some(assembled_session.permissions),
+            Some(assembled_session.runtime_model_slot),
         )
     };
     #[cfg(not(test))]
-    let (owner, permissions) = {
+    let (owner, permissions, runtime_model_slot) = {
         let assembled_session = assembled(
             host,
             &definition,
@@ -424,6 +426,7 @@ pub(super) async fn initialize(
         (
             assembled_session.session,
             Some(assembled_session.permissions),
+            Some(assembled_session.runtime_model_slot),
         )
     };
     if let Some(history_store) = owner.compaction().and_then(|c| c.history()) {
@@ -489,6 +492,7 @@ pub(super) async fn initialize(
     state.handle = Some(owner.handle());
     state.owner = Some(owner);
     state.permissions = permissions;
+    state.runtime_model_slot = runtime_model_slot;
     let effective_def = definition.with_model_override(model_override.as_ref());
     state.definition = Some(definition);
     state.revision = revision;

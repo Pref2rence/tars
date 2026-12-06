@@ -88,7 +88,6 @@ pub struct Session {
     loaded_skills: Arc<crate::skills::LoadedSkillsState>,
     discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
     reasoning_effort_override: Arc<RwLock<Option<String>>>,
-    runtime_model_slot: Option<Arc<crate::assembly::RuntimeModelSlot>>,
     usage_tracker: Option<Arc<crate::compact::estimate::UsageTracker>>,
     approval_origin_slot: Option<Arc<Mutex<Option<crate::permission::ApprovalOrigin>>>>,
     pub(crate) workspace_tools: Option<Arc<crate::tools::WorkspaceTools>>,
@@ -162,18 +161,6 @@ impl Session {
 
     pub(crate) fn reasoning_effort_override(&self) -> Arc<RwLock<Option<String>>> {
         self.reasoning_effort_override.clone()
-    }
-
-    pub(crate) fn with_runtime_model_slot(
-        mut self,
-        slot: Arc<crate::assembly::RuntimeModelSlot>,
-    ) -> Self {
-        self.runtime_model_slot = Some(slot);
-        self
-    }
-
-    pub(crate) fn runtime_model_slot(&self) -> Option<&Arc<crate::assembly::RuntimeModelSlot>> {
-        self.runtime_model_slot.as_ref()
     }
 
     pub(crate) fn with_usage_tracker(
@@ -314,7 +301,6 @@ impl Session {
             loaded_skills: Arc::new(crate::skills::LoadedSkillsState::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
             reasoning_effort_override: Arc::new(RwLock::new(None)),
-            runtime_model_slot: None,
             usage_tracker: None,
             approval_origin_slot: None,
             workspace_tools: None,

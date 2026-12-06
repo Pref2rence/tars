@@ -331,9 +331,10 @@ impl ManagedSession {
                 .definition
                 .clone()
                 .ok_or(ApplicationError::InstanceGone)?;
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-            let slot = owner
-                .runtime_model_slot()
+            let _ = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let slot = state
+                .runtime_model_slot
+                .as_ref()
                 .ok_or(ApplicationError::InstanceGone)?
                 .clone();
             let current_override = slot.model_override();

@@ -81,6 +81,7 @@ pub(crate) struct State {
     pub persistent: bool,
     pub owner: Option<Session>,
     pub permissions: Option<Arc<crate::permission::PermissionHub>>,
+    pub runtime_model_slot: Option<Arc<crate::assembly::RuntimeModelSlot>>,
     pub handle: Option<SessionHandle>,
     pub writer: Option<Arc<Writer>>,
     pub revision: Option<u64>,
@@ -171,6 +172,7 @@ impl Entry {
                 persistent,
                 owner: None,
                 permissions: None,
+                runtime_model_slot: None,
                 handle: None,
                 writer: None,
                 revision: None,
@@ -362,7 +364,7 @@ impl State {
 
     /// Current live runtime model/profile override if set on the runtime slot.
     pub fn current_model_override(&self) -> Option<SessionModelOverride> {
-        if let Some(slot) = self.owner.as_ref().and_then(|o| o.runtime_model_slot()) {
+        if let Some(slot) = &self.runtime_model_slot {
             return slot.model_override();
         }
         self.saved_model_override.clone().flatten()
@@ -370,7 +372,7 @@ impl State {
 
     /// Current effective definition with any active [`SessionModelOverride`] overlaid.
     pub fn effective_definition(&self) -> Option<SessionDefinition> {
-        if let Some(slot) = self.owner.as_ref().and_then(|o| o.runtime_model_slot()) {
+        if let Some(slot) = &self.runtime_model_slot {
             return Some(slot.effective_definition());
         }
         self.definition.as_ref().map(|def| {
