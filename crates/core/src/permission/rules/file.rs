@@ -5,8 +5,7 @@ use serde::Deserialize;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-/// Maximum size of a permissions rules file (256 KiB).
-pub const MAX_RULES_FILE_BYTES: usize = 256 * 1024;
+pub use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Maximum number of `[[command]]` rules allowed in a single rules file.
 pub const MAX_RULES_COUNT: usize = 1000;

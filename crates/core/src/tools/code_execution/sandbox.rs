@@ -1,5 +1,4 @@
 use super::host::{SubcallError, SubcallHost, SubcallSession, SubcallStats};
-use crate::compact::history::{ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id};
 use crate::definition::CodeExecutionSettings;
 use causa::kernel::{CallControl, ControlError};
 use rquickjs::convert::Coerced;
@@ -13,6 +12,7 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tars_kernel::ids::{ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id};
 use tokio::runtime::Handle;
 
 /// Execution result of one stateless `run_code` sandbox invocation.

@@ -17,8 +17,7 @@ pub(crate) const SUMMARY_MAX_TOKENS: u32 = 16_000;
 /// Fixed prefix of the block that carries the summary to the model.
 pub(crate) const SUMMARY_PREFIX: &str = "The conversation before this point was compacted into the working brief below. The original messages can be read back with the `recall` tool using the id at the end of the brief.\n\n";
 
-/// Block provenance marking a TARS-written summary; only TARS reads it.
-pub const SUMMARY_SOURCE: &str = "tars:compaction";
+pub use tars_kernel::sources::SUMMARY_SOURCE;
 
 /// Structured instruction appended after the material to summarize.
 ///

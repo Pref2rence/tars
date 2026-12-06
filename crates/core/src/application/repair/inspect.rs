@@ -1,7 +1,9 @@
 use super::types::*;
 use crate::application::{ApplicationError, ManagedSession};
 use crate::compact::HistoryRecordEntry;
-use crate::definition::{BuiltinTool, RenderOptions, SessionDefinition, WorkspaceTool};
+use crate::definition::{
+    BuiltinTool, RenderOptions, SessionDefinition, SessionDefinitionRuntimeExt, WorkspaceTool,
+};
 use crate::session::WorkRef;
 use causa::kernel::{
     BlockContent, BlockId, CacheDirective, ContentPart, Context, ModelRef, Role, ToolCallPayload,

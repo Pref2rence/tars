@@ -17,8 +17,7 @@ pub const MAX_IMAGES_PER_MESSAGE: usize = 8;
 /// Maximum cumulative deduplicated raw image bytes retained per session (64 MiB).
 pub const MAX_SESSION_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 
-/// Prefix for content-addressed managed image references.
-pub const MEDIA_REF_PREFIX: &str = "media:sha256:";
+pub use tars_kernel::ids::MEDIA_REF_PREFIX;
 
 /// Inline image ceiling configured on Causa's `KernelHttpGateway`.
 ///
@@ -235,15 +234,7 @@ pub fn prepare_image_from_path(path: impl AsRef<Path>) -> Result<PreparedImage, 
     prepare_image_from_bytes(bytes, name)
 }
 
-/// Extract the 64-character lowercase SHA-256 hex digest from a `media:sha256:<hex>` reference.
-pub fn parse_managed_media_sha256(reference: &str) -> Option<&str> {
-    let hex = reference.strip_prefix(MEDIA_REF_PREFIX)?;
-    if hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        Some(hex)
-    } else {
-        None
-    }
-}
+pub use tars_kernel::ids::{is_managed_media_ref, parse_managed_media_sha256};
 
 /// Return whether `mime` is one of the four supported raster image MIME types.
 pub fn is_supported_image_mime(mime: &str) -> bool {
@@ -253,14 +244,9 @@ pub fn is_supported_image_mime(mime: &str) -> bool {
     )
 }
 
-/// Return whether `reference` is a canonical `media:sha256:<64hex>` reference.
-pub fn is_managed_media_ref(reference: &str) -> bool {
-    parse_managed_media_sha256(reference).is_some()
-}
-
 /// Return whether `reference` is a canonical `artifact:<uuid>` reference.
 pub fn is_artifact_media_ref(reference: &str) -> bool {
-    crate::compact::history::parse_spilled_artifact_id(reference).is_ok()
+    tars_kernel::ids::parse_spilled_artifact_id(reference).is_ok()
 }
 
 /// Validate that a [`MediaRef`] uses a managed reference scheme and compatible MIME type.

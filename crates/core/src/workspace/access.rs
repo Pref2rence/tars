@@ -162,34 +162,21 @@ impl Workspace {
     }
 
     pub(crate) fn components(path: &str) -> Result<Vec<String>, WorkspaceError> {
-        if path.is_empty() || path.len() > 4096 || path.contains('\0') || path.contains('\\') {
-            return Err(WorkspaceError::InvalidPath);
-        }
-        let mut parts = Vec::new();
-        for part in Path::new(path).components() {
-            match part {
-                Component::CurDir => {}
-                Component::Normal(name) => {
-                    parts.push(name.to_str().ok_or(WorkspaceError::InvalidPath)?.to_owned())
-                }
-                _ => return Err(WorkspaceError::InvalidPath),
-            }
-        }
-        Ok(parts)
+        tars_kernel::workspace_path::parse_workspace_components(path)
+            .map_err(|_| WorkspaceError::InvalidPath)
     }
 
     /// Version-control metadata directory names that built-in tools never
     /// write or search.
-    pub(crate) const VCS_METADATA: [&'static str; 4] = [".git", ".hg", ".svn", ".jj"];
+    #[cfg(test)]
+    pub(crate) const VCS_METADATA: [&'static str; 4] = tars_kernel::workspace_path::VCS_METADATA;
 
     /// Whether a single path component names version-control metadata.
     ///
     /// The comparison ignores ASCII case because the default macOS filesystem
     /// does, so `.GIT` is the same directory as `.git`.
     pub(crate) fn is_vcs_metadata_name(name: &str) -> bool {
-        Self::VCS_METADATA
-            .iter()
-            .any(|metadata| name.eq_ignore_ascii_case(metadata))
+        tars_kernel::workspace_path::is_vcs_metadata_name(name)
     }
 
     /// The first component naming version-control metadata, if any.
@@ -197,10 +184,7 @@ impl Workspace {
     /// The comparison ignores ASCII case because the default macOS filesystem
     /// does, so `.GIT/config` is the same file as `.git/config`.
     pub(crate) fn vcs_metadata_component(components: &[String]) -> Option<&str> {
-        components
-            .iter()
-            .find(|name| Self::is_vcs_metadata_name(name))
-            .map(String::as_str)
+        tars_kernel::workspace_path::vcs_metadata_component(components)
     }
 
     /// Classify a directory entry without following symbolic links.

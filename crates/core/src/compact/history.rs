@@ -21,15 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Wire format of one history rewrite record document.
-pub(crate) const HISTORY_FORMAT: &str = "tars-history-v1.2";
-/// One rewrite document is bounded like one session record.
-pub(crate) const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
-/// Prefix identifying spilled tool output artifact references.
-pub(crate) const ARTIFACT_ID_PREFIX: &str = "artifact:";
-/// One spilled artifact file is bounded by the same 64 MiB read limit.
-pub(crate) const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+pub use tars_kernel::history::{
+    HISTORY_FORMAT, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES, RangeReplacement, RewriteKind,
+};
+pub use tars_kernel::ids::{
+    ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id, parse_spilled_artifact_id,
+};
 
 /// Milliseconds since the Unix epoch, or zero when the clock is before it.
 pub(crate) fn now_ms() -> u64 {
@@ -39,88 +36,9 @@ pub(crate) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The kind of rewrite performed on the Context material.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RewriteKind {
-    /// A run of material replaced by a model-written brief.
-    Summarize,
-    /// Several earlier briefs merged into one.
-    Merge,
-    /// Old or superseded tool results folded into compact stubs in place.
-    MicroCompact,
-}
-
-impl RewriteKind {
-    /// Stable lower-case name.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Summarize => "summarize",
-            Self::Merge => "merge",
-            Self::MicroCompact => "micro-compact",
-        }
-    }
-}
-
-/// One range replaced in the Context: the removed blocks and what took their place.
-///
-/// Every replacement inserts at least one block; expansion puts the originals
-/// back where that inserted run stands. A block a summary protected is both
-/// an original and an inserted block of its range: it was put back unchanged,
-/// with its own id, and does not count as removed.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RangeReplacement {
-    /// Replaced half-open range, in the coordinates of the Context before the rewrite.
-    pub range: std::ops::Range<usize>,
-    /// Full original blocks that were removed.
-    pub originals: Vec<ContextBlock>,
-    /// IDs of the blocks inserted in place of the range, in order.
-    pub inserted_ids: Vec<BlockId>,
-}
-
 /// Allocate a new canonical UUIDv7 identity for a history rewrite record.
 pub(crate) fn new_record_id() -> String {
     uuid::Uuid::now_v7().to_string()
-}
-
-/// Returns whether `s` is a canonical lowercase hyphenated UUID.
-pub(crate) fn is_canonical_uuid(s: &str) -> bool {
-    match uuid::Uuid::parse_str(s) {
-        Ok(uuid) => uuid.hyphenated().to_string() == s,
-        Err(_) => false,
-    }
-}
-
-/// Parse a history artifact ID in `<record id>/<block id>` format.
-///
-/// Both IDs must be canonical lowercase hyphenated UUIDs.
-pub(crate) fn parse_artifact_id(id: &str) -> Result<(&str, BlockId), &'static str> {
-    let Some((record_id, block_id)) = id.split_once('/') else {
-        return Err("artifact id must be in the form <record id>/<block id>");
-    };
-    if !is_canonical_uuid(record_id) {
-        return Err("record id is not a canonical UUID");
-    }
-    match uuid::Uuid::parse_str(block_id) {
-        Ok(uuid) if uuid.hyphenated().to_string() == block_id => {
-            Ok((record_id, BlockId::new(uuid)))
-        }
-        _ => Err("block id is not a canonical UUID"),
-    }
-}
-
-/// Parse a spilled tool-output artifact ID in `artifact:<artifact id>` format.
-///
-/// The artifact ID must be a canonical lowercase hyphenated UUID.
-pub(crate) fn parse_spilled_artifact_id(id: &str) -> Result<&str, &'static str> {
-    let Some(artifact_id) = id.strip_prefix(ARTIFACT_ID_PREFIX) else {
-        return Err("spilled artifact id must start with 'artifact:'");
-    };
-    if !is_canonical_uuid(artifact_id) {
-        return Err("artifact id is not a canonical UUID");
-    }
-    Ok(artifact_id)
 }
 
 /// One planned replacement with its inserted blocks ready to apply to a Context.
@@ -1112,7 +1030,7 @@ pub(crate) fn cleanup_records_for_agent(
 /// Collect spilled artifact UUIDs and managed `media:sha256:*` keys referenced by `blocks`.
 fn collect_referenced_artifact_ids(blocks: &[ContextBlock], into: &mut HashSet<String>) {
     let record_media_ref = |reference: &str, into: &mut HashSet<String>| {
-        if crate::media::is_managed_media_ref(reference) {
+        if tars_kernel::ids::is_managed_media_ref(reference) {
             into.insert(reference.to_owned());
         } else if let Ok(artifact_id) = parse_spilled_artifact_id(reference) {
             into.insert(artifact_id.to_owned());

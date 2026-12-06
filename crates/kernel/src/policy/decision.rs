@@ -47,7 +47,7 @@ pub enum ToolPermissionClass {
 
 /// Verdict returned when evaluating a tool category under an active permission mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PermissionVerdict {
+pub enum PermissionVerdict {
     /// Execute directly without asking.
     Execute,
     /// Ask for confirmation before execution.
@@ -57,7 +57,7 @@ pub(crate) enum PermissionVerdict {
 }
 
 /// Evaluates a tool category against the active permission mode according to the policy table.
-pub(crate) fn decide(mode: PermissionMode, category: ToolPermissionClass) -> PermissionVerdict {
+pub fn decide(mode: PermissionMode, category: ToolPermissionClass) -> PermissionVerdict {
     match mode {
         PermissionMode::ReadOnly => match category {
             ToolPermissionClass::KnownReadOnly => PermissionVerdict::Execute,

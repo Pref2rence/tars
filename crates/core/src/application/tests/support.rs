@@ -1,5 +1,7 @@
 pub(super) use super::super::*;
-pub(super) use crate::definition::{CredentialRef, Provider, SessionDefinition};
+pub(super) use crate::definition::{
+    CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt,
+};
 pub(super) use crate::session::{Session, SubmitRequest, WorkResult, WorkState};
 pub(super) use crate::store::{CommitStage, FaultAction, FaultHook};
 pub(super) use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock};

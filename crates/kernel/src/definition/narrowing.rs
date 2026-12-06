@@ -493,7 +493,7 @@ pub fn narrow_child_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definition::McpServerConfig;
+    use crate::definition::{McpApproval, McpServerConfig};
     use std::collections::BTreeMap;
 
     fn full_parent_definition(root: &Path) -> SessionDefinition {
@@ -546,7 +546,7 @@ mod tests {
                     tool_timeout_sec: 30,
                     enabled_tools: None,
                     disabled_tools: None,
-                    approval: crate::definition::McpApproval::Writes,
+                    approval: McpApproval::Writes,
                     tools: BTreeMap::new(),
                     required: false,
                 },
@@ -561,7 +561,7 @@ mod tests {
                     tool_timeout_sec: 30,
                     enabled_tools: None,
                     disabled_tools: None,
-                    approval: crate::definition::McpApproval::Prompt,
+                    approval: McpApproval::Prompt,
                     tools: BTreeMap::new(),
                     required: false,
                 },

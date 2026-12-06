@@ -5,8 +5,10 @@ mod escape;
 mod mode;
 mod rules;
 
-pub use decision::{PermissionDecision, PermissionDecisionKind, ToolPermissionClass, WriteAction};
-pub(crate) use decision::{PermissionVerdict, decide};
+pub use decision::{
+    PermissionDecision, PermissionDecisionKind, PermissionVerdict, ToolPermissionClass,
+    WriteAction, decide,
+};
 pub use escape::escape_untrusted_text;
 pub use mode::{ParsePermissionModeError, PermissionMode};
-pub use rules::{RuleScope, RuleSource};
+pub use rules::{MAX_RULES_FILE_BYTES, RuleScope, RuleSource};

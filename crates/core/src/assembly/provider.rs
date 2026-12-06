@@ -2,11 +2,12 @@ use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
 use crate::compact::preparer::{CompactionPreparer, ReminderPreparer, TransientTrimPreparer};
 use crate::compact::{CompactionRuntime, ProtectedInputs};
 use crate::definition::{
-    CredentialRef, DefinitionError, RenderOptions, SessionDefinition, SessionModelOverride,
+    CredentialRef, DefinitionError, RenderOptions, SessionDefinition, SessionDefinitionRuntimeExt,
+    SessionModelOverride,
 };
 use crate::external_tools::ExternalTools;
 use crate::mcp::McpStartError;
-use crate::session::{ConversationId, Session};
+use crate::session::Session;
 use crate::tools::{ToolResources, WorkspaceTools};
 use crate::workspace::{Workspace, WorkspaceError};
 use causa::kernel::ToolBatchProcessor;
@@ -17,6 +18,7 @@ use causa::providers::{
 };
 use causa::runtime::{RetryPolicy, ToolExecutor, ToolExecutorOptions, TurnRunner};
 use std::sync::Arc;
+use tars_kernel::ids::ConversationId;
 
 /// Sanitized reason a configured credential reference could not be resolved.
 ///

@@ -23,14 +23,14 @@ pub mod material;
 mod mcp;
 pub mod media;
 pub mod permission;
-pub mod policy;
+pub use tars_kernel::policy;
 pub mod prelude;
 pub mod reminder;
 pub use tars_sandbox as sandbox;
 pub mod session;
 pub mod skills;
 mod store;
-pub mod time;
+pub use tars_kernel::time;
 pub(crate) mod tools;
 pub mod usage;
 pub mod workspace;
@@ -41,6 +41,8 @@ pub use mcp::{
     McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpStartError, McpTransport,
     WorkspaceMcpReport, WorkspaceMcpTrustPrompt, test_mcp_server_connection,
 };
-pub use reminder::{SYSTEM_REMINDER_SOURCE, is_synthetic_user_source, is_system_reminder_source};
+pub use tars_kernel::sources::{
+    SYSTEM_REMINDER_SOURCE, is_synthetic_user_source, is_system_reminder_source,
+};
 pub use time::{created_at_from_id, format_timestamp_utc};
 pub use workspace::WorkspaceError;

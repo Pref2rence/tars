@@ -1,12 +1,14 @@
 use super::code_execution::CodeExecutionSettings;
 use super::command::CommandSettings;
 use super::mcp::McpServerConfig;
+use super::model_profile::ModelProfile;
+use super::prelude::PreludeDefinition;
 use super::workspace::{WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
-use crate::prelude::PreludeDefinition;
-use crate::session::SessionConfig;
-use causa::kernel::ModelRef;
-use causa::providers::{AnthropicRenderOptions, ChatRenderOptions, ResponsesRenderOptions};
-use causa::runtime::{TurnLimits, TurnRunOptions};
+use crate::ids::SessionConfig;
+use causa::kernel::GenerationOptions;
+use causa::protocol::translation::render_options::{
+    AnthropicRenderOptions, ChatRenderOptions, ResponsesRenderOptions,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -368,29 +370,22 @@ impl SessionDefinition {
     /// Read the render options as the provider's protocol type. The protocol
     /// types reject unknown keys and values, so a key meant for another
     /// protocol fails here instead of being ignored.
-    pub(crate) fn protocol_render_options(&self) -> Result<RenderOptions, DefinitionError> {
+    pub fn protocol_render_options(&self) -> Result<RenderOptions, DefinitionError> {
         protocol_render_options_for(self.provider, &self.render_options)
     }
 
-    /// Construct per-work options with the saved model and explicit execution limits.
-    pub fn run_options(&self) -> TurnRunOptions {
-        let mut options = TurnRunOptions::new(ModelRef::new(self.model.clone()));
-        if self.prompt_cache {
-            options = options.with_cache(causa::kernel::CacheDirective::StablePrefix);
-        }
-        options.limits = TurnLimits::new(
-            self.max_model_rounds.unwrap_or(u32::MAX),
-            self.max_tool_calls.unwrap_or(u32::MAX),
-        );
-        options.generation.max_tokens = self.max_output_tokens;
-        options.generation.temperature = self.temperature.map(Temperature::as_f32);
-        options.generation.extra_body = self.extra_body.clone();
+    /// Construct protocol-ready generation options without requiring `causa::runtime`.
+    pub fn generation_options(&self) -> GenerationOptions {
+        let mut generation = GenerationOptions::default();
+        generation.max_tokens = self.max_output_tokens;
+        generation.temperature = self.temperature.map(Temperature::as_f32);
+        generation.extra_body = self.extra_body.clone();
         apply_reasoning_effort(
             self.provider,
             self.reasoning_effort.clone(),
-            &mut options.generation,
+            &mut generation,
         );
-        options
+        generation
     }
 }
 
@@ -443,10 +438,10 @@ pub struct SessionModelOverride {
     pub render_options: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Target model/profile configuration accepted by [`crate::application::ManagedSession::switch_model`].
+/// Target model/profile configuration accepted by `ManagedSession::switch_model`.
 pub type ModelSwitchTarget = SessionModelOverride;
 
-/// Outcome returned by [`crate::application::ManagedSession::switch_model`].
+/// Outcome returned by `ManagedSession::switch_model`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelSwitchOutcome {
     /// Whether the active model, protocol, generation, or profile configuration changed.
@@ -484,9 +479,9 @@ impl SessionModelOverride {
         }
     }
 
-    /// Build and validate a [`SessionModelOverride`] from a named [`crate::agents::ModelProfile`].
+    /// Build and validate a [`SessionModelOverride`] from a named [`ModelProfile`].
     pub fn from_profile(
-        profile: &crate::agents::ModelProfile,
+        profile: &ModelProfile,
         model_override: Option<&str>,
         prompt_cache: bool,
     ) -> Result<Self, DefinitionError> {
@@ -804,14 +799,18 @@ pub fn apply_reasoning_effort(
 
 /// Render options read for one protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RenderOptions {
+pub enum RenderOptions {
+    /// OpenAI Chat Completions render options.
     Chat(ChatRenderOptions),
+    /// OpenAI Responses render options.
     Responses(ResponsesRenderOptions),
+    /// Anthropic Messages render options.
     Anthropic(AnthropicRenderOptions),
 }
 
 // Shared syntax for an environment credential reference and an MCP environment name.
-pub(crate) fn valid_environment_name(name: &str) -> bool {
+/// Check whether `name` is a valid environment variable identifier.
+pub fn valid_environment_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
@@ -836,7 +835,8 @@ pub fn valid_credential_name(name: &str) -> bool {
 }
 
 // Endpoint syntax shared by the model endpoint and remote MCP servers.
-pub(crate) fn valid_http_endpoint(endpoint: &str) -> bool {
+/// Check whether `endpoint` is a valid credential-free HTTP(S) URL.
+pub fn valid_http_endpoint(endpoint: &str) -> bool {
     url::Url::parse(endpoint).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.host_str().is_some()
@@ -942,7 +942,7 @@ fn format_unsupported_effort(effort: &str, allowed: &[String]) -> String {
 }
 
 /// Compare two optional ceilings where `None` represents unlimited (`None > Some(n)`).
-pub(crate) fn limit_exceeds(child: Option<u32>, parent: Option<u32>) -> bool {
+pub fn limit_exceeds(child: Option<u32>, parent: Option<u32>) -> bool {
     match (child, parent) {
         (_, None) => false,
         (None, Some(_)) => true,
@@ -951,7 +951,7 @@ pub(crate) fn limit_exceeds(child: Option<u32>, parent: Option<u32>) -> bool {
 }
 
 /// Tighten an optional ceiling against another optional ceiling (`None` = unlimited).
-pub(crate) fn min_limit(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+pub fn min_limit(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),

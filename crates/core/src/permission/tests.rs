@@ -4158,7 +4158,7 @@ fn tl05_mcp_trust_boundary_enforces_frozen_approval_over_hints() {
     use crate::definition::McpApproval;
     use crate::mcp::{McpToolAdapter, McpToolInfo, classify_mcp_tool};
     use crate::permission::ToolPermissionClass;
-    use crate::tools::{ApprovalPreview, ManagedTool, PreparedCall};
+    use tars_kernel::tool::{ApprovalPreview, ManagedTool, PreparedCall};
 
     let mut read_only_ann = McpToolAnnotations::default();
     read_only_ann.read_only = Some(true);

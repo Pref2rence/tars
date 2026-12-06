@@ -1,36 +1,84 @@
 //! Persistable, credential-free execution choices and their pure validation.
 
-mod code_execution;
-mod command;
-mod mcp;
-mod narrowing;
-mod types;
-mod workspace;
+use causa::kernel::ModelRef;
+use causa::runtime::{TurnLimits, TurnRunOptions};
 
-pub use code_execution::CodeExecutionSettings;
-pub use command::{CommandNetwork, CommandSettings};
-pub use mcp::{McpApproval, McpServerConfig, McpToolSetting};
-pub use narrowing::{
-    ChildModelOverride, ChildNarrowingRequest, NarrowingError, check_permission_mode_narrowing,
-    narrow_child_definition, permission_mode_rank,
-};
-pub use workspace::{BuiltinTool, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
+pub use tars_kernel::definition::*;
 
-#[cfg(test)]
-pub(crate) use mcp::expand_template;
-pub(crate) use mcp::{
-    expand_template_recording, is_transport_header, redact_substitutions, valid_header_name,
-    valid_header_value_template, valid_server_id, valid_url_template, validate_template,
-};
-pub use types::{
-    CredentialRef, DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD,
-    ModelSwitchOutcome, ModelSwitchTarget, Provider, STANDARD_REASONING_EFFORTS, SessionDefinition,
-    SessionModelOverride, Temperature, apply_reasoning_effort, canonical_reasoning_efforts,
-    canonicalize_known_effort, is_all_standard_efforts, normalize_reasoning_efforts,
-    valid_credential_name, validate_effort_for_model, validate_reasoning_effort,
-};
-pub(crate) use types::{RenderOptions, limit_exceeds, min_limit};
-pub(crate) use types::{valid_environment_name, valid_http_endpoint};
+/// Runtime extension constructing Causa [`TurnRunOptions`] from a [`SessionDefinition`].
+pub trait SessionDefinitionRuntimeExt {
+    /// Construct per-work options with the saved model and explicit execution limits.
+    fn run_options(&self) -> TurnRunOptions;
+}
+
+impl SessionDefinitionRuntimeExt for SessionDefinition {
+    fn run_options(&self) -> TurnRunOptions {
+        let mut options = TurnRunOptions::new(ModelRef::new(self.model.clone()));
+        if self.prompt_cache {
+            options = options.with_cache(causa::kernel::CacheDirective::StablePrefix);
+        }
+        options.limits = TurnLimits::new(
+            self.max_model_rounds.unwrap_or(u32::MAX),
+            self.max_tool_calls.unwrap_or(u32::MAX),
+        );
+        options.generation = self.generation_options();
+        options
+    }
+}
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn sample_definition() -> SessionDefinition {
+        SessionDefinition {
+            provider: Provider::OpenAiResponses,
+            model: "explicit-model".into(),
+            endpoint: Some("https://example.test/v1/responses".into()),
+            credential: CredentialRef::Environment("MODEL_API_KEY".into()),
+            work_timeout_secs: Some(0),
+            retained_work_capacity: 0,
+            max_model_rounds: Some(0),
+            max_tool_calls: Some(0),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            enabled_reasoning_efforts: None,
+            temperature: None,
+            extra_body: Default::default(),
+            max_model_attempts: None,
+            render_options: Default::default(),
+            workspace_root: None,
+            tools: vec![],
+            tool_limits: Default::default(),
+            write_limits: None,
+            permission_mode: None,
+            command: None,
+            mcp_servers: Vec::new(),
+            context_window: None,
+            auto_compact: true,
+            compact_threshold: 70,
+            prompt_cache: true,
+            prelude: Default::default(),
+            code_execution: None,
+        }
+    }
+
+    #[test]
+    fn run_options_maps_limits_cache_and_generation() {
+        let mut def = sample_definition();
+        assert_eq!(def.run_options().limits.max_model_rounds, 0);
+        assert_eq!(def.run_options().limits.max_tool_calls, 0);
+        assert_eq!(
+            def.run_options().cache,
+            causa::kernel::CacheDirective::StablePrefix
+        );
+
+        def.max_model_rounds = None;
+        def.max_tool_calls = None;
+        def.prompt_cache = false;
+        let opts = def.run_options();
+        assert_eq!(opts.limits.max_model_rounds, u32::MAX);
+        assert_eq!(opts.limits.max_tool_calls, u32::MAX);
+        assert_eq!(opts.cache, causa::kernel::CacheDirective::None);
+    }
+}

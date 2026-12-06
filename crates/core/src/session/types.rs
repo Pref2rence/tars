@@ -1,48 +1,8 @@
-use causa::kernel::{ContextBlock, ControlError, EditError, InvocationId, TurnId};
+use causa::kernel::{ContextBlock, ControlError, EditError, InvocationId};
 use causa::runtime::TurnResult;
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// Application-supplied conversation identity; this is not an access credential.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct ConversationId(String);
-
-impl ConversationId {
-    /// Read the application's identity verbatim.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-impl From<String> for ConversationId {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-impl From<&str> for ConversationId {
-    fn from(value: &str) -> Self {
-        Self(value.to_owned())
-    }
-}
-
-/// Explicit bounds for retained records and each accepted work's lifetime.
-#[derive(Clone, Debug)]
-pub struct SessionConfig {
-    /// Maximum retained active and terminal records; zero rejects new work.
-    pub retained_work_capacity: usize,
-    /// Deadline measured from admission, including assembly, or no deadline.
-    pub work_timeout: Option<Duration>,
-}
-
-/// A retained work's identity, scoped to its conversation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct WorkRef {
-    /// Conversation supplied to the owning session.
-    pub conversation_id: ConversationId,
-    /// Independently allocated UUIDv7 execution identity.
-    pub turn_id: TurnId,
-}
+pub use tars_kernel::ids::{ConversationId, SessionConfig, WorkRef};
 
 /// Advisory model progress scoped to an owning session instance and work.
 /// Subscribe before submission to observe from the start; delivery remains

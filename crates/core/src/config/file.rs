@@ -6,7 +6,6 @@ use super::model::{
 use crate::definition::{
     CodeExecutionSettings, DefinitionError, McpServerConfig, SessionDefinition,
 };
-use crate::external_tools::ToolSource;
 use crate::prelude::DynamicCustomSlot;
 use serde::Deserialize;
 use std::{
@@ -14,6 +13,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
+use tars_kernel::ids::ToolSource;
 
 /// How an application invocation selects shared configuration.
 pub enum ConfigSource {

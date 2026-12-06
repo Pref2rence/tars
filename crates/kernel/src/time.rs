@@ -46,7 +46,7 @@ pub fn created_at_from_id(id: &str) -> Option<u64> {
 }
 
 /// Current time in milliseconds since Unix epoch.
-pub(crate) fn current_time_ms() -> u64 {
+pub fn current_time_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -59,21 +59,15 @@ mod tests {
 
     #[test]
     fn format_timestamp_utc_known_dates() {
-        // Unix epoch: 1970-01-01 00:00:00 UTC
         assert_eq!(format_timestamp_utc(0), "1970-01-01 00:00:00 UTC");
-        // 1700000000_000 ms: 2023-11-14 22:13:20 UTC
         assert_eq!(
             format_timestamp_utc(1_700_000_000_000),
             "2023-11-14 22:13:20 UTC"
         );
-        // Leap year: 2000-02-29 12:00:00 UTC (951825600 seconds)
         assert_eq!(
             format_timestamp_utc(951_825_600_000),
             "2000-02-29 12:00:00 UTC"
         );
-        // Modern date: 2026-11-03 12:30:45 UTC
-        // 2026-11-03 is 20760 days since epoch. 20760 * 86400 = 1793664000.
-        // 12*3600 + 30*60 + 45 = 45045. Total secs: 1793709045.
         assert_eq!(
             format_timestamp_utc(1_793_709_045_000),
             "2026-11-03 12:30:45 UTC"
@@ -86,18 +80,16 @@ mod tests {
         let ms = created_at_from_id(&v7.to_string());
         assert!(ms.is_some());
         let extracted = ms.unwrap();
-        // Extracted time should be very close to now
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
         assert!(now >= extracted && now - extracted < 5000);
 
-        // UUIDv4 (random) returns None
-        let v4 = Uuid::new_v4();
+        let v4 = Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap();
+        assert_eq!(v4.get_version(), Some(uuid::Version::Random));
         assert_eq!(created_at_from_id(&v4.to_string()), None);
 
-        // Invalid string returns None
         assert_eq!(created_at_from_id("not-a-uuid"), None);
     }
 }

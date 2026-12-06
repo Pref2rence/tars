@@ -1,5 +1,4 @@
-/// Common `BlockMeta.source` prefix for all prelude blocks.
-pub const PRELUDE_SOURCE_PREFIX: &str = "tars:prelude:";
+pub use tars_kernel::sources::PRELUDE_SOURCE_PREFIX;
 
 /// Common `BlockMeta.source` prefix for incremental dynamic prelude updates.
 pub const PRELUDE_UPDATE_PREFIX: &str = "tars:prelude:update:";

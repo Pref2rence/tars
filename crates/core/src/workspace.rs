@@ -14,6 +14,8 @@ pub use access::{
 };
 #[cfg_attr(not(unix), allow(unused_imports))]
 pub(crate) use write::AtomicWriteError;
+#[cfg(unix)]
+pub(crate) use write::file_identity_from_stat;
 pub use write::{FileIdentity, FileVersion};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

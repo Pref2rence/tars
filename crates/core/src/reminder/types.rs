@@ -4,11 +4,10 @@
 use std::borrow::Cow;
 use std::fmt;
 
-/// Canonical `BlockMeta.source` for committed runtime `<system-reminder>` blocks.
-pub const SYSTEM_REMINDER_SOURCE: &str = "tars:system-reminder";
-
-/// `BlockMeta.source` prefix reserved for future scoped `<system-reminder>` subtypes.
-pub const SYSTEM_REMINDER_SOURCE_PREFIX: &str = "tars:system-reminder:";
+pub use tars_kernel::sources::{
+    SYSTEM_REMINDER_SOURCE, SYSTEM_REMINDER_SOURCE_PREFIX, is_synthetic_user_source,
+    is_system_reminder_source,
+};
 
 /// Default byte budget for a single assembled `<system-reminder>` block.
 pub const DEFAULT_REMINDER_BUDGET_BYTES: usize = 4_096;
@@ -20,27 +19,6 @@ pub const SMALL_WINDOW_REMINDER_BUDGET_BYTES: usize = 1_024;
 /// Context-window token threshold below which reminder budgets tighten and
 /// [`ReminderPriority::Normal`] items are skipped.
 pub const SMALL_WINDOW_TOKEN_THRESHOLD: u64 = 32_000;
-
-/// Returns `true` if `source` identifies a TARS `<system-reminder>` block
-/// (`"tars:system-reminder"` or `"tars:system-reminder:*"`).
-pub fn is_system_reminder_source(source: &str) -> bool {
-    source == SYSTEM_REMINDER_SOURCE || source.starts_with(SYSTEM_REMINDER_SOURCE_PREFIX)
-}
-
-/// Returns `true` if `source` identifies a host-injected synthetic `Role::User`
-/// block rather than direct human user input.
-///
-/// Covers prelude blocks (`tars:prelude:*`), compaction summaries
-/// (`tars:compaction`), standalone loaded skills (`tars:skill`), causal task
-/// notifications (`tars:task-notification`), and runtime system reminders
-/// (`tars:system-reminder` / `tars:system-reminder:*`).
-pub fn is_synthetic_user_source(source: &str) -> bool {
-    source.starts_with(crate::prelude::PRELUDE_SOURCE_PREFIX)
-        || source == crate::compact::SUMMARY_SOURCE
-        || source == crate::skills::SKILL_SOURCE
-        || source == crate::events::TASK_NOTIFICATION_SOURCE
-        || is_system_reminder_source(source)
-}
 
 /// Delivery priority for [`ReminderItem`] sorting and budget trimming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

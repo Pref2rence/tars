@@ -1,5 +1,5 @@
 use super::{ClosePolicy, PreparedCreate, SaveStatus, SessionHost, text_input};
-use crate::definition::{CredentialRef, Provider, SessionDefinition};
+use crate::definition::{CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt};
 use crate::session::{Session, SessionError, SubmitRequest, WorkResult, WorkState};
 use async_trait::async_trait;
 use causa::kernel::{

@@ -4,28 +4,19 @@
 
 use super::{Workspace, WorkspaceError};
 
-/// Filesystem identity of a regular file (device identifier and inode number).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FileIdentity {
-    /// Device identifier of the filesystem containing the file.
-    pub dev: u64,
-    /// Inode number of the file.
-    pub ino: u64,
-}
+pub use tars_kernel::workspace_path::FileIdentity;
 
-impl FileIdentity {
-    /// Extract device and inode identity from a Unix `Stat` structure.
-    #[cfg(unix)]
-    pub(crate) fn from_stat(stat: &rustix::fs::Stat) -> Self {
-        // `st_dev` is 32-bit on macOS and already 64-bit on Linux.
-        #[cfg(target_os = "macos")]
-        let dev = stat.st_dev as u64;
-        #[cfg(not(target_os = "macos"))]
-        let dev = stat.st_dev;
-        Self {
-            dev,
-            ino: stat.st_ino,
-        }
+/// Extract device and inode identity from a Unix `Stat` structure.
+#[cfg(unix)]
+pub(crate) fn file_identity_from_stat(stat: &rustix::fs::Stat) -> FileIdentity {
+    // `st_dev` is 32-bit on macOS and already 64-bit on Linux.
+    #[cfg(target_os = "macos")]
+    let dev = stat.st_dev as u64;
+    #[cfg(not(target_os = "macos"))]
+    let dev = stat.st_dev;
+    FileIdentity {
+        dev,
+        ino: stat.st_ino,
     }
 }
 
@@ -60,7 +51,7 @@ impl FileVersion {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hasher::write(&mut hasher, content);
         let hash = std::hash::Hasher::finish(&hasher);
-        let identity = FileIdentity::from_stat(stat);
+        let identity = file_identity_from_stat(stat);
         Self {
             dev: identity.dev,
             ino: identity.ino,
@@ -224,7 +215,7 @@ impl Workspace {
             if FileType::from_raw_mode(target_stat.st_mode) != FileType::RegularFile {
                 return Err(AtomicWriteError::TargetChanged);
             }
-            let current_id = FileIdentity::from_stat(&target_stat);
+            let current_id = file_identity_from_stat(&target_stat);
             if current_id != expected.identity()
                 || (target_stat.st_size as u64) != expected.size
                 || target_stat.st_mtime != expected.mtime_secs

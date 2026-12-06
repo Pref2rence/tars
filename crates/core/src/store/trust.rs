@@ -1,10 +1,10 @@
 //! Trusted workspace snapshots (`workspace_trust`) and trusted workspace folders (`trusted_workspaces`).
 
 use super::{SessionStore, StoreError, schema};
-use crate::permission::rules::MAX_RULES_FILE_BYTES;
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
+use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Trust kind for `.tars/permissions.toml`.
 pub(crate) const TRUST_KIND_PERMISSIONS_TOML: &str = "permissions_toml";
@@ -464,8 +464,8 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission::rules::MAX_RULES_FILE_BYTES;
     use std::fs;
+    use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
     #[test]
     fn trust_record_roundtrip_persists_in_sqlite_without_touching_session_listing() {

@@ -13,7 +13,6 @@ use super::history::{PlannedReplacement, Rewrite, RewriteKind};
 use super::runtime::compute_interval_bounds;
 use super::{sealed, segment};
 use crate::definition::{BuiltinTool, WorkspaceTool};
-use crate::workspace::Workspace;
 use causa::kernel::{
     ArtifactKind, ArtifactRef, BlockContent, BlockId, ContextBlock, Role, ToolCallPayload,
     ToolResultPayload, ToolResultStatus, Truncation,
@@ -623,7 +622,7 @@ fn normalize_path(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    match Workspace::components(trimmed) {
+    match tars_kernel::workspace_path::parse_workspace_components(trimmed) {
         Ok(parts) if !parts.is_empty() => Some(parts.join("/")),
         Ok(_) => None,
         Err(_) => Some(trimmed.to_owned()),

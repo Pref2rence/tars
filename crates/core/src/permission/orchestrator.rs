@@ -16,17 +16,18 @@ use crate::policy::{
     PermissionDecision, PermissionDecisionKind, PermissionMode, PermissionVerdict, RuleScope,
     RuleSource, ToolPermissionClass, decide,
 };
-use crate::session::{ToolReporter, WorkRef};
-use crate::tools::{
-    ApprovalPreview, BatchPrepareState, CommandPreviewTarget, ExecutionGrant, ManagedTool,
-    PreparedCall, ToolCallIntent,
-};
+use crate::session::ToolReporter;
 use async_trait::async_trait;
 use causa::kernel::{
     BatchError, BlockId, CallControl, InvocationId, ProcessorContext, ProcessorError, ToolBatch,
     ToolBatchProcessor, ToolOutput, ToolResultPayload, ToolResultStatus,
 };
 use std::sync::Arc;
+use tars_kernel::ids::WorkRef;
+use tars_kernel::tool::{
+    ApprovalPreview, BatchPrepareState, CommandPreviewTarget, ExecutionGrant, ManagedTool,
+    PreparedCall, ToolCallIntent,
+};
 use tokio::sync::oneshot;
 
 const NO_CONFIRMATION_ROUTE_MESSAGE: &str = "no confirmation route available";

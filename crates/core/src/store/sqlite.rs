@@ -448,18 +448,18 @@ impl SessionStore {
                 let kind: String = row.get(2)?;
                 let summary_json: String = row.get(3)?;
                 let document_json: String = row.get(4)?;
-                if document_json.len() > crate::compact::history::MAX_HISTORY_BYTES {
+                if document_json.len() > tars_kernel::history::MAX_HISTORY_BYTES {
                     return Err(StoreError::HistoryTooLarge {
-                        limit: crate::compact::history::MAX_HISTORY_BYTES,
+                        limit: tars_kernel::history::MAX_HISTORY_BYTES,
                     });
                 }
                 let mut doc: crate::compact::HistoryRecord = serde_json::from_str(&document_json)?;
                 doc.validate(source_id, &record_id)?;
                 doc.conversation_id = new_id.to_owned();
                 let new_document_json = serde_json::to_string(&doc)?;
-                if new_document_json.len() > crate::compact::history::MAX_HISTORY_BYTES {
+                if new_document_json.len() > tars_kernel::history::MAX_HISTORY_BYTES {
                     return Err(StoreError::HistoryTooLarge {
-                        limit: crate::compact::history::MAX_HISTORY_BYTES,
+                        limit: tars_kernel::history::MAX_HISTORY_BYTES,
                     });
                 }
                 insert_stmt.execute(params![

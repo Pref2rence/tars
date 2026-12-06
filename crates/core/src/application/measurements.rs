@@ -4,6 +4,7 @@ use super::coordinator::{
     CoordinatorConfig, CoordinatorError, MessageAgentRequest, SpawnAgentOutcome, SpawnAgentRequest,
 };
 use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
+use crate::definition::SessionDefinitionRuntimeExt;
 use crate::definition::{ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition};
 use crate::events::{AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus};
 use crate::session::{Session, SubmitRequest, WorkResult, WorkState};

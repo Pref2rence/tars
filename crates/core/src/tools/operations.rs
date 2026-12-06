@@ -604,7 +604,7 @@ pub(super) fn precheck_write(
         expected_version,
     ) = if let Some((_parent_dir, target_file)) = existing_target {
         let stat = rustix::fs::fstat(&target_file).map_err(crate::workspace::map_errno)?;
-        let identity = FileIdentity::from_stat(&stat);
+        let identity = crate::workspace::file_identity_from_stat(&stat);
         let target_key = WriteTargetKey::Existing(identity);
         if seen_write_targets.contains(&target_key) {
             return Err(OperationError::Rejected(
@@ -798,7 +798,7 @@ pub(super) fn precheck_edit(
     };
 
     let stat = rustix::fs::fstat(&target_file).map_err(crate::workspace::map_errno)?;
-    let identity = FileIdentity::from_stat(&stat);
+    let identity = crate::workspace::file_identity_from_stat(&stat);
     let target_key = WriteTargetKey::Existing(identity);
     if seen_write_targets.contains(&target_key) {
         return Err(OperationError::Rejected(

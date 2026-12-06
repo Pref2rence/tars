@@ -18,8 +18,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-/// `BlockMeta.source` and `ToolOutput.meta.extra["source"]` tag for loaded skill content.
-pub const SKILL_SOURCE: &str = "tars:skill";
+pub use tars_kernel::sources::SKILL_SOURCE;
 
 /// Name of the built-in read-only skill loading tool.
 pub(crate) const LOAD_SKILL_TOOL_NAME: &str = BuiltinTool::LoadSkill.name();

@@ -45,8 +45,8 @@ fn roundtrip_preserves_explicit_execution_choices_and_only_credential_reference(
         original
     );
     assert_eq!(original.session_config().retained_work_capacity, 0);
-    assert_eq!(original.run_options().limits.max_model_rounds, 0);
-    assert_eq!(original.run_options().limits.max_tool_calls, 0);
+    assert_eq!(original.max_model_rounds, Some(0));
+    assert_eq!(original.max_tool_calls, Some(0));
 }
 
 #[test]
@@ -61,9 +61,8 @@ fn unlimited_rounds_and_tool_calls_map_to_u32_max_and_roundtrip_legacy_integers(
         serde_json::from_value::<SessionDefinition>(encoded).unwrap(),
         def
     );
-    let opts = def.run_options();
-    assert_eq!(opts.limits.max_model_rounds, u32::MAX);
-    assert_eq!(opts.limits.max_tool_calls, u32::MAX);
+    assert_eq!(def.max_model_rounds, None);
+    assert_eq!(def.max_tool_calls, None);
 
     let mut legacy = serde_json::to_value(&def).unwrap();
     legacy["max_model_rounds"] = 10.into();
@@ -72,7 +71,7 @@ fn unlimited_rounds_and_tool_calls_map_to_u32_max_and_roundtrip_legacy_integers(
     assert_eq!(parsed.max_model_rounds, Some(10));
     assert_eq!(parsed.max_tool_calls, Some(64));
 
-    use crate::definition::{limit_exceeds, min_limit};
+    use super::{limit_exceeds, min_limit};
     assert!(!limit_exceeds(None, None));
     assert!(!limit_exceeds(Some(4), None));
     assert!(limit_exceeds(None, Some(4)));
@@ -183,13 +182,13 @@ fn generation_choices_reach_run_options_and_have_no_default() {
     let mut candidate = definition();
     candidate.provider = Provider::Anthropic;
     // No limit is invented, so the Anthropic renderer rejects the request.
-    assert_eq!(candidate.run_options().generation.max_tokens, None);
-    assert_eq!(candidate.run_options().generation.reasoning_effort, None);
+    assert_eq!(candidate.generation_options().max_tokens, None);
+    assert_eq!(candidate.generation_options().reasoning_effort, None);
 
     candidate.max_output_tokens = Some(2048);
     candidate.reasoning_effort = Some("high".into());
     candidate.validate().unwrap();
-    let generation = candidate.run_options().generation;
+    let generation = candidate.generation_options();
     assert_eq!(generation.max_tokens, Some(2048));
     assert_eq!(generation.reasoning_effort, Some("high".into()));
     let encoded = serde_json::to_value(&candidate).unwrap();
@@ -241,7 +240,7 @@ fn the_attempt_limit_is_optional_positive_and_absent_from_older_records() {
 #[test]
 fn render_options_are_read_as_the_protocol_type_and_kept_as_written() {
     use super::RenderOptions;
-    use causa::providers::ChatMaxTokensField;
+    use causa::protocol::translation::render_options::ChatMaxTokensField;
     let mut candidate = definition();
     candidate.provider = Provider::OpenAiChat;
     assert!(matches!(
@@ -901,7 +900,7 @@ fn compaction_settings_validate_ranges_and_read_defaults_when_absent() {
 
 #[test]
 fn prelude_definition_roundtrips_and_rejects_relative_or_empty_paths() {
-    use crate::prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
+    use super::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
 
     let mut candidate = definition();
     candidate.prelude = PreludeDefinition {
@@ -1050,7 +1049,7 @@ fn temperature_normalizes_negative_zero_validates_bounds_and_wires_run_options()
     let mut def = definition();
     def.temperature = Some(Temperature::new(1.5).unwrap());
     def.validate().unwrap();
-    assert_eq!(def.run_options().generation.temperature, Some(1.5));
+    assert_eq!(def.generation_options().temperature, Some(1.5));
 
     def.provider = Provider::Anthropic;
     def.max_output_tokens = Some(1024);
@@ -1201,8 +1200,8 @@ fn apply_reasoning_effort_maps_anthropic_thinking_and_preserves_explicit_thinkin
 
 #[test]
 fn session_model_override_validate_overlay_and_normalization() {
+    use super::{ModelLimits, ModelProfile};
     use super::{ModelSwitchTarget, SessionModelOverride, Temperature};
-    use crate::agents::{ModelLimits, ModelProfile};
     use std::collections::BTreeMap;
 
     let mut base = definition();

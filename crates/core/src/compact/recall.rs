@@ -9,10 +9,7 @@
 
 use super::CompactionRuntime;
 use super::block_text::block_to_text;
-use super::history::{
-    ARTIFACT_ID_PREFIX, HistoryRecordEntry, HistoryStore, is_canonical_uuid, parse_artifact_id,
-    parse_spilled_artifact_id,
-};
+use super::history::{HistoryRecordEntry, HistoryStore};
 use crate::definition::BuiltinTool;
 use crate::session::ToolReporter;
 use async_trait::async_trait;
@@ -24,6 +21,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tars_kernel::ids::{
+    ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id, parse_spilled_artifact_id,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Name of the built-in recall tool advertised to models.
@@ -922,9 +922,9 @@ pub(crate) fn recall_tool_definition() -> ToolDefinition {
 }
 
 #[async_trait]
-impl crate::tools::ManagedTool for RecallTool {
-    fn classify(&self, _arguments: &serde_json::Value) -> crate::tools::ToolCallIntent {
-        crate::tools::ToolCallIntent {
+impl tars_kernel::tool::ManagedTool for RecallTool {
+    fn classify(&self, _arguments: &serde_json::Value) -> tars_kernel::tool::ToolCallIntent {
+        tars_kernel::tool::ToolCallIntent {
             class: crate::policy::ToolPermissionClass::KnownReadOnly,
             command_subject: None,
         }
@@ -938,7 +938,7 @@ impl Tool for RecallTool {
     }
 
     fn metadata(&self) -> causa::kernel::ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        tars_kernel::tool::managed_tool_metadata(Arc::new(tars_kernel::tool::ReadOnlyManagedTool))
     }
 
     async fn execute(

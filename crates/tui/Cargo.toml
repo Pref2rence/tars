@@ -9,7 +9,7 @@ description = "Native terminal interface for TARS"
 
 [dependencies]
 tars-core = { path = "../core" }
-causa.workspace = true
+causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 futures-util.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache"] }

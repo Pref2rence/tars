@@ -8,8 +8,9 @@ license.workspace = true
 description = "Shared internal application core for TARS"
 
 [dependencies]
+tars-kernel.workspace = true
 tars-sandbox = { path = "../sandbox" }
-causa.workspace = true
+causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true

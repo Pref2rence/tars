@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-/// `BlockMeta.source` tag used when injecting queued `<task-notification>` messages.
-pub const TASK_NOTIFICATION_SOURCE: &str = "tars:task-notification";
+pub use tars_kernel::sources::TASK_NOTIFICATION_SOURCE;
 
 /// Default maximum inline body bytes for a single rendered `<task-notification>`.
 pub const DEFAULT_NOTIFICATION_INLINE_MAX_BYTES: usize = 8 * 1024;

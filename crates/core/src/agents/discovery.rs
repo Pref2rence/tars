@@ -5,11 +5,11 @@ use super::types::{
     AgentRegistry, WorkspaceAgentsSnapshot,
 };
 use crate::events::AgentInteraction;
-use crate::permission::rules::MAX_RULES_FILE_BYTES;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Maximum size in bytes accepted for a single agent `.md` definition file (1 MiB).
 pub const MAX_AGENT_FILE_BYTES: usize = 1024 * 1024;

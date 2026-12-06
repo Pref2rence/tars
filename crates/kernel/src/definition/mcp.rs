@@ -222,7 +222,7 @@ impl McpServerConfig {
 }
 
 /// A server id is a short lowercase ASCII token usable in tool names.
-pub(crate) fn valid_server_id(id: &str) -> bool {
+pub fn valid_server_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 16
         && id
@@ -239,7 +239,7 @@ fn unique_nonempty(names: &[String]) -> bool {
 }
 
 /// Validate the `${...}` template syntax in a string.
-pub(crate) fn validate_template(s: &str) -> Result<(), &'static str> {
+pub fn validate_template(s: &str) -> Result<(), &'static str> {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -271,7 +271,7 @@ pub(crate) fn validate_template(s: &str) -> Result<(), &'static str> {
 
 /// Expand `${VAR}` and `${VAR:-default}` references in `s` using the process environment,
 /// recording each substituted `(pattern, expanded_value)` into `substitutions`.
-pub(crate) fn expand_template_recording(
+pub fn expand_template_recording(
     s: &str,
     substitutions: &mut Vec<(String, String)>,
 ) -> Result<String, String> {
@@ -313,8 +313,8 @@ pub(crate) fn expand_template_recording(
     Ok(result)
 }
 
-#[cfg(test)]
-pub(crate) fn expand_template(s: &str) -> Result<String, String> {
+/// Expand `${VAR}` and `${VAR:-default}` references without recording substitutions.
+pub fn expand_template(s: &str) -> Result<String, String> {
     expand_template_recording(s, &mut Vec::new())
 }
 
@@ -326,7 +326,7 @@ pub(crate) fn expand_template(s: &str) -> Result<String, String> {
 /// Longer values are replaced first so that shorter values that happen to be
 /// substrings of longer values do not prevent full replacement.
 /// Values shorter than 4 bytes are not replaced to avoid mangling ordinary text.
-pub(crate) fn redact_substitutions(text: &str, substitutions: &[(String, String)]) -> String {
+pub fn redact_substitutions(text: &str, substitutions: &[(String, String)]) -> String {
     if substitutions.is_empty() {
         return text.to_owned();
     }
@@ -351,7 +351,7 @@ pub(crate) fn redact_substitutions(text: &str, substitutions: &[(String, String)
 }
 
 /// Check RFC 9110 tchar byte.
-pub(crate) fn is_tchar(b: u8) -> bool {
+pub fn is_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
             b,
@@ -372,11 +372,13 @@ pub(crate) fn is_tchar(b: u8) -> bool {
         )
 }
 
-pub(crate) fn valid_header_name(name: &str) -> bool {
+/// Check whether `name` is a valid HTTP header name.
+pub fn valid_header_name(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(is_tchar)
 }
 
-pub(crate) fn is_transport_header(name: &str) -> bool {
+/// Check whether `name` is a reserved MCP transport header.
+pub fn is_transport_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower == "accept"
         || lower == "content-type"
@@ -384,7 +386,8 @@ pub(crate) fn is_transport_header(name: &str) -> bool {
         || lower.starts_with("mcp-")
 }
 
-pub(crate) fn valid_header_value_template(value: &str) -> bool {
+/// Validate an HTTP header value `${...}` template.
+pub fn valid_header_value_template(value: &str) -> bool {
     if validate_template(value).is_err() {
         return false;
     }
@@ -395,7 +398,7 @@ pub(crate) fn valid_header_value_template(value: &str) -> bool {
 
 /// Validate URL template by ensuring variable syntax is valid and substituting dummy
 /// values to test endpoint rules.
-pub(crate) fn valid_url_template(url: &str) -> bool {
+pub fn valid_url_template(url: &str) -> bool {
     if validate_template(url).is_err() {
         return false;
     }

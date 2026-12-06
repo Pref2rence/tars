@@ -18,8 +18,7 @@ use super::summary::{self, SUMMARY_MAX_TOKENS};
 use super::trim::{ProtectedInputs, TrimResult, trim_frame};
 use super::{CompactionAbandon, HistoryTrigger};
 use super::{sealed, segment};
-use crate::definition::SessionDefinition;
-use crate::session::ConversationId;
+use crate::definition::{SessionDefinition, SessionDefinitionRuntimeExt};
 use crate::usage::UsageHub;
 use causa::kernel::{
     BlockContent, BlockId, CallControl, Context, ContextBlock, GenerationOptions, InvocationId,
@@ -29,6 +28,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tars_kernel::ids::ConversationId;
 
 /// Share of the window a brief request is trimmed to when its material is
 /// over the whole window.

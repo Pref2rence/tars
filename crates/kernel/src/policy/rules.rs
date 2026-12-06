@@ -1,6 +1,9 @@
-//! Shared command rule provenance vocabulary.
+//! Shared command rule provenance vocabulary and manifest bounds.
 
 use super::escape::escape_untrusted_text;
+
+/// Maximum size in bytes accepted for workspace rule or agent manifest files (256 KiB).
+pub const MAX_RULES_FILE_BYTES: usize = 256 * 1024;
 
 /// Layer from which a command rule originated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

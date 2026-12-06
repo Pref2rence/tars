@@ -2,12 +2,12 @@
 
 use crate::definition::McpApproval;
 use crate::policy::ToolPermissionClass;
-use crate::tools::{ApprovalPreview, ManagedTool, PreparedCall, ToolCallIntent};
 use async_trait::async_trait;
 use causa::extension::McpToolAnnotations;
 use causa::kernel::ToolCallContext;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use tars_kernel::tool::{ApprovalPreview, ManagedTool, PreparedCall, ToolCallIntent};
 
 /// Information about an allowed MCP tool recorded during catalog refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]

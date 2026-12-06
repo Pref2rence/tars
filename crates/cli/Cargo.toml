@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 tars-core = { path = "../core" }
 tars-tui = { path = "../tui" }
-causa.workspace = true
+causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio = { workspace = true, features = ["signal"] }
 serde_json.workspace = true
 

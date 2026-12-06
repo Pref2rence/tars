@@ -1,5 +1,7 @@
 use super::{Config, ConfigSource, DefinitionOverrides};
-use crate::definition::{CredentialRef, DefinitionError, Provider, WriteToolLimits};
+use crate::definition::{
+    CredentialRef, DefinitionError, Provider, SessionDefinitionRuntimeExt, WriteToolLimits,
+};
 use crate::permission::PermissionMode;
 
 const CONFIG: &str = r#"
