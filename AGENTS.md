@@ -52,10 +52,10 @@ code.
 | Build, run, or inspect available commands | [README.md](README.md) |
 | Change code or run checks | [Current implementation](docs/README.md) |
 | Trace session ownership, assembly, or execution | [Session lifecycle](docs/session-lifecycle.md) |
-| Change interrupted-session continuation or material repair | [Session continuation](docs/session-continuation.md), `tars-core::application::repair` |
-| Change workspace tool access, limits or status | [Workspace tools](docs/workspace-tools.md), `tars-core::workspace`, `tars-core::tools`, `session::ToolReporter` |
-| Change shared TOML configuration | [Configuration](docs/configuration.md), `tars-core::config` |
-| Run or change the terminal interface | [TUI guide](docs/tui.md), `crates/tui/` |
+| Change interrupted-session continuation or material repair | [Session continuation](docs/session-continuation.md), `tars-app::application::repair` |
+| Change workspace tool access, limits or status | [Workspace tools](docs/workspace-tools.md), `tars-app::workspace`, `tars-tools`, `tars-execution::session::ToolReporter` |
+| Change shared TOML configuration | [Configuration](docs/configuration.md), `tars-config` (`tars-app::config`) |
+| Run or change the terminal interface | [TUI guide](docs/tui.md), `crates/interfaces/tui/` |
 | Plan a change or inspect acceptance status (local checkout) | `.agents/README.md` |
 | Follow Direct/Noted or proposal lifecycle rules (local checkout) | `.agents/pipelines/WORKFLOW.md` |
 
@@ -81,16 +81,13 @@ authoritative acceptance list per proposal scope.
 
 ## Architecture and conventions
 
-- Keep Cargo packages under `crates/`, with directory names omitting the
-  `tars-` prefix (`crates/core`, `crates/sandbox`, `crates/cli`, `crates/tui`),
-  and inherit workspace metadata.
-  `tars-core` owns shared behavior and configuration; `tars-sandbox` owns the
-  platform sandbox policy, backends and process control and depends on neither
-  Causa nor `tars-core`; `tars-cli` owns the `tars` binary (launching the
-  interactive TUI or running CLI subcommands); `tars-tui` owns the native
-  terminal interface library consumed by `tars-cli`. `tars-sandbox` and
-  `tars-tui` are library packages, not entry binaries. Add other entry crates
-  only with real consumers, never placeholder UI packages.
+- Organize Cargo packages in the 5-ring DDD workspace under `crates/` and inherit workspace metadata:
+  - Ring 0 (`crates/kernel`, `tars-kernel`): pure shared kernel types, definitions, IDs, policy vocabulary, and hex port traits (`ToolProgressPort`, `EffectiveModelReader`), with no `tokio` runtime or infra deps.
+  - Ring 1 (`crates/domain/{catalog,governance,execution,context}`): pure domain crates (`tars-catalog`, `tars-governance`, `tars-execution`, `tars-context`) containing domain entities, orchestration, history/prelude/reminder/media/export contracts, and store/collaboration port traits — zero infra dependencies (`rusqlite`, `reqwest`, `rquickjs`, `toml`, `ratatui`).
+  - Ring 2 (`crates/infra/{sandbox,config,tools,store-sqlite,extensions}`): single-responsibility infrastructure adapters (`tars-sandbox` has zero internal/Causa deps; `tars-config` isolates `toml`/`reqwest`; `tars-tools` isolates `Workspace`/tools; `tars-store-sqlite` isolates `rusqlite`; `tars-extensions` isolates `rquickjs`/MCP).
+  - Ring 3 (`crates/application/app`, `tars-app`): application facade owning sessions, coordinator, host, assembly, checkpoints, repair, doctor, and wiring domain ports to infra adapters.
+  - Ring 4 (`crates/interfaces/{tui,cli}`): presentation crates (`tars-tui` library with 4-layer unidirectional DAG; `tars-cli` owning the single `tars` binary). Add entry crates only with real consumers, never placeholder UI packages.
+  - Enforce zero intra-crate module cycles across all 13 crates via `cargo test -p tars-kernel --test architecture_dag --locked` (see [GLOSSARY-MAP.md](GLOSSARY-MAP.md) and [docs/adr/](docs/adr/0001-pure-ddd-multi-crate-topology.md)).
 - Use Causa's public facade from the published crates.io release pinned in
   `Cargo.toml` and `Cargo.lock`. Do not include or copy Causa sources, and do
   not switch to a path or git dependency without the user's say-so. TARS owns
