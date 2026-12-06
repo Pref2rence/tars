@@ -1,62 +1,43 @@
-# Material handling and continuation after interruption
+# Interrupted-session repair
 
-After a cancellation or deadline, tool declarations may already have entered Context while the actual result remains in the original work's uncommitted batch. TARS checks pairing before accepting new input; when unpaired declarations exist the original input is returned without appending materials or registering new work. Replay of an existing work with the same request key and arguments still takes precedence. A fully paired UnknownOutcome can continue to be used.
+## Why repair is needed
 
-Material handling belongs to TARS's shared application layer, and CLI/TUI use the same checks and save gate. The whole flow is inspect, preview, apply explicitly, save, and then the user sends new input; it never restores old futures, executes old declarations or changes the original work's terminal state.
+When a turn is cancelled or hits a deadline mid-execution, tool call declarations may already exist in `Context` while their results stay in an uncommitted batch (or were lost across process restart). New submissions require all trailing tool declarations to be paired; until resolved, TARS rejects new input without appending materials or registering work (idempotent replay of an identical retained request key still takes precedence).
 
-## Two handling options
+Inspection, planning, and applying repairs use TARS's shared application gate (`inspect_repair` → `plan_repair` → `apply_repair` → `save`) without calling the model or re-executing historical tool calls.
 
-| Choice | Conditions and result |
-| --- | --- |
-| Accept the original result | The same open instance still holds the original batch; the source must be a controlled cancellation or deadline of a formally assembled built-in tool. Keeps the original result's BlockId, status, output and notes, includes them into the materials in declaration order, and removes the remaining result-less declarations. |
-| Remove unpaired declarations | Removes only declarations without a corresponding result and never fabricates a result. Available after reopening even without the original batch. Existing complete exchanges and other materials stay unchanged. |
-| Keep the original materials | Merely close the preview; inspection and preview never edit, claim the batch, or request a model or tool. |
+## Handling choices and side-effect cautions
 
-Removing a declaration only means excluding it from the materials of subsequent requests; it never proves the operation did not happen. Accepting an UnknownOutcome keeps the unknown state. New work never reruns historical declarations, but the model may propose new calls in a new response.
+| Choice | When available | Behavior & guarantees |
+| --- | --- | --- |
+| **Adopt original result** | Same open instance still holds uncommitted batch for formally assembled built-in tools | Preserves original `BlockId`, status, output, and notes in declaration order; removes any remaining result-less declarations |
+| **Remove unpaired declarations** | Always available (including after reopen or for batches with MCP / `spawn_agent` calls) | Drops result-less tool declarations (and strips newly orphaned trailing sealed thinking blocks while keeping earlier/text-backed thinking untouched) |
+| **Keep original materials** | Always | Closes preview without altering materials or claiming the batch |
 
-Accepting supports the single unfinished exchange at the tail of the materials for built-in tools enabled in the session's tool selection (the seven workspace tools: `list_directory`, `read_file`, `search_text`, `find_files`, `write_file`, `edit_file`, `run_command`). Repair inspection recognizes all ten `BuiltinTool` variants via exhaustive matching: `recall` and `load_skill` are classified as built-in read-only tools (carrying no external side-effect warning when inspected or removed), while a batch containing MCP or other non-built-in calls cannot be accepted and can only have its unpaired declarations removed, because cancellation on the external server side is outside this application's control. Accepting an UnknownOutcome write call or removing an unpaired write declaration marks the possible-write notice and reminds the user to read the corresponding file again before continuing; an unknown outer-call result or a removed outer declaration marks the external-side-effect notice and reminds the user to check the corresponding server's state. Accepting an UnknownOutcome, TimedOut or Cancelled `run_command` result marks a "command may have executed" notice and reminds the user to check the workspace (also for sandbox-outside runs); Rejected results (including commands not started while queued) can be accepted as usual without that notice. A command that was still queued when cancelled started no process but may settle as UnknownOutcome and trigger the notice; this is a conservative boundary and does not mean the command really executed. Removing an unpaired `run_command` declaration shows the same notice. After applying the repair and saving, new work runs only the calls the model proposes anew; historical commands are never rerun. Automatic acceptance is refused for custom assembly, handler failures, rejected results, commit collisions, complex intermediate exchanges and unsupported media/assets; orphan results, duplicate results or ambiguous wire IDs show a specific diagnosis. Rejected results normally returned by a handler (preflight rejection, mode rejection, user rejection, no confirmation channel) are ordinary results in the batch and can be accepted under a controlled cancellation or deadline. An abnormal work whose Context has been lost can only report the fault and cannot manufacture the materials returned by this run from old disk content.
+**Side-effect cautions:**
+- Removing a declaration only omits it from subsequent prompt frames; it **never** proves the operation did not execute.
+- Interrupted or removed `write_file` / `edit_file` calls attach a caution reminding the model/user to re-read the target file (atomic rename leaves either old or new bytes, never half-written content), and workspace auto-repair clears cached read observations for affected files.
+- Interrupted or removed `run_command` (including commands still queued at cancel time) or MCP calls attach a caution that workspace or external server state may have changed.
+- Rejected results (preflight, mode, or user denial) are normal settled results and carry no uncertain side-effect warning.
 
-Retained blocks keep their IDs, content, metadata and order unchanged. When `RemoveUnpaired` (or a zero-adoption plan) drops every declaration of the trailing interrupted exchange, trailing assistant `ContentPart::Sealed` thinking/reasoning parts that have no following non-whitespace assistant text/media or retained tool call are also stripped cleanly (dropping empty thinking-only tail blocks) so OpenAI Responses and Anthropic do not receive orphaned reasoning/thinking items; all earlier turns' `Sealed` items, text-backed `Sealed` items, and any `Sealed` items before adopted `ToolCall`s stay untouched (`preserved_thinking_count` / `cleaned_orphan_thinking_count` are reported in `RepairSummary` and the repair note). The candidate appends an `application:tars:material-repair` note after the valid exchange, listing the IDs of removed declarations and accepted results, thinking counts, optional `side_effect_caution`, and the non-execution meaning. This note is application material, written with the `system` role, and all three protocols render it in place as a system message so the model never treats it as a user turn. The candidate must pass Context identity validation and the selected protocol's public pure-rendering entry point in Causa; local structural validation does not guarantee that the live service accepts every request argument.
+## Auto-repair tiers
 
-## Tiered automatic repair and workspace preference
+- **Safe (auto-repaired on submit in TUI)**: zero fatal material issues and every unpaired call is a built-in read-only tool (`list_directory`, `read_file`, `search_text`, `find_files`, `recall`, `load_skill`) or an already-settled non-side-effect result in an adoptable batch.
+- **NeedsConfirmation**: involves uncertain file writes, `run_command`, or external (`mcp` / `spawn_agent`) calls. Prompts once on submit (`Enter` repair & send, `w` remember auto-repair for this workspace in SQLite `workspace_repair_preferences`, or `Esc` cancel).
+- **Blocked**: orphan results, duplicate IDs, wire ambiguity, missing media/artifacts, or protocol validation failures—never auto-repaired and must be resolved explicitly.
 
-`ManagedSession::inspect_repair` reports `AutoRepairEligibility` alongside bounded `UnpairedDeclarationPreview` entries and `thinking_block_count`:
-- **Zero-side-effect batches (`Safe`)**: when there are no fatal material issues and every unpaired call is either a built-in read-only tool (`warning_kind == None`) or already settled without side-effect warnings (`Rejected`/`Failed`/`Succeeded` in an adoptable original batch), TARS TUI can automatically plan, apply, and persist repair (`ManagedSession::plan_auto_repair`) without blocking the user's submission.
-- **Potential side-effect batches (`NeedsConfirmation`)**: batches involving uncertain `FileWrite`, `Command`, or `External` (MCP / `spawn_agent`) calls pause for explicit 1-step guided confirmation on submit (or via `F7` / `/repair`) unless the user explicitly enables persistent auto-repair for that bound workspace (`SessionHost::set_workspace_auto_repair`, stored fail-closed by canonical path in SQLite `workspace_repair_preferences`, never in `.tars/` or `config.toml`). When workspace-authorized auto-repair handles uncertain file writes, `WorkspaceTools` clears cached read observations so the model must re-read before editing.
-- **Fatal issues (`Blocked`)**: orphan results, duplicate results, wire ambiguity, missing media/artifacts, and protocol-structure errors never auto-repair and remain blocked pending manual inspection.
+## TUI and CLI usage
 
-## TUI
-
-1. Submitting when read-only repair is `Safe` (or workspace auto-repair is enabled) automatically repairs, saves, and submits the prompt, recording a muted `● Session repaired` (and `⚠` caution when side effects were possible) line in the transcript. Submitting when `NeedsConfirmation` opens the guided repair panel directly with options to repair and send (`Enter`), remember automatic repair for this workspace and send (`w`), repair only, or cancel (`Esc`).
-2. Opening the panel directly with `F7` or `/repair` waits for the current work to settle without requesting cancellation, shows readable tool summaries and thinking-block preservation counts, and pre-builds the recommended preview (`a`/`r`/`↑↓` switch options, `d` toggles raw block UUIDs and JSON excerpts, `u` revokes workspace auto-repair when enabled, `Enter` applies and waits for saving).
-3. For 0.5 seconds after a new preview arrives, confirmation keys are ignored (showing guard status while `Esc` and scrolling remain active). After `RepairOnly` saves with a retained draft, the panel closes cleanly back to the editor so `Enter` can submit explicitly.
-
-Switching sessions with Esc or F4 releases the current preview; an already-started apply/save continues under supervision. Refreshing with F7 discards the old preview. On save failure, Ctrl-R retries the same commit and Ctrl-E exports the actual current Context. Viewing or closing the panel never claims the original batch. Each instance has at most one material-handling task, and the whole UI holds at most one candidate; redrawing and resizing only read cached summary lines.
-
-## CLI
+- **TUI**: Submit directly (triggers tiered auto-repair or guided prompt), or press `F7` / `/repair` to inspect, switch between adopt/remove (`a`/`r`), toggle raw IDs (`d`), or revoke workspace auto-repair (`u`). New previews enforce a `0.5 s` accidental-confirm guard.
+- **CLI** (always removal-only, since cross-process uncommitted batches cannot be adopted):
 
 ```sh
-# Dry-run by default; reads the saved definition and persistent revision, shows the candidate and changes nothing
-tars session repair "$SESSION_ID" --store ./tars-data --json
+# 1. Dry-run (default): inspect and print plan + persistent expected revision N
+tars session repair "$SESSION_ID" --store ./data --json
 
-# N must come from the preview above; the persistent revision is validated again under the write lock
-tars session repair "$SESSION_ID" --store ./tars-data \
-  --apply --expected-revision N --json
+# 2. Apply explicitly using revision N under the exclusive write lock
+tars session repair "$SESSION_ID" --store ./data --apply --expected-revision N --json
 
-# After repairing and saving, submit new work separately
-tars session run "$SESSION_ID" --store ./tars-data --input 'Continue analyzing'
+# 3. Continue work in a separate invocation
+tars session run "$SESSION_ID" --store ./data --input 'Continue'
 ```
-
-`--dry-run` may be given explicitly and is mutually exclusive with `--apply`. apply requires a positive integer `--expected-revision` and refuses when the revision does not match. The command uses the saved definition and still needs to resolve its credential reference and workspace; inspection, planning and applying themselves send no model request.
-
-A separate process cannot recover the previous instance's uncommitted batch, so the CLI offers only the removal mode. JSON reports diagnosis, plan, applied, saved, revision and save/export/close errors separately. When no repair is needed it returns `not_needed` and creates no new revision. On save failure it exports the actual Context already applied, confirms the close outcome and exits 1; the original error and the confirmed facts are retained separately. Text mode shows at most 128 declaration IDs, and JSON provides a bounded structured summary.
-
-## Core and retention boundaries
-
-`ManagedSession::inspect_repair(work)` returns the revision and a bounded diagnosis, `plan_repair(RepairMode)` returns a candidate that cannot be rewritten, and `apply_repair(&plan)` atomically applies that same candidate. A plan is bound to the open instance, the material generation and the batch claim/forget revision; material changes, reopening, a successful take/forget and repeated application all invalidate an old plan. Busy, Closing, Faulted and unconfirmed saves refuse application; after a persistent apply, `wait_saved` must be awaited, and retrying the save never executes the edit again.
-
-Inspection and preview do not consume the original U; applying also never takes/forgets automatically. The original batch still represents the facts from when the old execution returned and exists only for the original owner's defined retention period. The Store, Context export and recovery files never additionally save the original U, work tables or request keys. Results accepted into Context are saved as ordinary materials; results kept only in U cannot be queried after reopening.
-
-New-input admission uses a linear pairing scan and does not fully render the request on the synchronous input path. The selected protocol renderer is called only when inspecting existing tool history and building the candidate; copying, candidate construction and rendering happen in a TUI background task. Displays show at most 128 diagnoses/identities/results, each diagnosis at most 512 bytes and each original-result JSON summary at most 1024 bytes, while totals are preserved; the candidate and note still contain the complete identity list.
-
-A plan holds a complete copy of the materials, and applying and saving need additional copies. The Store's 64 MiB limit is a file limit, not a memory budget. A single local macOS debug sample: about 9.1 MiB of materials with 8200 blocks, scan 0.42 ms, copy 1.83 ms, candidate 10.44 ms, independent render 5.30 ms, apply 4.28 ms, save wait 466.79 ms, process peak RSS 147.8 MiB. Releasing a plan does not mean the allocator immediately returns OS pages; there are no CPU cache metrics or maximum-scale throughput guarantees. The raw samples, three-protocol consumers, terminal and fault evidence live in the local review records (not in this repository).
