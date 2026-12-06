@@ -324,7 +324,7 @@ fn legacy_crates_strictly_match_shrinking_allowlist() {
 
     assert_matches_shrinking_allowlist(
         "tars-tui",
-        &root.join("crates/tui/src"),
+        &root.join("crates/interfaces/tui/src"),
         &["crate::"],
         &[
             ("app", "input"),
@@ -336,7 +336,7 @@ fn legacy_crates_strictly_match_shrinking_allowlist() {
 
     assert_matches_shrinking_allowlist(
         "tars-cli",
-        &root.join("crates/cli/src/cli"),
+        &root.join("crates/interfaces/cli/src/cli"),
         &["crate::cli::", "super::"],
         &[
             ("auth", "command"),

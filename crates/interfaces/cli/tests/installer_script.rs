@@ -122,7 +122,7 @@ fn handle_connection(stream: &mut TcpStream, routes: &HashMap<String, RouteRespo
 
 fn installer_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+        .join("../../..")
         .join("install.sh")
 }
 

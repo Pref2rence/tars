@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-#[path = "../../application/app/tests/common/workspace_http.rs"]
+#[path = "../../../application/app/tests/common/workspace_http.rs"]
 mod wire;
 
 fn command(store: &Path, id: &str) -> Command {

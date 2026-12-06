@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 tars-app.workspace = true
-tars-tui = { path = "../tui" }
+tars-tui.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio = { workspace = true, features = ["signal"] }
 serde_json.workspace = true

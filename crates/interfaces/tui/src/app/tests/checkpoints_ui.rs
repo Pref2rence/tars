@@ -12,7 +12,7 @@ use tars_app::{
     permission::PermissionMode,
 };
 
-#[path = "../../../../application/app/tests/common/workspace_http.rs"]
+#[path = "../../../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code, clippy::duplicate_mod)]
 mod wire;
 

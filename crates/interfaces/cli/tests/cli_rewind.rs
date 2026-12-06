@@ -6,7 +6,7 @@ use std::{
 };
 
 #[cfg(unix)]
-#[path = "../../application/app/tests/common/workspace_http.rs"]
+#[path = "../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code)]
 mod wire;
 
