@@ -66,3 +66,6 @@ inherits = "release"
 lto = "thin"
 strip = "symbols"
 codegen-units = 1
+
+[workspace.lints.rust]
+unsafe_code = "deny"

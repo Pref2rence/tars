@@ -24,3 +24,6 @@ rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "net", "macros", "rt"] }
+
+[lints]
+workspace = true

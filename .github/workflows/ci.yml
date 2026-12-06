@@ -3,15 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE'
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - 'LICENSE'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -21,7 +14,34 @@ permissions:
   contents: read
 
 jobs:
+  workspace-checks:
+    runs-on: ubuntu-latest
+    outputs:
+      run_rust: ${{ steps.plan.outputs.run_rust }}
+      full_workspace: ${{ steps.plan.outputs.full_workspace }}
+      scope_flags: ${{ steps.plan.outputs.scope_flags }}
+      run_cli_smoke: ${{ steps.plan.outputs.run_cli_smoke }}
+      run_bwrap: ${{ steps.plan.outputs.run_bwrap }}
+      run_deny: ${{ steps.plan.outputs.run_deny }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Workspace architecture and doc hygiene
+        run: python3 .github/scripts/check-workspace.py --self-test
+      - name: Compute CI test scope
+        id: plan
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 .github/scripts/scoped-test.py --ci-plan --mode affected --base "${{ github.event.pull_request.base.sha }}" --github-output "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/scoped-test.py --ci-plan --mode workspace --force-workspace --github-output "$GITHUB_OUTPUT"
+          fi
+
   quality:
+    needs: workspace-checks
+    if: needs.workspace-checks.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -29,22 +49,25 @@ jobs:
         run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: cargo build --workspace --locked
-      - run: cargo doc --workspace --locked --no-deps
+      - run: cargo clippy ${{ needs.workspace-checks.outputs.scope_flags }} --locked --all-targets -- -D warnings
+      - run: cargo build ${{ needs.workspace-checks.outputs.scope_flags }} --locked
+      - run: cargo doc ${{ needs.workspace-checks.outputs.scope_flags }} --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo test -p tars-kernel --test architecture_dag --locked
 
   cargo-deny:
     # Advisories, licenses, duplicate versions and sources; deny.toml
     # holds the policy.
+    needs: workspace-checks
+    if: needs.workspace-checks.outputs.run_deny == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   build:
+    needs: workspace-checks
+    if: needs.workspace-checks.outputs.run_rust == 'true'
     strategy:
       matrix:
         # Windows is left out for now; restore it here when it is supported again.
@@ -59,12 +82,12 @@ jobs:
       # here on its own platform.
       - name: Clippy (platform-specific code)
         if: runner.os == 'macOS'
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+        run: cargo clippy ${{ needs.workspace-checks.outputs.scope_flags }} --locked --all-targets -- -D warnings
       # Tests are split in code: common suites run on every platform, while
       # workspace tools and SIGINT need Unix and sandboxed execution runs
       # Seatbelt on macOS and Bubblewrap (`bwrap`) on Linux.
       - name: Install Bubblewrap (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.workspace-checks.outputs.run_bwrap == 'true'
         shell: bash
         run: |
           sudo apt-get update
@@ -85,10 +108,12 @@ jobs:
           fi
           bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / /bin/true
       - name: Tests (common + platform-specific)
-        run: cargo test --workspace --locked
+        run: cargo test ${{ needs.workspace-checks.outputs.scope_flags }} --locked
       - name: CLI smoke
+        if: needs.workspace-checks.outputs.run_cli_smoke == 'true'
         shell: bash
         run: |
+          cargo build -p tars-cli --locked
           binary=target/debug/tars
           "$binary" -h
           "$binary" --help

@@ -17,10 +17,10 @@
 //! capability. Linux Bubblewrap isolates commands in a PID namespace with
 //! `--die-with-parent`, so descendants cannot escape lifecycle cleanup.
 //!
-//! This package is a TARS-internal library. It depends on neither Causa nor
-//! `tars-core`, and `tars-core` re-exports it as `sandbox` so the existing
-//! `tars_core::sandbox` paths keep working. The `test-support` feature adds
-//! explicit test seams; normal and release builds do not include them.
+//! This package is a TARS-internal library with no internal or Causa
+//! dependencies. `tars-tools`, `tars-config`, and `tars-app` consume it directly,
+//! and `tars-app` re-exports it. The `test-support` feature adds explicit test
+//! seams; normal and release builds do not include them.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 

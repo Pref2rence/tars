@@ -28,3 +28,6 @@ uuid.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 uuid.workspace = true
+
+[lints]
+workspace = true

@@ -44,3 +44,6 @@ tars-sandbox = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+
+[lints]
+workspace = true

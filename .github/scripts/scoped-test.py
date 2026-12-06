@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from _workspace import collect_crate_deps, load_workspace_members, repo_root  # noqa: E402
+
+GLOBAL_TRIGGER_EXACT = {
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "deny.toml",
+    ".github/workflows/ci.yml",
+}
+GLOBAL_TRIGGER_PREFIXES = ("crates/kernel/",)
+BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-cli"}
+
+
+def detect_changed_files(root: Path, base: str | None) -> list[str]:
+    if base:
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "diff", "--name-only", f"{base}...HEAD"],
+            text=True,
+        )
+        return sorted({line.strip() for line in out.splitlines() if line.strip()})
+
+    status = subprocess.check_output(
+        ["git", "-C", str(root), "status", "--porcelain"],
+        text=True,
+    )
+    files: set[str] = set()
+    for line in status.splitlines():
+        if not line.strip():
+            continue
+        path_part = line[3:]
+        if " -> " in path_part:
+            path_part = path_part.split(" -> ", 1)[1]
+        path_part = path_part.strip().strip('"')
+        if path_part.startswith("docs/design/"):
+            continue
+        p = root / path_part
+        if p.is_dir():
+            for child in p.rglob("*"):
+                if child.is_file():
+                    files.add(child.relative_to(root).as_posix())
+        else:
+            files.add(path_part)
+    if files:
+        return sorted(files)
+
+    # Clean working tree: inspect HEAD~1..HEAD when available
+    has_parent = (
+        subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD~1"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ).returncode
+        == 0
+    )
+    if has_parent:
+        out = subprocess.check_output(
+            ["git", "-C", str(root), "diff", "--name-only", "HEAD~1..HEAD"],
+            text=True,
+        )
+        return sorted({line.strip() for line in out.splitlines() if line.strip()})
+    return []
+
+
+def compute_plan(
+    root: Path,
+    changed_files: list[str],
+    mode: str,
+    narrow: bool,
+    force_workspace: bool,
+) -> dict[str, Any]:
+    members = load_workspace_members(root)
+    all_names = {m["name"] for m in members}
+    dir_to_member = {m["rel_dir"]: m for m in members}
+    name_to_member = {m["name"]: m for m in members}
+
+    # Reverse adjacency for all dependency edges (dependencies + dev-dependencies)
+    rev_graph: dict[str, set[str]] = {n: set() for n in all_names}
+    for m in members:
+        deps = collect_crate_deps(m["manifest"], include_dev=True) & all_names
+        for dep in deps:
+            rev_graph[dep].add(m["name"])
+
+    direct_crates: set[str] = set()
+    global_trigger = force_workspace or mode == "workspace"
+    cargo_manifest_or_deny_changed = False
+
+    for f in changed_files:
+        if f in GLOBAL_TRIGGER_EXACT or f.startswith(GLOBAL_TRIGGER_PREFIXES):
+            global_trigger = True
+        if f.endswith("Cargo.toml") or f in ("Cargo.lock", "deny.toml"):
+            cargo_manifest_or_deny_changed = True
+        for rel_dir, member in dir_to_member.items():
+            if f == rel_dir or f.startswith(rel_dir + "/"):
+                direct_crates.add(member["name"])
+                break
+
+    if global_trigger:
+        affected_crates = sorted(all_names)
+        run_rust = True
+        full_workspace = True
+    else:
+        if mode == "direct":
+            affected_crates = sorted(direct_crates)
+        else:
+            seen = set(direct_crates)
+            stack = list(direct_crates)
+            while stack:
+                cur = stack.pop()
+                for nxt in rev_graph.get(cur, set()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            affected_crates = sorted(seen)
+        run_rust = len(affected_crates) > 0
+        full_workspace = len(affected_crates) == len(all_names) and run_rust
+
+    scope_flags = (
+        "--workspace"
+        if full_workspace
+        else " ".join(f"-p {name}" for name in affected_crates)
+    )
+
+    # Optional sub-target narrowing in direct mode
+    narrowed_targets: dict[str, list[str]] = {}
+    if run_rust and mode == "direct" and narrow and not global_trigger:
+        for crate_name in affected_crates:
+            member = name_to_member[crate_name]
+            rel_dir = member["rel_dir"]
+            crate_files = [f for f in changed_files if f.startswith(rel_dir + "/")]
+            if not crate_files:
+                continue
+            test_dir = member["dir"] / "tests"
+            available_tests = (
+                {p.stem for p in test_dir.glob("*.rs")} if test_dir.is_dir() else set()
+            )
+            only_tests = all(f.startswith(f"{rel_dir}/tests/") for f in crate_files)
+            if only_tests:
+                targets = []
+                for f in crate_files:
+                    stem = Path(f).stem
+                    if stem in available_tests:
+                        targets.extend(["--test", stem])
+                if targets:
+                    narrowed_targets[crate_name] = targets
+                continue
+
+            if crate_name == "tars-cli" and all(
+                f.startswith(f"{rel_dir}/src/cli/") for f in crate_files
+            ):
+                targets = ["--bins"]
+                for f in crate_files:
+                    stem = Path(f).stem
+                    for cand in (f"cli_{stem}", f"{stem}_cli", stem):
+                        if cand in available_tests:
+                            targets.extend(["--test", cand])
+                narrowed_targets[crate_name] = targets
+
+    run_cli_smoke = full_workspace or ("tars-cli" in affected_crates)
+    run_bwrap = full_workspace or bool(set(affected_crates) & BWRAP_CRATES)
+    run_deny = full_workspace or cargo_manifest_or_deny_changed
+
+    return {
+        "mode": mode,
+        "changed_files": changed_files,
+        "direct_crates": sorted(direct_crates),
+        "affected_crates": affected_crates,
+        "run_rust": run_rust,
+        "full_workspace": full_workspace,
+        "scope_flags": scope_flags,
+        "narrowed_targets": narrowed_targets,
+        "run_cli_smoke": run_cli_smoke,
+        "run_bwrap": run_bwrap,
+        "run_deny": run_deny,
+    }
+
+
+def build_commands(plan: dict[str, Any]) -> list[list[str]]:
+    cmds: list[list[str]] = [[sys.executable, str(SCRIPT_DIR / "check-workspace.py")]]
+    if not plan["run_rust"]:
+        return cmds
+
+    scope_args = ["--workspace"] if plan["full_workspace"] else [
+        arg for p in plan["affected_crates"] for arg in ("-p", p)
+    ]
+
+    if plan["mode"] in ("affected", "workspace"):
+        cmds.append(["cargo", "fmt", "--all", "--check"])
+
+    cmds.append(
+        ["cargo", "clippy", *scope_args, "--locked", "--all-targets", "--", "-D", "warnings"]
+    )
+
+    if plan["mode"] in ("affected", "workspace"):
+        cmds.append(
+            ["cargo", "doc", *scope_args, "--locked", "--no-deps"]
+        )
+
+    narrowed: dict[str, list[str]] = plan.get("narrowed_targets", {})
+    if plan["mode"] == "direct" and narrowed:
+        other = [p for p in plan["affected_crates"] if p not in narrowed]
+        if other:
+            other_args = [arg for p in other for arg in ("-p", p)]
+            cmds.append(["cargo", "test", *other_args, "--locked"])
+        for crate_name, t_args in sorted(narrowed.items()):
+            cmds.append(["cargo", "test", "-p", crate_name, *t_args, "--locked"])
+    else:
+        cmds.append(["cargo", "test", *scope_args, "--locked"])
+
+    return cmds
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Run or plan change-scoped Cargo checks.")
+    parser.add_argument(
+        "--mode",
+        choices=("direct", "affected", "workspace"),
+        default="direct",
+        help="direct=changed crates only; affected=reverse dep closure; workspace=all crates",
+    )
+    parser.add_argument(
+        "--narrow",
+        action="store_true",
+        help="in direct mode, narrow CLI/integration-test targets for edited files",
+    )
+    parser.add_argument("--base", help="git base ref to diff against HEAD")
+    parser.add_argument("--files", nargs="+", help="explicit changed file paths (relative to repo root)")
+    parser.add_argument("--dry-run", action="store_true", help="print plan and commands without running")
+    parser.add_argument("--ci-plan", action="store_true", help="print JSON CI plan without running Cargo")
+    parser.add_argument("--force-workspace", action="store_true", help="force full workspace scope")
+    parser.add_argument("--github-output", help="write GitHub Actions outputs to this file")
+    args = parser.parse_args(argv)
+
+    root = repo_root()
+    changed = sorted(args.files) if args.files is not None else detect_changed_files(root, args.base)
+    plan = compute_plan(root, changed, args.mode, args.narrow, args.force_workspace)
+    commands = build_commands(plan)
+    plan["commands"] = [" ".join(shlex.quote(tok) for tok in cmd) for cmd in commands]
+
+    if args.github_output:
+        out_path = Path(args.github_output)
+        with out_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"run_rust={'true' if plan['run_rust'] else 'false'}\n")
+            fh.write(f"full_workspace={'true' if plan['full_workspace'] else 'false'}\n")
+            fh.write(f"scope_flags={plan['scope_flags']}\n")
+            fh.write(f"run_cli_smoke={'true' if plan['run_cli_smoke'] else 'false'}\n")
+            fh.write(f"run_bwrap={'true' if plan['run_bwrap'] else 'false'}\n")
+            fh.write(f"run_deny={'true' if plan['run_deny'] else 'false'}\n")
+
+    if args.ci_plan or args.dry_run:
+        print(json.dumps(plan, indent=2))
+        return 0
+
+    for cmd in commands:
+        env = None
+        if len(cmd) >= 2 and cmd[0] == "cargo" and cmd[1] == "doc":
+            import os
+
+            env = os.environ.copy()
+            env["RUSTDOCFLAGS"] = "-D warnings"
+        print(f"+ {' '.join(shlex.quote(tok) for tok in cmd)}")
+        res = subprocess.run(cmd, cwd=str(root), env=env)
+        if res.returncode != 0:
+            return res.returncode
+
+    if not plan["run_rust"]:
+        print("scoped-test: no Rust crates affected; skipped Cargo build/clippy/test.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

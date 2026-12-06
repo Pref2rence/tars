@@ -23,3 +23,6 @@ uuid.workspace = true
 causa = { workspace = true, features = ["extensions"] }
 tempfile.workspace = true
 tokio.workspace = true
+
+[lints]
+workspace = true

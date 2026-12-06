@@ -51,3 +51,6 @@ tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"]
 # Test-only MCP server fixture; normal code uses Causa's client adapter.
 rmcp = { version = "3.11", features = ["server", "transport-async-rw"] }
 rusqlite.workspace = true
+
+[lints]
+workspace = true

@@ -22,3 +22,6 @@ test-support = []
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util"] }
+
+[lints]
+workspace = true
