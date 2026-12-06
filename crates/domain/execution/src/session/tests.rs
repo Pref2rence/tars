@@ -1,3 +1,4 @@
+use super::TurnEngine as Session;
 use super::*;
 use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock, TurnId};
 use causa::runtime::{TurnRunOptions, TurnRunner};

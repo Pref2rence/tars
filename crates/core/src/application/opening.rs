@@ -341,7 +341,11 @@ pub(super) async fn initialize(
     let extra_tools = if definition.prelude.agents_enabled {
         crate::collaboration::collaboration_tools(
             crate::collaboration::CollaborationContext::for_entry(
-                Arc::downgrade(entry),
+                Arc::new(
+                    crate::application::coordinator::EntryCollaborationBackend::new(
+                        Arc::downgrade(entry),
+                    ),
+                ),
                 entry_id.clone(),
             ),
         )

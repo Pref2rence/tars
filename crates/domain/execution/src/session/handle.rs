@@ -23,8 +23,9 @@ impl SessionHandle {
         self.shared.progress.subscribe()
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_terminal(&self, work: &WorkRef, entered: Arc<Notify>, release: Arc<Notify>) {
+    /// Delay terminal state publication in tests until `release` is signaled.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_terminal(&self, work: &WorkRef, entered: Arc<Notify>, release: Arc<Notify>) {
         let state = self.shared.lock();
         let record = self.shared.record(&state, work).expect("test work");
         *record.before_publish.lock().expect("test hook") = Some((entered, release));
@@ -32,7 +33,8 @@ impl SessionHandle {
 
     // Application admission and forgetting share an outer coordination lock.
     // Reuse the retained table, including exact original block identities.
-    pub(crate) fn inspect_request(
+    /// Inspect retained admission state for `request.request_key` without mutating state.
+    pub fn inspect_request(
         &self,
         request: &SubmitRequest,
     ) -> Option<Result<WorkReceipt, SessionError>> {
@@ -50,7 +52,8 @@ impl SessionHandle {
         })
     }
 
-    pub(crate) fn begin_shutdown(&self) -> Option<WorkRef> {
+    /// Close admission and cancel active work during host shutdown, returning the active `WorkRef` if any.
+    pub fn begin_shutdown(&self) -> Option<WorkRef> {
         let mut state = self.shared.lock();
         state.closed = true;
         if let Some(work) = &state.active
@@ -61,7 +64,8 @@ impl SessionHandle {
         state.active.clone()
     }
 
-    pub(crate) async fn wait_finished(&self, work: &WorkRef) -> Result<(), SessionError> {
+    /// Await terminal completion for `work` without altering its unread status.
+    pub async fn wait_finished(&self, work: &WorkRef) -> Result<(), SessionError> {
         let record = {
             let state = self.shared.lock();
             self.shared.record(&state, work)?
@@ -79,7 +83,8 @@ impl SessionHandle {
         self.submit_with_prelude_updates(request, Vec::new())
     }
 
-    pub(crate) fn submit_with_prelude_updates(
+    /// Admit work while prepending atomic dynamic prelude update blocks in the same edit.
+    pub fn submit_with_prelude_updates(
         &self,
         request: SubmitRequest,
         prelude_updates: Vec<causa::kernel::ContextBlock>,
@@ -87,7 +92,8 @@ impl SessionHandle {
         self.submit_with_prelude_and_limits(request, prelude_updates, None)
     }
 
-    pub(crate) fn submit_with_max_rounds(
+    /// Admit work with an optional tighter model-round ceiling override.
+    pub fn submit_with_max_rounds(
         &self,
         request: SubmitRequest,
         max_model_rounds_override: Option<u32>,
@@ -95,7 +101,8 @@ impl SessionHandle {
         self.submit_with_prelude_and_limits(request, Vec::new(), max_model_rounds_override)
     }
 
-    pub(crate) fn submit_with_prelude_and_limits(
+    /// Admit work with optional prelude updates and optional model-round ceiling override.
+    pub fn submit_with_prelude_and_limits(
         &self,
         mut request: SubmitRequest,
         prelude_updates: Vec<causa::kernel::ContextBlock>,
@@ -183,14 +190,11 @@ impl SessionHandle {
             usage: Arc::new(Mutex::new(crate::usage::WorkUsage::default())),
             #[cfg(test)]
             abort: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_publish: Mutex::new(None),
         });
-        if let Some(runtime) = &self.shared.compaction {
-            runtime.set_current_work_inputs(&original_blocks);
-        }
-        if let Some(inputs) = &self.shared.protected_inputs {
-            inputs.set(&original_blocks);
+        if let Some(hook) = &self.shared.lifecycle_hook {
+            hook.on_work_admitted(&original_blocks);
         }
         state
             .keys
@@ -239,7 +243,8 @@ impl SessionHandle {
         )
     }
 
-    pub(crate) fn peek_observation(&self, work: &WorkRef) -> Result<WorkObservation, SessionError> {
+    /// Peek at retained progress without marking terminal work as read.
+    pub fn peek_observation(&self, work: &WorkRef) -> Result<WorkObservation, SessionError> {
         let state = self.shared.lock();
         Ok(self.shared.record(&state, work)?.snapshot())
     }
@@ -254,7 +259,7 @@ impl SessionHandle {
     }
 
     /// Release facts for every retained work, in stable creation order.
-    pub(crate) fn retained(&self) -> Vec<crate::session::RetainedWork> {
+    pub fn retained(&self) -> Vec<crate::session::RetainedWork> {
         let state = self.shared.lock();
         let mut works: Vec<_> = state
             .records

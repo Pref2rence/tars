@@ -11,6 +11,7 @@ description = "Shared internal application core for TARS"
 tars-kernel.workspace = true
 tars-catalog.workspace = true
 tars-governance.workspace = true
+tars-execution.workspace = true
 tars-sandbox = { path = "../sandbox" }
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
@@ -43,6 +44,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 # tars-core do not enable it.
 tars-sandbox = { path = "../sandbox", features = ["test-support"] }
 tars-governance = { workspace = true, features = ["test-support"] }
+tars-execution = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
 # Test-only MCP server fixture; normal code uses Causa's client adapter.
 rmcp = { version = "3.11", features = ["server", "transport-async-rw"] }

@@ -2508,6 +2508,7 @@ dependencies = [
  "similar",
  "tar",
  "tars-catalog",
+ "tars-execution",
  "tars-governance",
  "tars-kernel",
  "tars-sandbox",
@@ -2518,6 +2519,23 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "tars-execution"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "causa",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tars-catalog",
+ "tars-kernel",
+ "thiserror",
+ "tokio",
+ "tokio-util",
  "uuid",
 ]
 

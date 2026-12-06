@@ -59,7 +59,9 @@ fn collaboration_tools_are_marked_read_only_managed_and_reject_spoofed_fields() 
     rt.block_on(async {
         let host = SessionHost::new(None);
         let tools = collaboration_tools(CollaborationContext::for_entry(
-            std::sync::Weak::new(),
+            std::sync::Arc::new(crate::application::EntryCollaborationBackend::new(
+                std::sync::Weak::new(),
+            )),
             "entry-id".into(),
         ));
         assert_eq!(tools.len(), 4);

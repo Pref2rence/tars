@@ -55,7 +55,7 @@ pub enum ProgressUpdate {
     Tool(super::ToolProgress),
     /// Advisory context-compaction lifecycle; reliable facts remain the Context
     /// returned by the work and the saved record.
-    Compaction(crate::compact::CompactionProgress),
+    Compaction(tars_kernel::history::CompactionProgress),
 }
 
 /// One retained work's release facts, without its original materials.

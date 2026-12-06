@@ -1,13 +1,14 @@
+use super::TurnEngine as Session;
+use super::test_support::{Ending, ScriptGateway, final_output, runner};
 use super::*;
 use causa::kernel::{
-    CallControl, Context, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
-    ModelOutput, ModelRef, ModelRequest, ModelResponse, ModelStopReason, ModelStream, StreamDelta,
+    CallControl, Context, ModelGateway, ModelInvokeError, ModelOutput, ModelRef, ModelRequest,
+    ModelStopReason, ModelStream, StreamDelta,
 };
 use causa::runtime::{
     RunEvent, RunObserver, ToolExecutor, ToolExecutorOptions, TurnResult, TurnRunOptions,
     TurnRunner,
 };
-use futures_util::StreamExt;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -15,76 +16,6 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
 
-#[derive(Clone, Copy)]
-pub(crate) enum Ending {
-    Complete,
-    Error,
-    Eof,
-}
-
-pub(crate) struct ScriptGateway {
-    pub deltas: Vec<StreamDelta>,
-    pub ending: Ending,
-    pub release: Option<Arc<Notify>>,
-    pub calls: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl ModelGateway for ScriptGateway {
-    async fn invoke(
-        &self,
-        _: &ModelRequest,
-        _: &CallControl,
-    ) -> Result<ModelOutput, ModelInvokeError> {
-        panic!("Session must use gateway.stream through run_streaming");
-    }
-    async fn stream(
-        &self,
-        _: &ModelRequest,
-        _: &CallControl,
-    ) -> Result<ModelStream, ModelInvokeError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let release = self.release.clone();
-        let ending = self.ending;
-        Ok(Box::pin(
-            futures_util::stream::iter(self.deltas.clone()).chain(
-                futures_util::stream::once(async move {
-                    if let Some(release) = release {
-                        release.notified().await;
-                    }
-                    match ending {
-                        Ending::Complete => Some(StreamDelta::Done {
-                            final_output: final_output(),
-                        }),
-                        Ending::Error => Some(StreamDelta::Error {
-                            error: ModelInvokeError::new(
-                                ModelInvokeErrorKind::Permanent,
-                                "script stream failure",
-                            ),
-                        }),
-                        Ending::Eof => None,
-                    }
-                })
-                .filter_map(futures_util::future::ready),
-            ),
-        ))
-    }
-}
-
-pub(crate) fn final_output() -> ModelOutput {
-    ModelOutput::new(
-        ModelResponse {
-            items: vec![ModelItem::text("authoritative saved output")],
-        },
-        ModelStopReason::EndTurn,
-    )
-}
-pub(crate) fn runner(gateway: ScriptGateway) -> Arc<TurnRunner> {
-    Arc::new(TurnRunner::new(
-        Arc::new(gateway),
-        Arc::new(ToolExecutor::new(vec![], ToolExecutorOptions::default()).unwrap()),
-    ))
-}
 fn session(gateway: ScriptGateway, previous: Option<Arc<RunObserver>>) -> Session {
     let runner = runner(gateway);
     Session::new(

@@ -1,17 +1,12 @@
+use super::backend::{
+    CollaborationBackend, CollaborationError, MessageAgentRequest, OperationOutcome,
+    SpawnAgentOutcome, SpawnAgentRequest,
+};
 use super::definitions::collaboration_tool_definitions;
-use crate::agents::{AgentPreset, ModelConfigInput, resolve_model_override};
-use crate::application::{
-    CoordinatorError, Entry, MessageAgentRequest, OperationOutcome, SpawnAgentOutcome,
-    SpawnAgentRequest,
-};
-use crate::definition::{
-    BuiltinTool, ChildNarrowingRequest, SessionDefinition, WorkspaceTool, permission_mode_rank,
-};
 use crate::events::{
     AgentInteraction, MAX_READ_AGENT_PAGE_BYTES, OnParentComplete, OperationExecutionMode,
     OperationStatus,
 };
-use crate::permission::PermissionMode;
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Tool, ToolCallContext, ToolDefinition, ToolMetadata, ToolOutput,
@@ -19,36 +14,44 @@ use causa::kernel::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
+use tars_catalog::agents::ModelConfigInput;
+use tars_catalog::agents::{AgentPreset, resolve_model_override};
+use tars_kernel::definition::{
+    BuiltinTool, ChildNarrowingRequest, CodeExecutionSettings, SessionDefinition, WorkspaceTool,
+    min_limit, permission_mode_rank,
+};
+use tars_kernel::policy::PermissionMode;
+use tars_kernel::tool::{ReadOnlyManagedTool, managed_tool_metadata};
 
 const MAX_TIMEOUT_SECS: u64 = 86_400;
 
 /// Trusted runtime caller identity bound at assembly time (never supplied by model arguments).
 #[derive(Clone)]
-pub(crate) struct CollaborationContext {
-    entry: Weak<Entry>,
+pub struct CollaborationContext {
+    backend: Arc<dyn CollaborationBackend>,
     caller_agent_id: String,
     caller_operation_id: Arc<Mutex<Option<String>>>,
 }
 
 impl CollaborationContext {
     /// Creates a collaboration context for the session's root/entry agent (`caller_operation_id` is `None`).
-    pub(crate) fn for_entry(entry: Weak<Entry>, entry_agent_id: String) -> Self {
+    pub fn for_entry(backend: Arc<dyn CollaborationBackend>, entry_agent_id: String) -> Self {
         Self {
-            entry,
+            backend,
             caller_agent_id: entry_agent_id,
             caller_operation_id: Arc::new(Mutex::new(None)),
         }
     }
 
     /// Creates a collaboration context for a child agent whose active `operation_id` is updated per run.
-    pub(crate) fn for_child(
-        entry: Weak<Entry>,
+    pub fn for_child(
+        backend: Arc<dyn CollaborationBackend>,
         child_agent_id: String,
         caller_operation_id: Arc<Mutex<Option<String>>>,
     ) -> Self {
         Self {
-            entry,
+            backend,
             caller_agent_id: child_agent_id,
             caller_operation_id,
         }
@@ -63,7 +66,7 @@ impl CollaborationContext {
 }
 
 /// Constructs the 4 collaboration tools bound to `ctx`.
-pub(crate) fn collaboration_tools(ctx: CollaborationContext) -> Vec<Arc<dyn Tool>> {
+pub fn collaboration_tools(ctx: CollaborationContext) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(SpawnAgentTool { ctx: ctx.clone() }),
         Arc::new(MessageAgentTool { ctx: ctx.clone() }),
@@ -132,7 +135,7 @@ impl Tool for SpawnAgentTool {
     }
 
     fn metadata(&self) -> ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        managed_tool_metadata(Arc::new(ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -185,56 +188,30 @@ impl Tool for SpawnAgentTool {
             );
         }
 
-        let Some(entry) = self.ctx.entry.upgrade() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session instance is no longer active",
-            );
+        let spawn_ctx = match self
+            .ctx
+            .backend
+            .resolve_caller_spawn_context(&self.ctx.caller_agent_id, args.agent.trim())
+        {
+            Ok(ctx) => ctx,
+            Err(err) => return backend_error_result(call, err),
         };
-        let Some(coord) = entry.coordinator.get().cloned() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session coordinator is unavailable",
-            );
-        };
-
-        let preset = {
-            let guard = entry.agent_registry.read().expect("agent registry lock");
-            guard.get(args.agent.trim()).cloned()
-        };
-        let Some(preset) = preset else {
-            return error_result(
-                call,
-                ToolResultStatus::Rejected,
-                format!("unknown or untrusted agent preset '{}'", args.agent),
-            );
-        };
-
-        let (caller_def, caller_live_mode) =
-            match coord.caller_definition_and_mode(&self.ctx.caller_agent_id) {
-                Ok(pair) => pair,
-                Err(err) => return coordinator_error_result(call, err),
-            };
 
         let model_override = match resolve_model_override(
-            &caller_def,
-            preset.model.as_ref(),
+            &spawn_ctx.caller_definition,
+            spawn_ctx.preset.model.as_ref(),
             args.model.as_ref(),
-            &entry.model_profiles,
+            &spawn_ctx.model_profiles,
         ) {
             Ok(over) => over,
             Err(err) => return error_result(call, ToolResultStatus::Rejected, err.to_string()),
         };
 
-        let caller_permits_ask_user =
-            coord.agent_permits_ask_user(&entry, &self.ctx.caller_agent_id);
         let narrowing = match build_narrowing_request(
-            &caller_def,
-            caller_live_mode,
-            caller_permits_ask_user,
-            &preset,
+            &spawn_ctx.caller_definition,
+            spawn_ctx.caller_live_mode,
+            spawn_ctx.caller_permits_ask_user,
+            &spawn_ctx.preset,
             model_override,
         ) {
             Ok(req) => req,
@@ -244,7 +221,7 @@ impl Tool for SpawnAgentTool {
         let interaction = match args.reusable {
             Some(true) => AgentInteraction::Reusable,
             Some(false) => AgentInteraction::SingleWork,
-            None => preset.default_interaction,
+            None => spawn_ctx.preset.default_interaction,
         };
         let execution_mode = OperationExecutionMode::Background;
         let on_parent_complete = args
@@ -255,9 +232,9 @@ impl Tool for SpawnAgentTool {
             caller_agent_id: self.ctx.caller_agent_id.clone(),
             caller_operation_id: self.ctx.active_operation_id(),
             source_block_id: Some(call.call_block_id.0.to_string()),
-            name: preset.name.clone(),
-            preset_name: Some(preset.name),
-            role_prompt: preset.role_prompt,
+            name: spawn_ctx.preset.name.clone(),
+            preset_name: Some(spawn_ctx.preset.name),
+            role_prompt: spawn_ctx.preset.role_prompt,
             prompt: args.prompt,
             narrowing,
             interaction,
@@ -268,12 +245,14 @@ impl Tool for SpawnAgentTool {
             coalesce_key: None,
         };
 
-        match coord
-            .spawn_agent_with_cancel(req, control.cancellation_token().clone())
+        match self
+            .ctx
+            .backend
+            .spawn_agent(req, control.cancellation_token().clone())
             .await
         {
             Ok(outcome) => spawn_outcome_result(call, outcome),
-            Err(err) => coordinator_error_result(call, err),
+            Err(err) => backend_error_result(call, err),
         }
     }
 }
@@ -292,7 +271,7 @@ impl Tool for MessageAgentTool {
     }
 
     fn metadata(&self) -> ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        managed_tool_metadata(Arc::new(ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -345,21 +324,6 @@ impl Tool for MessageAgentTool {
             );
         }
 
-        let Some(entry) = self.ctx.entry.upgrade() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session instance is no longer active",
-            );
-        };
-        let Some(coord) = entry.coordinator.get().cloned() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session coordinator is unavailable",
-            );
-        };
-
         let req = MessageAgentRequest {
             caller_agent_id: self.ctx.caller_agent_id.clone(),
             caller_operation_id: self.ctx.active_operation_id(),
@@ -375,12 +339,14 @@ impl Tool for MessageAgentTool {
             coalesce_key: None,
         };
 
-        match coord
-            .message_agent_with_cancel(req, control.cancellation_token().clone())
+        match self
+            .ctx
+            .backend
+            .message_agent(req, control.cancellation_token().clone())
             .await
         {
             Ok(outcome) => spawn_outcome_result(call, outcome),
-            Err(err) => coordinator_error_result(call, err),
+            Err(err) => backend_error_result(call, err),
         }
     }
 }
@@ -399,7 +365,7 @@ impl Tool for ReadAgentTool {
     }
 
     fn metadata(&self) -> ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        managed_tool_metadata(Arc::new(ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -436,24 +402,14 @@ impl Tool for ReadAgentTool {
             );
         }
 
-        let Some(entry) = self.ctx.entry.upgrade() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session instance is no longer active",
-            );
-        };
-        let Some(coord) = entry.coordinator.get().cloned() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session coordinator is unavailable",
-            );
-        };
-
         let offset = args.offset_bytes.unwrap_or(0);
         let limit = args.limit_bytes.unwrap_or(MAX_READ_AGENT_PAGE_BYTES);
-        match coord.read_agent(&args.operation_id, offset, limit).await {
+        match self
+            .ctx
+            .backend
+            .read_agent(&args.operation_id, offset, limit)
+            .await
+        {
             Ok(res) => ToolResultPayload::new(
                 call.call_block_id,
                 ToolResultStatus::Succeeded,
@@ -469,7 +425,7 @@ impl Tool for ReadAgentTool {
                     "error": res.error,
                 })),
             ),
-            Err(err) => coordinator_error_result(call, err),
+            Err(err) => backend_error_result(call, err),
         }
     }
 }
@@ -488,7 +444,7 @@ impl Tool for CancelAgentTool {
     }
 
     fn metadata(&self) -> ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        managed_tool_metadata(Arc::new(ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -518,22 +474,7 @@ impl Tool for CancelAgentTool {
             );
         }
 
-        let Some(entry) = self.ctx.entry.upgrade() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session instance is no longer active",
-            );
-        };
-        let Some(coord) = entry.coordinator.get().cloned() else {
-            return error_result(
-                call,
-                ToolResultStatus::Failed,
-                "session coordinator is unavailable",
-            );
-        };
-
-        match coord.cancel_agent(&args.operation_id).await {
+        match self.ctx.backend.cancel_agent(&args.operation_id).await {
             Ok(outcome) => ToolResultPayload::new(
                 call.call_block_id,
                 ToolResultStatus::Succeeded,
@@ -545,7 +486,7 @@ impl Tool for CancelAgentTool {
                     "error": outcome.error,
                 })),
             ),
-            Err(err) => coordinator_error_result(call, err),
+            Err(err) => backend_error_result(call, err),
         }
     }
 }
@@ -555,7 +496,7 @@ fn build_narrowing_request(
     caller_live_mode: PermissionMode,
     caller_permits_ask_user: bool,
     preset: &AgentPreset,
-    model_override: Option<crate::definition::ChildModelOverride>,
+    model_override: Option<tars_kernel::definition::ChildModelOverride>,
 ) -> Result<ChildNarrowingRequest, String> {
     let inherited_live_mode = (permission_mode_rank(caller_live_mode)
         < permission_mode_rank(caller_def.initial_permission_mode()))
@@ -563,7 +504,7 @@ fn build_narrowing_request(
 
     let max_model_rounds = preset
         .max_model_rounds
-        .map(|r| crate::definition::min_limit(Some(r), caller_def.max_model_rounds).unwrap_or(r));
+        .map(|r| min_limit(Some(r), caller_def.max_model_rounds).unwrap_or(r));
     let work_timeout_secs = preset
         .timeout_secs
         .map(|t| match caller_def.work_timeout_secs {
@@ -581,7 +522,7 @@ fn build_narrowing_request(
         let code_execution = if caller_def.code_execution.is_some() {
             None
         } else {
-            Some(Some(crate::definition::CodeExecutionSettings::default()))
+            Some(Some(CodeExecutionSettings::default()))
         };
         return Ok(ChildNarrowingRequest {
             model_override,
@@ -724,19 +665,11 @@ fn completed_outcome_result(call: &ToolCallContext, op: OperationOutcome) -> Too
     )
 }
 
-fn coordinator_error_result(call: &ToolCallContext, err: CoordinatorError) -> ToolResultPayload {
+fn backend_error_result(call: &ToolCallContext, err: CollaborationError) -> ToolResultPayload {
     let status = match &err {
-        CoordinatorError::Cancelled => ToolResultStatus::Cancelled,
-        CoordinatorError::Narrowing(_)
-        | CoordinatorError::DepthExceeded { .. }
-        | CoordinatorError::CapabilityMismatch(_)
-        | CoordinatorError::DedupConflict { .. }
-        | CoordinatorError::PromptTooLarge { .. }
-        | CoordinatorError::InputTooLarge { .. }
-        | CoordinatorError::SelfDelegation
-        | CoordinatorError::DelegationCycle
-        | CoordinatorError::NotReusable(_) => ToolResultStatus::Rejected,
-        _ => ToolResultStatus::Failed,
+        CollaborationError::Cancelled(_) => ToolResultStatus::Cancelled,
+        CollaborationError::Rejected(_) => ToolResultStatus::Rejected,
+        CollaborationError::Failed(_) => ToolResultStatus::Failed,
     };
     error_result(call, status, err.to_string())
 }
@@ -760,4 +693,94 @@ fn error_result(
         status,
         ToolOutput::new(json!({ "error": message.into() })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collaboration::backend::CallerSpawnContext;
+    use causa::kernel::{BlockId, CancellationToken, ToolCallPayload};
+    use tars_kernel::tool::ManagedTool;
+
+    struct StubBackend;
+
+    #[async_trait]
+    impl CollaborationBackend for StubBackend {
+        fn resolve_caller_spawn_context(
+            &self,
+            _caller_agent_id: &str,
+            preset_name: &str,
+        ) -> Result<CallerSpawnContext, CollaborationError> {
+            Err(CollaborationError::Rejected(format!(
+                "unknown preset '{preset_name}'"
+            )))
+        }
+
+        async fn spawn_agent(
+            &self,
+            _req: SpawnAgentRequest,
+            _cancel: CancellationToken,
+        ) -> Result<SpawnAgentOutcome, CollaborationError> {
+            Err(CollaborationError::Failed("unused".into()))
+        }
+
+        async fn message_agent(
+            &self,
+            _req: MessageAgentRequest,
+            _cancel: CancellationToken,
+        ) -> Result<SpawnAgentOutcome, CollaborationError> {
+            Err(CollaborationError::Failed("unused".into()))
+        }
+
+        async fn read_agent(
+            &self,
+            _operation_id: &str,
+            _offset_bytes: usize,
+            _limit_bytes: usize,
+        ) -> Result<super::super::backend::ReadAgentResult, CollaborationError> {
+            Err(CollaborationError::Cancelled("cancelled read".into()))
+        }
+
+        async fn cancel_agent(
+            &self,
+            _operation_id: &str,
+        ) -> Result<OperationOutcome, CollaborationError> {
+            Err(CollaborationError::Failed("backend unavailable".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn collaboration_tools_route_readonly_metadata_and_backend_errors() {
+        let tools = collaboration_tools(CollaborationContext::for_entry(
+            Arc::new(StubBackend),
+            "entry".into(),
+        ));
+        assert_eq!(tools.len(), 4);
+        for tool in &tools {
+            let managed = tool
+                .metadata()
+                .get::<Arc<dyn ManagedTool>>()
+                .cloned()
+                .expect("managed metadata");
+            assert_eq!(
+                managed.classify(&json!({})).class,
+                tars_kernel::policy::ToolPermissionClass::KnownReadOnly
+            );
+        }
+
+        let control = CallControl::new(CancellationToken::new(), None);
+        let read_call = ToolCallContext::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            ToolCallPayload::new("read_agent", json!({ "operation_id": "op-1" })),
+        );
+        let read_res = tools[2].execute(&read_call, &control, None).await;
+        assert_eq!(read_res.status, ToolResultStatus::Cancelled);
+
+        let cancel_call = ToolCallContext::new(
+            BlockId::new(uuid::Uuid::now_v7()),
+            ToolCallPayload::new("cancel_agent", json!({ "operation_id": "op-1" })),
+        );
+        let cancel_res = tools[3].execute(&cancel_call, &control, None).await;
+        assert_eq!(cancel_res.status, ToolResultStatus::Failed);
+    }
 }

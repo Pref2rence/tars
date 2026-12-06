@@ -45,8 +45,6 @@ pub(crate) mod spill;
 pub(crate) mod summary;
 pub(crate) mod trim;
 
-use serde::{Deserialize, Serialize};
-
 pub(crate) use artifacts::HistoryArtifacts;
 pub(crate) use block_text::block_to_text;
 pub use estimate::{ContextBreakdown, estimate_context_breakdown};
@@ -62,131 +60,8 @@ pub(crate) use runtime::CompactionRuntime;
 pub use segment::fixed_prefix_end;
 pub(crate) use spill::OutputSpillProcessor;
 pub use summary::SUMMARY_SOURCE;
+pub use tars_kernel::history::{CompactionAbandon, CompactionProgress, HistoryTrigger};
 pub(crate) use trim::ProtectedInputs;
-
-/// Why a compaction attempt was abandoned before editing the Context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompactionAbandon {
-    /// The summary came back empty or blank.
-    EmptySummary,
-    /// The brief reply called a tool, so it is not a finished brief.
-    ToolCall,
-    /// The replacement estimate is not smaller than the estimate before it.
-    NoShrink,
-    /// The summary model call failed or was stopped by the turn's control.
-    RequestFailed,
-    /// Current materials still contain tool declarations without results.
-    UnpairedMaterials,
-    /// The rewrite record file could not be written.
-    UnwritableHistory,
-    /// The replacement edit was rejected; the record file was deleted.
-    EditRejected,
-    /// The session has no persistent history directory.
-    Unavailable,
-    /// The leading system blocks and tool declarations alone are over half
-    /// the trigger line, so no summary could help; reported once per session.
-    PrefixTooLarge,
-}
-
-impl CompactionAbandon {
-    /// Stable lower-case name used in progress and diagnostics.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::EmptySummary => "empty_summary",
-            Self::ToolCall => "tool_call",
-            Self::NoShrink => "no_shrink",
-            Self::RequestFailed => "request_failed",
-            Self::UnpairedMaterials => "unpaired_materials",
-            Self::UnwritableHistory => "unwritable_history",
-            Self::EditRejected => "edit_rejected",
-            Self::Unavailable => "unavailable",
-            Self::PrefixTooLarge => "prefix_too_large",
-        }
-    }
-}
-
-/// Advisory compaction lifecycle carried through `WorkProgress`.
-///
-/// Like other progress observations this is losable: reliable facts remain the
-/// returned Context and the saved record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CompactionProgress {
-    /// A summary request is about to start; nothing has changed yet.
-    Started {
-        /// What asked for this attempt.
-        trigger: HistoryTrigger,
-        /// Estimated request size before this attempt.
-        estimate_before: u64,
-    },
-    /// The Context was replaced; the record's index entry is saved with the next save.
-    Finished {
-        /// What asked for this attempt.
-        trigger: HistoryTrigger,
-        /// Estimated request size before this attempt.
-        estimate_before: u64,
-        /// Estimated request size after this attempt.
-        estimate_after: u64,
-        /// Identity of the rewrite record that holds the replaced material.
-        record: String,
-    },
-    /// Old or superseded tool results were folded into compact stubs without a
-    /// model call; the record's index entry is saved with the next save.
-    MicroCompacted {
-        /// What asked for this attempt.
-        trigger: HistoryTrigger,
-        /// Estimated request size before micro-compaction.
-        estimate_before: u64,
-        /// Estimated request size after micro-compaction.
-        estimate_after: u64,
-        /// Number of `ToolResult` blocks folded into stubs.
-        cleared_results: usize,
-        /// Identity of the rewrite record that holds the replaced material.
-        record: String,
-    },
-    /// The attempt stopped without touching the Context.
-    Abandoned {
-        /// What asked for this attempt.
-        trigger: HistoryTrigger,
-        /// Why it stopped.
-        reason: CompactionAbandon,
-    },
-    /// This round's request frame was temporarily trimmed on a copy because
-    /// the full frame exceeded the context window; the Context and history
-    /// remain unchanged.
-    Trimmed {
-        /// Estimated request size before trimming.
-        before_tokens: u64,
-        /// Estimated request size after trimming.
-        after_tokens: u64,
-    },
-}
-
-/// What triggered one compaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum HistoryTrigger {
-    /// The request estimate crossed the configured threshold.
-    Auto,
-    /// The previous round ended on the provider's context-window limit.
-    Passive,
-    /// A user asked for compaction explicitly.
-    Manual,
-    /// A trigger written by a newer version this one does not know.
-    #[serde(other)]
-    Unknown,
-}
-
-impl HistoryTrigger {
-    /// Stable lower-case name used by history documents and progress.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Passive => "passive",
-            Self::Manual => "manual",
-            Self::Unknown => "unknown",
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests;

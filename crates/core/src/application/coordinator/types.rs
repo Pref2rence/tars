@@ -2,16 +2,19 @@
 
 use crate::application::ApplicationError;
 use crate::application::repair::RepairError;
-use crate::definition::{ChildNarrowingRequest, NarrowingError};
+use crate::definition::NarrowingError;
 use crate::events::{
-    AgentInteraction, DEFAULT_DELEGATION_MAX_DEPTH, DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
+    DEFAULT_DELEGATION_MAX_DEPTH, DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
     DEFAULT_MAX_ACTIVE_OPS_PER_AGENT, DEFAULT_MAX_AUTO_WAKEUPS, DEFAULT_SIBLING_DEBOUNCE_MS,
-    OnParentComplete, OperationExecutionMode, OperationStatus, Utf8PageSlice,
 };
 use crate::session::SessionError;
 use crate::store::StoreError;
 use std::sync::Arc;
 use std::time::Duration;
+pub use tars_execution::collaboration::{
+    MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome,
+    SpawnAgentRequest,
+};
 
 /// Default operation timeout in seconds when neither request nor parent sets a tighter bound.
 pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 600;
@@ -44,118 +47,6 @@ impl Default for CoordinatorConfig {
             default_operation_timeout_secs: DEFAULT_OPERATION_TIMEOUT_SECS,
         }
     }
-}
-
-/// Request to spawn a new child agent and admit its initial operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpawnAgentRequest {
-    /// Canonical identifier of the calling agent.
-    pub caller_agent_id: String,
-    /// Optional calling operation identifier; `None` when called from a root turn.
-    pub caller_operation_id: Option<String>,
-    /// Optional source `ToolCall` block identifier for idempotent deduplication.
-    pub source_block_id: Option<String>,
-    /// Human-readable agent name.
-    pub name: String,
-    /// Optional preset name from which the agent was created.
-    pub preset_name: Option<String>,
-    /// Optional frozen system role prompt prepended to the child's initial Context.
-    pub role_prompt: Option<String>,
-    /// Initial user prompt to submit to the child agent.
-    pub prompt: String,
-    /// Monotonic capability and permission narrowing bounds (`child <= parent`).
-    pub narrowing: ChildNarrowingRequest,
-    /// Interaction lifetime policy (`SingleWork` or `Reusable`).
-    pub interaction: AgentInteraction,
-    /// Whether the caller awaits completion (`Sync`) or returns immediately (`Background`).
-    pub execution_mode: OperationExecutionMode,
-    /// Policy applied to this operation if its parent completes normally.
-    pub on_parent_complete: OnParentComplete,
-    /// Optional operation timeout override in seconds (`<= parent` when parent sets one).
-    pub timeout_secs: Option<u64>,
-    /// Optional model round ceiling override (`<= parent.max_model_rounds`).
-    pub max_rounds: Option<u32>,
-    /// Optional coalescing key attached to background completion notifications.
-    pub coalesce_key: Option<String>,
-}
-
-/// Request to send follow-up instructions to an existing `Reusable` idle agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MessageAgentRequest {
-    /// Canonical identifier of the calling agent.
-    pub caller_agent_id: String,
-    /// Optional calling operation identifier; `None` when called from a root turn.
-    pub caller_operation_id: Option<String>,
-    /// Optional source `ToolCall` block identifier for idempotent deduplication.
-    pub source_block_id: Option<String>,
-    /// Canonical identifier of the target `Reusable` agent.
-    pub target_agent_id: String,
-    /// Follow-up prompt to submit to the target agent.
-    pub prompt: String,
-    /// Whether the caller awaits completion (`Sync`) or returns immediately (`Background`).
-    pub execution_mode: OperationExecutionMode,
-    /// Policy applied to this operation if its parent completes normally.
-    pub on_parent_complete: OnParentComplete,
-    /// Optional operation timeout override in seconds (`<= parent` and `<= target` bounds).
-    pub timeout_secs: Option<u64>,
-    /// Optional model round ceiling override (`<= caller` and `<= target` bounds).
-    pub max_rounds: Option<u32>,
-    /// Optional coalescing key attached to background completion notifications.
-    pub coalesce_key: Option<String>,
-}
-
-/// Immediate admission receipt returned for background operations.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationReceipt {
-    /// Canonical identifier of the target agent executing the operation.
-    pub agent_id: String,
-    /// Canonical identifier of the admitted operation.
-    pub operation_id: String,
-    /// Operation status at admission or replay.
-    pub status: OperationStatus,
-    /// Whether this receipt came from idempotent source-block deduplication replay.
-    pub replayed: bool,
-}
-
-/// Terminal archived outcome of a completed, cancelled, or failed operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationOutcome {
-    /// Canonical identifier of the target agent that executed the operation.
-    pub agent_id: String,
-    /// Canonical identifier of the operation.
-    pub operation_id: String,
-    /// Terminal lifecycle status.
-    pub status: OperationStatus,
-    /// Full archived output text produced by the operation, if any.
-    pub result_text: Option<String>,
-    /// Total UTF-8 byte length of `result_text` (`0` when `None`).
-    pub result_bytes: usize,
-    /// Optional error message when the operation did not complete normally.
-    pub error: Option<String>,
-}
-
-/// Result returned by [`crate::application::ManagedSession::spawn_agent`] or [`crate::application::ManagedSession::message_agent`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpawnAgentOutcome {
-    /// Returned immediately for `OperationExecutionMode::Background`.
-    Background(OperationReceipt),
-    /// Returned after operation settlement for `OperationExecutionMode::Sync`.
-    Completed(OperationOutcome),
-}
-
-/// Read-only paginated output view returned by [`crate::application::ManagedSession::read_agent`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadAgentResult {
-    /// Queried operation identifier.
-    pub operation_id: String,
-    /// Target agent identifier that owns this operation.
-    pub target_agent_id: String,
-    /// Current operation lifecycle status.
-    pub status: OperationStatus,
-    /// UTF-8 safe page slice of the archived output text.
-    pub page: Utf8PageSlice,
-    /// Optional archived error detail if the operation failed or faulted.
-    pub error: Option<String>,
 }
 
 /// Typed failures produced by multi-agent coordination, admission, isolation, and repair.

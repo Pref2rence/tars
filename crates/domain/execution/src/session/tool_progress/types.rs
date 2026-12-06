@@ -1,5 +1,5 @@
-use crate::policy::PermissionDecision;
 use causa::kernel::{BlockId, InvocationId, ToolResultStatus};
+use tars_kernel::policy::PermissionDecision;
 
 /// Observed execution/material phase, independent of work completion and saving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/domain/catalog", "crates/domain/governance", "crates/core", "crates/cli", "crates/tui", "crates/sandbox"]
+members = ["crates/kernel", "crates/domain/catalog", "crates/domain/governance", "crates/domain/execution", "crates/core", "crates/cli", "crates/tui", "crates/sandbox"]
 default-members = ["crates/cli"]
 
 [workspace.package]
@@ -15,6 +15,7 @@ causa = { version = "0.3", default-features = false }
 tars-kernel = { path = "crates/kernel" }
 tars-catalog = { path = "crates/domain/catalog" }
 tars-governance = { path = "crates/domain/governance" }
+tars-execution = { path = "crates/domain/execution" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process"] }
 tokio-util = { version = "0.7", features = ["rt"] }

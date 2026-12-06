@@ -1,22 +1,15 @@
+use super::engine::{BoxedAssemblyFuture, WorkLifecycleHook};
 use super::types::*;
+use crate::usage::{UsageHub, WorkUsage};
 use causa::kernel::{CallControl, Context, ContextBlock, ToolBatch, TurnId};
-use causa::runtime::{TurnRunOptions, TurnRunner};
 use std::collections::HashMap;
-use std::error::Error;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tars_kernel::ports::StreamRetryHook;
 use tokio::sync::{Notify, broadcast};
 
-type AssemblyFuture = Pin<
-    Box<
-        dyn Future<Output = Result<(Arc<TurnRunner>, TurnRunOptions), Box<dyn Error + Send + Sync>>>
-            + Send,
-    >,
->;
 pub(super) type Assemble =
-    dyn Fn(WorkRef, CallControl, super::ToolReporter) -> AssemblyFuture + Send + Sync;
+    dyn Fn(WorkRef, CallControl, super::ToolReporter) -> BoxedAssemblyFuture + Send + Sync;
 
 pub(super) struct Shared {
     pub conversation_id: ConversationId,
@@ -25,11 +18,9 @@ pub(super) struct Shared {
     pub config: SessionConfig,
     pub candidate: Arc<dyn Fn() -> TurnId + Send + Sync>,
     pub progress: broadcast::Sender<Arc<WorkProgress>>,
-    pub compaction: Option<Arc<crate::compact::CompactionRuntime>>,
-    pub protected_inputs: Option<Arc<crate::compact::ProtectedInputs>>,
-    pub reminder_runtime: Option<Arc<crate::reminder::ReminderRuntime>>,
-    pub usage: Arc<crate::usage::UsageHub>,
-    pub preview_reset_slot: Option<Arc<Mutex<Option<crate::assembly::StreamRetryHook>>>>,
+    pub usage: Arc<UsageHub>,
+    pub lifecycle_hook: Option<Arc<dyn WorkLifecycleHook>>,
+    pub preview_reset_slot: Option<Arc<Mutex<Option<StreamRetryHook>>>>,
 }
 pub(super) struct State {
     pub context: Option<Context>,
@@ -55,10 +46,10 @@ pub(super) struct Record {
     pub state: Mutex<WorkState>,
     pub changed: Notify,
     pub tools: super::ToolReporter,
-    pub usage: Arc<Mutex<crate::usage::WorkUsage>>,
+    pub usage: Arc<Mutex<WorkUsage>>,
     #[cfg(test)]
     pub abort: Mutex<Option<tokio::task::AbortHandle>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub before_publish: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
 }
 
@@ -102,19 +93,13 @@ impl Shared {
         if matches!(result, WorkResult::Faulted(_)) {
             state.faulted = true;
         }
-        if let Some(inputs) = &self.protected_inputs {
-            inputs.clear();
-        }
-        if let Some(runtime) = &self.compaction {
-            runtime.clear_current_work_inputs();
-            if context_window_exceeded(&result) {
-                // One forced compaction on the session's next round, even with
-                // automatic compaction switched off; failure does not retry.
-                runtime.request_force();
-            }
+        if let Some(hook) = &self.lifecycle_hook {
+            hook.on_work_finished(context_window_exceeded(&result));
         }
         self.usage.set_active_work(None);
-        self.usage.record_work_result(&result);
+        if matches!(result, WorkResult::Run(_)) {
+            self.usage.record_run_completed();
+        }
         state.context = context;
         if let Some(entry) = state.records.get_mut(&record.work.turn_id) {
             entry.uncommitted = uncommitted;

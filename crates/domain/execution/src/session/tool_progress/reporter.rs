@@ -38,7 +38,8 @@ struct Inner {
 pub struct ToolReporter(Arc<Inner>);
 
 impl ToolReporter {
-    pub(crate) fn new(work: WorkRef, sender: broadcast::Sender<Arc<WorkProgress>>) -> Self {
+    /// Construct a new bounded [`ToolReporter`] bound to `work` and progress `sender`.
+    pub fn new(work: WorkRef, sender: broadcast::Sender<Arc<WorkProgress>>) -> Self {
         Self(Arc::new(Inner {
             work,
             sender,
@@ -54,23 +55,27 @@ impl ToolReporter {
         }))
     }
 
-    pub(crate) fn waiting(&self, call: &ToolCallContext) {
+    /// Record that `call` is waiting for admission or confirmation.
+    pub fn waiting(&self, call: &ToolCallContext) {
         self.operation_stage(call, false);
         self.report(call, ToolPhase::Waiting, None);
     }
 
-    pub(crate) fn running(&self, call: &ToolCallContext) {
+    /// Record that `call` has acquired permits and begun executing.
+    pub fn running(&self, call: &ToolCallContext) {
         // Keep actual start information even when a controlled runner return
         // has already settled its conservative UnknownOutcome payload.
         self.operation_stage(call, true);
         self.report(call, ToolPhase::Running, None);
     }
 
-    pub(crate) fn returned(&self, call: &ToolCallContext, status: ToolResultStatus) {
+    /// Record that `call` produced an output payload with `status`.
+    pub fn returned(&self, call: &ToolCallContext, status: ToolResultStatus) {
         self.report(call, ToolPhase::Returned, Some(status));
     }
 
-    pub(crate) fn spawn_blocking<F, R>(&self, operation: F) -> JoinHandle<R>
+    /// Spawn a synchronous blocking job tracked under this work's shutdown drain barrier.
+    pub fn spawn_blocking<F, R>(&self, operation: F) -> JoinHandle<R>
     where
         F: FnOnce() -> R + Send + 'static,
         R: Send + 'static,
@@ -82,7 +87,8 @@ impl ToolReporter {
         self.0.tasks.spawn_blocking(operation)
     }
 
-    pub(crate) async fn drain(&self) {
+    /// Seal admission and await all spawned blocking jobs before work settlement.
+    pub async fn drain(&self) {
         {
             let mut sealed = self.0.sealed.lock().expect("tool task admission");
             *sealed = true;
@@ -92,10 +98,10 @@ impl ToolReporter {
     }
 
     /// Broadcast one advisory compaction observation for this work.
-    pub(crate) fn compaction(
+    pub fn compaction(
         &self,
         invocation_id: InvocationId,
-        progress: crate::compact::CompactionProgress,
+        progress: tars_kernel::history::CompactionProgress,
     ) {
         let _ = self.0.sender.send(std::sync::Arc::new(WorkProgress {
             work: self.0.work.clone(),
@@ -104,7 +110,8 @@ impl ToolReporter {
         }));
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<ToolProgressSnapshot> {
+    /// Snapshot currently retained bounded tool declarations and states.
+    pub fn snapshot(&self) -> Arc<ToolProgressSnapshot> {
         Arc::new(
             self.0
                 .state
@@ -115,7 +122,8 @@ impl ToolReporter {
         )
     }
 
-    pub(crate) fn freeze(&self) {
+    /// Freeze the retained snapshot once blocking tasks drain at work settlement.
+    pub fn freeze(&self) {
         let mut state = self
             .0
             .state
@@ -181,7 +189,7 @@ impl ToolReporter {
     }
 
     /// Maps runner events onto the updates below, which tests call directly with facts.
-    pub(crate) fn observe(&self, event: &RunEvent<'_>) {
+    pub fn observe(&self, event: &RunEvent<'_>) {
         match event {
             RunEvent::ToolBatchReady {
                 invocation_id,
@@ -202,14 +210,15 @@ impl ToolReporter {
         }
     }
 
-    pub(crate) fn batch_ready(&self, invocation_id: &InvocationId, batch: &ToolBatch) {
+    /// Record all declarations in a dispatched tool batch as `Waiting`.
+    pub fn batch_ready(&self, invocation_id: &InvocationId, batch: &ToolBatch) {
         for entry in batch.calls() {
             self.update(entry.call(), invocation_id, ToolPhase::Waiting, None, false);
         }
     }
 
     /// Settled calls keep this result; later wrapper callbacks cannot reopen them.
-    pub(crate) fn batch_returned(&self, invocation_id: &InvocationId, batch: &ToolBatch) {
+    pub fn batch_returned(&self, invocation_id: &InvocationId, batch: &ToolBatch) {
         for entry in batch.results() {
             if let Some((_, result)) = entry.result() {
                 self.update(
@@ -233,7 +242,7 @@ impl ToolReporter {
     }
 
     /// Only an actual result append marks a call committed.
-    pub(crate) fn blocks_committed(&self, invocation_id: &InvocationId, blocks: &[ContextBlock]) {
+    pub fn blocks_committed(&self, invocation_id: &InvocationId, blocks: &[ContextBlock]) {
         for block in blocks {
             if let BlockContent::ToolResult(result) = block.content() {
                 let event = {
@@ -282,11 +291,12 @@ impl ToolReporter {
         }
     }
 
-    pub(crate) fn record_permission_decision(
+    /// Record the pre-dispatch permission decision evaluated for `call`.
+    pub fn record_permission_decision(
         &self,
         call: &ToolCallContext,
         invocation: &InvocationId,
-        decision: crate::policy::PermissionDecision,
+        decision: tars_kernel::policy::PermissionDecision,
     ) {
         let event = {
             let mut state = self
@@ -519,7 +529,8 @@ fn compact_object_summary(map: &serde_json::Map<String, serde_json::Value>) -> O
         .filter(|s| s.len() <= ARGUMENT_SUMMARY_MAX_BYTES)
 }
 
-pub(crate) fn argument_summary(value: &serde_json::Value) -> String {
+/// Format a bounded JSON argument summary for progress snapshots and transcripts.
+pub fn argument_summary(value: &serde_json::Value) -> String {
     struct Limited(Vec<u8>);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -569,7 +580,7 @@ impl tars_kernel::ports::ToolProgressPort for ToolReporter {
         &self,
         call: &ToolCallContext,
         invocation: &InvocationId,
-        decision: crate::policy::PermissionDecision,
+        decision: tars_kernel::policy::PermissionDecision,
     ) {
         ToolReporter::record_permission_decision(self, call, invocation, decision);
     }

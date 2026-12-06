@@ -15,7 +15,7 @@ pub mod compact;
 pub mod config;
 pub mod definition;
 pub mod doctor;
-pub mod events;
+pub use tars_execution::events;
 pub mod export;
 pub mod external_tools;
 pub(crate) mod fs_atomic;
@@ -32,7 +32,7 @@ pub use tars_catalog::skills;
 mod store;
 pub use tars_kernel::time;
 pub(crate) mod tools;
-pub mod usage;
+pub use tars_execution::usage;
 pub mod workspace;
 
 pub use application::{MAX_SESSION_TITLE_CHARS, validate_session_title};

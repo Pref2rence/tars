@@ -1,0 +1,30 @@
+[package]
+name = "tars-execution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pure domain execution kernel: TurnEngine, usage tracking, session events, and collaboration contracts for TARS"
+
+[features]
+# Explicit test seams (hold_terminal and deterministic worker gates). Enabled only
+# from a consumer's [dev-dependencies]; normal and release builds omit them.
+test-support = []
+
+[dependencies]
+tars-kernel.workspace = true
+tars-catalog.workspace = true
+causa = { workspace = true, features = ["runtime"] }
+async-trait.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true

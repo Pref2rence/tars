@@ -31,10 +31,10 @@ pub(crate) use execute::TestGate;
 pub use execute::WorkspaceTools;
 pub(crate) use execute::workspace_tool_definition;
 #[cfg(test)]
-pub(crate) use lifecycle::{BatchPrepareState, ToolCallIntent};
 pub(crate) use lifecycle::{
-    ExecutionGrant, ManagedTool, ReadOnlyManagedTool, managed_tool_metadata,
+    BatchPrepareState, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata,
 };
+pub(crate) use lifecycle::{ExecutionGrant, ManagedTool};
 #[cfg(test)]
 pub use resources::ToolMetrics;
 pub use resources::ToolResources;

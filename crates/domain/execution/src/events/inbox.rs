@@ -361,19 +361,7 @@ pub fn coalesce_inbox_events(events: Vec<InboxEvent>) -> CoalescedInbox {
     CoalescedInbox { kept, dropped_ids }
 }
 
-/// Truncate `text` to at most `max_bytes` bytes on a valid UTF-8 character boundary.
-///
-/// Returns `(prefix, was_truncated)`.
-pub fn truncate_utf8_boundary(text: &str, max_bytes: usize) -> (&str, bool) {
-    if text.len() <= max_bytes {
-        return (text, false);
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], true)
-}
+pub use tars_kernel::policy::truncate_utf8_boundary;
 
 /// UTF-8 safe page slice returned by [`slice_utf8_page`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

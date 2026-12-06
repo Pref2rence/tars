@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
 /// Gateway layer placed between the retry layer and the protocol gateway to count every attempt.
-pub(crate) struct CountingGateway {
+pub struct CountingGateway {
     inner: Arc<dyn ModelGateway>,
     purpose: UsagePurpose,
     hub: Arc<UsageHub>,
@@ -19,11 +19,7 @@ pub(crate) struct CountingGateway {
 
 impl CountingGateway {
     /// Construct a new counting gateway wrapping the given inner gateway.
-    pub(crate) fn new(
-        inner: Arc<dyn ModelGateway>,
-        purpose: UsagePurpose,
-        hub: Arc<UsageHub>,
-    ) -> Self {
+    pub fn new(inner: Arc<dyn ModelGateway>, purpose: UsagePurpose, hub: Arc<UsageHub>) -> Self {
         Self {
             inner,
             purpose,

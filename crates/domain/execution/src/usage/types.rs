@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Whole Unix milliseconds of `time`; a time before the epoch counts as 0.
-pub(crate) fn unix_millis(time: SystemTime) -> u64 {
+pub fn unix_millis(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
@@ -11,7 +11,7 @@ pub(crate) fn unix_millis(time: SystemTime) -> u64 {
 
 /// The time `millis` Unix milliseconds after the epoch, or `None` when this
 /// platform cannot represent it.
-pub(crate) fn from_unix_millis(millis: u64) -> Option<SystemTime> {
+pub fn from_unix_millis(millis: u64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_millis(millis))
 }
 

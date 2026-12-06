@@ -24,7 +24,7 @@ pub(super) fn start(runtime: Handle, shared: Arc<Shared>, record: Arc<Record>, c
             Ok(returned) => {
                 record.tools.drain().await;
                 record.tools.freeze();
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 {
                     let gate = record
                         .before_publish
@@ -91,8 +91,8 @@ async fn run(shared: Arc<Shared>, record: Arc<Record>, context: Context) -> Retu
     if let Some(max_rounds) = record.max_model_rounds_override {
         options.limits.max_model_rounds = options.limits.max_model_rounds.min(max_rounds);
     }
-    if let Some(reminder) = &shared.reminder_runtime {
-        reminder.begin_work(
+    if let Some(hook) = &shared.lifecycle_hook {
+        hook.on_work_started(
             options.limits.max_model_rounds,
             options.limits.max_tool_calls,
         );
@@ -108,7 +108,7 @@ async fn run(shared: Arc<Shared>, record: Arc<Record>, context: Context) -> Retu
     let _preview_reset_guard = shared.preview_reset_slot.as_ref().map(|slot| {
         let progress = shared.progress.clone();
         let work = record.work.clone();
-        let hook: crate::assembly::StreamRetryHook = Arc::new(move |invocation_id| {
+        let hook: tars_kernel::ports::StreamRetryHook = Arc::new(move |invocation_id| {
             if progress.receiver_count() == 0 {
                 return;
             }
@@ -140,7 +140,7 @@ async fn run(shared: Arc<Shared>, record: Arc<Record>, context: Context) -> Retu
 }
 
 struct PreviewResetGuard {
-    slot: Option<Arc<std::sync::Mutex<Option<crate::assembly::StreamRetryHook>>>>,
+    slot: Option<Arc<std::sync::Mutex<Option<tars_kernel::ports::StreamRetryHook>>>>,
 }
 
 impl Drop for PreviewResetGuard {

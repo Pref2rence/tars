@@ -3,8 +3,8 @@
 
 use async_trait::async_trait;
 use causa::kernel::{
-    CallControl, ControlError, InvocationId, ModelGateway, ModelInvokeError, ModelInvokeErrorKind,
-    ModelOutput, ModelRequest, ModelStream, StreamDelta,
+    CallControl, ControlError, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelOutput,
+    ModelRequest, ModelStream, StreamDelta,
 };
 use causa::runtime::RetryPolicy;
 use futures_util::StreamExt;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Optional callback invoked right before a mid-stream retry starts its next attempt.
-pub(crate) type StreamRetryHook = Arc<dyn Fn(&InvocationId) + Send + Sync>;
+pub(crate) use tars_kernel::ports::StreamRetryHook;
 
 /// [`ModelGateway`] wrapper enforcing [`RetryPolicy`] across `invoke`,
 /// pre-first-delta `stream`, and pre-`Done` mid-stream transient failures.

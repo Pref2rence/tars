@@ -1,21 +1,86 @@
-use super::handle::SessionHandle;
-use super::state::{Shared, State};
-use super::types::*;
-use causa::kernel::{CallControl, Context, ToolBatch, TurnId};
-use causa::runtime::{TurnRunOptions, TurnRunner};
-use std::collections::{BTreeSet, HashMap};
+//! Transitional `Session` owner wrapper delegating execution to `tars_execution::session::TurnEngine`.
+
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use tars_execution::session::{
+    ConversationId, RetainedWork, SessionConfig, SessionError, SessionHandle, ToolReporter,
+    TurnEngine, WorkLifecycleHook, WorkRef, WorkResult,
+};
+use tars_kernel::ports::StreamRetryHook;
 
 #[cfg(test)]
 type AfterPrepareHook = Arc<dyn Fn() + Send + Sync>;
 
+#[derive(Default)]
+struct SessionLifecycleSlots {
+    compaction: Mutex<Option<Arc<crate::compact::CompactionRuntime>>>,
+    protected_inputs: Mutex<Option<Arc<crate::compact::ProtectedInputs>>>,
+    reminder_runtime: Mutex<Option<Arc<crate::reminder::ReminderRuntime>>>,
+}
+
+impl WorkLifecycleHook for SessionLifecycleSlots {
+    fn on_work_admitted(&self, blocks: &[causa::kernel::ContextBlock]) {
+        if let Some(runtime) = self
+            .compaction
+            .lock()
+            .expect("compaction slot lock")
+            .as_ref()
+        {
+            runtime.set_current_work_inputs(blocks);
+        }
+        if let Some(inputs) = self
+            .protected_inputs
+            .lock()
+            .expect("protected inputs slot lock")
+            .as_ref()
+        {
+            inputs.set(blocks);
+        }
+    }
+
+    fn on_work_started(&self, max_model_rounds: u32, max_tool_calls: u32) {
+        if let Some(reminder) = self
+            .reminder_runtime
+            .lock()
+            .expect("reminder slot lock")
+            .as_ref()
+        {
+            reminder.begin_work(max_model_rounds, max_tool_calls);
+        }
+    }
+
+    fn on_work_finished(&self, context_window_exceeded: bool) {
+        if let Some(inputs) = self
+            .protected_inputs
+            .lock()
+            .expect("protected inputs slot lock")
+            .as_ref()
+        {
+            inputs.clear();
+        }
+        if let Some(runtime) = self
+            .compaction
+            .lock()
+            .expect("compaction slot lock")
+            .as_ref()
+        {
+            runtime.clear_current_work_inputs();
+            if context_window_exceeded {
+                // One forced compaction on the session's next round, even with
+                // automatic compaction switched off; failure does not retry.
+                runtime.request_force();
+            }
+        }
+    }
+}
+
 /// Exclusive lifecycle owner for one conversation's current materials.
 pub struct Session {
-    pub(super) shared: Arc<Shared>,
-    standard_builtin_repair: bool,
+    engine: TurnEngine,
+    lifecycle_slots: Arc<SessionLifecycleSlots>,
     mcp: Option<Arc<crate::mcp::McpRuntime>>,
     command_status: Option<crate::sandbox::SandboxStatus>,
     command_runtime: Option<Arc<crate::tools::CommandRuntime>>,
@@ -186,17 +251,25 @@ impl Session {
             .lock()
             .expect("test after prepare hook lock") = Some(hook);
     }
+
     /// Construct without assembly, worker creation, input edits or history recovery.
     pub fn new<F, Fut>(
         conversation_id: ConversationId,
-        context: Context,
+        context: causa::kernel::Context,
         assemble: F,
         config: SessionConfig,
     ) -> Self
     where
-        F: Fn(WorkRef, CallControl) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(Arc<TurnRunner>, TurnRunOptions), Box<dyn Error + Send + Sync>>>
-            + Send
+        F: Fn(WorkRef, causa::kernel::CallControl) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<
+                    (
+                        Arc<causa::runtime::TurnRunner>,
+                        causa::runtime::TurnRunOptions,
+                    ),
+                    Box<dyn Error + Send + Sync>,
+                >,
+            > + Send
             + 'static,
     {
         Self::new_with_tools(
@@ -211,18 +284,29 @@ impl Session {
     /// resource supervision tied to that accepted work.
     pub fn new_with_tools<F, Fut>(
         conversation_id: ConversationId,
-        context: Context,
+        context: causa::kernel::Context,
         assemble: F,
         config: SessionConfig,
     ) -> Self
     where
-        F: Fn(WorkRef, CallControl, super::ToolReporter) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<(Arc<TurnRunner>, TurnRunOptions), Box<dyn Error + Send + Sync>>>
-            + Send
+        F: Fn(WorkRef, causa::kernel::CallControl, ToolReporter) -> Fut + Send + Sync + 'static,
+        Fut: Future<
+                Output = Result<
+                    (
+                        Arc<causa::runtime::TurnRunner>,
+                        causa::runtime::TurnRunOptions,
+                    ),
+                    Box<dyn Error + Send + Sync>,
+                >,
+            > + Send
             + 'static,
     {
+        let lifecycle_slots = Arc::new(SessionLifecycleSlots::default());
+        let engine = TurnEngine::new_with_tools(conversation_id, context, assemble, config)
+            .with_lifecycle_hook(lifecycle_slots.clone());
         Self {
-            standard_builtin_repair: false,
+            engine,
+            lifecycle_slots,
             mcp: None,
             command_status: None,
             command_runtime: None,
@@ -238,29 +322,6 @@ impl Session {
             test_before_processors: Arc::new(std::sync::Mutex::new(Vec::new())),
             #[cfg(test)]
             test_after_prepare_hook: Arc::new(std::sync::Mutex::new(None)),
-            shared: Arc::new(Shared {
-                conversation_id,
-                state: Mutex::new(State {
-                    context: Some(context),
-                    active: None,
-                    closed: false,
-                    faulted: false,
-                    records: HashMap::new(),
-                    keys: HashMap::new(),
-                    claims_revision: 0,
-                }),
-                assemble: Arc::new(move |work, control, reporter| {
-                    Box::pin(assemble(work, control, reporter))
-                }),
-                config,
-                candidate: Arc::new(|| TurnId::new(uuid::Uuid::now_v7().to_string())),
-                progress: tokio::sync::broadcast::channel(super::progress::PROGRESS_CAPACITY).0,
-                compaction: None,
-                protected_inputs: None,
-                reminder_runtime: None,
-                usage: Arc::new(crate::usage::UsageHub::new()),
-                preview_reset_slot: None,
-            }),
         }
     }
 
@@ -268,98 +329,99 @@ impl Session {
     /// when `StreamRetryGateway` starts a mid-stream retry attempt.
     pub(crate) fn with_preview_reset_slot(
         mut self,
-        slot: Arc<Mutex<Option<crate::assembly::StreamRetryHook>>>,
+        slot: Arc<Mutex<Option<StreamRetryHook>>>,
     ) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .expect("attach preview reset slot before cloning handles")
-            .preview_reset_slot = Some(slot);
+        self.engine = self.engine.with_preview_reset_slot(slot);
         self
     }
 
     /// Attach the session-wide usage hub before any handle is cloned.
     pub(crate) fn with_usage(mut self, usage: Arc<crate::usage::UsageHub>) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .expect("attach usage before cloning handles")
-            .usage = usage;
+        self.engine = self.engine.with_usage(usage);
         self
     }
 
     /// Cumulative model usage across this session instance.
     pub fn session_usage(&self) -> crate::usage::SessionUsage {
-        self.shared.usage.snapshot()
+        self.engine.session_usage()
     }
 
     /// Usage statistics for a specific retained work.
-    ///
-    /// Returns `None` if the work is unknown or has been released when the
-    /// retained-work sheet reached capacity.
     pub fn work_usage(&self, work: &WorkRef) -> Option<crate::usage::WorkUsage> {
-        self.handle().work_usage(work)
+        self.engine.work_usage(work)
     }
 
     /// Attach the session-wide compaction runtime before any handle is cloned.
     pub(crate) fn with_compaction(
-        mut self,
+        self,
         compaction: Arc<crate::compact::CompactionRuntime>,
     ) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .expect("attach compaction before cloning handles")
-            .compaction = Some(compaction);
+        *self
+            .lifecycle_slots
+            .compaction
+            .lock()
+            .expect("compaction slot lock") = Some(compaction);
         self
     }
 
     /// Attach the session-wide active work input tracker before any handle is cloned.
     pub(crate) fn with_protected_inputs(
-        mut self,
+        self,
         inputs: Arc<crate::compact::ProtectedInputs>,
     ) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .expect("attach protected inputs before cloning handles")
-            .protected_inputs = Some(inputs);
+        *self
+            .lifecycle_slots
+            .protected_inputs
+            .lock()
+            .expect("protected inputs slot lock") = Some(inputs);
         self
     }
 
     /// Attach the session-wide reminder runtime before any handle is cloned.
     pub(crate) fn with_reminder_runtime(
-        mut self,
+        self,
         runtime: Arc<crate::reminder::ReminderRuntime>,
     ) -> Self {
-        Arc::get_mut(&mut self.shared)
-            .expect("attach reminder runtime before cloning handles")
-            .reminder_runtime = Some(runtime);
+        *self
+            .lifecycle_slots
+            .reminder_runtime
+            .lock()
+            .expect("reminder slot lock") = Some(runtime);
         self
     }
 
     /// The session's reminder runtime, when assembled through the host path.
     pub(crate) fn reminder_runtime(&self) -> Option<Arc<crate::reminder::ReminderRuntime>> {
-        self.shared.reminder_runtime.clone()
+        self.lifecycle_slots
+            .reminder_runtime
+            .lock()
+            .expect("reminder slot lock")
+            .clone()
     }
 
     /// The session's compaction runtime, when history can be kept.
     pub(crate) fn compaction(&self) -> Option<Arc<crate::compact::CompactionRuntime>> {
-        self.shared.compaction.clone()
+        self.lifecycle_slots
+            .compaction
+            .lock()
+            .expect("compaction slot lock")
+            .clone()
     }
 
     /// The live rewrite record index; empty for sessions without compaction.
     pub(crate) fn history_entries(&self) -> Vec<crate::compact::HistoryRecordEntry> {
-        self.shared
-            .compaction
-            .as_ref()
+        self.compaction()
             .map(|runtime| runtime.entries())
             .unwrap_or_default()
     }
 
     /// Clone a handle with submission and retained work access only.
     pub fn handle(&self) -> SessionHandle {
-        SessionHandle {
-            shared: self.shared.clone(),
-        }
+        self.engine.handle()
     }
 
-    // Only the reviewed application assembly grants this provenance. Public
-    // arbitrary runner/processor constructors must leave it disabled.
     pub(crate) fn allow_builtin_repair(mut self) -> Self {
-        self.standard_builtin_repair = true;
+        self.engine = self.engine.allow_builtin_repair();
         self
     }
 
@@ -369,153 +431,49 @@ impl Session {
 
     /// Number of retained works, including terminal and unread ones.
     pub(crate) fn retained_count(&self) -> usize {
-        self.shared.lock().records.len()
+        self.engine.retained_count()
     }
 
     /// Release facts for every retained work, oldest first.
-    pub(crate) fn retained(&self) -> Vec<crate::session::RetainedWork> {
-        self.handle().retained()
+    pub(crate) fn retained(&self) -> Vec<RetainedWork> {
+        self.engine.retained()
     }
 
     pub(crate) fn claims_revision(&self) -> u64 {
-        self.shared.lock().claims_revision
+        self.engine.claims_revision()
     }
 
     pub(crate) fn inspect_uncommitted<R>(
         &self,
         work: &WorkRef,
-        inspect: impl FnOnce(bool, &WorkResult, Option<&ToolBatch>) -> R,
+        inspect: impl FnOnce(bool, &WorkResult, Option<&causa::kernel::ToolBatch>) -> R,
     ) -> Result<R, SessionError> {
-        let state = self.shared.lock();
-        let record = self.shared.record(&state, work)?;
-        let WorkState::Finished(result) = record.snapshot().state else {
-            return Err(SessionError::NotFinished { work: work.clone() });
-        };
-        Ok(inspect(
-            self.standard_builtin_repair,
-            &result,
-            state
-                .records
-                .get(&work.turn_id)
-                .expect("retained record")
-                .uncommitted
-                .as_ref(),
-        ))
+        self.engine.inspect_uncommitted(work, inspect)
     }
 
     /// Access idle materials under the admission lock.
-    ///
-    /// The callback must be short, synchronous and non-reentrant. Successful edits
-    /// are not rolled back by its return value or a panic. A panic poisons the
-    /// session and prevents fresh execution. Closure captures may be dropped even
-    /// when this method rejects access without invoking the callback.
     pub fn with_context<R>(
         &mut self,
-        f: impl FnOnce(&mut Context) -> R,
+        f: impl FnOnce(&mut causa::kernel::Context) -> R,
     ) -> Result<R, SessionError> {
-        let mut state = self.shared.lock();
-        if let Some(work) = &state.active {
-            return Err(SessionError::Busy { work: work.clone() });
-        }
-        let context = state
-            .context
-            .as_mut()
-            .ok_or(SessionError::ContextUnavailable)?;
-        // Preserve ContextUnavailable as the precise lost-worker diagnosis.
-        if self.shared.state.is_poisoned() {
-            return Err(SessionError::Faulted);
-        }
-        Ok(f(context))
+        self.engine.with_context(f)
     }
 
     /// Claim the original uncommitted batch once, independently of result Arc counts.
     pub fn take_uncommitted_tool_batch(
         &mut self,
         work: &WorkRef,
-    ) -> Result<Option<ToolBatch>, SessionError> {
-        let mut state = self.shared.lock();
-        let record = self.shared.record(&state, work)?;
-        if !matches!(record.snapshot().state, WorkState::Finished(_)) {
-            return Err(SessionError::NotFinished { work: work.clone() });
-        }
-        if state
-            .records
-            .get(&work.turn_id)
-            .expect("record located")
-            .uncommitted
-            .is_some()
-        {
-            state.claims_revision = state
-                .claims_revision
-                .checked_add(1)
-                .ok_or(SessionError::Faulted)?;
-        }
-        Ok(state
-            .records
-            .get_mut(&work.turn_id)
-            .expect("record located")
-            .uncommitted
-            .take())
+    ) -> Result<Option<causa::kernel::ToolBatch>, SessionError> {
+        self.engine.take_uncommitted_tool_batch(work)
     }
 
     /// Explicitly release a terminal record, its key, original input and unclaimed batch.
-    ///
-    /// Captured observations and waits retain the original terminal value; a later
-    /// submission with this key is independent and cannot rebind them.
     pub fn forget(&mut self, work: &WorkRef) -> Result<(), SessionError> {
-        let mut state = self.shared.lock();
-        let record = self.shared.record(&state, work)?;
-        if !matches!(record.snapshot().state, WorkState::Finished(_)) {
-            return Err(SessionError::NotFinished { work: work.clone() });
-        }
-        state.claims_revision = state
-            .claims_revision
-            .checked_add(1)
-            .ok_or(SessionError::Faulted)?;
-        let entry = state.records.remove(&work.turn_id).expect("record located");
-        state.keys.remove(&entry.request_key);
-        drop(state);
-        // Error payloads may have application-defined destructors.
-        drop(entry);
-        Ok(())
+        self.engine.forget(work)
     }
 
     /// Close new admission, cooperatively cancel active work and await supervision.
-    ///
-    /// Retained keys still replay. This does not forget records or discard returned
-    /// materials. It requires the runtime to remain alive for the worker to finish.
     pub async fn shutdown(&mut self) {
-        let active = {
-            let mut state = self.shared.lock();
-            state.closed = true;
-            state
-                .active
-                .as_ref()
-                .and_then(|work| self.shared.record(&state, work).ok())
-        };
-        if let Some(record) = active {
-            record.control.cancellation_token().cancel();
-            record.wait_finished().await;
-        }
-    }
-}
-impl Drop for Session {
-    fn drop(&mut self) {
-        let mut state = self.shared.lock();
-        state.closed = true;
-        if let Some(work) = &state.active
-            && let Ok(record) = self.shared.record(&state, work)
-        {
-            record.control.cancellation_token().cancel();
-        }
-    }
-}
-
-#[cfg(test)]
-impl Session {
-    pub(super) fn set_candidate(&mut self, candidate: impl Fn() -> TurnId + Send + Sync + 'static) {
-        Arc::get_mut(&mut self.shared)
-            .expect("inject before handles")
-            .candidate = Arc::new(candidate);
+        self.engine.shutdown().await;
     }
 }

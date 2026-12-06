@@ -3,6 +3,7 @@
 mod engine;
 mod types;
 
+pub(crate) use engine::EntryCollaborationBackend;
 pub(super) use engine::SessionCoordinator;
 pub use types::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,

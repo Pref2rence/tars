@@ -15,18 +15,18 @@ struct HubState {
 
 /// Thread-safe usage tracker coordinating session totals and active work statistics.
 #[derive(Default)]
-pub(crate) struct UsageHub {
+pub struct UsageHub {
     state: Mutex<HubState>,
 }
 
 impl UsageHub {
     /// Construct a new empty usage hub.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Construct a usage hub seeded with initial session usage.
-    pub(crate) fn from_session_usage(usage: SessionUsage) -> Self {
+    pub fn from_session_usage(usage: SessionUsage) -> Self {
         Self {
             state: Mutex::new(HubState {
                 conversation: usage.conversation,
@@ -39,7 +39,7 @@ impl UsageHub {
     }
 
     /// Record a successful model call and update session totals, last call, and active work stats.
-    pub(crate) fn record_call_success(
+    pub fn record_call_success(
         &self,
         purpose: UsagePurpose,
         usage: Option<&causa::kernel::ModelUsage>,
@@ -92,7 +92,7 @@ impl UsageHub {
     }
 
     /// Record a failed model call (an invoke error, stream error, or dropped stream).
-    pub(crate) fn record_call_failure(&self, purpose: UsagePurpose) {
+    pub fn record_call_failure(&self, purpose: UsagePurpose) {
         let mut state = self.state.lock().expect("usage lock poisoned");
 
         // 1. Session totals
@@ -113,23 +113,20 @@ impl UsageHub {
         }
     }
 
-    /// Record a finished work result. Only works that entered the runner (`WorkResult::Run(_)`)
-    /// increment input rounds.
-    pub(crate) fn record_work_result(&self, result: &crate::session::WorkResult) {
-        if matches!(result, crate::session::WorkResult::Run(_)) {
-            let mut state = self.state.lock().expect("usage lock poisoned");
-            state.input_rounds = state.input_rounds.saturating_add(1);
-        }
+    /// Record a finished work that entered the runner (`WorkResult::Run(_)`), incrementing input rounds.
+    pub fn record_run_completed(&self) {
+        let mut state = self.state.lock().expect("usage lock poisoned");
+        state.input_rounds = state.input_rounds.saturating_add(1);
     }
 
     /// Bind or clear the active work's usage reference for call attribution.
-    pub(crate) fn set_active_work(&self, work: Option<Arc<Mutex<WorkUsage>>>) {
+    pub fn set_active_work(&self, work: Option<Arc<Mutex<WorkUsage>>>) {
         let mut state = self.state.lock().expect("usage lock poisoned");
         state.active_work = work;
     }
 
     /// Snapshot the current session-wide usage statistics.
-    pub(crate) fn snapshot(&self) -> SessionUsage {
+    pub fn snapshot(&self) -> SessionUsage {
         let state = self.state.lock().expect("usage lock poisoned");
         SessionUsage {
             conversation: state.conversation,
@@ -140,7 +137,7 @@ impl UsageHub {
     }
 
     /// Timestamp in Unix milliseconds of the most recent successful model call, if any.
-    pub(crate) fn last_call_at_unix_ms(&self) -> Option<u64> {
+    pub fn last_call_at_unix_ms(&self) -> Option<u64> {
         self.state
             .lock()
             .expect("usage lock poisoned")

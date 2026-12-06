@@ -5,6 +5,10 @@ use crate::policy::PermissionDecision;
 use causa::kernel::{InvocationId, ToolCallContext, ToolResultStatus};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+
+/// Optional callback invoked right before a mid-stream retry starts its next attempt.
+pub type StreamRetryHook = Arc<dyn Fn(&InvocationId) + Send + Sync>;
 
 /// Read-only view of the live effective model configuration for an agent unit.
 ///

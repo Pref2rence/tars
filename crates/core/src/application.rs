@@ -30,10 +30,13 @@ pub use crate::usage::{
     CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsageFigures, UsagePurpose,
     UsageTotals, WorkUsage, session_usage_lines,
 };
+#[cfg(test)]
+pub(crate) use coordinator::EntryCollaborationBackend;
 pub use coordinator::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,
 };
+#[cfg(test)]
 pub(crate) use entry::Entry;
 pub use host::SessionHost;
 pub use managed::ManagedSession;

@@ -1,6 +1,7 @@
 use super::*;
 use crate::session::{
-    ProgressUpdate, Session, SessionConfig, SubmitRequest, WorkRef, WorkResult, WorkState,
+    ProgressUpdate, SessionConfig, SubmitRequest, TurnEngine as Session, WorkRef, WorkResult,
+    WorkState,
 };
 use causa::kernel::{
     BlockContent, BlockMeta, ContextBlock, InvocationId, RoundId, ToolBatch, ToolCallContext,
@@ -316,7 +317,7 @@ async fn dropped_blocking_handle_remains_owned_until_actual_completion() {
 }
 
 async fn supervised_terminal(fault: bool) {
-    use crate::session::progress_tests::{Ending, ScriptGateway, runner};
+    use crate::session::test_support::{Ending, ScriptGateway, runner};
     let entered = Arc::new(Notify::new());
     let (release, wait) = std::sync::mpsc::channel();
     let receiver = Arc::new(Mutex::new(Some(wait)));
