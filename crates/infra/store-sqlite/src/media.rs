@@ -1,0 +1,222 @@
+//! Managed `media:sha256:*` blob persistence and verification against SQLite `artifacts`.
+
+use crate::error::StoreError;
+use crate::history::{
+    HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, validate_history_record,
+};
+use crate::record::SavedSessionRecord;
+use crate::schema::{ImmediateTx, open_read_only, open_read_write};
+use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tars_context::material::MaterialError;
+use tars_context::media::{is_managed_media_ref, parse_managed_media_sha256};
+use tars_context::ports::{ContextStoreError, MediaBlobRepository};
+
+/// Collect unique managed `media:sha256:*` references and their first block IDs.
+pub(crate) fn collect_blocks_managed_media_block_ids(
+    blocks: &[ContextBlock],
+    into: &mut BTreeMap<String, BlockId>,
+) {
+    for block in blocks {
+        match block.content() {
+            BlockContent::Message { parts, .. } => {
+                for part in parts {
+                    if let ContentPart::Media(media) = part
+                        && is_managed_media_ref(&media.reference)
+                    {
+                        into.entry(media.reference.clone()).or_insert(block.id());
+                    }
+                }
+            }
+            BlockContent::ToolResult(result) => {
+                for media in &result.media {
+                    if is_managed_media_ref(&media.reference) {
+                        into.entry(media.reference.clone()).or_insert(block.id());
+                    }
+                }
+            }
+            BlockContent::ToolCall(_) | BlockContent::ToolChange(_) => {}
+        }
+    }
+}
+
+/// Collect all managed media references in `record.context` paired with block IDs.
+pub(crate) fn collect_record_managed_media_block_ids(
+    record: &SavedSessionRecord,
+) -> BTreeMap<String, BlockId> {
+    let mut map = BTreeMap::new();
+    collect_blocks_managed_media_block_ids(record.context.blocks(), &mut map);
+    map
+}
+
+pub(crate) fn missing_media_error(block_id: BlockId, reference: &str) -> StoreError {
+    StoreError::References(Arc::new(MaterialError::ReferenceUnavailable {
+        block_id,
+        source: io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("missing managed media blob {reference}"),
+        ),
+    }))
+}
+
+/// Insert all `media_blobs` for `(session_id, agent_id)` inside an active transaction and verify
+/// every managed media reference present in `context` exists in `artifacts`.
+pub(crate) fn persist_and_verify_media_in_tx(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    context: &Context,
+    media_blobs: &[(String, Arc<[u8]>)],
+) -> Result<(), StoreError> {
+    for (reference, bytes) in media_blobs {
+        if parse_managed_media_sha256(reference).is_none() {
+            return Err(StoreError::InvalidDatabase(format!(
+                "invalid managed media reference: {reference}"
+            )));
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO artifacts (session_id, agent_id, artifact_id, content)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, agent_id, reference, bytes.as_ref()],
+        )?;
+    }
+    let mut required = BTreeMap::new();
+    collect_blocks_managed_media_block_ids(context.blocks(), &mut required);
+    for (reference, block_id) in required {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM artifacts
+                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
+                params![session_id, agent_id, reference],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(missing_media_error(block_id, &reference));
+        }
+    }
+    Ok(())
+}
+
+/// Load all managed media blobs referenced across `context` and `history` records.
+pub(crate) fn load_managed_media_blobs_from_conn(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    context: &Context,
+    history: &[HistoryRecordEntry],
+) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+    let mut refs = BTreeMap::new();
+    collect_blocks_managed_media_block_ids(context.blocks(), &mut refs);
+    for entry in history {
+        let row: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT length(CAST(document_json AS BLOB)), document_json
+                 FROM history_records
+                 WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
+                params![session_id, agent_id, &entry.record_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((len_i64, document_json)) = row {
+            let len = u64::try_from(len_i64).map_err(|_| {
+                StoreError::InvalidDatabase("negative history record length".into())
+            })?;
+            if len > MAX_HISTORY_BYTES as u64 {
+                return Err(StoreError::HistoryTooLarge {
+                    limit: MAX_HISTORY_BYTES,
+                });
+            }
+            let doc: HistoryRecord = serde_json::from_str(&document_json)?;
+            validate_history_record(&doc, session_id, &entry.record_id)?;
+            for replacement in &doc.replacements {
+                collect_blocks_managed_media_block_ids(&replacement.originals, &mut refs);
+            }
+        }
+    }
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut blobs = Vec::with_capacity(refs.len());
+    for (reference, block_id) in refs {
+        let bytes: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT CAST(content AS BLOB) FROM artifacts
+                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
+                params![session_id, agent_id, &reference],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(bytes) = bytes else {
+            return Err(missing_media_error(block_id, &reference));
+        };
+        blobs.push((reference, bytes));
+    }
+    Ok(blobs)
+}
+
+/// SQLite-backed implementation of [`MediaBlobRepository`] for a `(session_id, agent_id)` scope.
+#[derive(Clone, Debug)]
+pub struct SqliteMediaBlobRepository {
+    db_path: PathBuf,
+    session_id: String,
+    agent_id: String,
+}
+
+impl SqliteMediaBlobRepository {
+    /// Construct a managed media repository bound to `<store_root>/tars.db`.
+    pub fn new(
+        store_root: impl Into<PathBuf>,
+        session_id: impl Into<String>,
+        agent_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            db_path: store_root.into().join("tars.db"),
+            session_id: session_id.into(),
+            agent_id: agent_id.into(),
+        }
+    }
+}
+
+impl MediaBlobRepository for SqliteMediaBlobRepository {
+    fn read_managed_blob(&self, reference: &str) -> Result<Option<Vec<u8>>, ContextStoreError> {
+        if parse_managed_media_sha256(reference).is_none() {
+            return Err(ContextStoreError::invalid_history(format!(
+                "invalid managed media reference: {reference}"
+            )));
+        }
+        let Some(conn) = open_read_only(&self.db_path).map_err(ContextStoreError::io)? else {
+            return Ok(None);
+        };
+        conn.query_row(
+            "SELECT CAST(content AS BLOB) FROM artifacts
+             WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
+            params![self.session_id, self.agent_id, reference],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(ContextStoreError::io)
+    }
+
+    fn write_managed_blob(&self, reference: &str, bytes: &[u8]) -> Result<(), ContextStoreError> {
+        if parse_managed_media_sha256(reference).is_none() {
+            return Err(ContextStoreError::invalid_history(format!(
+                "invalid managed media reference: {reference}"
+            )));
+        }
+        let conn = open_read_write(&self.db_path).map_err(ContextStoreError::io)?;
+        let tx = ImmediateTx::begin(&conn).map_err(ContextStoreError::io)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO artifacts (session_id, agent_id, artifact_id, content)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![self.session_id, self.agent_id, reference, bytes],
+        )
+        .map_err(ContextStoreError::io)?;
+        tx.commit().map_err(ContextStoreError::io)?;
+        Ok(())
+    }
+}

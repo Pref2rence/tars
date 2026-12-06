@@ -1,20 +1,21 @@
 //! Spilled tool-output and managed media artifact operations on [`HistoryStore`].
 
-#[cfg(test)]
-use super::ensure_stub_parent;
-use super::{
-    ARTIFACT_ID_PREFIX, HistoryStore, MAX_ARTIFACT_BYTES, is_canonical_uuid,
-    is_primary_key_violation, new_record_id, not_found_error,
-};
-use crate::store::{StoreError, schema};
+#[cfg(any(test, feature = "test-support"))]
+use super::helpers::ensure_stub_parent;
+use super::helpers::{is_primary_key_violation, new_record_id, not_found_error};
+use super::store::HistoryStore;
+use crate::error::StoreError;
+use crate::schema;
 use rusqlite::{OptionalExtension, params};
 use std::ops::Range;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering;
+use tars_kernel::history::MAX_ARTIFACT_BYTES;
+use tars_kernel::ids::{ARTIFACT_ID_PREFIX, is_canonical_uuid};
 
 impl HistoryStore {
     /// Atomically persist one spilled tool-output artifact into SQLite `artifacts`.
-    pub(crate) fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, StoreError> {
+    pub fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, StoreError> {
         if data.len() > MAX_ARTIFACT_BYTES {
             return Err(StoreError::InvalidHistory(format!(
                 "artifact exceeds the {MAX_ARTIFACT_BYTES}-byte limit"
@@ -23,7 +24,7 @@ impl HistoryStore {
         let artifact_id = new_record_id();
         let conn = schema::open_read_write(&self.db_path)?;
         let tx = schema::ImmediateTx::begin(&conn)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.allow_stub_parent {
             ensure_stub_parent(&conn, &self.conversation_id, &self.agent_id)?;
         }
@@ -45,7 +46,7 @@ impl HistoryStore {
     }
 
     /// Read bytes from one spilled artifact in SQLite `artifacts`.
-    pub(crate) fn read_spilled_artifact(
+    pub fn read_spilled_artifact(
         &self,
         artifact_id: &str,
         range: Option<Range<u64>>,
@@ -116,7 +117,7 @@ impl HistoryStore {
                 }
             }
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.artifact_read_count.fetch_add(1, Ordering::SeqCst);
         Ok(bytes)
     }
@@ -126,7 +127,7 @@ impl HistoryStore {
     /// Accepts either `<uuid>` or `artifact:<uuid>`. Returns `Ok(None)` when the
     /// database or artifact row does not exist, and `Err(StoreError::HistoryTooLarge)`
     /// if the stored payload exceeds `max_bytes`.
-    pub(crate) fn read_artifact_bytes(
+    pub fn read_artifact_bytes(
         &self,
         artifact_id: &str,
         max_bytes: usize,
@@ -164,14 +165,14 @@ impl HistoryStore {
             params![self.conversation_id, self.agent_id, id],
             |row| row.get::<_, Vec<u8>>(0),
         )?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.artifact_read_count.fetch_add(1, Ordering::SeqCst);
         Ok(Some(bytes))
     }
 
     /// Verify that a spilled artifact exists in SQLite `artifacts` and fits
     /// the 64 MiB limit without reading its payload bytes.
-    pub(crate) fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), StoreError> {
+    pub fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), StoreError> {
         if !is_canonical_uuid(artifact_id) {
             return Err(StoreError::InvalidHistory(format!(
                 "artifact id is not a canonical UUID: {artifact_id}"

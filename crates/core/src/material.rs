@@ -13,6 +13,4 @@ pub use file::{
 pub use tars_context::material::{
     DETACHED_HISTORY_NOTE, MaterialError, MaterialReference, detach_history_references, references,
 };
-pub(crate) use tars_context::material::{
-    decode_stored, is_history_reference, validate_managed_references,
-};
+pub(crate) use tars_context::material::{decode_stored, is_history_reference};

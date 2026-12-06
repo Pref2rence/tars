@@ -1,19 +1,23 @@
 //! Persistent SQLite per-model reasoning effort preferences (`model_reasoning_preferences`).
 
-use super::{SessionStore, StoreError, schema};
+use crate::connection::SessionStore;
+use crate::error::StoreError;
+use crate::schema;
 use rusqlite::{OptionalExtension, params};
+use tars_kernel::definition::{canonicalize_known_effort, validate_reasoning_effort};
+use tars_kernel::time::current_time_ms;
 
 fn canonicalize_effort_for_preference(raw: &str) -> Result<String, StoreError> {
-    let trimmed = crate::definition::validate_reasoning_effort(raw)
+    let trimmed = validate_reasoning_effort(raw)
         .map_err(|err| StoreError::InvalidDatabase(err.to_string()))?;
-    Ok(crate::definition::canonicalize_known_effort(&trimmed))
+    Ok(canonicalize_known_effort(&trimmed))
 }
 
 impl SessionStore {
     /// Record the user's most recently selected reasoning effort for `model`
     /// in `model_reasoning_preferences` so future interactive sessions or model
     /// switches can reuse it when no explicit configuration overrides it.
-    pub(crate) fn record_model_reasoning_effort(
+    pub fn record_model_reasoning_effort(
         &self,
         model: &str,
         effort: &str,
@@ -23,7 +27,7 @@ impl SessionStore {
             return Ok(());
         }
         let canonical = canonicalize_effort_for_preference(effort)?;
-        let updated_at_ms = i64::try_from(crate::time::current_time_ms())
+        let updated_at_ms = i64::try_from(current_time_ms())
             .map_err(|_| StoreError::InvalidDatabase("updated_at_ms overflows i64".into()))?;
 
         let conn = schema::open_read_write(self.db_path())?;
@@ -44,10 +48,7 @@ impl SessionStore {
     ///
     /// Never creates `<store_root>/tars.db` when absent and returns `Ok(None)`
     /// for unmigrated schema v1–v7 databases.
-    pub(crate) fn read_model_reasoning_effort(
-        &self,
-        model: &str,
-    ) -> Result<Option<String>, StoreError> {
+    pub fn read_model_reasoning_effort(&self, model: &str) -> Result<Option<String>, StoreError> {
         let model = model.trim();
         if model.is_empty() || model.chars().any(char::is_control) {
             return Ok(None);
@@ -72,7 +73,7 @@ impl SessionStore {
     /// Remove any remembered interactive reasoning effort preference for `model`.
     ///
     /// No-ops cleanly when `<store_root>/tars.db` does not exist yet or is below v8.
-    pub(crate) fn clear_model_reasoning_effort(&self, model: &str) -> Result<(), StoreError> {
+    pub fn clear_model_reasoning_effort(&self, model: &str) -> Result<(), StoreError> {
         let model = model.trim();
         if model.is_empty() || model.chars().any(char::is_control) {
             return Ok(());
@@ -99,7 +100,7 @@ impl SessionStore {
     ///
     /// Never creates `<store_root>/tars.db` when absent and returns an empty map
     /// for schema v1–v7 databases.
-    pub(crate) fn list_model_reasoning_efforts(
+    pub fn list_model_reasoning_efforts(
         &self,
     ) -> Result<std::collections::BTreeMap<String, String>, StoreError> {
         let Some(conn) = schema::open_read_only(self.db_path())? else {
@@ -126,7 +127,7 @@ impl SessionStore {
 
 #[cfg(test)]
 mod tests {
-    use super::super::SessionStore;
+    use super::*;
 
     #[test]
     fn model_reasoning_preferences_roundtrip_overwrites_and_skips_missing_db() {

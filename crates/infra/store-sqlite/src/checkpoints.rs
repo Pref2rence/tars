@@ -1,56 +1,19 @@
 //! Dedicated SQLite checkpoint metadata and pre-write blob storage (`v5+`).
 
-use super::{
-    SessionStore, StoreError, Writer,
-    record::canonical_uuid,
-    schema::{self, ImmediateTx},
-};
+use crate::connection::{SessionStore, Writer};
+use crate::error::StoreError;
+use crate::record::canonical_uuid;
+use crate::schema::{self, ImmediateTx};
+use crate::types::{NewCheckpointCommit, StoredCheckpoint, StoredCheckpointFile};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
-
-/// One persisted file snapshot attached to a [`StoredCheckpoint`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StoredCheckpointFile {
-    pub(crate) rel_path: String,
-    pub(crate) existed: bool,
-    pub(crate) file_mode: Option<u32>,
-    pub(crate) pre_sha256: Option<String>,
-    pub(crate) post_sha256: Option<String>,
-    pub(crate) pre_blob_id: Option<String>,
-    pub(crate) size_bytes: u64,
-}
-
-/// One persisted turn-level checkpoint row with its deduplicated file snapshots.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StoredCheckpoint {
-    pub(crate) checkpoint_id: String,
-    pub(crate) session_id: String,
-    pub(crate) agent_id: String,
-    pub(crate) turn_seq: u64,
-    pub(crate) work_id: Option<String>,
-    pub(crate) prompt_preview: String,
-    pub(crate) anchor_block_id: String,
-    pub(crate) context_block_count: usize,
-    pub(crate) history_record_count: usize,
-    pub(crate) last_history_record_id: Option<String>,
-    pub(crate) created_at_ms: u64,
-    pub(crate) files: Vec<StoredCheckpointFile>,
-}
-
-/// Pending checkpoint row and pre-write blobs queued to commit atomically via [`Writer`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct NewCheckpointCommit {
-    pub(crate) checkpoint: StoredCheckpoint,
-    pub(crate) blobs: Vec<(String, Vec<u8>)>,
-}
 
 impl SessionStore {
     /// List persisted checkpoints for `(session_id, agent_id)` ordered newest-first.
     ///
     /// Returns an empty vector when `<store_root>/tars.db` does not exist or has
     /// an unmigrated schema version (`< 5`).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn list_checkpoints(
+    pub fn list_checkpoints(
         &self,
         session_id: &str,
         agent_id: &str,
@@ -70,7 +33,7 @@ impl SessionStore {
     ///
     /// Returns an empty vector when `<store_root>/tars.db` does not exist,
     /// `blob_ids` is empty, or the database is on an unmigrated schema (`< 5`).
-    pub(crate) fn read_checkpoint_blobs(
+    pub fn read_checkpoint_blobs(
         &self,
         session_id: &str,
         agent_id: &str,
@@ -108,10 +71,7 @@ impl SessionStore {
 
 impl Writer {
     /// Read persisted checkpoints for `(self.session_id(), agent_id)` newest-first.
-    pub(crate) fn list_checkpoints(
-        &self,
-        agent_id: &str,
-    ) -> Result<Vec<StoredCheckpoint>, StoreError> {
+    pub fn list_checkpoints(&self, agent_id: &str) -> Result<Vec<StoredCheckpoint>, StoreError> {
         canonical_uuid(agent_id)?;
         self.with_connection(|conn| {
             if schema::read_user_version(conn)? < 5 {
@@ -123,7 +83,7 @@ impl Writer {
 
     /// Delete downstream checkpoints (`turn_seq >= from_turn_seq`) and orphan blobs
     /// for `(self.session_id(), agent_id)` inside a single `BEGIN IMMEDIATE` transaction.
-    pub(crate) fn prune_checkpoints_from_turn(
+    pub fn prune_checkpoints_from_turn(
         &self,
         agent_id: &str,
         from_turn_seq: u64,
@@ -158,7 +118,7 @@ impl Writer {
     }
 }
 
-pub(super) fn persist_checkpoints_in_tx(
+pub(crate) fn persist_checkpoints_in_tx(
     conn: &Connection,
     session_id: &str,
     agent_id: &str,

@@ -1,17 +1,17 @@
 //! Orphan history rewrite record and spilled artifact garbage collection.
 
-use super::{
-    HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, canonical_record_id,
-    parse_spilled_artifact_id, validate_history_record,
-};
-use crate::store::{StoreError, schema};
+use super::helpers::{canonical_record_id, validate_history_record};
+use crate::error::StoreError;
+use crate::schema;
 use causa::kernel::{BlockContent, ContentPart, Context, ContextBlock};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 use std::path::Path;
+use tars_kernel::history::{HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES};
+use tars_kernel::ids::parse_spilled_artifact_id;
 
 /// Remove unreferenced history record rows for `(conversation_id, conversation_id)`.
-pub(crate) fn cleanup_records(
+pub fn cleanup_records(
     store_root: &Path,
     conversation_id: &str,
     entries: &[HistoryRecordEntry],
@@ -20,7 +20,7 @@ pub(crate) fn cleanup_records(
 }
 
 /// Remove unreferenced history record rows for `(conversation_id, agent_id)`.
-pub(crate) fn cleanup_records_for_agent(
+pub fn cleanup_records_for_agent(
     store_root: &Path,
     conversation_id: &str,
     agent_id: &str,
@@ -126,7 +126,7 @@ fn read_record_for_cleanup(
 /// An artifact is kept if it is referenced by the saved `context` or by any
 /// original block inside an indexed rewrite record. Only reads rewrite records
 /// when `artifacts` contains a row not already referenced by `context`.
-pub(crate) fn cleanup_artifacts(
+pub fn cleanup_artifacts(
     store_root: &Path,
     conversation_id: &str,
     entries: &[HistoryRecordEntry],
@@ -142,7 +142,7 @@ pub(crate) fn cleanup_artifacts(
 }
 
 /// Remove unreferenced spilled artifact rows for a specific `(conversation_id, agent_id)`.
-pub(crate) fn cleanup_artifacts_for_agent(
+pub fn cleanup_artifacts_for_agent(
     store_root: &Path,
     conversation_id: &str,
     agent_id: &str,

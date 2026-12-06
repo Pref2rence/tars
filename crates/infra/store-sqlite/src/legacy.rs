@@ -1,25 +1,22 @@
 //! Read-only `tars-session-v2.4` decoder and transactional SQLite importer.
 
+use crate::codec::{MAX_RECORD_BYTES, serialize_record_columns, upsert_session_and_entry_agent};
+use crate::connection::SessionStore;
+use crate::error::StoreError;
+use crate::history::{
+    ARTIFACT_ID_PREFIX, HISTORY_FORMAT, HistoryRecord, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
+    parse_artifact_id, parse_spilled_artifact_id, validate_history_record,
+};
+use crate::record::{RECORD_FORMAT, SavedSessionRecord, canonical_uuid, decode};
+use crate::schema::ImmediateTx;
+use causa::kernel::{BlockContent, BlockId, ContextBlock};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
 use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, File},
     io::{self, Read},
     path::Path,
-};
-
-use causa::kernel::{BlockContent, BlockId, ContextBlock};
-use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
-
-use super::history::{
-    ARTIFACT_ID_PREFIX, HISTORY_FORMAT, HistoryRecord, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
-    parse_artifact_id, parse_spilled_artifact_id,
-};
-use super::{
-    MAX_RECORD_BYTES, SavedSessionRecord, SessionStore, StoreError,
-    record::{RECORD_FORMAT, canonical_uuid},
-    schema::ImmediateTx,
-    sqlite::{serialize_record_columns, upsert_session_and_entry_agent},
 };
 
 /// Summary returned after importing a legacy `tars-session-v2.4` record into SQLite.
@@ -38,7 +35,7 @@ pub struct LegacyImportSummary {
 }
 
 /// Read and strictly validate a `tars-session-v2.4` JSON file without modifying it.
-pub(crate) fn read_legacy_v2_4(record_path: &Path) -> Result<SavedSessionRecord, StoreError> {
+pub fn read_legacy_v2_4(record_path: &Path) -> Result<SavedSessionRecord, StoreError> {
     let file = File::open(record_path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -78,14 +75,14 @@ pub(crate) fn read_legacy_v2_4(record_path: &Path) -> Result<SavedSessionRecord,
     let identity: IdentityHeader = serde_json::from_slice(&bytes)?;
     canonical_uuid(&identity.conversation_id)?;
 
-    super::record::decode(&bytes, &identity.conversation_id)
+    decode(&bytes, &identity.conversation_id)
 }
 
 impl SessionStore {
     /// Read, validate, and import a legacy `tars-session-v2.4` record (plus its
     /// referenced `.history/*.json` and `.artifacts/*` files) into `<store_root>/tars.db`
     /// in a single transaction, leaving all source files untouched.
-    pub(crate) fn import_legacy_v2_4(
+    pub fn import_legacy_v2_4(
         &self,
         record_path: &Path,
     ) -> Result<LegacyImportSummary, StoreError> {
@@ -424,7 +421,7 @@ fn read_legacy_history_record(
         )));
     }
     let document: HistoryRecord = serde_json::from_slice(&bytes)?;
-    super::history::validate_history_record(&document, conversation_id, record_id)?;
+    validate_history_record(&document, conversation_id, record_id)?;
     Ok(document)
 }
 

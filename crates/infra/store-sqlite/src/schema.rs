@@ -1,12 +1,12 @@
 //! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
 
-use super::StoreError;
+use crate::error::StoreError;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::Path;
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub(crate) const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 9;
 
 const MODEL_PREFERENCES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
@@ -330,13 +330,13 @@ fn apply_ro_pragmas(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// Read `PRAGMA user_version` from an open connection.
-pub(crate) fn read_user_version(conn: &Connection) -> Result<u32, StoreError> {
+pub fn read_user_version(conn: &Connection) -> Result<u32, StoreError> {
     let version: u32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
     Ok(version)
 }
 
-/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema to v7.
-pub(crate) fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
+/// Open `<store_root>/tars.db` for read-write access, initializing or migrating schema.
+pub fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
     if let Some(parent) = db_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -477,7 +477,7 @@ fn migrate_workspace_trust_v6(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// Open `<store_root>/tars.db` read-only if it already exists, never creating it.
-pub(crate) fn open_read_only(db_path: &Path) -> Result<Option<Connection>, StoreError> {
+pub fn open_read_only(db_path: &Path) -> Result<Option<Connection>, StoreError> {
     match fs::metadata(db_path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

@@ -15,7 +15,7 @@ use crate::external_tools::{ExternalTools, ToolSource};
 use crate::permission::rules::load_rules_file;
 use crate::sandbox::{BackendId, Sandbox, SandboxStatus};
 use crate::skills::SkillDiscovery;
-use crate::store::schema;
+use crate::store::diagnostics::{SqliteProbeOutcome, probe_sqlite_store};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -753,33 +753,29 @@ fn check_storage(input: &DoctorInput<'_>, items: &mut Vec<DoctorItem>) {
     if store_exists_dir {
         let db_path = input.store_dir.join("tars.db");
         match fs::metadata(&db_path) {
-            Ok(_) => match open_sqlite_for_doctor(&db_path) {
-                Ok(Some((conn, ver))) => {
-                    let sessions = conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| {
-                        row.get::<_, i64>(0)
-                    });
-                    match sessions {
-                        Ok(count) => {
-                            push_item(
-                                items,
-                                "storage",
-                                "SQLite store",
-                                DoctorStatus::Ok,
-                                format!("readable (schema v{ver}, {count} session(s))"),
-                                None,
-                            );
-                        }
-                        Err(err) => {
-                            push_item(
-                                items,
-                                "storage",
-                                "SQLite store",
-                                DoctorStatus::Fail,
-                                format!("sessions table check failed: {err}"),
-                                Some("verify tars.db integrity and schema".into()),
-                            );
-                        }
-                    }
+            Ok(_) => match probe_sqlite_store(&db_path) {
+                Ok(Some(SqliteProbeOutcome::Readable {
+                    schema_version: ver,
+                    session_count: count,
+                })) => {
+                    push_item(
+                        items,
+                        "storage",
+                        "SQLite store",
+                        DoctorStatus::Ok,
+                        format!("readable (schema v{ver}, {count} session(s))"),
+                        None,
+                    );
+                }
+                Ok(Some(SqliteProbeOutcome::SessionsTableError(err))) => {
+                    push_item(
+                        items,
+                        "storage",
+                        "SQLite store",
+                        DoctorStatus::Fail,
+                        format!("sessions table check failed: {err}"),
+                        Some("verify tars.db integrity and schema".into()),
+                    );
                 }
                 Ok(None) => {}
                 Err(err) => {
@@ -1367,86 +1363,4 @@ fn is_executable_file(path: &Path) -> bool {
     {
         true
     }
-}
-
-fn db_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
-fn percent_encode_sqlite_uri_path(raw: &str) -> String {
-    let mut encoded = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch {
-            '%' => encoded.push_str("%25"),
-            '?' => encoded.push_str("%3F"),
-            '#' => encoded.push_str("%23"),
-            '\\' if cfg!(windows) => encoded.push('/'),
-            _ => encoded.push(ch),
-        }
-    }
-    encoded
-}
-
-fn sqlite_immutable_uri(db_path: &Path) -> Option<String> {
-    let abs = std::path::absolute(db_path).ok()?;
-    let raw = abs.to_str()?;
-    #[cfg(windows)]
-    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
-    let encoded = percent_encode_sqlite_uri_path(raw);
-    let prefix = if encoded.starts_with('/') {
-        "file://"
-    } else {
-        "file:///"
-    };
-    Some(format!("{prefix}{encoded}?immutable=1"))
-}
-
-fn open_sqlite_for_doctor(
-    db_path: &Path,
-) -> Result<Option<(rusqlite::Connection, u32)>, crate::store::StoreError> {
-    let wal_path = db_sidecar_path(db_path, "-wal");
-    let shm_path = db_sidecar_path(db_path, "-shm");
-    let wal_absent_or_empty = match fs::metadata(&wal_path) {
-        Ok(meta) => meta.is_file() && meta.len() == 0,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => false,
-    };
-    let shm_absent = matches!(
-        fs::metadata(&shm_path),
-        Err(err) if err.kind() == io::ErrorKind::NotFound
-    );
-
-    if wal_absent_or_empty
-        && shm_absent
-        && let Some(uri) = sqlite_immutable_uri(db_path)
-    {
-        let conn = rusqlite::Connection::open_with_flags(
-            uri,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.execute_batch("PRAGMA query_only = ON;")?;
-        let version = schema::read_user_version(&conn)?;
-        if version > schema::SCHEMA_VERSION {
-            return Err(crate::store::StoreError::UnsupportedSchemaVersion {
-                found: version,
-                supported: schema::SCHEMA_VERSION,
-            });
-        }
-        if version == 0 {
-            return Err(crate::store::StoreError::InvalidDatabase(
-                "SQLite store schema is uninitialized (user_version = 0)".into(),
-            ));
-        }
-        return Ok(Some((conn, version)));
-    }
-
-    let Some(conn) = schema::open_read_only(db_path)? else {
-        return Ok(None);
-    };
-    let version = schema::read_user_version(&conn)?;
-    Ok(Some((conn, version)))
 }

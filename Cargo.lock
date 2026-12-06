@@ -2549,6 +2549,7 @@ dependencies = [
  "tars-governance",
  "tars-kernel",
  "tars-sandbox",
+ "tars-store-sqlite",
  "tars-tools",
  "tempfile",
  "thiserror",
@@ -2611,6 +2612,26 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "tars-store-sqlite"
+version = "0.3.0"
+dependencies = [
+ "causa",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tars-catalog",
+ "tars-context",
+ "tars-execution",
+ "tars-governance",
+ "tars-kernel",
+ "tempfile",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

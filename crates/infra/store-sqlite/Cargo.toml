@@ -1,0 +1,34 @@
+[package]
+name = "tars-store-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "SQLite WAL persistence engine, schema migrations, and aggregate repositories for TARS"
+
+[features]
+# Exposes deterministic fault hooks, metrics snapshots, and read-count counters for tests.
+test-support = ["tars-context/test-support"]
+
+[dependencies]
+tars-kernel.workspace = true
+tars-governance.workspace = true
+tars-execution.workspace = true
+tars-context.workspace = true
+causa.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+causa = { workspace = true, features = ["runtime"] }
+tars-catalog.workspace = true
+tars-context = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

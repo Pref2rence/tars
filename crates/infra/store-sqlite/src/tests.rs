@@ -1,5 +1,4 @@
 use super::*;
-use crate::definition::{CredentialRef, Provider, SessionDefinition};
 use causa::kernel::{BlockContent, BlockMeta, ContentPart, Context, ContextBlock, MediaRef};
 use causa::runtime::new_block_id;
 use rusqlite::params;
@@ -9,6 +8,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 use uuid::Uuid;
 
 fn definition() -> SessionDefinition {
@@ -491,7 +491,7 @@ fn subprocess_helper() {
 
 fn child(folder: &tempfile::TempDir, id: &str, mode: &str) -> std::process::Child {
     Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "store::tests::subprocess_helper", "--nocapture"])
+        .args(["--exact", "tests::subprocess_helper", "--nocapture"])
         .env("TARS_STORE_CHILD_ROOT", folder.path())
         .env("TARS_STORE_CHILD_ID", id)
         .env("TARS_STORE_CHILD_MODE", mode)
@@ -762,10 +762,10 @@ fn test_be02_new_sessions_write_v2_4_and_opening_older_versions_fails_with_advic
 
 #[test]
 fn title_derivation_skips_prelude_and_compaction_blocks() {
-    use crate::prelude::{
+    use causa::kernel::Role;
+    use tars_context::prelude::{
         PRELUDE_BASE_SOURCE, PRELUDE_ENV_SOURCE, PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
     };
-    use causa::kernel::Role;
 
     let prelude_only = Context::from_blocks(vec![
         ContextBlock::new(
@@ -797,7 +797,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
                 Role::User,
                 "<skill_content name=\"alpha\" sha256=\"abc\">\nSkill body\n</skill_content>",
             ),
-            BlockMeta::from_source(crate::skills::SKILL_SOURCE),
+            BlockMeta::from_source(tars_kernel::sources::SKILL_SOURCE),
         ),
         ContextBlock::new(
             new_block_id(),
@@ -805,7 +805,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
                 Role::User,
                 "<system-reminder>\n[permission-mode]\nMode switched to workspace-access.\n</system-reminder>",
             ),
-            BlockMeta::from_source(crate::SYSTEM_REMINDER_SOURCE),
+            BlockMeta::from_source(tars_kernel::sources::SYSTEM_REMINDER_SOURCE),
         ),
         ContextBlock::new(
             new_block_id(),
@@ -1064,14 +1064,14 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
     let history_entry = history_doc.index_entry();
 
     let mut def = definition();
-    def.permission_mode = Some(crate::policy::PermissionMode::WorkspaceAccess);
+    def.permission_mode = Some(tars_kernel::policy::PermissionMode::WorkspaceAccess);
     let record = SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(2),
         def,
         Context::from_blocks(vec![summary_block, current_user]).unwrap(),
-        Some(crate::policy::PermissionMode::WorkspaceAccess),
+        Some(tars_kernel::policy::PermissionMode::WorkspaceAccess),
         Some(false),
         Some(80),
         vec![history_entry],
@@ -1259,14 +1259,14 @@ fn import_legacy_v2_4_fails_closed_on_malformed_artifact_id_in_history_originals
     };
 
     let mut def = definition();
-    def.permission_mode = Some(crate::policy::PermissionMode::Ask);
+    def.permission_mode = Some(tars_kernel::policy::PermissionMode::Ask);
     let record = SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(1),
         def,
         Context::from_blocks(vec![summary_block]).unwrap(),
-        Some(crate::policy::PermissionMode::Ask),
+        Some(tars_kernel::policy::PermissionMode::Ask),
         None,
         None,
         vec![history_doc.index_entry()],
@@ -1359,14 +1359,14 @@ fn import_legacy_v2_4_rejects_symlinked_directories_and_child_files() {
         }],
     };
     let mut def = definition();
-    def.permission_mode = Some(crate::policy::PermissionMode::Ask);
+    def.permission_mode = Some(tars_kernel::policy::PermissionMode::Ask);
     let record = SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(1),
         def,
         Context::from_blocks(vec![call_block, spilled_block, summary_block]).unwrap(),
-        Some(crate::policy::PermissionMode::Ask),
+        Some(tars_kernel::policy::PermissionMode::Ask),
         None,
         None,
         vec![history_doc.index_entry()],
@@ -1622,7 +1622,7 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
         agent_id: aid.to_owned(),
         name: name.to_owned(),
         preset_name: Some("explore".into()),
-        interaction: crate::events::AgentInteraction::Reusable,
+        interaction: tars_execution::events::AgentInteraction::Reusable,
         definition_json: serde_json::to_string(&def).unwrap(),
         context_json: serde_json::to_string(&Context::new()).unwrap(),
         history_index_json: "[]".into(),
@@ -1639,8 +1639,8 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
             parent_agent_id: Some(s1.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-1".into()),
-            execution_mode: crate::events::OperationExecutionMode::Background,
-            on_parent_complete: crate::events::OnParentComplete::Continue,
+            execution_mode: tars_execution::events::OperationExecutionMode::Background,
+            on_parent_complete: tars_execution::events::OnParentComplete::Continue,
             depth: 1,
             input_json: "{\"p\":1}".into(),
             created_at_ms: 2_000,
@@ -1656,8 +1656,8 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
             parent_agent_id: Some(child1_id.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-2".into()),
-            execution_mode: crate::events::OperationExecutionMode::Sync,
-            on_parent_complete: crate::events::OnParentComplete::Cancel,
+            execution_mode: tars_execution::events::OperationExecutionMode::Sync,
+            on_parent_complete: tars_execution::events::OnParentComplete::Cancel,
             depth: 2,
             input_json: "{\"p\":2}".into(),
             created_at_ms: 3_000,
@@ -1775,11 +1775,11 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
 
 #[test]
 fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions() {
-    use crate::policy::PermissionMode;
     use causa::kernel::{
         ArtifactKind, ArtifactRef, Role, ToolCallPayload, ToolOutput, ToolResultPayload,
         ToolResultStatus,
     };
+    use tars_kernel::policy::PermissionMode;
 
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("store"));
@@ -1902,7 +1902,7 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
 
     let mut def = definition();
     def.permission_mode = Some(PermissionMode::Ask);
-    let mut usage = crate::usage::SessionUsage::default();
+    let mut usage = tars_execution::usage::SessionUsage::default();
     usage.conversation.calls.succeeded = 1;
     usage.conversation.tokens.input_tokens = 10;
     usage.conversation.tokens.output_tokens = 5;
@@ -1941,8 +1941,8 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
             parent_agent_id: Some(s1.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp".into()),
-            execution_mode: crate::events::OperationExecutionMode::Background,
-            on_parent_complete: crate::events::OnParentComplete::Continue,
+            execution_mode: tars_execution::events::OperationExecutionMode::Background,
+            on_parent_complete: tars_execution::events::OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
             created_at_ms: 4_000,
@@ -1950,7 +1950,7 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
                 agent_id: child_id,
                 name: "child".into(),
                 preset_name: None,
-                interaction: crate::events::AgentInteraction::Reusable,
+                interaction: tars_execution::events::AgentInteraction::Reusable,
                 definition_json: serde_json::to_string(&definition()).unwrap(),
                 context_json: serde_json::to_string(&Context::new()).unwrap(),
                 history_index_json: "[]".into(),
@@ -3590,16 +3590,16 @@ fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
     }
 
     // Persist a model_override (using CredentialRef::Store, zero plaintext secret).
-    let override_cfg = crate::definition::SessionModelOverride {
+    let override_cfg = tars_kernel::definition::SessionModelOverride {
         profile: Some("anthropic-main".into()),
         provider: Provider::Anthropic,
         model: "claude-sonnet-4-5".into(),
         endpoint: Some("https://api.anthropic.com/v1/messages".into()),
-        credential: crate::definition::CredentialRef::Store("anthropic-key".into()),
+        credential: tars_kernel::definition::CredentialRef::Store("anthropic-key".into()),
         max_output_tokens: Some(4096),
         reasoning_effort: Some("high".into()),
         enabled_reasoning_efforts: None,
-        temperature: Some(crate::definition::Temperature::new(0.4).unwrap()),
+        temperature: Some(tars_kernel::definition::Temperature::new(0.4).unwrap()),
         extra_body: serde_json::Map::new(),
         context_window: Some(200_000),
         prompt_cache: false,

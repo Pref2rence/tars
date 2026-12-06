@@ -1,14 +1,14 @@
 use super::*;
-use crate::definition::{CredentialRef, Provider, SessionDefinition};
-use crate::events::{
-    AgentInteraction, EventDeliveryState, EventPriority, EventSourceKind,
-    MAX_OPERATION_INPUT_BYTES, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent, OnParentComplete,
-    OperationExecutionMode, OperationStatus, TASK_NOTIFICATION_SOURCE, WakePolicy,
-};
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, Role};
 use causa::runtime::new_block_id;
 use rusqlite::params;
 use std::{io, sync::Arc};
+use tars_execution::events::{
+    AgentInteraction, EventDeliveryState, EventPriority, EventSourceKind,
+    MAX_OPERATION_INPUT_BYTES, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent, OnParentComplete,
+    OperationExecutionMode, OperationStatus, TASK_NOTIFICATION_SOURCE, WakePolicy,
+};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 use uuid::Uuid;
 
 fn definition() -> SessionDefinition {

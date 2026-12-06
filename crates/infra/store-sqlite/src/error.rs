@@ -1,4 +1,8 @@
+//! Storage error variants and snapshot commit stage markers.
+
 use std::{io, sync::Arc};
+use tars_context::material::MaterialError;
+use tars_kernel::definition::DefinitionError;
 
 /// Stage determines whether replacement could have occurred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,10 +54,10 @@ pub enum StoreError {
     },
     /// The saved execution choices are invalid.
     #[error("invalid session definition: {0}")]
-    Definition(#[source] Arc<crate::definition::DefinitionError>),
+    Definition(#[source] Arc<DefinitionError>),
     /// Material contains an unsupported external media or artifact reference.
     #[error("session reference validation failed: {0}")]
-    References(#[source] Arc<crate::material::MaterialError>),
+    References(#[source] Arc<MaterialError>),
     /// The full serialized record exceeds the configured byte limit.
     #[error("record exceeds the {limit}-byte resource limit")]
     RecordTooLarge {
@@ -134,11 +138,13 @@ impl From<io::Error> for StoreError {
         Self::Io(Arc::new(source))
     }
 }
+
 impl From<serde_json::Error> for StoreError {
     fn from(source: serde_json::Error) -> Self {
         Self::Json(Arc::new(source))
     }
 }
+
 impl From<rusqlite::Error> for StoreError {
     fn from(source: rusqlite::Error) -> Self {
         Self::Sqlite(Arc::new(source))

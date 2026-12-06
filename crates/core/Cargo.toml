@@ -16,6 +16,7 @@ tars-context.workspace = true
 tars-sandbox.workspace = true
 tars-config.workspace = true
 tars-tools.workspace = true
+tars-store-sqlite.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 tokio-util.workspace = true
@@ -32,7 +33,6 @@ sha2.workspace = true
 base64.workspace = true
 regex.workspace = true
 rquickjs.workspace = true
-rusqlite.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
@@ -45,6 +45,7 @@ tars-governance = { workspace = true, features = ["test-support"] }
 tars-execution = { workspace = true, features = ["test-support"] }
 tars-context = { workspace = true, features = ["test-support"] }
 tars-tools = { workspace = true, features = ["test-support"] }
+tars-store-sqlite = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
 # Test-only MCP server fixture; normal code uses Causa's client adapter.
 rmcp = { version = "3.11", features = ["server", "transport-async-rw"] }
