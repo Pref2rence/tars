@@ -1,10 +1,21 @@
 //! Multi-agent session coordinator, event-driven scheduling loop, and public request/outcome types.
 
+mod admission_message;
+mod admission_spawn;
+mod agent_materials;
+mod child_assembly;
 mod engine;
+mod execution;
+mod fingerprint;
+mod outbox;
+mod port_impl;
+mod scheduler;
+mod shell_hooks;
+mod state;
 mod types;
 
-pub(crate) use engine::EntryCollaborationBackend;
-pub(super) use engine::SessionCoordinator;
+pub(crate) use port_impl::EntryCollaborationBackend;
+pub(super) use state::SessionCoordinator;
 pub use types::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,

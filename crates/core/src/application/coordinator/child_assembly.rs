@@ -1,0 +1,174 @@
+use super::port_impl::EntryCollaborationBackend;
+use super::state::*;
+use crate::application::entry::Entry;
+use crate::assembly::{SessionResources, assemble};
+use crate::definition::permission_mode_rank;
+use crate::permission::ApprovalOrigin;
+use crate::policy::PermissionMode;
+use crate::session::ConversationId;
+use std::sync::Arc;
+
+impl SessionCoordinator {
+    pub(super) async fn lazy_assemble_child(
+        &self,
+        entry: &Arc<Entry>,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<(), String> {
+        let (
+            definition,
+            agent_name,
+            context,
+            history,
+            usage,
+            inbox,
+            command_rules,
+            workspace_rules_backend,
+            effective_mode,
+            can_delegate,
+            active_op_slot,
+            media_vault,
+        ) = {
+            let entry_state = entry.lock();
+            let entry_mode = entry_state
+                .permissions
+                .as_ref()
+                .map(|p| p.get().0)
+                .unwrap_or(PermissionMode::Ask);
+            let state = self.state.lock().expect("coord lock");
+            let unit = state
+                .agents
+                .get(agent_id)
+                .ok_or_else(|| format!("unknown agent {agent_id}"))?;
+            let def = unit.descriptor.definition.clone();
+            let mode = if permission_mode_rank(def.initial_permission_mode())
+                <= permission_mode_rank(entry_mode)
+            {
+                def.initial_permission_mode()
+            } else {
+                entry_mode
+            };
+            let can_delegate =
+                unit.depth < state.config.max_delegation_depth && def.prelude.agents_enabled;
+            (
+                def,
+                unit.descriptor.name.clone(),
+                unit.context.clone(),
+                unit.history.clone(),
+                unit.usage,
+                unit.inbox.clone(),
+                state.command_rules.clone(),
+                state.workspace_rules_backend.clone(),
+                mode,
+                can_delegate,
+                unit.active_op_slot.clone(),
+                unit.media_vault.clone(),
+            )
+        };
+
+        let mcp = if self.host.options.connect_mcp_servers && !definition.mcp_servers.is_empty() {
+            match crate::mcp::McpRuntime::start(&definition).await {
+                Ok(mcp) => mcp,
+                Err(err) => {
+                    let msg = err.to_string();
+                    let mut state = self.state.lock().expect("coord lock");
+                    if let Some(unit) = state.agents.get_mut(agent_id) {
+                        unit.assembly_error = Some(msg.clone());
+                    }
+                    return Err(msg);
+                }
+            }
+        } else {
+            None
+        };
+
+        let storage = self.host.store.as_ref().map(|s| s.root().to_path_buf());
+        let mut resources = SessionResources::new(self.host.tool_resources.clone())
+            .with_agent_id(agent_id.to_owned())
+            .with_inbox(inbox)
+            .with_approval_origin(ApprovalOrigin::new(agent_id, &agent_name, operation_id))
+            .with_shared_approvals(self.approvals.clone())
+            .with_background_shells(self.background_shells.clone())
+            .with_background_tasks(self.background_tasks.clone())
+            .with_storage(storage)
+            .with_credentials_path(self.host.credentials_path())
+            .with_compaction(history, None, None)
+            .with_usage(Some(usage))
+            .with_command_rules(command_rules)
+            .with_workspace_rules_backend(workspace_rules_backend)
+            .with_media_vault(media_vault.clone())
+            .with_ask_user_enabled(self.agent_permits_ask_user(entry, agent_id))
+            .persistent(self.persistent);
+        if let Some(tools) = self.host.external_tools.clone() {
+            resources = resources.with_external_tools(tools);
+        }
+        if can_delegate {
+            let extra = crate::collaboration::collaboration_tools(
+                crate::collaboration::CollaborationContext::for_child(
+                    Arc::new(EntryCollaborationBackend::new(self.entry.clone())),
+                    agent_id.to_owned(),
+                    active_op_slot,
+                ),
+            );
+            resources = resources.with_extra_tools(extra);
+        }
+        #[cfg(test)]
+        {
+            let per_agent_gw = self
+                .host
+                .agent_gateway_override
+                .lock()
+                .expect("test agent gateway")
+                .as_ref()
+                .and_then(|f| f(&agent_name, &definition));
+            let gw = per_agent_gw.or_else(|| {
+                self.host
+                    .gateway_override
+                    .lock()
+                    .expect("test gateway")
+                    .clone()
+            });
+            if let Some(gw) = gw {
+                resources = resources.with_test_gateway(gw);
+            }
+        }
+
+        let conv_id: ConversationId = self.session_id.clone().into();
+        match assemble(
+            &definition,
+            conv_id,
+            context,
+            resources,
+            effective_mode,
+            mcp.clone(),
+            true,
+        ) {
+            Ok(assembled) => {
+                if let Some(history_store) =
+                    assembled.session.compaction().and_then(|c| c.history())
+                {
+                    media_vault.bind_history_store(history_store);
+                }
+                let mut state = self.state.lock().expect("coord lock");
+                if let Some(unit) = state.agents.get_mut(agent_id) {
+                    unit.handle = Some(assembled.session.handle());
+                    unit.owner = Some(assembled.session);
+                    unit.permissions = Some(assembled.permissions);
+                    unit.assembly_error = None;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                if let Some(mcp) = mcp {
+                    mcp.close().await;
+                }
+                let msg = err.to_string();
+                let mut state = self.state.lock().expect("coord lock");
+                if let Some(unit) = state.agents.get_mut(agent_id) {
+                    unit.assembly_error = Some(msg.clone());
+                }
+                Err(msg)
+            }
+        }
+    }
+}
