@@ -1,0 +1,575 @@
+use super::super::entry::Entry;
+use super::super::managed::ManagedSession;
+use super::super::saving;
+use super::super::types::{
+    ApplicationError, Lifecycle, RewindMode, RewindOutcome, RewindPoint, SaveStatus,
+    WorkspaceDiffReport, WorkspaceDiffSource,
+};
+use super::capture::{
+    CollapsedFilePlan, collapse_checkpoint_files, sha256_hex, validate_conversation_rewind,
+};
+use super::git_diff::{MAX_UNTRACKED_FILE_BYTES, git_worktree_diff, synthesize_checkpoint_diff};
+use crate::session::SessionError;
+use crate::workspace::{FileVersion, Workspace, WorkspaceError};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+
+struct RewindingGuard<'a> {
+    entry: &'a Entry,
+}
+
+impl Drop for RewindingGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.entry.lock();
+        state.rewinding = false;
+        self.entry.changed();
+    }
+}
+
+impl ManagedSession {
+    /// Collect a read-only workspace diff report (`/diff`).
+    ///
+    /// When `workspace_root` is unset, returns [`WorkspaceDiffSource::Empty`] with an explanatory
+    /// notice. When `workspace_root` is inside a Git worktree, runs bounded `git diff` plus
+    /// untracked file inspection; otherwise falls back to synthesizing unified diffs from the
+    /// session's recorded file checkpoints against current disk contents.
+    pub async fn workspace_diff(&self) -> Result<WorkspaceDiffReport, ApplicationError> {
+        let (workspace_root, checkpoints, pending_checkpoints, store, session_id, max_read_bytes) = {
+            let state = self.entry.lock();
+            match state.lifecycle {
+                Lifecycle::Closed => return Err(ApplicationError::Closed),
+                Lifecycle::Closing => return Err(ApplicationError::Closing),
+                Lifecycle::Faulted => {
+                    return Err(state
+                        .fault
+                        .clone()
+                        .or_else(|| state.error.clone())
+                        .unwrap_or_else(|| {
+                            ApplicationError::Faulted("session is faulted".into())
+                        }));
+                }
+                Lifecycle::Failed => {
+                    return Err(state
+                        .error
+                        .clone()
+                        .unwrap_or(ApplicationError::InstanceGone));
+                }
+                Lifecycle::Opening | Lifecycle::InitializationBlocked => {
+                    return Err(ApplicationError::Saving);
+                }
+                Lifecycle::Open => {}
+            }
+            let definition = state
+                .definition
+                .as_ref()
+                .ok_or(ApplicationError::InstanceGone)?;
+            let max_edit = definition
+                .write_limits
+                .unwrap_or_default()
+                .max_edit_file_bytes;
+            let max_read = max_edit.max(MAX_UNTRACKED_FILE_BYTES);
+            (
+                definition.workspace_root.clone(),
+                state.checkpoints.clone(),
+                state.pending_checkpoints.clone(),
+                self.entry.store.clone(),
+                self.entry.target.conversation_id.as_str().to_owned(),
+                max_read,
+            )
+        };
+
+        let Some(root) = workspace_root else {
+            return Ok(WorkspaceDiffReport {
+                source: WorkspaceDiffSource::Empty,
+                files: Vec::new(),
+                truncated: false,
+                notice: Some("No workspace_root is configured for this session.".to_owned()),
+            });
+        };
+
+        if let Some(git_report) = git_worktree_diff(&root, &self.entry.io).await? {
+            return Ok(git_report);
+        }
+
+        let mut collapsed = collapse_checkpoint_files(&checkpoints, &pending_checkpoints);
+        if collapsed.is_empty() {
+            return Ok(WorkspaceDiffReport {
+                source: WorkspaceDiffSource::Empty,
+                files: Vec::new(),
+                truncated: false,
+                notice: Some(
+                    "Not a Git repository and no write_file/edit_file checkpoints recorded in this session (run_command side effects are not tracked by checkpoints)."
+                        .to_owned(),
+                ),
+            });
+        }
+
+        let missing_blob_ids: Vec<String> = collapsed
+            .values()
+            .filter(|plan| plan.existed && plan.pre_bytes.is_none())
+            .filter_map(|plan| plan.pre_blob_id.clone())
+            .collect();
+        if !missing_blob_ids.is_empty()
+            && let Some(store) = store.clone()
+        {
+            let sid = session_id.clone();
+            let blobs = saving::io_semaphore(&self.entry.io, move || {
+                store.read_checkpoint_blobs(&sid, &sid, &missing_blob_ids)
+            })
+            .await?;
+            let blob_map: HashMap<String, Vec<u8>> = blobs.into_iter().collect();
+            for plan in collapsed.values_mut() {
+                if plan.existed
+                    && plan.pre_bytes.is_none()
+                    && let Some(blob_id) = &plan.pre_blob_id
+                    && let Some(bytes) = blob_map.get(blob_id)
+                {
+                    plan.pre_bytes = Some(bytes.clone());
+                }
+            }
+        }
+
+        saving::io_semaphore(&self.entry.io, move || {
+            synthesize_checkpoint_diff(&root, &collapsed, max_read_bytes)
+        })
+        .await
+    }
+
+    /// List turn checkpoints in this open session newest-first without mutating state.
+    pub fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, ApplicationError> {
+        let mut state = self.entry.lock();
+        match state.lifecycle {
+            Lifecycle::Closed => return Err(ApplicationError::Closed),
+            Lifecycle::Closing => return Err(ApplicationError::Closing),
+            Lifecycle::Faulted => {
+                return Err(state
+                    .fault
+                    .clone()
+                    .or_else(|| state.error.clone())
+                    .unwrap_or_else(|| ApplicationError::Faulted("session is faulted".into())));
+            }
+            Lifecycle::Failed => {
+                return Err(state
+                    .error
+                    .clone()
+                    .unwrap_or(ApplicationError::InstanceGone));
+            }
+            Lifecycle::Opening | Lifecycle::InitializationBlocked => {
+                return Err(ApplicationError::Saving);
+            }
+            Lifecycle::Open => {}
+        }
+
+        let checkpoints = state.checkpoints.clone();
+        if state.active.is_some() {
+            return Ok(checkpoints
+                .iter()
+                .rev()
+                .map(|cp| {
+                    let mut files_changed: Vec<String> =
+                        cp.files.iter().map(|f| f.rel_path.clone()).collect();
+                    files_changed.sort();
+                    RewindPoint {
+                        checkpoint_id: cp.checkpoint_id.clone(),
+                        turn_seq: cp.turn_seq,
+                        prompt_preview: cp.prompt_preview.clone(),
+                        files_changed,
+                        can_rewind_conversation: false,
+                        conversation_block_reason: Some(
+                            "session is busy with an active turn".to_owned(),
+                        ),
+                        created_at_ms: cp.created_at_ms,
+                    }
+                })
+                .collect());
+        }
+
+        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
+        let history = owner.history_entries();
+        let points = owner.with_context(|context| {
+            checkpoints
+                .iter()
+                .rev()
+                .map(|cp| {
+                    let mut files_changed: Vec<String> =
+                        cp.files.iter().map(|f| f.rel_path.clone()).collect();
+                    files_changed.sort();
+                    let (can_rewind_conversation, conversation_block_reason) =
+                        match validate_conversation_rewind(cp, context, &history) {
+                            Ok(_) => (true, None),
+                            Err(reason) => (false, Some(reason)),
+                        };
+                    RewindPoint {
+                        checkpoint_id: cp.checkpoint_id.clone(),
+                        turn_seq: cp.turn_seq,
+                        prompt_preview: cp.prompt_preview.clone(),
+                        files_changed,
+                        can_rewind_conversation,
+                        conversation_block_reason,
+                        created_at_ms: cp.created_at_ms,
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+        Ok(points)
+    }
+
+    /// Safely rewind workspace files and/or conversation Context to before `checkpoint_id`.
+    ///
+    /// Rejects busy, closing, closed, saving, or `SaveBlocked` states. Checks conversation
+    /// invariants before touching any file in [`RewindMode::Both`], detects manual external edits
+    /// when `force == false` (`ApplicationError::RewindConflict`), restores/unlinks via pinned
+    /// [`Workspace`] handles, clears `WorkspaceTools::observations`, and prunes downstream
+    /// checkpoints on conversation rewind.
+    pub async fn rewind(
+        &self,
+        checkpoint_id: &str,
+        mode: RewindMode,
+        force: bool,
+    ) -> Result<RewindOutcome, ApplicationError> {
+        let (
+            base_version,
+            target_cp,
+            range_cps,
+            pending_checkpoints,
+            truncated_blocks,
+            blocks_removed,
+            workspace_root,
+            workspace_tools,
+            store,
+            writer,
+            persistent,
+            session_id,
+            max_read_bytes,
+        ) = {
+            let mut state = self.entry.lock();
+            self.entry.new_mutation(&state)?;
+            let Some(target_idx) = state
+                .checkpoints
+                .iter()
+                .position(|cp| cp.checkpoint_id == checkpoint_id)
+            else {
+                return Err(ApplicationError::RewindBlocked(format!(
+                    "checkpoint '{checkpoint_id}' not found"
+                )));
+            };
+            let base_version = self.entry.version(&state);
+            let target_cp = state.checkpoints[target_idx].clone();
+            let range_cps = state.checkpoints[target_idx..].to_vec();
+            let pending_checkpoints = state.pending_checkpoints.clone();
+            let definition = state
+                .definition
+                .as_ref()
+                .ok_or(ApplicationError::InstanceGone)?
+                .clone();
+            let max_edit = definition
+                .write_limits
+                .unwrap_or_default()
+                .max_edit_file_bytes;
+            let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
+            let history = owner.history_entries();
+            let workspace_tools = owner.workspace_tools();
+            let (truncated_blocks, blocks_removed) =
+                if matches!(mode, RewindMode::ConversationOnly | RewindMode::Both) {
+                    let (cut_index, blocks_removed, prefix) = owner.with_context(|context| {
+                        let cut_index = validate_conversation_rewind(&target_cp, context, &history)
+                            .map_err(ApplicationError::RewindBlocked)?;
+                        let blocks_removed = context.blocks().len().saturating_sub(cut_index);
+                        let prefix = context.blocks()[..cut_index].to_vec();
+                        Ok::<_, ApplicationError>((cut_index, blocks_removed, prefix))
+                    })??;
+                    let _ = cut_index;
+                    (Some(prefix), blocks_removed)
+                } else {
+                    (None, 0)
+                };
+            state.rewinding = true;
+            self.entry.changed();
+            (
+                base_version,
+                target_cp,
+                range_cps,
+                pending_checkpoints,
+                truncated_blocks,
+                blocks_removed,
+                definition.workspace_root,
+                workspace_tools,
+                self.entry.store.clone(),
+                state.writer.clone(),
+                state.persistent,
+                self.entry.target.conversation_id.as_str().to_owned(),
+                max_edit.max(MAX_UNTRACKED_FILE_BYTES),
+            )
+        };
+        let _guard = RewindingGuard { entry: &self.entry };
+
+        let (restored_files, removed_files) =
+            if matches!(mode, RewindMode::FilesOnly | RewindMode::Both) {
+                let mut collapsed = collapse_checkpoint_files(&range_cps, &pending_checkpoints);
+                if collapsed.is_empty() {
+                    if let Some(wt) = &workspace_tools {
+                        wt.clear_observations();
+                    }
+                    (Vec::new(), Vec::new())
+                } else {
+                    let Some(root) = workspace_root else {
+                        return Err(ApplicationError::RewindBlocked(
+                            "session has no workspace_root for file rewind".to_owned(),
+                        ));
+                    };
+                    let missing_blob_ids: Vec<String> = collapsed
+                        .values()
+                        .filter(|plan| plan.existed && plan.pre_bytes.is_none())
+                        .filter_map(|plan| plan.pre_blob_id.clone())
+                        .collect();
+                    if !missing_blob_ids.is_empty() {
+                        let Some(store) = store.clone() else {
+                            return Err(ApplicationError::RewindBlocked(
+                                "checkpoint pre-write blobs are unavailable without a session store"
+                                    .to_owned(),
+                            ));
+                        };
+                        let sid = session_id.clone();
+                        let blobs = saving::io_semaphore(&self.entry.io, move || {
+                            store.read_checkpoint_blobs(&sid, &sid, &missing_blob_ids)
+                        })
+                        .await?;
+                        let blob_map: HashMap<String, Vec<u8>> = blobs.into_iter().collect();
+                        for (rel_path, plan) in &mut collapsed {
+                            if plan.existed && plan.pre_bytes.is_none() {
+                                let Some(blob_id) = &plan.pre_blob_id else {
+                                    return Err(ApplicationError::RewindBlocked(format!(
+                                        "missing checkpoint blob reference for '{rel_path}'"
+                                    )));
+                                };
+                                let Some(bytes) = blob_map.get(blob_id) else {
+                                    return Err(ApplicationError::RewindBlocked(format!(
+                                        "missing checkpoint blob '{blob_id}' for '{rel_path}'"
+                                    )));
+                                };
+                                plan.pre_bytes = Some(bytes.clone());
+                            }
+                        }
+                    }
+                    for (rel_path, plan) in &collapsed {
+                        if plan.existed && plan.pre_bytes.is_none() {
+                            return Err(ApplicationError::RewindBlocked(format!(
+                                "missing checkpoint pre-image for '{rel_path}'"
+                            )));
+                        }
+                    }
+
+                    // Re-verify session remained untouched before applying disk mutations.
+                    {
+                        let state = self.entry.lock();
+                        if state.lifecycle != Lifecycle::Open || state.closing.is_some() {
+                            return Err(if state.lifecycle == Lifecycle::Closed {
+                                ApplicationError::Closed
+                            } else {
+                                ApplicationError::Closing
+                            });
+                        }
+                        if self.entry.version(&state) != base_version {
+                            return Err(ApplicationError::StaleMaterial);
+                        }
+                    }
+
+                    let wt_for_io = workspace_tools.clone();
+                    let (restored, removed) = saving::io_semaphore(&self.entry.io, move || {
+                        apply_file_rewind(
+                            &root,
+                            wt_for_io.as_deref(),
+                            &collapsed,
+                            force,
+                            max_read_bytes,
+                        )
+                    })
+                    .await?;
+                    if let Some(wt) = &workspace_tools {
+                        wt.clear_observations();
+                    }
+                    (restored, removed)
+                }
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+        if let Some(prefix_blocks) = truncated_blocks {
+            {
+                let mut state = self.entry.lock();
+                if state.lifecycle != Lifecycle::Open || state.closing.is_some() {
+                    return Err(if state.lifecycle == Lifecycle::Closed {
+                        ApplicationError::Closed
+                    } else {
+                        ApplicationError::Closing
+                    });
+                }
+                if self.entry.version(&state) != base_version {
+                    return Err(ApplicationError::StaleMaterial);
+                }
+                if let Some(fault) = &state.fault {
+                    return Err(fault.clone());
+                }
+                if matches!(state.save, SaveStatus::SaveBlocked { .. }) {
+                    return Err(ApplicationError::SaveBlocked(match &state.save {
+                        SaveStatus::SaveBlocked { error, .. } => error.clone(),
+                        _ => unreachable!(),
+                    }));
+                }
+                let mut candidate = state
+                    .owner
+                    .as_mut()
+                    .ok_or(ApplicationError::InstanceGone)?
+                    .with_context(|context| {
+                        self.entry.cloned_snapshot();
+                        context.clone()
+                    })?;
+                let len = candidate.blocks().len();
+                candidate
+                    .edit()
+                    .replace(0..len, prefix_blocks)
+                    .commit()
+                    .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+                self.commit_materials(&mut state, candidate)?;
+            }
+
+            if persistent {
+                self.wait_saved().await?;
+                let _writer_guard = self.entry.writer_gate.lock().await;
+                if let Some(writer) = writer {
+                    let sid = session_id.clone();
+                    let prune_from = target_cp.turn_seq;
+                    saving::io_semaphore(&self.entry.io, move || {
+                        writer.prune_checkpoints_from_turn(&sid, prune_from)
+                    })
+                    .await?;
+                }
+            }
+            let mut state = self.entry.lock();
+            state
+                .checkpoints
+                .retain(|cp| cp.turn_seq < target_cp.turn_seq);
+        }
+
+        Ok(RewindOutcome {
+            checkpoint_id: target_cp.checkpoint_id,
+            mode,
+            restored_files,
+            removed_files,
+            blocks_removed,
+        })
+    }
+}
+
+#[cfg(unix)]
+fn apply_file_rewind(
+    workspace_root: &Path,
+    workspace_tools: Option<&crate::tools::WorkspaceTools>,
+    collapsed: &BTreeMap<String, CollapsedFilePlan>,
+    force: bool,
+    max_read_bytes: usize,
+) -> Result<(Vec<String>, Vec<String>), ApplicationError> {
+    let opened;
+    let ws: &Workspace = match workspace_tools {
+        Some(wt) => wt.workspace(),
+        None => {
+            opened = Workspace::open(workspace_root)?;
+            &opened
+        }
+    };
+
+    let mut expected_versions: HashMap<&str, Option<FileVersion>> =
+        HashMap::with_capacity(collapsed.len());
+    let mut conflicts = Vec::new();
+
+    for (rel_path, plan) in collapsed {
+        let current = ws.read_file_bytes_and_mode(rel_path, max_read_bytes)?;
+        match current {
+            Some((bytes, _mode, version)) => {
+                if !force {
+                    let cur_sha = sha256_hex(&bytes);
+                    if plan.latest_post_sha256.as_deref() != Some(cur_sha.as_str()) {
+                        conflicts.push(rel_path.clone());
+                    }
+                }
+                expected_versions.insert(rel_path.as_str(), Some(version));
+            }
+            None => {
+                if !force && plan.latest_post_sha256.is_some() {
+                    conflicts.push(rel_path.clone());
+                }
+                expected_versions.insert(rel_path.as_str(), None);
+            }
+        }
+    }
+
+    if !conflicts.is_empty() {
+        return Err(ApplicationError::RewindConflict(conflicts));
+    }
+
+    let mut restored_files = Vec::new();
+    let mut removed_files = Vec::new();
+
+    for (rel_path, plan) in collapsed {
+        if plan.existed {
+            let pre_bytes = plan.pre_bytes.as_deref().ok_or_else(|| {
+                ApplicationError::RewindBlocked(format!(
+                    "missing checkpoint pre-image for '{rel_path}'"
+                ))
+            })?;
+            let components = Workspace::components(rel_path)?;
+            let Some((file_name, parent_components)) = components.split_last() else {
+                return Err(WorkspaceError::InvalidPath.into());
+            };
+            let parent_dir = ws.ensure_parent_directory(parent_components)?;
+            let expected = if force {
+                None
+            } else {
+                expected_versions.get(rel_path.as_str()).copied().flatten()
+            };
+            let mode = Some(plan.file_mode.unwrap_or(0o644));
+            ws.atomic_write(&parent_dir, file_name, pre_bytes, mode, expected, || {
+                Ok::<(), ()>(())
+            })
+            .map_err(|err| match err {
+                crate::workspace::AtomicWriteError::TargetChanged
+                | crate::workspace::AtomicWriteError::AlreadyExists => {
+                    ApplicationError::RewindConflict(vec![rel_path.clone()])
+                }
+                crate::workspace::AtomicWriteError::Workspace(ws_err) => {
+                    ApplicationError::Workspace(Arc::new(ws_err))
+                }
+                crate::workspace::AtomicWriteError::CancelledOrTimedOut(()) => {
+                    ApplicationError::RewindBlocked("file rewind cancelled".to_owned())
+                }
+            })?;
+            restored_files.push(rel_path.clone());
+        } else {
+            match ws.unlink_relative_file(rel_path) {
+                Ok(()) => removed_files.push(rel_path.clone()),
+                Err(WorkspaceError::Io(err))
+                    if err.kind() == std::io::ErrorKind::NotFound && force => {}
+                Err(WorkspaceError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ApplicationError::RewindConflict(vec![rel_path.clone()]));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+
+    Ok((restored_files, removed_files))
+}
+
+#[cfg(not(unix))]
+fn apply_file_rewind(
+    _workspace_root: &Path,
+    _workspace_tools: Option<&crate::tools::WorkspaceTools>,
+    _collapsed: &BTreeMap<String, CollapsedFilePlan>,
+    _force: bool,
+    _max_read_bytes: usize,
+) -> Result<(Vec<String>, Vec<String>), ApplicationError> {
+    Err(ApplicationError::RewindBlocked(
+        "file rewind requires Unix handle-relative workspace access".to_owned(),
+    ))
+}
