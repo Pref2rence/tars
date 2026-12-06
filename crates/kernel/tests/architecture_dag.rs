@@ -291,6 +291,11 @@ fn ring_two_infra_crates_have_zero_intra_crate_cycles() {
         &root.join("crates/infra/config/src"),
         &["crate::"],
     );
+    assert_zero_cycles(
+        "tars-tools",
+        &root.join("crates/infra/tools/src"),
+        &["crate::"],
+    );
 }
 
 #[test]
@@ -298,17 +303,13 @@ fn legacy_crates_strictly_match_shrinking_allowlist() {
     let root = workspace_root();
 
     // Reduced from 20 -> 11 (Phase 1) -> 9 (Phase 2A) -> 7 (Phase 2B: tars-execution)
-    // -> 6 (Phase 2C-1: tars-context) -> 3 (Phase 2C-2: compact/export).
+    // -> 6 (Phase 2C-1: tars-context) -> 3 (Phase 2C-2: compact/export) -> 2 (Phase 3B-1: tars-tools).
     // Subsequent phases must only remove pairs from this list.
     assert_matches_shrinking_allowlist(
         "tars-core",
         &root.join("crates/core/src"),
         &["crate::"],
-        &[
-            ("agent", "application"),
-            ("assembly", "session"),
-            ("session", "tools"),
-        ],
+        &[("agent", "application"), ("assembly", "session")],
     );
 
     assert_matches_shrinking_allowlist(

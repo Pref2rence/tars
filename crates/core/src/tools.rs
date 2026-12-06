@@ -1,20 +1,15 @@
-//! Workspace filesystem tools with bounded operations and work-owned cleanup.
+//! Workspace filesystem tools with bounded operations and work-owned cleanup
+//! (re-exported from `tars-tools`, plus `code_execution` QuickJS sandbox).
 
-pub(crate) mod ask_user;
-pub(crate) mod background_shell;
 pub(crate) mod code_execution;
-mod command;
-mod diff;
-mod execute;
-mod find;
-pub(crate) mod lifecycle;
-pub(crate) mod operations;
-pub(crate) mod parameters;
-pub(crate) mod resources;
-mod search;
+
+pub(crate) use tars_tools::{
+    ask_user, background_shell, command, diff, execute, lifecycle, parameters, resources, search,
+};
+#[cfg(test)]
+pub(crate) use tars_tools::{find, operations};
 
 pub(crate) use ask_user::AskUserTool;
-
 pub(crate) use background_shell::{
     BackgroundShellCompletion, BackgroundShellHooks, BackgroundShellRegistry,
     read_command_output_tool_definition, stop_command_tool_definition,
@@ -36,6 +31,7 @@ pub(crate) use lifecycle::{
 };
 pub(crate) use lifecycle::{ExecutionGrant, ManagedTool};
 #[cfg(test)]
+#[allow(unused_imports)]
 pub use resources::ToolMetrics;
 pub use resources::ToolResources;
 

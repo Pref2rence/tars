@@ -6,12 +6,12 @@
 //! installation, which is covered by the manual evidence instead.
 
 use super::*;
-use crate::config::{Config, ConfigSource};
 use crate::external_tools::manifest::{RIPGREP_VERSION, RipgrepAsset};
 use fixture::{Entry, Handler, Reply, start, tar_gz};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tars_config::{Config, ConfigSource};
 
 mod fixture;
 

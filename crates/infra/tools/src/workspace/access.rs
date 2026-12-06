@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 /// A selected root resource, pinned for the lifetime of an open session.
 pub struct Workspace {
+    /// Pinned root directory descriptor on Unix.
     #[cfg(unix)]
-    pub(crate) root: rustix::fd::OwnedFd,
+    pub root: rustix::fd::OwnedFd,
     #[cfg(unix)]
     pub(super) device: rustix::fs::Dev,
     root_path: Option<PathBuf>,
@@ -16,7 +17,7 @@ pub struct Workspace {
 /// Classification of a directory entry without following symbolic links.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EntryKind {
+pub enum EntryKind {
     /// Regular file on the pinned workspace device.
     RegularFile,
     /// Directory (device verified when opened via [`Workspace::child_directory`]).
@@ -80,19 +81,16 @@ impl Workspace {
 
     /// A detached handle for command-tool tests on a platform without
     /// workspace access.
-    ///
-    /// The command tool resolves its own workspace root and never uses the file
-    /// tools, so a command-only test can bind the shared tool set without a
-    /// real directory handle. Compiled only for tests on platforms where
-    /// [`Workspace::open`] has no implementation, and never reachable from
-    /// production code.
-    #[cfg(all(test, not(any(target_os = "linux", target_os = "macos"))))]
-    pub(crate) fn detached_for_command_tests() -> Arc<Self> {
+    #[cfg(all(
+        any(test, feature = "test-support"),
+        not(any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub fn detached_for_command_tests() -> Arc<Self> {
         Arc::new(Self { root_path: None })
     }
 
     /// Physical root path pinned when opening this workspace, if backed by a directory.
-    pub(crate) fn root_path(&self) -> Option<&Path> {
+    pub fn root_path(&self) -> Option<&Path> {
         self.root_path.as_deref()
     }
 
@@ -100,7 +98,7 @@ impl Workspace {
     /// absolute path inside `workspace_root` into a clean workspace-relative
     /// path (`"."` or `"a/b"`), rejecting parent traversal (`..`) and paths outside
     /// `workspace_root`.
-    pub(crate) fn normalize_path_against_root(
+    pub fn normalize_path_against_root(
         workspace_root: Option<&Path>,
         raw: &str,
     ) -> Result<String, Cow<'static, str>> {
@@ -161,21 +159,22 @@ impl Workspace {
         Ok(joined.join("/"))
     }
 
-    pub(crate) fn components(path: &str) -> Result<Vec<String>, WorkspaceError> {
+    /// Parse and validate a workspace-relative path into normalized components.
+    pub fn components(path: &str) -> Result<Vec<String>, WorkspaceError> {
         tars_kernel::workspace_path::parse_workspace_components(path)
             .map_err(|_| WorkspaceError::InvalidPath)
     }
 
     /// Version-control metadata directory names that built-in tools never
     /// write or search.
-    #[cfg(test)]
-    pub(crate) const VCS_METADATA: [&'static str; 4] = tars_kernel::workspace_path::VCS_METADATA;
+    #[cfg(any(test, feature = "test-support"))]
+    pub const VCS_METADATA: [&'static str; 4] = tars_kernel::workspace_path::VCS_METADATA;
 
     /// Whether a single path component names version-control metadata.
     ///
     /// The comparison ignores ASCII case because the default macOS filesystem
     /// does, so `.GIT` is the same directory as `.git`.
-    pub(crate) fn is_vcs_metadata_name(name: &str) -> bool {
+    pub fn is_vcs_metadata_name(name: &str) -> bool {
         tars_kernel::workspace_path::is_vcs_metadata_name(name)
     }
 
@@ -183,7 +182,7 @@ impl Workspace {
     ///
     /// The comparison ignores ASCII case because the default macOS filesystem
     /// does, so `.GIT/config` is the same file as `.git/config`.
-    pub(crate) fn vcs_metadata_component(components: &[String]) -> Option<&str> {
+    pub fn vcs_metadata_component(components: &[String]) -> Option<&str> {
         tars_kernel::workspace_path::vcs_metadata_component(components)
     }
 
@@ -193,7 +192,7 @@ impl Workspace {
     /// falls back to `statat(..., SYMLINK_NOFOLLOW)` and verifies the entry
     /// remains on the pinned workspace device.
     #[cfg(unix)]
-    pub(crate) fn entry_kind_nofollow(
+    pub fn entry_kind_nofollow(
         &self,
         parent: impl rustix::fd::AsFd,
         name: &std::ffi::CStr,
@@ -218,8 +217,9 @@ impl Workspace {
         }
     }
 
+    /// Open a subdirectory chain relative to the pinned workspace root without following symlinks.
     #[cfg(unix)]
-    pub(crate) fn directory(&self, path: &str) -> Result<rustix::fd::OwnedFd, WorkspaceError> {
+    pub fn directory(&self, path: &str) -> Result<rustix::fd::OwnedFd, WorkspaceError> {
         let mut current = self.child_directory(&self.root, ".")?;
         for name in Self::components(path)? {
             current = self.child_directory(&current, &name)?;
@@ -227,8 +227,9 @@ impl Workspace {
         Ok(current)
     }
 
+    /// Open a direct child directory under `parent` without following symlinks or crossing devices.
     #[cfg(unix)]
-    pub(crate) fn child_directory(
+    pub fn child_directory(
         &self,
         parent: impl rustix::fd::AsFd,
         name: &str,
@@ -245,8 +246,9 @@ impl Workspace {
         Ok(fd)
     }
 
+    /// Open a workspace-relative regular file without following symlinks or crossing devices.
     #[cfg(unix)]
-    pub(crate) fn file(&self, path: &str) -> Result<std::fs::File, WorkspaceError> {
+    pub fn file(&self, path: &str) -> Result<std::fs::File, WorkspaceError> {
         let mut parts = Self::components(path)?;
         let name = parts.pop().ok_or(WorkspaceError::Forbidden)?;
         let parent = self.directory(&if parts.is_empty() {
@@ -257,8 +259,9 @@ impl Workspace {
         self.child_file(&parent, &name)
     }
 
+    /// Open a direct child regular file under `parent` without following symlinks or crossing devices.
     #[cfg(unix)]
-    pub(crate) fn child_file(
+    pub fn child_file(
         &self,
         parent: &rustix::fd::OwnedFd,
         name: &str,
@@ -289,8 +292,9 @@ impl Workspace {
     }
 }
 
+/// Map a low-level `rustix::io::Errno` from pinned-fd traversal to [`WorkspaceError`].
 #[cfg(unix)]
-pub(crate) fn map_errno(error: rustix::io::Errno) -> WorkspaceError {
+pub fn map_errno(error: rustix::io::Errno) -> WorkspaceError {
     if matches!(error, rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) {
         WorkspaceError::Forbidden
     } else {

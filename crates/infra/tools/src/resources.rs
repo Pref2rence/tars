@@ -1,5 +1,7 @@
+//! Shared host-wide concurrency slots and instrumentation counters for workspace tools.
 // Workspace tools run only on Unix; elsewhere this code is compiled but unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -8,8 +10,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Shared host-wide filesystem concurrency slots.
 pub struct ToolResources {
-    pub(crate) slots: Arc<Semaphore>,
-    pub(crate) counters: Arc<Counters>,
+    /// Shared semaphore gating concurrent filesystem operations across the host.
+    pub slots: Arc<Semaphore>,
+    /// Shared instrumentation counters for workspace tool executions across the host.
+    pub counters: Arc<Counters>,
 }
 
 impl ToolResources {
@@ -25,7 +29,7 @@ impl ToolResources {
 /// Counters for actual operations; rejected parameters and permit waits do not
 /// increment starts. Scan bytes count bytes actually returned by file reads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct ToolMetrics {
     /// Number of filesystem operations started.
     pub started: usize,
@@ -39,21 +43,27 @@ pub struct ToolMetrics {
     pub scanned_bytes: usize,
 }
 
+/// Atomic instrumentation counters tracking workspace tool concurrency and scanned bytes.
 #[derive(Default)]
-pub(crate) struct Counters {
-    // Deterministic integration-test boundary: the real wrapper was entered,
-    // unlike a declaration-stage Waiting observation. Never shipped as API.
-    #[cfg(test)]
+pub struct Counters {
+    /// Deterministic test-only counter recording wrapper entry before control checks.
+    #[cfg(any(test, feature = "test-support"))]
     pub test_wrappers_entered: AtomicUsize,
+    /// Number of actual operations started.
     pub started: AtomicUsize,
+    /// Number of completed operations.
     pub completed: AtomicUsize,
+    /// Current number of active operations.
     pub active: AtomicUsize,
+    /// Peak concurrent operations observed.
     pub peak: AtomicUsize,
+    /// Total file bytes returned across read calls.
     pub bytes: AtomicUsize,
 }
 
 impl Counters {
-    #[cfg(test)]
+    /// Capture a consistent point-in-time [`ToolMetrics`] snapshot for assertions.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn snapshot(&self) -> ToolMetrics {
         ToolMetrics {
             started: self.started.load(Ordering::Relaxed),

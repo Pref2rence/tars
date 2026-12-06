@@ -1,0 +1,46 @@
+[package]
+name = "tars-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pinned-FD workspace filesystem, ripgrep external tool management, sandboxed command/search runtimes, and built-in tools for TARS"
+
+[features]
+# Explicit test seams (TestGate, ToolMetrics, recording backend constructors).
+# Enabled only from a consumer's [dev-dependencies]; normal and release builds omit them.
+test-support = ["tars-sandbox/test-support"]
+
+[dependencies]
+tars-kernel.workspace = true
+tars-sandbox.workspace = true
+tars-config.workspace = true
+tars-governance.workspace = true
+tars-context.workspace = true
+tars-execution.workspace = true
+causa.workspace = true
+async-trait.workspace = true
+flate2.workspace = true
+globset.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[dev-dependencies]
+tars-sandbox = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }

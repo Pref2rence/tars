@@ -5,11 +5,11 @@
 //! resolved absolute path from [`ToolStatus::ready_path`]. Resolution never
 //! downloads anything and never executes a file that failed its check.
 
-use super::manifest::{RIPGREP_VERSION, ripgrep_asset};
-use crate::config::Config;
+use super::manifest::{RIPGREP_VERSION, ripgrep_asset, sha256_file};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use tars_config::Config;
 
 /// Name of the ripgrep executable, including the platform suffix.
 pub(super) const RG_BINARY: &str = if cfg!(windows) { "rg.exe" } else { "rg" };
@@ -62,7 +62,7 @@ impl ToolEnvironment {
             .filter(|value| !value.is_empty());
         Self {
             tars_home: variable("TARS_HOME").map(PathBuf::from),
-            home: crate::config::process_home_dir(),
+            home: tars_config::process_home_dir(),
             path: variable("PATH"),
             proxy,
             no_proxy,
@@ -86,7 +86,7 @@ impl ToolEnvironment {
     /// Relative or empty `TARS_HOME` and `home` values are ignored so the
     /// resolved path is always absolute.
     pub(crate) fn tars_dir(&self) -> Option<PathBuf> {
-        crate::config::resolve_user_tars_dir(self.tars_home.as_deref(), self.home.as_deref())
+        tars_config::resolve_user_tars_dir(self.tars_home.as_deref(), self.home.as_deref())
     }
 }
 
@@ -276,7 +276,7 @@ fn verify_managed_binary(source: ToolSource, path: PathBuf, expected_sha256: &st
                     "managed rg has an unexpected size; run `tars tools install rg`",
                 );
             }
-            match super::download::sha256_file(&path) {
+            match sha256_file(&path) {
                 Ok(actual) if actual == expected_sha256 => match probe_version(&path) {
                     Ok(version) => ToolStatus::ready(source, Some(path), Some(version)),
                     Err(reason) => ToolStatus::unavailable(source, Some(path), None, reason),

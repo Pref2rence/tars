@@ -1,31 +1,47 @@
+//! Strict schema validation and normalization for built-in workspace tool arguments.
 // Workspace tools run only on Unix; elsewhere this code is compiled but unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
-use crate::definition::{CommandSettings, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
+
 use crate::workspace::Workspace;
+use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::path::Path;
+use tars_kernel::definition::{
+    CommandSettings, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits,
+};
 
+/// Parameters for `list_directory`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ListParams {
+pub struct ListParams {
+    /// Workspace directory path.
     pub path: String,
+    /// Maximum entries returned.
     pub limit: Option<usize>,
 }
 
+/// Parameters for `read_file`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReadParams {
+pub struct ReadParams {
+    /// Workspace file path.
     pub path: String,
+    /// One-based starting line number.
     pub start_line: Option<usize>,
+    /// Maximum lines to return.
     pub max_lines: Option<usize>,
 }
 
+/// Parameters for `search_text`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SearchParams {
+pub struct SearchParams {
+    /// Workspace directory or regular file path.
     pub path: String,
+    /// Literal or regex query text.
     pub query: String,
+    /// Maximum matches returned.
     pub max_matches: Option<usize>,
     /// Interpret the query as a regular expression instead of a literal.
     pub regex: Option<bool>,
@@ -40,48 +56,71 @@ pub(crate) struct SearchParams {
     pub include_ignored: Option<bool>,
 }
 
+/// Parameters for `find_files`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FindFilesParams {
+pub struct FindFilesParams {
+    /// Optional workspace root directory (defaults to `"."`).
     pub path: Option<String>,
+    /// Optional glob filter pattern.
     pub pattern: Option<String>,
+    /// Maximum matched files returned.
     pub max_results: Option<usize>,
+    /// Maximum directory traversal depth.
     pub max_depth: Option<usize>,
+    /// Match pattern case-insensitively.
     pub ignore_case: Option<bool>,
+    /// Include files excluded by `.gitignore`/`.ignore`.
     pub include_ignored: Option<bool>,
 }
 
+/// Parameters for `write_file`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct WriteParams {
+pub struct WriteParams {
+    /// Workspace target file path.
     pub path: String,
+    /// Full replacement UTF-8 text.
     pub content: String,
 }
 
+/// One exact text replacement inside [`EditParams`].
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EditSegment {
+pub struct EditSegment {
+    /// Exact text to locate and replace.
     pub old_text: String,
+    /// Replacement text.
     pub new_text: String,
 }
 
+/// Parameters for `edit_file`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EditParams {
+pub struct EditParams {
+    /// Workspace target file path.
     pub path: String,
+    /// Simultaneous exact text replacement segments.
     pub edits: Vec<EditSegment>,
 }
 
+/// Parameters for `run_command`.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct CommandParams {
+pub struct CommandParams {
+    /// Shell command string to execute.
     pub command: String,
+    /// Optional workspace-relative working directory.
     pub workdir: Option<String>,
+    /// Optional per-command timeout override in seconds.
     pub timeout_secs: Option<u64>,
+    /// Request running this single command outside the sandbox.
     #[serde(default)]
     pub outside_sandbox: Option<bool>,
+    /// Non-empty justification required when `outside_sandbox == Some(true)`.
     #[serde(default)]
     pub justification: Option<String>,
+    /// Run command in the background and return a `command_id`.
     #[serde(default)]
     pub background: Option<bool>,
 }
@@ -90,7 +129,7 @@ pub(crate) struct CommandParams {
 ///
 /// A value that is neither a boolean nor null is treated as a request for the
 /// stricter outside class; parameter decoding rejects it afterwards.
-pub(crate) fn requests_outside_sandbox(input: &serde_json::Value) -> bool {
+pub fn requests_outside_sandbox(input: &serde_json::Value) -> bool {
     let Some(object) = input.as_object() else {
         return true;
     };
@@ -105,24 +144,67 @@ pub(crate) fn requests_outside_sandbox(input: &serde_json::Value) -> bool {
 
 impl CommandParams {
     /// The justification when it is present and valid for an outside run.
-    pub(crate) fn outside_justification(&self) -> Option<&str> {
+    pub fn outside_justification(&self) -> Option<&str> {
         let text = self.justification.as_deref()?;
         (!text.trim().is_empty() && text.len() <= 1024 && !text.contains('\0')).then_some(text)
     }
 }
 
+/// Compile a user-supplied `find_files` glob pattern.
+///
+/// Returns `(matcher, has_slash)`. When `has_slash` is true, any leading `./`
+/// prefix is stripped and the pattern matches paths relative to the search root;
+/// otherwise the pattern matches only file basenames.
+pub fn compile_user_glob(raw: &str, ignore_case: bool) -> Result<(GlobMatcher, bool), String> {
+    if raw.is_empty() || raw.len() > 256 || raw.contains(['\0', '\r', '\n']) {
+        return Err(
+            "pattern must be a nonempty string of at most 256 bytes without NUL or newlines"
+                .to_owned(),
+        );
+    }
+    let has_slash = raw.contains('/');
+    let effective = if has_slash {
+        let mut trimmed = raw;
+        while let Some(rest) = trimmed.strip_prefix("./") {
+            trimmed = rest;
+        }
+        if trimmed.is_empty() {
+            return Err("invalid glob pattern: empty after stripping './'".to_owned());
+        }
+        trimmed
+    } else {
+        raw
+    };
+    let glob = GlobBuilder::new(effective)
+        .literal_separator(true)
+        .case_insensitive(ignore_case)
+        .backslash_escape(true)
+        .build()
+        .map_err(|err| format!("invalid glob pattern: {err}"))?;
+    Ok((glob.compile_matcher(), has_slash))
+}
+
+/// Validated parameter variant decoded for a [`WorkspaceTool`].
 #[derive(Clone)]
-pub(crate) enum Params {
+pub enum Params {
+    /// `list_directory` parameters.
     List(ListParams),
+    /// `read_file` parameters.
     Read(ReadParams),
+    /// `search_text` parameters.
     Search(SearchParams),
+    /// `find_files` parameters.
     Find(FindFilesParams),
+    /// `write_file` parameters.
     Write(WriteParams),
+    /// `edit_file` parameters.
     Edit(EditParams),
+    /// `run_command` parameters.
     Command(CommandParams),
 }
 
 impl Params {
+    /// Decode and strictly validate arguments for a standard workspace tool call.
     pub fn decode(
         kind: WorkspaceTool,
         input: &serde_json::Value,
@@ -142,7 +224,8 @@ impl Params {
         )
     }
 
-    pub(crate) fn decode_subcall(
+    /// Decode and validate arguments for an internal read-only subcall without LLM line truncation.
+    pub fn decode_subcall(
         kind: WorkspaceTool,
         input: &serde_json::Value,
         limits: &WorkspaceToolLimits,
@@ -388,7 +471,7 @@ impl Params {
                     )));
                 }
                 if let Some(pattern) = p.pattern.as_deref() {
-                    super::find::compile_user_glob(pattern, p.ignore_case.unwrap_or(false))
+                    compile_user_glob(pattern, p.ignore_case.unwrap_or(false))
                         .map_err(Cow::Owned)?;
                 }
             }

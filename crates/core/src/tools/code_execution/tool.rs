@@ -2,7 +2,6 @@ use super::host::{BuiltinBindings, SubcallHost};
 use super::sandbox::{SandboxOutcome, bound_output_payload, run_quickjs_blocking};
 use crate::definition::{BuiltinTool, CodeExecutionSettings};
 use crate::policy::ToolPermissionClass;
-use crate::session::ToolReporter;
 use crate::tools::lifecycle::{
     BatchPrepareState, ManagedTool, PrepareRejection, PreparedCall, ToolCallIntent,
     managed_tool_metadata,
@@ -16,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
+use tars_execution::session::ToolReporter;
 use tokio_util::sync::CancellationToken;
 
 /// Maximum accepted script length in bytes (64 KiB).

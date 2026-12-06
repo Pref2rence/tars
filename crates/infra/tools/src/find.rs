@@ -1,18 +1,20 @@
+//! Handle-relative workspace file traversal (`find_files`) respecting ignore rules.
+
 // Workspace tools run only on Unix; elsewhere the traversal path is unused.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
 
-use super::operations::{OperationControl, OperationError, json_escaped_len};
-use super::parameters::FindFilesParams;
-use crate::definition::WorkspaceToolLimits;
-use crate::workspace::Workspace;
-use globset::{GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
+use crate::control::{OperationControl, OperationError, json_escaped_len};
+use crate::parameters::{FindFilesParams, compile_user_glob};
+use crate::workspace::{EntryKind, Workspace, map_errno};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::{Arc, atomic::Ordering};
+use tars_kernel::definition::WorkspaceToolLimits;
 
 /// Hard ceiling on visited directory entries in a single `find_files` call.
-pub(crate) const MAX_VISITED_ENTRIES: usize = 100_000;
+pub const MAX_VISITED_ENTRIES: usize = 100_000;
 /// Maximum byte size read from a single `.gitignore` or `.ignore` file (64 KiB).
 const MAX_IGNORE_FILE_BYTES: usize = 64 * 1024;
 /// Maximum non-fatal issues recorded in a single `find_files` response.
@@ -23,43 +25,6 @@ const MAX_ISSUE_BYTES: usize = 512;
 const CONTROL_CHECK_INTERVAL: usize = 64;
 /// Bytes reserved for the outer `ToolResultPayload` wrapper within `max_output_bytes`.
 const PAYLOAD_RESERVE_BYTES: usize = 512;
-
-/// Compile a user-supplied `find_files` glob pattern.
-///
-/// Returns `(matcher, has_slash)`. When `has_slash` is true, any leading `./`
-/// prefix is stripped and the pattern matches paths relative to the search root;
-/// otherwise the pattern matches only file basenames.
-pub(crate) fn compile_user_glob(
-    raw: &str,
-    ignore_case: bool,
-) -> Result<(GlobMatcher, bool), String> {
-    if raw.is_empty() || raw.len() > 256 || raw.contains(['\0', '\r', '\n']) {
-        return Err(
-            "pattern must be a nonempty string of at most 256 bytes without NUL or newlines"
-                .to_owned(),
-        );
-    }
-    let has_slash = raw.contains('/');
-    let effective = if has_slash {
-        let mut trimmed = raw;
-        while let Some(rest) = trimmed.strip_prefix("./") {
-            trimmed = rest;
-        }
-        if trimmed.is_empty() {
-            return Err("invalid glob pattern: empty after stripping './'".to_owned());
-        }
-        trimmed
-    } else {
-        raw
-    };
-    let glob = GlobBuilder::new(effective)
-        .literal_separator(true)
-        .case_insensitive(ignore_case)
-        .backslash_escape(true)
-        .build()
-        .map_err(|err| format!("invalid glob pattern: {err}"))?;
-    Ok((glob.compile_matcher(), has_slash))
-}
 
 #[derive(Clone, Copy)]
 struct IgnoreRuleMeta {
@@ -372,8 +337,9 @@ struct DirTask {
     preopened: Option<rustix::fd::OwnedFd>,
 }
 
+/// Find files under the workspace matching optional glob filters and depth/result caps.
 #[cfg(unix)]
-pub(crate) fn find_files(
+pub fn find_files(
     workspace: &Workspace,
     p: &FindFilesParams,
     limits: &WorkspaceToolLimits,
@@ -382,8 +348,9 @@ pub(crate) fn find_files(
     find_files_with_visited_limit(workspace, p, limits, control, MAX_VISITED_ENTRIES)
 }
 
+/// Find files with an explicit upper bound on visited directory entries.
 #[cfg(unix)]
-pub(crate) fn find_files_with_visited_limit(
+pub fn find_files_with_visited_limit(
     workspace: &Workspace,
     p: &FindFilesParams,
     limits: &WorkspaceToolLimits,
@@ -507,14 +474,14 @@ pub(crate) fn find_files_with_visited_limit(
                         &mut issues,
                         &mut had_issues,
                         display,
-                        &crate::workspace::map_errno(err).to_string(),
+                        &map_errno(err).to_string(),
                     );
                     continue;
                 }
             };
 
             scanned_dirs += 1;
-            let mut entries: Vec<(String, crate::workspace::EntryKind)> = Vec::new();
+            let mut entries: Vec<(String, EntryKind)> = Vec::new();
             let mut read_idx = 0usize;
 
             while let Some(entry_res) = dir.read() {
@@ -534,7 +501,7 @@ pub(crate) fn find_files_with_visited_limit(
                             &mut issues,
                             &mut had_issues,
                             display,
-                            &crate::workspace::map_errno(err).to_string(),
+                            &map_errno(err).to_string(),
                         );
                         break;
                     }
@@ -575,7 +542,7 @@ pub(crate) fn find_files_with_visited_limit(
 
                 let kind = match dir.fd() {
                     Ok(fd) => workspace.entry_kind_nofollow(fd, name_cstr, entry.file_type()),
-                    Err(err) => Err(crate::workspace::map_errno(err)),
+                    Err(err) => Err(map_errno(err)),
                 };
                 let kind = match kind {
                     Ok(kind) => kind,
@@ -590,7 +557,7 @@ pub(crate) fn find_files_with_visited_limit(
                     }
                 };
 
-                if kind != crate::workspace::EntryKind::Other {
+                if kind != EntryKind::Other {
                     entries.push((name.to_owned(), kind));
                 }
             }
@@ -613,7 +580,7 @@ pub(crate) fn find_files_with_visited_limit(
                 } else {
                     format!("{}/{}", task.rel_root, name)
                 };
-                let is_dir = kind == crate::workspace::EntryKind::Directory;
+                let is_dir = kind == EntryKind::Directory;
                 if !include_ignored
                     && is_ignored(&ignore_node, &name, &rel_ws, is_dir, &mut scratch)
                 {
@@ -621,7 +588,7 @@ pub(crate) fn find_files_with_visited_limit(
                 }
 
                 match kind {
-                    crate::workspace::EntryKind::Directory => {
+                    EntryKind::Directory => {
                         if task.dir_depth + 1 < max_depth {
                             queue.push_back(DirTask {
                                 rel_ws,
@@ -632,7 +599,7 @@ pub(crate) fn find_files_with_visited_limit(
                             });
                         }
                     }
-                    crate::workspace::EntryKind::RegularFile => {
+                    EntryKind::RegularFile => {
                         let matched = match &matcher {
                             Some((glob, true)) => glob.is_match(&rel_root),
                             Some((glob, false)) => glob.is_match(&name),
@@ -676,7 +643,7 @@ pub(crate) fn find_files_with_visited_limit(
                             estimated_files_bytes += item_bytes;
                         }
                     }
-                    crate::workspace::EntryKind::Other => {}
+                    EntryKind::Other => {}
                 }
             }
         }

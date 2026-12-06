@@ -16,7 +16,7 @@ pub use tars_governance::approval::{
     ClarificationQuestion, ClarificationReceiver, ClarificationReply, ClarificationRequest,
     CommandTarget, command_body,
 };
-pub(crate) use tars_governance::orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
+pub(crate) use tars_governance::orchestrator::ToolPolicyProcessor;
 pub use tars_governance::view::PermissionView;
 pub(crate) use tars_governance::view::{PermissionHub, WorkspaceRulesBackend};
 

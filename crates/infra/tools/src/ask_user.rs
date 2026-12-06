@@ -1,13 +1,6 @@
 //! Built-in `ask_user` interactive clarification tool.
 
-use super::lifecycle::{ReadOnlyManagedTool, managed_tool_metadata};
-use crate::definition::BuiltinTool;
-use crate::permission::{
-    ApprovalOrigin, ApprovalsHub, ClarificationAnswer, ClarificationDecision, ClarificationOption,
-    ClarificationQuestion, ClarificationReply, ClarificationRequest, escape_untrusted_text,
-    wait_for_control_stop,
-};
-use crate::session::{ToolReporter, WorkRef};
+use crate::lifecycle::{ReadOnlyManagedTool, managed_tool_metadata, result};
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Tool, ToolCallContext, ToolDefinition, ToolResultPayload, ToolResultStatus,
@@ -16,16 +9,23 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
+use tars_execution::session::{ToolReporter, WorkRef};
+use tars_governance::{
+    ApprovalOrigin, ApprovalsHub, ClarificationAnswer, ClarificationDecision, ClarificationOption,
+    ClarificationQuestion, ClarificationReply, ClarificationRequest, escape_untrusted_text,
+    wait_for_control_stop,
+};
+use tars_kernel::definition::BuiltinTool;
 use tokio::sync::oneshot;
 
 /// Minimum number of questions allowed in a single `ask_user` call.
-pub(crate) const MIN_QUESTIONS: usize = 1;
+pub const MIN_QUESTIONS: usize = 1;
 /// Maximum number of questions allowed in a single `ask_user` call.
-pub(crate) const MAX_QUESTIONS: usize = 4;
+pub const MAX_QUESTIONS: usize = 4;
 /// Minimum number of options allowed per `ask_user` question.
-pub(crate) const MIN_OPTIONS: usize = 2;
+pub const MIN_OPTIONS: usize = 2;
 /// Maximum number of options allowed per `ask_user` question.
-pub(crate) const MAX_OPTIONS: usize = 6;
+pub const MAX_OPTIONS: usize = 6;
 
 const MAX_ID_CHARS: usize = 64;
 const MAX_QUESTION_CHARS: usize = 1_000;
@@ -38,7 +38,7 @@ fn default_true() -> bool {
 }
 
 /// Model-facing [`ToolDefinition`] for `ask_user`.
-pub(crate) fn ask_user_tool_definition() -> ToolDefinition {
+pub fn ask_user_tool_definition() -> ToolDefinition {
     ToolDefinition::new(
         BuiltinTool::AskUser.name(),
         "Ask the user 1 to 4 structured clarification questions with 2 to 6 selectable options each when requirements or preferences are ambiguous.",
@@ -139,7 +139,7 @@ struct AskUserOptionInput {
 }
 
 /// Interactive clarification tool (`ask_user`) routed through [`ApprovalsHub`].
-pub(crate) struct AskUserTool {
+pub struct AskUserTool {
     work: WorkRef,
     origin_slot: Arc<Mutex<Option<ApprovalOrigin>>>,
     approvals: Arc<ApprovalsHub>,
@@ -147,7 +147,8 @@ pub(crate) struct AskUserTool {
 }
 
 impl AskUserTool {
-    pub(crate) fn new(
+    /// Construct a new [`AskUserTool`] bound to `work`, `approvals`, and `reporter`.
+    pub fn new(
         work: WorkRef,
         origin_slot: Arc<Mutex<Option<ApprovalOrigin>>>,
         approvals: Arc<ApprovalsHub>,
@@ -251,7 +252,7 @@ impl Tool for AskUserTool {
         };
 
         let payload = match decision {
-            ClarificationDecision::Cancelled { reason } => super::execute::result(
+            ClarificationDecision::Cancelled { reason } => result(
                 call,
                 ToolResultStatus::Rejected,
                 json!({
@@ -261,7 +262,7 @@ impl Tool for AskUserTool {
             ),
             ClarificationDecision::Answered { answers } => {
                 match validate_answers(&questions, &answers) {
-                    Ok(()) => super::execute::result(
+                    Ok(()) => result(
                         call,
                         ToolResultStatus::Succeeded,
                         json!({
@@ -429,7 +430,7 @@ fn validate_answers(
 }
 
 fn rejected_error(call: &ToolCallContext, message: impl Into<String>) -> ToolResultPayload {
-    super::execute::result(
+    result(
         call,
         ToolResultStatus::Rejected,
         json!({ "error": message.into() }),
@@ -437,7 +438,7 @@ fn rejected_error(call: &ToolCallContext, message: impl Into<String>) -> ToolRes
 }
 
 fn unavailable_result(call: &ToolCallContext) -> ToolResultPayload {
-    super::execute::result(
+    result(
         call,
         ToolResultStatus::Rejected,
         json!({
@@ -454,7 +455,7 @@ fn stopped_result(call: &ToolCallContext, control: &CallControl) -> ToolResultPa
     } else {
         ToolResultStatus::TimedOut
     };
-    super::execute::result(
+    result(
         call,
         status,
         json!({ "error": "operation stopped before obtaining a clarification response" }),

@@ -8,9 +8,8 @@
 //! against the embedded value, extraction of only the single `rg` entry,
 //! mode 0755 and an atomic rename into place.
 
-use super::manifest::RipgrepAsset;
+use super::manifest::{RipgrepAsset, hex_digest, sha256_file};
 use super::status::{ToolEnvironment, ToolSource, ToolStatus, probe_version};
-use crate::config::Config;
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
@@ -18,6 +17,7 @@ use std::io::Read;
 use std::path::{Component, Path};
 use std::time::Duration;
 use tar::Archive;
+use tars_config::Config;
 
 /// Largest archive accepted from the release server.
 const MAX_ARCHIVE_BYTES: u64 = 10 * 1024 * 1024;
@@ -273,7 +273,7 @@ async fn install(source: &DownloadSource, destination: &Path) -> Result<String, 
     binary
         .persist(destination)
         .map_err(|error| DownloadError::Io(error.error))?;
-    crate::fs_atomic::sync_parent_dir(directory);
+    tars_config::fs_atomic::sync_parent_dir(directory);
     match probe_version(destination) {
         Ok(version) => Ok(version),
         Err(reason) => {
@@ -325,29 +325,6 @@ fn host_allowed(host: &str, allowed_hosts: &[String]) -> bool {
             Some(suffix) => host == suffix || host.ends_with(pattern.as_str()),
             None => host == pattern,
         })
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut output, byte| {
-        let _ = write!(output, "{byte:02x}");
-        output
-    })
-}
-
-/// Hash a file for the managed SHA-256 check.
-pub(super) fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex_digest(&hasher.finalize()))
 }
 
 /// Extract the single `rg` entry from a verified archive into a temporary file

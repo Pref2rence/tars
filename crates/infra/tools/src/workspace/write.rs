@@ -8,7 +8,7 @@ pub use tars_kernel::workspace_path::FileIdentity;
 
 /// Extract device and inode identity from a Unix `Stat` structure.
 #[cfg(unix)]
-pub(crate) fn file_identity_from_stat(stat: &rustix::fs::Stat) -> FileIdentity {
+pub fn file_identity_from_stat(stat: &rustix::fs::Stat) -> FileIdentity {
     // `st_dev` is 32-bit on macOS and already 64-bit on Linux.
     #[cfg(target_os = "macos")]
     let dev = stat.st_dev as u64;
@@ -46,8 +46,9 @@ impl FileVersion {
         }
     }
 
+    /// Construct a [`FileVersion`] from Unix `Stat` metadata and observed bytes.
     #[cfg(unix)]
-    pub(crate) fn from_stat_and_content(stat: &rustix::fs::Stat, content: &[u8]) -> Self {
+    pub fn from_stat_and_content(stat: &rustix::fs::Stat, content: &[u8]) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hasher::write(&mut hasher, content);
         let hash = std::hash::Hasher::finish(&hasher);
@@ -65,7 +66,7 @@ impl FileVersion {
 
 /// Error returned by atomic write operations.
 #[derive(Debug)]
-pub(crate) enum AtomicWriteError<E> {
+pub enum AtomicWriteError<E> {
     /// Target file already exists when attempting to create a new file without replacement.
     AlreadyExists,
     /// Existing target file changed, disappeared, or stopped being a regular file before rename.
@@ -111,7 +112,7 @@ impl Drop for TempFileCleanup<'_> {
 impl Workspace {
     /// Ensure every parent component exists, creating missing directories
     /// from the root handle.
-    pub(crate) fn ensure_parent_directory(
+    pub fn ensure_parent_directory(
         &self,
         components: &[String],
     ) -> Result<rustix::fd::OwnedFd, WorkspaceError> {
@@ -127,7 +128,8 @@ impl Workspace {
         Ok(current)
     }
 
-    pub(crate) fn parent_directory(
+    /// Open an existing parent directory chain relative to the workspace root.
+    pub fn parent_directory(
         &self,
         components: &[String],
     ) -> Result<rustix::fd::OwnedFd, WorkspaceError> {
@@ -140,21 +142,11 @@ impl Workspace {
 
     /// Atomically write content to a file in the given parent directory.
     ///
-    /// Unlike non-workspace callers that share path-based `crate::fs_atomic`,
+    /// Unlike non-workspace callers that share path-based `tars_config::fs_atomic`,
     /// workspace writes stay strictly fd-relative (`openat` / `statat` /
     /// `renameat` / `linkat`) so pinned directory handles enforce symlink and
     /// TOCTOU safety against concurrent tree mutations.
-    ///
-    /// The content goes to a randomly named temp file that is synced before the
-    /// cancellation check and then renamed over the target, preserving
-    /// `existing_mode` when given, followed by a best-effort `fsync` of
-    /// `parent_dir`. When overwriting (`expected_version` is `Some`), target
-    /// metadata is re-checked with `statat` after `check_cancel` and
-    /// immediately before `renameat`, returning `TargetChanged` on mismatch,
-    /// deletion, or non-regular replacement. Creating a new file uses
-    /// `RenameFlags::NOREPLACE` (or a `linkat` fallback) so an existing target
-    /// reports `AlreadyExists`.
-    pub(crate) fn atomic_write<E, F>(
+    pub fn atomic_write<E, F>(
         &self,
         parent_dir: &rustix::fd::OwnedFd,
         file_name: &str,
@@ -276,7 +268,7 @@ impl Workspace {
     /// and [`FileVersion`] without following symbolic links.
     ///
     /// Returns `Ok(None)` when the file or any parent component does not exist.
-    pub(crate) fn read_file_bytes_and_mode(
+    pub fn read_file_bytes_and_mode(
         &self,
         rel_path: &str,
         max_bytes: usize,
@@ -320,7 +312,7 @@ impl Workspace {
     /// traversal to its parent directory and `unlinkat(..., AtFlags::empty())`.
     ///
     /// Never follows symbolic links, crosses devices, or deletes directories or special files.
-    pub(crate) fn unlink_relative_file(&self, rel_path: &str) -> Result<(), WorkspaceError> {
+    pub fn unlink_relative_file(&self, rel_path: &str) -> Result<(), WorkspaceError> {
         use rustix::fs::{AtFlags, FileType, statat, unlinkat};
         let components = Self::components(rel_path)?;
         let Some((file_name, parent_components)) = components.split_last() else {
@@ -343,7 +335,8 @@ impl Workspace {
 
 #[cfg(not(unix))]
 impl Workspace {
-    pub(crate) fn read_file_bytes_and_mode(
+    /// Unsupported on non-Unix platforms.
+    pub fn read_file_bytes_and_mode(
         &self,
         _rel_path: &str,
         _max_bytes: usize,
@@ -351,7 +344,8 @@ impl Workspace {
         Err(WorkspaceError::UnsupportedPlatform)
     }
 
-    pub(crate) fn unlink_relative_file(&self, _rel_path: &str) -> Result<(), WorkspaceError> {
+    /// Unsupported on non-Unix platforms.
+    pub fn unlink_relative_file(&self, _rel_path: &str) -> Result<(), WorkspaceError> {
         Err(WorkspaceError::UnsupportedPlatform)
     }
 }

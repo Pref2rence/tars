@@ -1,7 +1,7 @@
 use super::*;
-use crate::config::{Config, ConfigSource};
 use crate::external_tools::manifest::ripgrep_asset;
 use std::path::Path;
+use tars_config::{Config, ConfigSource};
 
 fn config_with(ripgrep: Option<&str>) -> Config {
     let directory = tempfile::tempdir().unwrap();
@@ -160,7 +160,7 @@ mod unix {
     }
 
     fn hash(path: &Path) -> String {
-        crate::external_tools::download::sha256_file(path).unwrap()
+        crate::external_tools::manifest::sha256_file(path).unwrap()
     }
 
     #[test]
