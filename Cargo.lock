@@ -2486,6 +2486,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars-context"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "causa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tars-catalog",
+ "tars-governance",
+ "tars-kernel",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "tars-core"
 version = "0.3.0"
 dependencies = [
@@ -2508,6 +2527,7 @@ dependencies = [
  "similar",
  "tar",
  "tars-catalog",
+ "tars-context",
  "tars-execution",
  "tars-governance",
  "tars-kernel",

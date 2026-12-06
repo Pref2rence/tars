@@ -1,9 +1,9 @@
 use super::*;
-use crate::permission::PermissionMode;
 use causa::kernel::{BlockContent, ContentPart, ContextBlock, Role};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use tars_kernel::policy::PermissionMode;
 
 fn block_text(block: &ContextBlock) -> &str {
     match block.content() {

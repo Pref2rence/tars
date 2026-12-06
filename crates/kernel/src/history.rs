@@ -176,3 +176,97 @@ impl HistoryTrigger {
         }
     }
 }
+
+/// One rewrite record as written to its own file (`tars-history-v1.2`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRecord {
+    /// `tars-history-v1.2`.
+    pub format: String,
+    /// Owning conversation identity.
+    pub conversation_id: String,
+    /// Canonical UUID of this rewrite record.
+    pub record_id: String,
+    /// Wall-clock creation time in milliseconds since the Unix epoch.
+    pub created_at_ms: u64,
+    /// What triggered this rewrite.
+    pub trigger: HistoryTrigger,
+    /// What kind of rewrite was performed (`summarize`, `merge`, `micro-compact`).
+    pub kind: RewriteKind,
+    /// Estimated request size before the replacement.
+    pub estimate_before: u64,
+    /// Estimated request size after the replacement.
+    pub estimate_after: u64,
+    /// In order, each replaced range with its removed original blocks and inserted block IDs.
+    pub replacements: Vec<RangeReplacement>,
+}
+
+impl HistoryRecord {
+    /// Validate pure structural invariants against the expected conversation and record identity.
+    pub fn validate_fields(&self, conversation_id: &str, record_id: &str) -> Result<(), String> {
+        if self.format != HISTORY_FORMAT {
+            return Err(format!(
+                "unsupported history format: {}; expected {}",
+                self.format, HISTORY_FORMAT
+            ));
+        }
+        if self.conversation_id != conversation_id {
+            return Err("history record belongs to a different conversation".into());
+        }
+        if self.record_id != record_id {
+            return Err("history record file name does not match its identity".into());
+        }
+        if self.replacements.is_empty()
+            || self
+                .replacements
+                .iter()
+                .any(|replacement| replacement.inserted_ids.is_empty())
+        {
+            return Err("history record has a replacement without inserted blocks".into());
+        }
+        Ok(())
+    }
+
+    /// Derive the lightweight index entry describing this record.
+    pub fn index_entry(&self) -> HistoryRecordEntry {
+        HistoryRecordEntry {
+            record_id: self.record_id.clone(),
+            created_at_ms: self.created_at_ms,
+            trigger: self.trigger,
+            kind: self.kind,
+            removed_block_count: self
+                .replacements
+                .iter()
+                .map(|r| {
+                    r.originals
+                        .iter()
+                        .filter(|block| !r.inserted_ids.contains(&block.id()))
+                        .count()
+                })
+                .sum(),
+            inserted_block_ids: self
+                .replacements
+                .iter()
+                .flat_map(|r| r.inserted_ids.iter().copied())
+                .collect(),
+        }
+    }
+}
+
+/// One rewrite record index entry as stored in the session record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryRecordEntry {
+    /// Canonical UUID of the history rewrite file (`<record_id>.json`).
+    pub record_id: String,
+    /// Wall-clock creation time in milliseconds since the Unix epoch.
+    pub created_at_ms: u64,
+    /// What triggered the rewrite.
+    pub trigger: HistoryTrigger,
+    /// The kind of rewrite (`summarize`, `merge`, `micro-compact`).
+    pub kind: RewriteKind,
+    /// Number of blocks removed by this rewrite.
+    pub removed_block_count: usize,
+    /// IDs of all blocks inserted by this rewrite, in range order.
+    pub inserted_block_ids: Vec<BlockId>,
+}

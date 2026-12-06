@@ -1,7 +1,7 @@
 //! Reads Context written by earlier Causa versions.
 //!
 //! Causa reads only the current form, so every read of stored Context goes
-//! through [`decode`], which rewrites two older forms before decoding:
+//! through `decode`, which rewrites two older forms before decoding:
 //!
 //! - Tool-result statuses and artifact kinds written before they became
 //!   snake_case (`"Succeeded"`, `"FullOutput"`).
@@ -37,7 +37,8 @@ const ARTIFACT_KINDS: [(&str, &str); 3] = [
 ];
 
 /// Decode a stored Context, or a session record holding one under `context`.
-pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+/// Deserialize `bytes` after normalizing legacy Causa tool-status, artifact-kind, and block shapes.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
     let mut value: Value = serde_json::from_slice(bytes)?;
     let context = match value.get_mut("context") {
         Some(context) => context,
@@ -119,9 +120,9 @@ mod tests {
         let mut output = ToolOutput::new(json!({"status": "Succeeded", "kind": "FullOutput"}));
         output.artifact = kind.map(|kind| ArtifactRef::new("asset", 3, kind, true));
         ContextBlock::new(
-            causa::runtime::new_block_id(),
+            causa::kernel::BlockId::new(uuid::Uuid::now_v7()),
             BlockContent::ToolResult(ToolResultPayload::new(
-                causa::runtime::new_block_id(),
+                causa::kernel::BlockId::new(uuid::Uuid::now_v7()),
                 status,
                 output,
             )),
@@ -193,7 +194,7 @@ mod tests {
         for (source, role) in cases {
             let meta = source.map_or_else(BlockMeta::default, BlockMeta::from_source);
             let block = ContextBlock::new(
-                causa::runtime::new_block_id(),
+                causa::kernel::BlockId::new(uuid::Uuid::now_v7()),
                 BlockContent::Message {
                     role,
                     parts: vec![ContentPart::Text(TextPayload::new("parts"))],

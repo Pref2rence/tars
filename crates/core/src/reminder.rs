@@ -1,26 +1,36 @@
-//! Runtime `<system-reminder>` primitives, safe escaping, coalescing queue,
-//! and budget-bounded block assembly.
-//!
-//! This module defines the shared TARS-layer types used to deliver delta-only
-//! runtime state notices (`tars:system-reminder`) to the model without
-//! mutating earlier prompt-cache prefixes.
+//! Runtime `<system-reminder>` primitives and session task-registry adapter.
 
-mod assembler;
-mod escape;
-mod queue;
-mod runtime;
-mod types;
+use std::sync::Arc;
+use tars_context::ports::ActiveTasksReader;
 
 #[cfg(test)]
 mod tests;
 
-pub use assembler::{AssembledReminder, ReminderAssembler, extract_reminder_kinds};
-pub use escape::{escape_reminder_text, neutralize_reminder_tags, wrap_untrusted_data};
-pub use queue::CoalescedReminderQueue;
-pub use runtime::{ModelFingerprint, ReminderRuntime, has_open_tool_calls};
-pub use types::{
-    DEFAULT_REMINDER_BUDGET_BYTES, ReminderBudget, ReminderContributor, ReminderItem,
-    ReminderPriority, ReminderRoundContext, SMALL_WINDOW_REMINDER_BUDGET_BYTES,
-    SMALL_WINDOW_TOKEN_THRESHOLD, SYSTEM_REMINDER_SOURCE, SYSTEM_REMINDER_SOURCE_PREFIX,
-    is_synthetic_user_source, is_system_reminder_source,
-};
+pub use tars_context::reminder::*;
+
+/// Adapter exposing [`crate::events::BackgroundTaskRegistry`] via [`ActiveTasksReader`].
+pub(crate) struct ActiveTasksAdapter(pub(crate) Arc<crate::events::BackgroundTaskRegistry>);
+
+impl ActiveTasksReader for ActiveTasksAdapter {
+    fn active_non_shell_tasks_for_owner(
+        &self,
+        owner_agent_id: Option<&str>,
+    ) -> Vec<(String, String, String)> {
+        self.0
+            .snapshot()
+            .into_iter()
+            .filter(|snap| {
+                snap.kind != crate::events::BackgroundTaskKind::ShellCommand
+                    && !snap.status.is_terminal()
+                    && owner_agent_id.is_none_or(|id| snap.owner_agent_id == id)
+            })
+            .map(|snap| {
+                (
+                    snap.task_id,
+                    snap.kind.as_str().to_owned(),
+                    snap.status.as_str().to_owned(),
+                )
+            })
+            .collect()
+    }
+}

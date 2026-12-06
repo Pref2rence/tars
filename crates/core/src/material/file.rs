@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::{MaterialReference, references};
+use super::{MaterialError, MaterialReference, references};
 
 /// Largest material file this version reads or imports.
 pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
@@ -43,38 +43,6 @@ pub fn media_sidecar_dir(path: impl AsRef<Path>) -> PathBuf {
         os.push(".media");
         PathBuf::from(os)
     }
-}
-
-/// A file, Context validation or external-reference failure.
-#[derive(Debug, thiserror::Error)]
-pub enum MaterialError {
-    /// Reading, writing or replacing a file failed.
-    #[error("material file I/O failed: {0}")]
-    Io(#[from] io::Error),
-    /// The JSON is invalid, or imported block identities violate Context rules.
-    #[error("invalid material data: {0}")]
-    Json(#[from] serde_json::Error),
-    /// A session envelope is unsupported or has invalid stored identities.
-    #[error("invalid session material envelope: {0}")]
-    SessionEnvelope(&'static str),
-    /// Material/session import exceeds the bounded input size.
-    #[error("material import exceeds 64 MiB")]
-    TooLarge,
-    /// An asset cannot be considered readable without application validation.
-    #[error("external reference validation required for block {block_id:?}")]
-    ReferenceValidationRequired {
-        /// Block containing the unvalidated reference.
-        block_id: BlockId,
-    },
-    /// The application could not read a required media or artifact reference.
-    #[error("external reference unavailable for block {block_id:?}: {source}")]
-    ReferenceUnavailable {
-        /// Block containing the unreadable reference.
-        block_id: BlockId,
-        /// Original validation error, available without parsing display text.
-        #[source]
-        source: io::Error,
-    },
 }
 
 /// Save Context containing no external references.

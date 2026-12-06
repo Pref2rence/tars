@@ -335,11 +335,12 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
 
     let vault = MediaVault::new();
     vault.bind_history_store(store.clone());
+    let resolver = crate::media::MediaVaultResolver(vault.clone());
     let prepared = prepare_image_from_bytes(minimal_jpeg(), Some("cam.jpg")).unwrap();
     vault.insert_batch(std::slice::from_ref(&prepared)).unwrap();
 
     // Resolve media:sha256:*
-    let resolved_user = vault.resolve(&prepared.media_ref()).expect("user image");
+    let resolved_user = resolver.resolve(&prepared.media_ref()).expect("user image");
     assert_eq!(resolved_user.media_type, "image/jpeg");
     let MediaSource::Inline { data_base64 } = resolved_user.source else {
         panic!("expected inline payload");
@@ -353,11 +354,13 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
 
     // Mismatched MIME on managed ref returns None.
     let wrong_mime = MediaRef::new("image/png", &prepared.reference);
-    assert!(vault.resolve(&wrong_mime).is_none());
+    assert!(resolver.resolve(&wrong_mime).is_none());
 
     // Resolve MCP artifact:<uuid>
     let mcp_media_ref = MediaRef::new("image/png", &artifact_ref.id);
-    let resolved_mcp = vault.resolve(&mcp_media_ref).expect("mcp artifact image");
+    let resolved_mcp = resolver
+        .resolve(&mcp_media_ref)
+        .expect("mcp artifact image");
     assert_eq!(resolved_mcp.media_type, "image/png");
     let MediaSource::Inline {
         data_base64: mcp_b64,
@@ -374,13 +377,13 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
 
     // Non-media MIME or missing artifact returns None.
     assert!(
-        vault
+        resolver
             .resolve(&MediaRef::new("text/plain", &artifact_ref.id))
             .is_none()
     );
     let missing_artifact = format!("artifact:{}", uuid::Uuid::now_v7());
     assert!(
-        vault
+        resolver
             .resolve(&MediaRef::new("image/png", &missing_artifact))
             .is_none()
     );
@@ -394,7 +397,7 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
         .await
         .unwrap();
     assert!(
-        vault
+        resolver
             .resolve(&MediaRef::new("image/png", &oversized_ref.id))
             .is_none()
     );
@@ -512,7 +515,7 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
     let last = tampered.last_mut().unwrap();
     *last ^= 0xFF;
     assert!(matches!(
-        types::verify_managed_blob(&prepared.reference, &tampered),
+        verify_managed_blob(&prepared.reference, &tampered),
         Err(MediaError::CorruptMedia { .. })
     ));
 

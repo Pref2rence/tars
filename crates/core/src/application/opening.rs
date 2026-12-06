@@ -476,7 +476,9 @@ pub(super) async fn initialize(
         coord_workspace_rules_backend,
     );
     if let Some(reminder) = owner.reminder_runtime() {
-        reminder.attach_background_tasks(coordinator.background_tasks());
+        reminder.attach_background_tasks(Arc::new(crate::reminder::ActiveTasksAdapter(
+            coordinator.background_tasks(),
+        )));
     }
     let _ = entry.coordinator.set(coordinator.clone());
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {

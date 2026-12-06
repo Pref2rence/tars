@@ -424,7 +424,7 @@ fn read_legacy_history_record(
         )));
     }
     let document: HistoryRecord = serde_json::from_slice(&bytes)?;
-    document.validate(conversation_id, record_id)?;
+    crate::compact::history::validate_history_record(&document, conversation_id, record_id)?;
     Ok(document)
 }
 

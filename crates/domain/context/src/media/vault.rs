@@ -1,13 +1,14 @@
 use super::types::{
     MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_SESSION_MEDIA_BYTES, MediaError, PreparedImage,
-    is_managed_media_ref, is_supported_image_mime, parse_managed_media_sha256, verify_managed_blob,
+    is_managed_media_ref, is_supported_artifact_media_mime, is_supported_image_mime,
+    parse_managed_media_sha256, verify_managed_blob,
 };
-use crate::compact::history::{HistoryStore, parse_spilled_artifact_id};
+use crate::ports::HistoryArchiveRepository;
 use base64::Engine as _;
 use causa::kernel::MediaRef;
-use causa::providers::{MediaKind, MediaPayload, MediaResolver};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
+use tars_kernel::ids::parse_spilled_artifact_id;
 
 /// Content-addressed media reference paired with its verified raw image bytes.
 pub type ManagedMediaBlob = (String, Arc<[u8]>);
@@ -26,7 +27,7 @@ struct VaultState {
 
 struct VaultInner {
     state: RwLock<VaultState>,
-    history_store: RwLock<Option<Arc<HistoryStore>>>,
+    history_store: RwLock<Option<Arc<dyn HistoryArchiveRepository>>>,
 }
 
 /// Thread-safe, cloneable in-memory media vault backing one session instance.
@@ -68,8 +69,8 @@ impl MediaVault {
         }
     }
 
-    /// Bind the session's [`HistoryStore`] for resolving MCP `artifact:<uuid>` media.
-    pub(crate) fn bind_history_store(&self, store: Arc<HistoryStore>) {
+    /// Bind the session's [`HistoryArchiveRepository`] for resolving MCP `artifact:<uuid>` media.
+    pub fn bind_history_store(&self, store: Arc<dyn HistoryArchiveRepository>) {
         if let Ok(mut slot) = self.inner.history_store.write() {
             *slot = Some(store);
         }
@@ -117,7 +118,7 @@ impl MediaVault {
     ///
     /// If a later admission step fails, callers can pass `newly_added_keys` to
     /// [`Self::remove_keys`] without disturbing any previously committed media.
-    pub(crate) fn insert_batch_with_added(
+    pub fn insert_batch_with_added(
         &self,
         images: &[PreparedImage],
     ) -> Result<(Vec<MediaRef>, Vec<String>), MediaError> {
@@ -200,7 +201,7 @@ impl MediaVault {
     }
 
     /// Roll back specific keys added by a failed submission.
-    pub(crate) fn remove_keys(&self, keys: &[String]) {
+    pub fn remove_keys(&self, keys: &[String]) {
         if keys.is_empty() {
             return;
         }
@@ -272,35 +273,35 @@ impl MediaVault {
         }
         Ok(blobs)
     }
-}
 
-impl MediaResolver for MediaVault {
-    fn resolve(&self, r: &MediaRef) -> Option<MediaPayload> {
-        if is_managed_media_ref(&r.reference) {
+    /// Resolve a `media:sha256:<64hex>` or `artifact:<uuid>` reference into `(media_type, base64_data)`.
+    pub fn resolve_inline(&self, reference: &str, media_type: &str) -> Option<(String, String)> {
+        if is_managed_media_ref(reference) {
             let state = self.inner.state.read().ok()?;
-            let entry = state.entries.get(&r.reference)?;
-            if !r.media_type.eq_ignore_ascii_case(entry.media_type) {
+            let entry = state.entries.get(reference)?;
+            if !media_type.eq_ignore_ascii_case(entry.media_type) {
                 return None;
             }
             let data_base64 = entry
                 .base64
                 .get_or_init(|| base64::engine::general_purpose::STANDARD.encode(&entry.bytes))
                 .clone();
-            return Some(MediaPayload::inline(entry.media_type, data_base64));
+            return Some((entry.media_type.to_owned(), data_base64));
         }
 
-        if let Ok(artifact_id) = parse_spilled_artifact_id(&r.reference) {
-            let kind = MediaKind::of(&r.media_type)?;
-            let max_bytes = match kind {
-                MediaKind::Image | MediaKind::Document => MAX_IMAGE_BYTES,
-            };
+        if let Ok(artifact_id) = parse_spilled_artifact_id(reference) {
+            if !is_supported_artifact_media_mime(media_type) {
+                return None;
+            }
             let store = self.inner.history_store.read().ok()?.clone()?;
-            let bytes = store.read_artifact_bytes(artifact_id, max_bytes).ok()??;
+            let bytes = store
+                .read_artifact_bytes(artifact_id, MAX_IMAGE_BYTES)
+                .ok()??;
             if bytes.is_empty() {
                 return None;
             }
             let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            return Some(MediaPayload::inline(r.media_type.clone(), data_base64));
+            return Some((media_type.to_owned(), data_base64));
         }
 
         None

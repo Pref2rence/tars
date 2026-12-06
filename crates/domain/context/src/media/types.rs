@@ -1,6 +1,6 @@
-use causa::kernel::{BlockContent, BlockMeta, ContentPart, Context, ContextBlock, MediaRef, Role};
-use causa::providers::MediaKind;
-use causa::runtime::new_block_id;
+use causa::kernel::{
+    BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, MediaRef, Role,
+};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -249,6 +249,11 @@ pub fn is_artifact_media_ref(reference: &str) -> bool {
     tars_kernel::ids::parse_spilled_artifact_id(reference).is_ok()
 }
 
+/// Return `true` when `mime` is an accepted MIME type for `artifact:<uuid>` media references.
+pub fn is_supported_artifact_media_mime(mime: &str) -> bool {
+    is_supported_image_mime(mime) || mime.eq_ignore_ascii_case("application/pdf")
+}
+
 /// Validate that a [`MediaRef`] uses a managed reference scheme and compatible MIME type.
 pub fn validate_managed_media_ref(media: &MediaRef) -> Result<(), MediaError> {
     if is_managed_media_ref(&media.reference) {
@@ -264,7 +269,7 @@ pub fn validate_managed_media_ref(media: &MediaRef) -> Result<(), MediaError> {
         });
     }
     if is_artifact_media_ref(&media.reference) {
-        if MediaKind::of(&media.media_type).is_some() {
+        if is_supported_artifact_media_mime(&media.media_type) {
             return Ok(());
         }
         return Err(MediaError::InvalidReference {
@@ -307,14 +312,16 @@ pub fn collect_context_media_refs(context: &Context) -> BTreeSet<String> {
     collect_blocks_media_refs(context.blocks())
 }
 
-pub(crate) fn collect_blocks_managed_media_refs(blocks: &[ContextBlock]) -> BTreeSet<String> {
+/// Collect all managed `media:sha256:<64hex>` reference strings appearing in `blocks`.
+pub fn collect_blocks_managed_media_refs(blocks: &[ContextBlock]) -> BTreeSet<String> {
     collect_blocks_media_refs(blocks)
         .into_iter()
         .filter(|reference| is_managed_media_ref(reference))
         .collect()
 }
 
-pub(crate) fn collect_context_managed_media_refs(context: &Context) -> BTreeSet<String> {
+/// Collect all managed `media:sha256:<64hex>` reference strings appearing in `context`.
+pub fn collect_context_managed_media_refs(context: &Context) -> BTreeSet<String> {
     collect_blocks_managed_media_refs(context.blocks())
 }
 
@@ -350,7 +357,7 @@ pub fn multimodal_input(
     }
 
     Ok(ContextBlock::new(
-        new_block_id(),
+        BlockId::new(uuid::Uuid::now_v7()),
         BlockContent::Message {
             role: Role::User,
             parts,
@@ -359,7 +366,8 @@ pub fn multimodal_input(
     ))
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+/// Format a byte slice as a lowercase 64-character SHA-256 hex string.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(64);
     for byte in digest {
@@ -369,10 +377,8 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-pub(crate) fn verify_managed_blob(
-    reference: &str,
-    bytes: &[u8],
-) -> Result<&'static str, MediaError> {
+/// Verify SHA-256 digest, non-empty size bounds, and magic-byte image MIME for a managed blob.
+pub fn verify_managed_blob(reference: &str, bytes: &[u8]) -> Result<&'static str, MediaError> {
     let expected_hex =
         parse_managed_media_sha256(reference).ok_or_else(|| MediaError::InvalidReference {
             reference: reference.to_owned(),

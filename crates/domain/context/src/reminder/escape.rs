@@ -75,19 +75,19 @@ fn matching_tag_prefix_len(slice: &[u8], prefixes: &[&[u8]]) -> Option<usize> {
 
 /// Escape untrusted text for safe inclusion inside a `<system-reminder>` block.
 ///
-/// Runs [`crate::policy::escape_untrusted_text`] to neutralize ASCII/C1 control
+/// Runs [`tars_kernel::policy::escape_untrusted_text`] to neutralize ASCII/C1 control
 /// characters, BiDi overrides, and Unicode line/paragraph separators while
 /// preserving `\n` and `\t`, then runs [`neutralize_reminder_tags`] to prevent
 /// forged or closing reminder/untrusted-data XML tags.
 ///
 /// This function is UTF-8 safe and idempotent.
 pub fn escape_reminder_text(input: &str) -> String {
-    let escaped_controls = crate::policy::escape_untrusted_text(input);
+    let escaped_controls = tars_kernel::policy::escape_untrusted_text(input);
     neutralize_reminder_tags(&escaped_controls)
 }
 
 fn escape_untrusted_source_attr(source: &str) -> String {
-    let sanitized = crate::policy::escape_untrusted_text(source);
+    let sanitized = tars_kernel::policy::escape_untrusted_text(source);
     let mut out = String::with_capacity(sanitized.len());
     for ch in sanitized.chars() {
         match ch {

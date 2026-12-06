@@ -4,6 +4,8 @@
 mod budget;
 mod contract;
 mod engine;
+mod instructions;
+mod sections;
 mod types;
 
 #[cfg(test)]
@@ -21,13 +23,13 @@ pub use contract::{
     dynamic_section_from_prefix_source, dynamic_section_from_update_source, has_prelude,
     is_any_prelude_source, is_prelude_prefix_source, is_prelude_update_source,
 };
-pub(crate) use engine::{
-    SubdirInstructionsProcessor, build_initial_prelude_with_registries,
-    discover_skills_for_prelude, evaluate_dynamic_updates_with_registries,
+pub use engine::{
+    build_initial_prelude, build_initial_prelude_with_registries,
+    discover_agents_non_workspace_for_prelude, discover_skills_for_prelude,
+    effective_section_contents, evaluate_dynamic_updates, evaluate_dynamic_updates_with_registries,
     extract_discovered_instruction_dirs_from_context, fold_dynamic_prefix,
-    read_subdir_instruction_file_raw,
 };
-pub use engine::{build_initial_prelude, effective_section_contents, evaluate_dynamic_updates};
+pub use instructions::{SubdirInstructionsProcessor, read_subdir_instruction_file_raw};
 pub use types::{
     CapabilityCategory, DynamicCustomSlot, DynamicUpdate, InitialPrelude,
     MAX_DISCOVERED_INSTRUCTION_DIRS, PreludeBudgetConfig, PreludeDefinition, PreludeDiagnostic,

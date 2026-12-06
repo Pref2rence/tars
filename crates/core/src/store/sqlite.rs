@@ -454,7 +454,7 @@ impl SessionStore {
                     });
                 }
                 let mut doc: crate::compact::HistoryRecord = serde_json::from_str(&document_json)?;
-                doc.validate(source_id, &record_id)?;
+                crate::compact::history::validate_history_record(&doc, source_id, &record_id)?;
                 doc.conversation_id = new_id.to_owned();
                 let new_document_json = serde_json::to_string(&doc)?;
                 if new_document_json.len() > tars_kernel::history::MAX_HISTORY_BYTES {
@@ -1460,7 +1460,7 @@ fn load_managed_media_blobs_from_conn(
                 });
             }
             let doc: crate::compact::HistoryRecord = serde_json::from_str(&document_json)?;
-            doc.validate(session_id, &entry.record_id)?;
+            crate::compact::history::validate_history_record(&doc, session_id, &entry.record_id)?;
             for replacement in &doc.replacements {
                 collect_blocks_managed_media_block_ids(&replacement.originals, &mut refs);
             }

@@ -845,7 +845,7 @@ async fn rf01_rf02_read_file_supports_raster_images_and_isolates_observations_an
         assert_eq!(media_ref.media_type, expected_mime);
         // Host absolute directory must not leak into MediaRef.name.
         assert!(!media_ref.name.as_deref().unwrap().contains('/'));
-        let resolved = vault
+        let resolved = crate::media::MediaVaultResolver((*vault).clone())
             .resolve(media_ref)
             .expect("vault must resolve read image");
         let causa::providers::MediaSource::Inline { data_base64 } = resolved.source else {

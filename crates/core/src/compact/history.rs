@@ -12,7 +12,7 @@ use super::HistoryTrigger;
 use crate::store::{StoreError, schema};
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::ops::Range;
@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use tars_kernel::history::{
-    HISTORY_FORMAT, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES, RangeReplacement, RewriteKind,
+    HISTORY_FORMAT, HistoryRecord, HistoryRecordEntry, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
+    RangeReplacement, RewriteKind,
 };
 pub use tars_kernel::ids::{
     ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id, parse_spilled_artifact_id,
@@ -96,108 +97,15 @@ pub(crate) enum RewriteError {
     Rejected(String),
 }
 
-/// One rewrite record as written to its own file (`tars-history-v1.2`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryRecord {
-    /// `tars-history-v1.2`.
-    pub format: String,
-    /// Owning conversation identity.
-    pub conversation_id: String,
-    /// Canonical UUID of this rewrite record.
-    pub record_id: String,
-    /// Wall-clock creation time in milliseconds since the Unix epoch.
-    pub created_at_ms: u64,
-    /// What triggered this rewrite.
-    pub trigger: HistoryTrigger,
-    /// What kind of rewrite was performed (`summarize`, `merge`, `micro-compact`).
-    pub kind: RewriteKind,
-    /// Estimated request size before the replacement.
-    pub estimate_before: u64,
-    /// Estimated request size after the replacement.
-    pub estimate_after: u64,
-    /// In order, each replaced range with its removed original blocks and inserted block IDs.
-    pub replacements: Vec<RangeReplacement>,
-}
-
-impl HistoryRecord {
-    /// Validate the record against its expected conversation and record identity.
-    pub(crate) fn validate(
-        &self,
-        conversation_id: &str,
-        record_id: &str,
-    ) -> Result<(), StoreError> {
-        if self.format != HISTORY_FORMAT {
-            return Err(StoreError::InvalidHistory(format!(
-                "unsupported history format: {}; expected {}",
-                self.format, HISTORY_FORMAT
-            )));
-        }
-        if self.conversation_id != conversation_id {
-            return Err(StoreError::InvalidHistory(
-                "history record belongs to a different conversation".into(),
-            ));
-        }
-        if self.record_id != record_id {
-            return Err(StoreError::InvalidHistory(
-                "history record file name does not match its identity".into(),
-            ));
-        }
-        if self.replacements.is_empty()
-            || self
-                .replacements
-                .iter()
-                .any(|replacement| replacement.inserted_ids.is_empty())
-        {
-            return Err(StoreError::InvalidHistory(
-                "history record has a replacement without inserted blocks".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Index entry describing this document in the session record.
-    pub(crate) fn index_entry(&self) -> HistoryRecordEntry {
-        HistoryRecordEntry {
-            record_id: self.record_id.clone(),
-            created_at_ms: self.created_at_ms,
-            trigger: self.trigger,
-            kind: self.kind,
-            removed_block_count: self
-                .replacements
-                .iter()
-                .map(|r| {
-                    r.originals
-                        .iter()
-                        .filter(|block| !r.inserted_ids.contains(&block.id()))
-                        .count()
-                })
-                .sum(),
-            inserted_block_ids: self
-                .replacements
-                .iter()
-                .flat_map(|r| r.inserted_ids.iter().copied())
-                .collect(),
-        }
-    }
-}
-
-/// One rewrite record index entry as stored in the session record.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HistoryRecordEntry {
-    /// Canonical UUID of the history rewrite file (`<record_id>.json`).
-    pub record_id: String,
-    /// Wall-clock creation time in milliseconds since the Unix epoch.
-    pub created_at_ms: u64,
-    /// What triggered the rewrite.
-    pub trigger: HistoryTrigger,
-    /// The kind of rewrite (`summarize`, `merge`, `micro-compact`).
-    pub kind: RewriteKind,
-    /// Number of blocks removed by this rewrite.
-    pub removed_block_count: usize,
-    /// IDs of all blocks inserted by this rewrite, in range order.
-    pub inserted_block_ids: Vec<BlockId>,
+/// Validate one [`HistoryRecord`] and lift pure invariant failures into [`StoreError::InvalidHistory`].
+pub(crate) fn validate_history_record(
+    record: &HistoryRecord,
+    conversation_id: &str,
+    record_id: &str,
+) -> Result<(), StoreError> {
+    record
+        .validate_fields(conversation_id, record_id)
+        .map_err(StoreError::InvalidHistory)
 }
 
 /// Bound on the number of records whose original block ID sets are cached.
@@ -637,7 +545,25 @@ impl HistoryStore {
         self.artifact_read_count.fetch_add(1, Ordering::SeqCst);
         Ok(Some(bytes))
     }
+}
 
+impl tars_context::ports::HistoryArchiveRepository for HistoryStore {
+    fn read_artifact_bytes(
+        &self,
+        artifact_id: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, tars_context::ports::ContextStoreError> {
+        HistoryStore::read_artifact_bytes(self, artifact_id, max_bytes).map_err(|err| match err {
+            StoreError::Io(io_err) => tars_context::ports::ContextStoreError::io(io_err),
+            StoreError::InvalidHistory(msg) => {
+                tars_context::ports::ContextStoreError::invalid_history(msg)
+            }
+            other => tars_context::ports::ContextStoreError::Other(other.to_string()),
+        })
+    }
+}
+
+impl HistoryStore {
     /// Verify that a spilled artifact exists in SQLite `artifacts` and fits
     /// the 64 MiB limit without reading its payload bytes.
     pub(crate) fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), StoreError> {
@@ -675,7 +601,7 @@ impl HistoryStore {
     /// The caller must write this before it edits the Context. A record that
     /// already exists is never overwritten: a repeated write is an error.
     pub(crate) fn write(&self, document: &HistoryRecord) -> Result<(), StoreError> {
-        document.validate(&self.conversation_id, &document.record_id)?;
+        validate_history_record(document, &self.conversation_id, &document.record_id)?;
         let document_json = serde_json::to_string(document)?;
         if document_json.len() > MAX_HISTORY_BYTES {
             return Err(StoreError::HistoryTooLarge {
@@ -879,7 +805,7 @@ impl HistoryStore {
         }
 
         let document: HistoryRecord = serde_json::from_str(&document_json)?;
-        document.validate(&self.conversation_id, record_id)?;
+        validate_history_record(&document, &self.conversation_id, record_id)?;
         #[cfg(test)]
         self.read_count.fetch_add(1, Ordering::SeqCst);
         Ok(document)
@@ -1087,7 +1013,7 @@ fn read_record_for_cleanup(
         return None;
     }
     let record: HistoryRecord = serde_json::from_str(&document_json).ok()?;
-    record.validate(conversation_id, record_id).ok()?;
+    validate_history_record(&record, conversation_id, record_id).ok()?;
     Some(record)
 }
 

@@ -585,6 +585,14 @@ impl tars_kernel::ports::ToolProgressPort for ToolReporter {
         ToolReporter::record_permission_decision(self, call, invocation, decision);
     }
 
+    fn compaction(
+        &self,
+        invocation: &InvocationId,
+        progress: tars_kernel::history::CompactionProgress,
+    ) {
+        ToolReporter::compaction(self, invocation.clone(), progress);
+    }
+
     fn spawn_blocking_erased(
         &self,
         operation: tars_kernel::ports::BoxedBlockingJob,

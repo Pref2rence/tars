@@ -1,14 +1,14 @@
 use super::contract::DynamicSection;
-use crate::agents::{AgentDiagnostic, AgentDiagnosticKind, AgentRegistry};
-use crate::definition::{SessionDefinition, WorkspaceTool};
-use crate::policy::PermissionMode;
-use crate::skills::{SkillDiagnostic, SkillDiagnosticKind, SkillRegistry};
 use causa::kernel::ContextBlock;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
+use tars_catalog::agents::{AgentDiagnostic, AgentDiagnosticKind, AgentRegistry};
+use tars_catalog::skills::{SkillDiagnostic, SkillDiagnosticKind, SkillRegistry};
 pub use tars_kernel::definition::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
+use tars_kernel::definition::{SessionDefinition, WorkspaceTool};
+use tars_kernel::policy::PermissionMode;
 
 /// Active built-in capability categories advertised inside `tars:prelude:env`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

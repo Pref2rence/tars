@@ -57,6 +57,14 @@ pub trait ToolProgressPort: Send + Sync {
         decision: PermissionDecision,
     );
 
+    /// Broadcast an advisory compaction lifecycle observation for a logical invocation.
+    fn compaction(
+        &self,
+        _invocation: &InvocationId,
+        _progress: crate::history::CompactionProgress,
+    ) {
+    }
+
     /// Schedule a synchronous closure on the progress supervisor's blocking pool.
     fn spawn_blocking_erased(&self, operation: BoxedBlockingJob) -> BoxedBlockingJoin;
 }

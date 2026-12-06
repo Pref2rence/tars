@@ -9,12 +9,7 @@ use super::types::{
     ReminderBudget, ReminderContributor, ReminderItem, ReminderPriority, ReminderRoundContext,
     SYSTEM_REMINDER_SOURCE,
 };
-use crate::assembly::RuntimeModelSlot;
-use crate::definition::{Provider, SessionDefinition};
-use crate::events::{BackgroundTaskKind, BackgroundTaskRegistry, truncate_utf8_boundary};
-use crate::permission::PermissionHub;
-use crate::policy::PermissionMode;
-use crate::tools::{BackgroundShellRegistry, BackgroundShellStatus};
+use crate::ports::{ActiveTasksReader, RunningShellsReader};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, Context, ContextBlock, EditError, PrepareError,
     ProcessorContext, ProcessorError, Role, ToolBatch, ToolBatchProcessor,
@@ -24,6 +19,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use tars_governance::PermissionHub;
+use tars_kernel::definition::{Provider, SessionDefinition};
+use tars_kernel::policy::{PermissionMode, truncate_utf8_boundary};
+use tars_kernel::ports::EffectiveModelReader;
 
 /// Maximum UTF-8 bytes kept for a background shell command snippet inside a
 /// post-compaction reconstruction reminder.
@@ -84,13 +83,13 @@ pub fn has_open_tool_calls(blocks: &[ContextBlock]) -> bool {
 
 /// Lightweight `ToolBatchProcessor` (`after` chain) that counts executed tool
 /// calls per work for S4 budget-limit reminders.
-pub(crate) struct ToolCallCounterProcessor {
+pub struct ToolCallCounterProcessor {
     counter: Arc<AtomicU32>,
 }
 
 impl ToolCallCounterProcessor {
     /// Construct a counter processor backed by `counter`.
-    pub(crate) fn new(counter: Arc<AtomicU32>) -> Self {
+    pub fn new(counter: Arc<AtomicU32>) -> Self {
         Self { counter }
     }
 }
@@ -149,8 +148,8 @@ struct ReminderState {
 }
 
 enum ModelSource {
-    Slot(Arc<RuntimeModelSlot>),
-    #[cfg(test)]
+    Slot(Arc<dyn EffectiveModelReader>),
+    #[cfg(any(test, feature = "test-support"))]
     Dynamic(Arc<dyn Fn() -> ModelFingerprint + Send + Sync>),
 }
 
@@ -164,8 +163,8 @@ pub struct ReminderRuntime {
     discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
     model_source: ModelSource,
     reasoning_effort_override: Arc<RwLock<Option<String>>>,
-    background_shells: Option<Arc<BackgroundShellRegistry>>,
-    background_tasks: Mutex<Option<Arc<BackgroundTaskRegistry>>>,
+    background_shells: Option<Arc<dyn RunningShellsReader>>,
+    background_tasks: Mutex<Option<Arc<dyn ActiveTasksReader>>>,
     agent_id: Option<String>,
     tool_calls_used: Arc<AtomicU32>,
     queue: Arc<CoalescedReminderQueue>,
@@ -186,15 +185,15 @@ impl ReminderRuntime {
     /// shared handles, initializing baselines so the first unchanged round
     /// emits zero reminders.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_session_handles(
+    pub fn from_session_handles(
         initial_mode: PermissionMode,
         permissions: Arc<PermissionHub>,
         workspace_root: Option<PathBuf>,
         discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
-        runtime_model_slot: Arc<RuntimeModelSlot>,
+        runtime_model_slot: Arc<dyn EffectiveModelReader>,
         reasoning_effort_override: Arc<RwLock<Option<String>>>,
-        background_shells: Option<Arc<BackgroundShellRegistry>>,
-        background_tasks: Option<Arc<BackgroundTaskRegistry>>,
+        background_shells: Option<Arc<dyn RunningShellsReader>>,
+        background_tasks: Option<Arc<dyn ActiveTasksReader>>,
         agent_id: Option<String>,
     ) -> Self {
         let initial_dirs = discovered_instruction_dirs
@@ -234,17 +233,17 @@ impl ReminderRuntime {
 
     /// Construct a test-only [`ReminderRuntime`] driven by an injectable model
     /// fingerprint closure.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_for_test(
+    pub fn new_for_test(
         initial_mode: PermissionMode,
         permissions: Arc<PermissionHub>,
         workspace_root: Option<PathBuf>,
         discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
         model_reader: Arc<dyn Fn() -> ModelFingerprint + Send + Sync>,
         reasoning_effort_override: Arc<RwLock<Option<String>>>,
-        background_shells: Option<Arc<BackgroundShellRegistry>>,
-        background_tasks: Option<Arc<BackgroundTaskRegistry>>,
+        background_shells: Option<Arc<dyn RunningShellsReader>>,
+        background_tasks: Option<Arc<dyn ActiveTasksReader>>,
         agent_id: Option<String>,
     ) -> Self {
         let initial_dirs = discovered_instruction_dirs
@@ -277,9 +276,8 @@ impl ReminderRuntime {
         }
     }
 
-    /// Attach the session's shared [`BackgroundTaskRegistry`] once the
-    /// coordinator has been constructed.
-    pub(crate) fn attach_background_tasks(&self, registry: Arc<BackgroundTaskRegistry>) {
+    /// Attach the session's shared task reader once the coordinator has been constructed.
+    pub fn attach_background_tasks(&self, registry: Arc<dyn ActiveTasksReader>) {
         *self
             .background_tasks
             .lock()
@@ -288,7 +286,7 @@ impl ReminderRuntime {
 
     /// Return a `ToolBatchProcessor` that counts executed tool calls for S4
     /// budget-limit reminders.
-    pub(crate) fn tool_call_counter_processor(&self) -> Arc<ToolCallCounterProcessor> {
+    pub fn tool_call_counter_processor(&self) -> Arc<ToolCallCounterProcessor> {
         Arc::new(ToolCallCounterProcessor::new(self.tool_calls_used.clone()))
     }
 
@@ -338,7 +336,7 @@ impl ReminderRuntime {
     }
 
     /// Read the active model's effective context window, if known.
-    pub(crate) fn live_context_window(&self) -> Option<u64> {
+    pub fn live_context_window(&self) -> Option<u64> {
         let pinned = self
             .state
             .lock()
@@ -361,7 +359,7 @@ impl ReminderRuntime {
                 let effective_def = slot.effective_definition();
                 ModelFingerprint::from_definition(&effective_def, runtime_effort)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             ModelSource::Dynamic(reader) => {
                 let mut fp = reader();
                 if let Some(override_effort) = self
@@ -532,18 +530,17 @@ impl ReminderRuntime {
             .as_ref()
             .map(|registry| {
                 registry
-                    .list_for_owner(self.agent_id.as_deref())
+                    .running_shells_for_owner(self.agent_id.as_deref())
                     .into_iter()
-                    .filter(|info| info.status == BackgroundShellStatus::Running)
-                    .map(|info| {
+                    .map(|(id, command)| {
                         let (prefix, truncated) =
-                            truncate_utf8_boundary(&info.command, MAX_POST_COMPACT_COMMAND_BYTES);
+                            truncate_utf8_boundary(&command, MAX_POST_COMPACT_COMMAND_BYTES);
                         let cmd = if truncated {
                             format!("{prefix}...")
                         } else {
                             prefix.to_owned()
                         };
-                        (info.id, cmd)
+                        (id, cmd)
                     })
                     .collect()
             })
@@ -554,27 +551,7 @@ impl ReminderRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .map(|registry| {
-                registry
-                    .snapshot()
-                    .into_iter()
-                    .filter(|snap| {
-                        snap.kind != BackgroundTaskKind::ShellCommand
-                            && !snap.status.is_terminal()
-                            && self
-                                .agent_id
-                                .as_deref()
-                                .is_none_or(|id| snap.owner_agent_id == id)
-                    })
-                    .map(|snap| {
-                        (
-                            snap.task_id,
-                            snap.kind.as_str().to_owned(),
-                            snap.status.as_str().to_owned(),
-                        )
-                    })
-                    .collect()
-            })
+            .map(|registry| registry.active_non_shell_tasks_for_owner(self.agent_id.as_deref()))
             .unwrap_or_default();
 
         let non_default_mode = (live_mode != PermissionMode::Ask).then_some(live_mode);

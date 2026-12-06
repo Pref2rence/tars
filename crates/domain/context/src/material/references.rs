@@ -1,9 +1,11 @@
+use super::MaterialError;
+use crate::media::validate_managed_media_ref;
 use causa::kernel::{
     ArtifactRef, BlockContent, BlockId, ContentPart, Context, ContextBlock, MediaRef, TextPayload,
 };
 use std::io;
-
-use super::MaterialError;
+use tars_kernel::history::HistoryRecordEntry;
+use tars_kernel::ids::{parse_artifact_id, parse_spilled_artifact_id};
 
 /// Note added to a tool result when its history artifact reference is detached during export.
 pub const DETACHED_HISTORY_NOTE: &str =
@@ -18,9 +20,11 @@ pub enum MaterialReference<'a> {
     Artifact(&'a ArtifactRef),
 }
 
-type ReferenceValidator<'a> = dyn FnMut(MaterialReference<'_>) -> io::Result<()> + 'a;
+/// Borrowed validation callback invoked for external media or artifact references.
+pub type ReferenceValidator<'a> = dyn FnMut(MaterialReference<'_>) -> io::Result<()> + 'a;
 
-pub(crate) fn validate(
+/// Validate all media and artifact references in `context` without a history index.
+pub fn validate(
     context: &Context,
     validator: Option<&mut ReferenceValidator<'_>>,
 ) -> Result<(), MaterialError> {
@@ -32,9 +36,9 @@ pub(crate) fn validate(
 /// a syntactically valid spilled `artifact:<uuid>` reference whose on-disk file is
 /// verified at save/repair time) is accepted without reading any file. Every other
 /// reference goes through `validator` as usual.
-pub(crate) fn validate_with_history(
+pub fn validate_with_history(
     context: &Context,
-    history: Option<&[crate::compact::HistoryRecordEntry]>,
+    history: Option<&[HistoryRecordEntry]>,
     mut validator: Option<&mut ReferenceValidator<'_>>,
 ) -> Result<(), MaterialError> {
     let has_validator = validator.is_some();
@@ -75,16 +79,16 @@ pub(crate) fn validate_with_history(
 /// Validate all references in `context` using TARS's managed media rules.
 ///
 /// Permits only canonical `media:sha256:<64hex>` (with supported raster MIME)
-/// and `artifact:<uuid>` (with a recognized [`causa::providers::MediaKind`] for
-/// media, or indexed/spilled tool output artifacts). Rejects all external URLs,
-/// filesystem paths, and malformed references.
-pub(crate) fn validate_managed_references(
+/// and `artifact:<uuid>` (with a supported image or PDF media type, or indexed/spilled
+/// tool output artifacts). Rejects all external URLs, filesystem paths, and malformed
+/// references.
+pub fn validate_managed_references(
     context: &Context,
-    history: &[crate::compact::HistoryRecordEntry],
+    history: &[HistoryRecordEntry],
 ) -> Result<(), MaterialError> {
     let mut validator = |reference: MaterialReference<'_>| -> io::Result<()> {
         match reference {
-            MaterialReference::Media(media) => crate::media::validate_managed_media_ref(media)
+            MaterialReference::Media(media) => validate_managed_media_ref(media)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err)),
             MaterialReference::Artifact(artifact) => {
                 if is_spilled_artifact(&artifact.id) {
@@ -102,14 +106,14 @@ pub(crate) fn validate_managed_references(
 }
 
 /// Whether `id` is `<record id>/<block id>` with the record in `history`.
-pub(crate) fn indexed(history: &[crate::compact::HistoryRecordEntry], id: &str) -> bool {
-    crate::compact::history::parse_artifact_id(id)
+pub fn indexed(history: &[HistoryRecordEntry], id: &str) -> bool {
+    parse_artifact_id(id)
         .is_ok_and(|(record_id, _)| history.iter().any(|entry| entry.record_id == record_id))
 }
 
 /// Whether `id` is a syntactically canonical spilled artifact reference (`artifact:<uuid>`).
-pub(crate) fn is_spilled_artifact(id: &str) -> bool {
-    crate::compact::history::parse_spilled_artifact_id(id).is_ok()
+pub fn is_spilled_artifact(id: &str) -> bool {
+    parse_spilled_artifact_id(id).is_ok()
 }
 
 /// Return a copy of `context` with all own-session artifact references detached.
@@ -124,10 +128,7 @@ pub(crate) fn is_spilled_artifact(id: &str) -> bool {
 ///
 /// Block IDs and ordering are unchanged. References to records not in `history` and media references
 /// are left untouched. Calling this operation multiple times is idempotent (no duplicate note added).
-pub fn detach_history_references(
-    context: &Context,
-    history: &[crate::compact::HistoryRecordEntry],
-) -> Context {
+pub fn detach_history_references(context: &Context, history: &[HistoryRecordEntry]) -> Context {
     if context.blocks().is_empty() {
         return Context::new();
     }

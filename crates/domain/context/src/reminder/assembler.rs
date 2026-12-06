@@ -3,8 +3,8 @@
 
 use super::escape::{escape_reminder_text, neutralize_outer_reminder_tags};
 use super::types::{ReminderBudget, ReminderItem, ReminderPriority, SYSTEM_REMINDER_SOURCE};
-use crate::events::truncate_utf8_boundary;
 use causa::kernel::{BlockContent, BlockId, BlockMeta, ContextBlock, Role};
+use tars_kernel::policy::truncate_utf8_boundary;
 
 const OPEN_ENVELOPE: &str = "<system-reminder>\n";
 const CLOSE_ENVELOPE: &str = "\n</system-reminder>";

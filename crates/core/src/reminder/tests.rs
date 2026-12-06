@@ -537,8 +537,11 @@ fn make_test_runtime(
         discovered,
         reader,
         effort_override,
-        shells,
-        tasks,
+        shells.map(|s| s as Arc<dyn tars_context::ports::RunningShellsReader>),
+        tasks.map(|t| {
+            Arc::new(crate::reminder::ActiveTasksAdapter(t))
+                as Arc<dyn tars_context::ports::ActiveTasksReader>
+        }),
         agent_id,
     ));
     (runtime, permissions)

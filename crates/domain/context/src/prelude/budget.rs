@@ -1,7 +1,7 @@
 use super::types::PreludeBudgetConfig;
-use crate::agents::{AgentPreset, ModelProfile};
-use crate::definition::Provider;
-use crate::skills::SkillEntry;
+use tars_catalog::agents::{AgentPreset, ModelProfile};
+use tars_catalog::skills::SkillEntry;
+use tars_kernel::definition::Provider;
 
 /// Default unified byte budget across static and dynamic prelude sections (`24 KiB`).
 pub const DEFAULT_TOTAL_BUDGET_BYTES: usize = 24 * 1024;

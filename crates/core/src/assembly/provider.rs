@@ -152,6 +152,16 @@ pub(crate) struct RuntimeModelSlot {
     state: std::sync::RwLock<RuntimeModelState>,
 }
 
+impl tars_kernel::ports::EffectiveModelReader for RuntimeModelSlot {
+    fn effective_definition(&self) -> SessionDefinition {
+        self.effective_definition()
+    }
+
+    fn model_override(&self) -> Option<SessionModelOverride> {
+        self.model_override()
+    }
+}
+
 impl RuntimeModelSlot {
     pub(crate) fn snapshot(&self) -> RuntimeModelSnapshot {
         let guard = self.state.read().expect("runtime model slot lock");
@@ -909,8 +919,12 @@ pub(crate) fn assemble(
         discovered_instruction_dirs.clone(),
         runtime_model_slot.clone(),
         reasoning_effort_slot.clone(),
-        background_shells_for_reminder,
-        background_tasks,
+        background_shells_for_reminder
+            .map(|shells| shells as Arc<dyn tars_context::ports::RunningShellsReader>),
+        background_tasks.map(|tasks| {
+            Arc::new(crate::reminder::ActiveTasksAdapter(tasks))
+                as Arc<dyn tars_context::ports::ActiveTasksReader>
+        }),
         Some(effective_agent_id.clone()),
     ));
     let reminder_for_work = reminder_runtime.clone();
@@ -1204,8 +1218,9 @@ fn build_protocol_gateways(
     } else if let Some(gateway) = test_gateway_resolver.and_then(|resolver| resolver(definition)) {
         (gateway.clone(), gateway)
     } else {
-        let resolver: Option<Arc<dyn MediaResolver>> =
-            media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
+        let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
+            Arc::new(crate::media::MediaVaultResolver((*vault).clone())) as Arc<dyn MediaResolver>
+        });
         (
             definition_gateway(definition, credentials_path, resolver)?,
             definition_gateway(definition, credentials_path, None)?,
@@ -1213,8 +1228,9 @@ fn build_protocol_gateways(
     };
     #[cfg(not(test))]
     let (main_innermost_gateway, summary_innermost_gateway) = {
-        let resolver: Option<Arc<dyn MediaResolver>> =
-            media_vault.map(|vault| vault as Arc<dyn MediaResolver>);
+        let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
+            Arc::new(crate::media::MediaVaultResolver((*vault).clone())) as Arc<dyn MediaResolver>
+        });
         (
             definition_gateway(definition, credentials_path, resolver)?,
             definition_gateway(definition, credentials_path, None)?,

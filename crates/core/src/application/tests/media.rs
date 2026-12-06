@@ -172,7 +172,9 @@ async fn mm02_sqlite_persistence_dedup_discard_reopen_and_tamper_fail_closed() {
     // 3. Reopen preloads MediaVault and resolves exact bytes.
     let reopened = host.open(id.clone()).await.unwrap();
     assert!(reopened.media_vault().contains(&img.reference));
-    let resolved = reopened.media_vault().resolve(&img.media_ref()).unwrap();
+    let resolved = crate::media::MediaVaultResolver((*reopened.media_vault()).clone())
+        .resolve(&img.media_ref())
+        .unwrap();
     let MediaSource::Inline { data_base64 } = resolved.source else {
         panic!("expected inline media payload");
     };
@@ -371,7 +373,9 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
     let mcp_media_ref = MediaRef::new("image/jpeg", &art_ref.id);
     assert!(crate::media::validate_managed_media_ref(&mcp_media_ref).is_ok());
     assert!(
-        session.media_vault().resolve(&mcp_media_ref).is_some(),
+        crate::media::MediaVaultResolver((*session.media_vault()).clone())
+            .resolve(&mcp_media_ref)
+            .is_some(),
         "opening should bind HistoryStore to MediaVault so artifact:<uuid> resolves"
     );
 
@@ -485,7 +489,9 @@ async fn mm05_fork_session_and_delete_source_keep_media_independent() {
     ));
     let forked = host.open(fork_id.clone()).await.unwrap();
     assert!(forked.media_vault().contains(&img_a.reference));
-    let resolved = forked.media_vault().resolve(&img_a.media_ref()).unwrap();
+    let resolved = crate::media::MediaVaultResolver((*forked.media_vault()).clone())
+        .resolve(&img_a.media_ref())
+        .unwrap();
     let MediaSource::Inline { data_base64 } = resolved.source else {
         panic!("expected inline payload");
     };
@@ -672,7 +678,7 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let anthropic_resp = r#"{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Anthropic(Default::default()),
-        Some(vault.clone()),
+        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
         &context,
         anthropic_resp,
     )
@@ -688,7 +694,7 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let chat_resp = r#"{"id":"chat_1","object":"chat.completion","model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Chat(Default::default()),
-        Some(vault.clone()),
+        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
         &context,
         chat_resp,
     )
@@ -704,7 +710,7 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let responses_resp = r#"{"id":"resp_1","object":"response","status":"completed","model":"test-model","output":[{"type":"message","id":"m1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Responses(Default::default()),
-        Some(vault),
+        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
         &context,
         responses_resp,
     )

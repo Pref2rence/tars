@@ -1289,6 +1289,16 @@ fn fit_tool_result(content: &mut Value, max_output_bytes: usize) {
     }
 }
 
+impl tars_context::ports::RunningShellsReader for BackgroundShellRegistry {
+    fn running_shells_for_owner(&self, owner_agent_id: Option<&str>) -> Vec<(String, String)> {
+        self.list_for_owner(owner_agent_id)
+            .into_iter()
+            .filter(|info| info.status == BackgroundShellStatus::Running)
+            .map(|info| (info.id, info.command))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
