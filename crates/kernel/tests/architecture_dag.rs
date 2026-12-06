@@ -253,7 +253,7 @@ fn ring_zero_crates_have_zero_intra_crate_cycles() {
     assert_zero_cycles("tars-kernel", &root.join("crates/kernel/src"), &["crate::"]);
     assert_zero_cycles(
         "tars-sandbox",
-        &root.join("crates/sandbox/src"),
+        &root.join("crates/infra/sandbox/src"),
         &["crate::"],
     );
 }

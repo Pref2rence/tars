@@ -13,7 +13,7 @@ tars-catalog.workspace = true
 tars-governance.workspace = true
 tars-execution.workspace = true
 tars-context.workspace = true
-tars-sandbox = { path = "../sandbox" }
+tars-sandbox.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 tokio-util.workspace = true
@@ -43,7 +43,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 [dev-dependencies]
 # Test seams (backend injection) live behind this feature; normal builds of
 # tars-core do not enable it.
-tars-sandbox = { path = "../sandbox", features = ["test-support"] }
+tars-sandbox = { workspace = true, features = ["test-support"] }
 tars-governance = { workspace = true, features = ["test-support"] }
 tars-execution = { workspace = true, features = ["test-support"] }
 tars-context = { workspace = true, features = ["test-support"] }
