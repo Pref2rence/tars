@@ -1,5 +1,5 @@
+use super::preparer::{CompactionPreparer, ReminderPreparer, TransientTrimPreparer};
 use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
-use crate::compact::preparer::{CompactionPreparer, ReminderPreparer, TransientTrimPreparer};
 use crate::compact::{CompactionRuntime, ProtectedInputs};
 use crate::definition::{
     CredentialRef, DefinitionError, RenderOptions, SessionDefinition, SessionDefinitionRuntimeExt,
@@ -761,21 +761,30 @@ pub(crate) fn assemble(
         #[cfg(test)]
         test_gateway_resolver.as_ref(),
     )?;
-    let compaction = CompactionRuntime::new_strict_for_agent(
-        &effective_definition,
-        &conversation_id,
-        &effective_agent_id,
-        persistent
-            .then_some(storage_for_history.as_deref())
-            .flatten(),
-        history,
-        auto_compact,
-        compact_threshold,
-        gateways.summary.clone(),
-        usage.clone(),
-    );
+    let compaction = persistent
+        .then_some(storage_for_history.as_deref())
+        .flatten()
+        .map(|store_root| {
+            let history_store: Arc<dyn tars_context::ports::HistoryArchiveRepository> =
+                Arc::new(crate::store::history::HistoryStore::new_strict_for_agent(
+                    store_root,
+                    conversation_id.as_str(),
+                    &effective_agent_id,
+                    history,
+                ));
+            CompactionRuntime::with_history(
+                &effective_definition,
+                history_store,
+                auto_compact,
+                compact_threshold,
+                gateways.summary.clone(),
+                usage.clone(),
+            )
+        });
     if let Some(runtime) = &compaction {
-        runtime.attach_usage_hub(usage_hub.clone());
+        runtime.attach_last_call_clock(Arc::new(crate::compact::UsageHubLastCallClock(
+            usage_hub.clone(),
+        )));
     }
     let transient_protected = compaction
         .is_none()
@@ -1000,7 +1009,7 @@ pub(crate) fn assemble(
             let recall_tool = compact_for_work.as_ref().map(|runtime| {
                 let recall = Arc::new(crate::compact::RecallTool::new(
                     runtime.clone(),
-                    reporter.clone(),
+                    Arc::new(reporter.clone()),
                     call_timeout_secs,
                 ));
                 tools.push(recall.clone());

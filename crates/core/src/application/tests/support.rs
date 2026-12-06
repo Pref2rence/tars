@@ -550,7 +550,7 @@ pub(crate) fn insert_stray_history_row(root: &std::path::Path, id: &str, stray_i
 /// Replace an existing `artifacts` row with an oversized zero blob (> 64 MiB).
 pub(crate) fn set_artifact_oversized(root: &std::path::Path, id: &str, artifact_id: &str) {
     let conn = open_db(root);
-    let oversized_len = (crate::compact::history::MAX_ARTIFACT_BYTES + 1) as i64;
+    let oversized_len = (crate::compact::MAX_ARTIFACT_BYTES + 1) as i64;
     conn.execute(
         "INSERT OR REPLACE INTO artifacts (session_id, agent_id, artifact_id, content)
          VALUES (?1, ?1, ?2, zeroblob(?3))",

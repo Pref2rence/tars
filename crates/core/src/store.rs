@@ -8,6 +8,7 @@
 
 mod checkpoints;
 mod error;
+pub(crate) mod history;
 mod legacy;
 mod model_preferences;
 mod multi_agent;

@@ -265,7 +265,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
                 assert_eq!(mark.record_id, r1.record_id);
             }
             ExpansionStep::NeedRecord(id) => {
-                cursor.supply(&id, history.read(&id).map_err(|e| e.to_string()));
+                cursor.supply(&id, history.read_record(&id).map_err(|e| e.to_string()));
             }
             ExpansionStep::Unreadable(err) => panic!("{err:?}"),
             ExpansionStep::Block(_) => {}
@@ -274,7 +274,9 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
     }
     assert_eq!(marks, 1, "must emit exactly one compaction divider");
 
-    let expanded = expand_conversation(after, &runtime.entries(), None, |id| history.read(id));
+    let expanded = expand_conversation(after, &runtime.entries(), None, |id| {
+        history.read_record(id)
+    });
     assert!(expanded.unreadable_records.is_empty());
     let restored_blocks: Vec<ContextBlock> =
         expanded.blocks.iter().map(|b| b.block.clone()).collect();
@@ -333,7 +335,7 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
         match cursor2.next() {
             ExpansionStep::Rewrite(mark) => mark_ids.push(mark.record_id),
             ExpansionStep::NeedRecord(id) => {
-                cursor2.supply(&id, history.read(&id).map_err(|e| e.to_string()));
+                cursor2.supply(&id, history.read_record(&id).map_err(|e| e.to_string()));
             }
             ExpansionStep::Unreadable(err) => panic!("{err:?}"),
             ExpansionStep::Block(_) => {}
@@ -346,7 +348,9 @@ async fn test_si04_compact_folds_updates_inserts_new_removes_tombstones_and_expa
         "separated prelude-fold run must not emit a duplicate Rewrite divider"
     );
 
-    let expanded2 = expand_conversation(after2, &runtime.entries(), None, |id| history.read(id));
+    let expanded2 = expand_conversation(after2, &runtime.entries(), None, |id| {
+        history.read_record(id)
+    });
     let restored2: Vec<ContextBlock> = expanded2.blocks.iter().map(|b| b.block.clone()).collect();
     let mut expected_full = initial_blocks;
     expected_full.extend([u1_big, upd_skills, a1, u2]);

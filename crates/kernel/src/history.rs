@@ -270,3 +270,20 @@ pub struct HistoryRecordEntry {
     /// IDs of all blocks inserted by this rewrite, in range order.
     pub inserted_block_ids: Vec<BlockId>,
 }
+
+/// Validate that all rewrite index entries carry unique canonical UUIDs.
+pub fn validate_history_index(entries: &[HistoryRecordEntry]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    for entry in entries {
+        if !crate::ids::is_canonical_uuid(&entry.record_id) {
+            return Err(format!(
+                "history record identity is not a canonical UUID: {}",
+                entry.record_id
+            ));
+        }
+        if !seen.insert(entry.record_id.as_str()) {
+            return Err(format!("duplicate history record {}", entry.record_id));
+        }
+    }
+    Ok(())
+}

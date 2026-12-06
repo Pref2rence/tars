@@ -12,12 +12,13 @@
 //! exception: providers expect it back whole, so a summary covers it instead
 //! of stripping it (see [`tail_start_outside_open_loop`]).
 
-use super::history::PlannedReplacement;
 use super::segment;
+use crate::ports::PlannedReplacement;
 use causa::kernel::{BlockContent, BlockId, ContentPart, ContextBlock, Role};
+use tars_kernel::sources::is_synthetic_user_source;
 
 /// Whether a block is an assistant message that carries sealed items.
-pub(crate) fn has_sealed(block: &ContextBlock) -> bool {
+pub fn has_sealed(block: &ContextBlock) -> bool {
     matches!(
         block.content(),
         BlockContent::Message { role: Role::Assistant, parts }
@@ -27,7 +28,7 @@ pub(crate) fn has_sealed(block: &ContextBlock) -> bool {
 
 /// The block without its sealed parts, under a new id, or none when nothing
 /// else is left (a block that held only thinking).
-pub(crate) fn without_sealed(block: &ContextBlock) -> Option<ContextBlock> {
+pub fn without_sealed(block: &ContextBlock) -> Option<ContextBlock> {
     let BlockContent::Message { role, parts } = block.content() else {
         return Some(block.clone());
     };
@@ -49,7 +50,7 @@ pub(crate) fn without_sealed(block: &ContextBlock) -> Option<ContextBlock> {
 /// `Role::User` message so mid-turn `<system-reminder>` or
 /// `<task-notification>` blocks do not hide earlier sealed items in the same
 /// tool round.
-pub(crate) fn active_tool_loop_start(blocks: &[ContextBlock]) -> usize {
+pub fn active_tool_loop_start(blocks: &[ContextBlock]) -> usize {
     blocks
         .iter()
         .rposition(|block| {
@@ -63,7 +64,7 @@ pub(crate) fn active_tool_loop_start(blocks: &[ContextBlock]) -> usize {
                 .meta()
                 .source
                 .as_deref()
-                .is_some_and(crate::is_synthetic_user_source)
+                .is_some_and(is_synthetic_user_source)
         })
         .map_or(0, |index| index + 1)
 }
@@ -77,7 +78,7 @@ pub(crate) fn active_tool_loop_start(blocks: &[ContextBlock]) -> usize {
 /// of those replies at or after `k` carries sealed items, the tail starts at
 /// the first cut point after the last of them, and the summary covers the
 /// rest of the round. Otherwise `k` stands.
-pub(crate) fn tail_start_outside_open_loop(blocks: &[ContextBlock], k: usize) -> usize {
+pub fn tail_start_outside_open_loop(blocks: &[ContextBlock], k: usize) -> usize {
     if !blocks
         .last()
         .is_some_and(|block| matches!(block.content(), BlockContent::ToolResult(_)))
@@ -106,7 +107,7 @@ pub(crate) fn tail_start_outside_open_loop(blocks: &[ContextBlock], k: usize) ->
 /// `replacements` must be non-empty and its first range must start at `from`
 /// (the first change). `replacements` must be ascending and non-overlapping;
 /// so is the result.
-pub(crate) fn strip_after(
+pub fn strip_after(
     blocks: &[ContextBlock],
     from: usize,
     replacements: Vec<PlannedReplacement>,
@@ -152,10 +153,7 @@ pub(crate) fn strip_after(
 
 /// Serialized bytes a set of replacements removes and inserts. A block put
 /// back counts on both sides.
-pub(crate) fn replaced_bytes(
-    blocks: &[ContextBlock],
-    replacements: &[PlannedReplacement],
-) -> (u64, u64) {
+pub fn replaced_bytes(blocks: &[ContextBlock], replacements: &[PlannedReplacement]) -> (u64, u64) {
     replacements
         .iter()
         .fold((0u64, 0u64), |(removed, inserted), replacement| {

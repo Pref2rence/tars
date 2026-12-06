@@ -1,10 +1,10 @@
 //! Post-compaction `<task-notification>` injection tests for `CompactionPreparer`.
 
 use super::super::estimate::{UsageTracker, UsageTrackingGateway};
-use super::super::preparer::{CompactionPreparer, TransientTrimPreparer};
+use super::super::summary;
 use super::super::trim::ProtectedInputs;
-use super::super::{CompactionRuntime, summary};
 use super::{ToolThenDone, big_block, definition, message_text, tool_change};
+use crate::assembly::preparer::{CompactionPreparer, TransientTrimPreparer};
 use crate::events::{
     AgentNotificationPayload, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventDeliveryState,
     EventPriority, EventSourceKind, InboxDrainHandle, InboxEvent, OperationStatus,
@@ -74,7 +74,7 @@ async fn compaction_preparer_injects_task_notification_after_compaction_and_neve
     let tracked: Arc<dyn ModelGateway> =
         Arc::new(UsageTrackingGateway::new(gateway, tracker.clone()));
     let def = definition(Some(1_000), None);
-    let runtime = CompactionRuntime::new(
+    let runtime = super::new_test_compaction_runtime(
         &def,
         &"conversation".into(),
         Some(directory.path()),

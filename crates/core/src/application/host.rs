@@ -683,7 +683,7 @@ impl SessionHost {
                 let history: Vec<crate::compact::HistoryRecordEntry> =
                     serde_json::from_str(&agent.history_index_json)
                         .map_err(crate::store::StoreError::from)?;
-                let history_store = crate::compact::history::HistoryStore::open_read_only_for_agent(
+                let history_store = crate::store::history::HistoryStore::open_read_only_for_agent(
                     store.root(),
                     &raw_id,
                     &agent.agent_id,

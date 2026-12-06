@@ -1,5 +1,6 @@
 //! Resolve fixed definitions into runtime resources; never persist plaintext keys.
 
+pub(crate) mod preparer;
 mod provider;
 mod retry;
 

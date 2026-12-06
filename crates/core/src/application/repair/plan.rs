@@ -199,7 +199,7 @@ pub(in crate::application) struct BuiltRepairPlan {
 pub(in crate::application) fn build_repair_plan(
     context: &Context,
     history: &[crate::compact::HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
     definition: &SessionDefinition,
     owner: Option<&crate::session::Session>,

@@ -1,100 +1,48 @@
-//! Read-only history rewrite records and spilled artifacts stored in SQLite.
+//! SQLite-backed compaction history rewrite records, spilled artifacts, and index store.
 //!
-//! A compaction or context edit replaces material in the current Context; the
-//! replaced original blocks are kept as one rewrite record in SQLite
-//! `history_records` inside `<store_root>/tars.db`, keyed by `(session_id,
-//! agent_id, record_id)`. Spilled tool outputs live in `artifacts` inside the
-//! same database. The session record lists which records exist in its `history`
-//! index, so an uncommitted row never becomes visible material, and a record row
-//! is always committed before the Context changes.
+//! Each compaction or micro-compaction replaces material in the current
+//! Context and stores its replaced original blocks as one rewrite record in
+//! SQLite `history_records` inside `<store_root>/tars.db`, keyed by
+//! `(session_id, agent_id, record_id)`. Spilled tool outputs live in
+//! `artifacts` inside the same database. The session record carries the
+//! authoritative `history` index so uncommitted rows never become visible.
 
-use super::HistoryTrigger;
-use crate::store::{StoreError, schema};
-use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
-use rusqlite::{OptionalExtension, params};
-use serde::Deserialize;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::io;
-use std::ops::Range;
-use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod artifacts;
+mod cleanup;
+
+pub(crate) use cleanup::{
+    cleanup_artifacts, cleanup_artifacts_for_agent, cleanup_records, cleanup_records_for_agent,
+};
 pub use tars_kernel::history::{
     HISTORY_FORMAT, HistoryRecord, HistoryRecordEntry, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
-    RangeReplacement, RewriteKind,
+    RangeReplacement,
 };
 pub use tars_kernel::ids::{
     ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id, parse_spilled_artifact_id,
 };
 
-/// Milliseconds since the Unix epoch, or zero when the clock is before it.
+use super::{StoreError, schema};
+use causa::kernel::{BlockId, Context, ContextBlock};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use tars_context::compact::block_to_text;
+use tars_context::ports::{ContextStoreError, HistoryArchiveRepository, Rewrite, RewriteError};
+use tars_kernel::history::validate_history_index;
+
+/// Current wall-clock time in Unix milliseconds.
 pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+    tars_kernel::time::current_time_ms()
 }
 
-/// Allocate a new canonical UUIDv7 identity for a history rewrite record.
+/// Generate a fresh canonical UUIDv7 history rewrite identifier.
 pub(crate) fn new_record_id() -> String {
-    uuid::Uuid::now_v7().to_string()
-}
-
-/// One planned replacement with its inserted blocks ready to apply to a Context.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PlannedReplacement {
-    /// Half-open range of the current Context to replace.
-    pub(crate) range: std::ops::Range<usize>,
-    /// New blocks to insert in place of that range.
-    pub(crate) with: Vec<ContextBlock>,
-}
-
-/// One rewrite ready for the shared commit path.
-///
-/// The record is built from the Context at commit time, so the stored
-/// originals are exactly the blocks the edit removes.
-#[derive(Clone, Debug)]
-pub(crate) struct Rewrite {
-    /// Canonical UUID of this rewrite record.
-    pub(crate) record_id: String,
-    /// What asked for this rewrite.
-    pub(crate) trigger: HistoryTrigger,
-    /// What kind of rewrite this is.
-    pub(crate) kind: RewriteKind,
-    /// Estimated request size before the replacement.
-    pub(crate) estimate_before: u64,
-    /// Estimated request size after the replacement.
-    pub(crate) estimate_after: u64,
-    /// Ranges to replace, ascending and non-overlapping, each with a non-empty insertion.
-    pub(crate) replacements: Vec<PlannedReplacement>,
-}
-
-impl Rewrite {
-    /// The Context this rewrite would leave, without writing its record.
-    ///
-    /// Used to plan a merge before the summary it follows is committed.
-    pub(crate) fn preview(&self, context: &Context) -> Option<Context> {
-        let mut copy = context.clone();
-        let mut edit = copy.edit();
-        for replacement in &self.replacements {
-            edit = edit.replace(replacement.range.clone(), replacement.with.clone());
-        }
-        edit.commit().ok()?;
-        Some(copy)
-    }
-}
-
-/// Why the shared commit path did not change the Context.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RewriteError {
-    /// The record could not be written; the Context is unchanged.
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    /// The replacements were refused before or by the Context edit; no record file remains.
-    #[error("context edit rejected: {0}")]
-    Rejected(String),
+    uuid::Uuid::now_v7().hyphenated().to_string()
 }
 
 /// Validate one [`HistoryRecord`] and lift pure invariant failures into [`StoreError::InvalidHistory`].
@@ -106,6 +54,38 @@ pub(crate) fn validate_history_record(
     record
         .validate_fields(conversation_id, record_id)
         .map_err(StoreError::InvalidHistory)
+}
+
+/// Validate an index entry slice read from a session record.
+pub(crate) fn validate_index(entries: &[HistoryRecordEntry]) -> Result<(), StoreError> {
+    validate_history_index(entries).map_err(StoreError::InvalidHistory)
+}
+
+/// Lift a [`StoreError`] into the hexagonal [`ContextStoreError`] boundary.
+pub(crate) fn store_error_to_context(err: StoreError) -> ContextStoreError {
+    match err {
+        StoreError::Io(io_err) => {
+            if io_err.kind() == io::ErrorKind::NotFound {
+                ContextStoreError::NotFound(io_err.to_string())
+            } else {
+                ContextStoreError::Io(io_err.kind().to_string())
+            }
+        }
+        StoreError::InvalidHistory(msg) => ContextStoreError::InvalidHistory(msg),
+        StoreError::HistoryTooLarge { limit } => ContextStoreError::TooLarge { limit },
+        other => ContextStoreError::Other(other.to_string()),
+    }
+}
+
+/// Convert a [`ContextStoreError`] back into [`StoreError`] at the application/store boundary.
+pub(crate) fn context_error_to_store(err: ContextStoreError) -> StoreError {
+    match err {
+        ContextStoreError::NotFound(msg) => not_found_error(msg),
+        ContextStoreError::Io(msg) => StoreError::Io(Arc::new(io::Error::other(msg))),
+        ContextStoreError::InvalidHistory(msg) => StoreError::InvalidHistory(msg),
+        ContextStoreError::TooLarge { limit } => StoreError::HistoryTooLarge { limit },
+        ContextStoreError::Other(msg) => StoreError::InvalidHistory(msg),
+    }
 }
 
 /// Bound on the number of records whose original block ID sets are cached.
@@ -366,234 +346,26 @@ impl HistoryStore {
             .ok_or_else(|| missing_block(record_id, block_id))
     }
 
-    /// Read the text of one original block of an indexed record (see
-    /// [`super::block_to_text`]).
+    /// Read the deterministic plain text of one original block of an indexed record.
     pub(crate) fn read_original_block_text(
         &self,
         record_id: &str,
         block_id: BlockId,
     ) -> Result<String, StoreError> {
         self.read_original_block(record_id, block_id)
-            .map(|block| super::block_to_text(&block))
+            .map(|block| block_to_text(&block))
     }
 
     /// Number of record files read through this store.
     #[cfg(test)]
     pub(crate) fn read_count(&self) -> usize {
-        self.read_count.load(std::sync::atomic::Ordering::SeqCst)
+        self.read_count.load(Ordering::SeqCst)
     }
 
     /// Number of spilled artifact files read through this store.
     #[cfg(test)]
     pub(crate) fn artifact_read_count(&self) -> usize {
-        self.artifact_read_count
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Atomically persist one spilled tool-output artifact into SQLite `artifacts`.
-    pub(crate) fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, StoreError> {
-        if data.len() > MAX_ARTIFACT_BYTES {
-            return Err(StoreError::InvalidHistory(format!(
-                "artifact exceeds the {MAX_ARTIFACT_BYTES}-byte limit"
-            )));
-        }
-        let artifact_id = new_record_id();
-        let conn = schema::open_read_write(&self.db_path)?;
-        let tx = schema::ImmediateTx::begin(&conn)?;
-        #[cfg(test)]
-        if self.allow_stub_parent {
-            ensure_stub_parent(&conn, &self.conversation_id, &self.agent_id)?;
-        }
-        let result = conn.execute(
-            "INSERT INTO artifacts (session_id, agent_id, artifact_id, content)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![self.conversation_id, self.agent_id, artifact_id, data],
-        );
-        if let Err(err) = result {
-            if is_primary_key_violation(&err) {
-                return Err(StoreError::InvalidHistory(format!(
-                    "artifact {artifact_id} already exists"
-                )));
-            }
-            return Err(err.into());
-        }
-        tx.commit()?;
-        Ok(artifact_id)
-    }
-
-    /// Read bytes from one spilled artifact in SQLite `artifacts`.
-    pub(crate) fn read_spilled_artifact(
-        &self,
-        artifact_id: &str,
-        range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, StoreError> {
-        if !is_canonical_uuid(artifact_id) {
-            return Err(StoreError::InvalidHistory(format!(
-                "artifact id is not a canonical UUID: {artifact_id}"
-            )));
-        }
-        let Some(conn) = schema::open_read_only(&self.db_path)? else {
-            return Err(not_found_error(format!(
-                "artifact {artifact_id} does not exist"
-            )));
-        };
-        let len_i64: i64 = conn
-            .query_row(
-                "SELECT length(CAST(content AS BLOB)) FROM artifacts
-                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![self.conversation_id, self.agent_id, artifact_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| not_found_error(format!("artifact {artifact_id} does not exist")))?;
-        let len = u64::try_from(len_i64)
-            .map_err(|_| StoreError::InvalidDatabase("negative artifact length".into()))?;
-        if len > MAX_ARTIFACT_BYTES as u64 {
-            return Err(StoreError::HistoryTooLarge {
-                limit: MAX_ARTIFACT_BYTES,
-            });
-        }
-        let bytes = match range {
-            None => conn.query_row(
-                "SELECT CAST(content AS BLOB) FROM artifacts
-                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![self.conversation_id, self.agent_id, artifact_id],
-                |row| row.get::<_, Vec<u8>>(0),
-            )?,
-            Some(range) => {
-                if range.start > len || range.start > range.end {
-                    return Err(StoreError::InvalidHistory(format!(
-                        "invalid byte range {}..{} for artifact length {len}",
-                        range.start, range.end
-                    )));
-                }
-                let clamped_end = range.end.min(len);
-                let count = clamped_end - range.start;
-                if count == 0 {
-                    Vec::new()
-                } else {
-                    let start_1 = i64::try_from(range.start + 1).map_err(|_| {
-                        StoreError::InvalidHistory("artifact offset overflows i64".into())
-                    })?;
-                    let count_i64 = i64::try_from(count).map_err(|_| {
-                        StoreError::InvalidHistory("artifact slice length overflows i64".into())
-                    })?;
-                    conn.query_row(
-                        "SELECT substr(CAST(content AS BLOB), ?4, ?5) FROM artifacts
-                         WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                        params![
-                            self.conversation_id,
-                            self.agent_id,
-                            artifact_id,
-                            start_1,
-                            count_i64
-                        ],
-                        |row| row.get::<_, Vec<u8>>(0),
-                    )?
-                }
-            }
-        };
-        #[cfg(test)]
-        self.artifact_read_count.fetch_add(1, Ordering::SeqCst);
-        Ok(bytes)
-    }
-
-    /// Read bounded bytes from one spilled or media artifact in SQLite `artifacts`.
-    ///
-    /// Accepts either `<uuid>` or `artifact:<uuid>`. Returns `Ok(None)` when the
-    /// database or artifact row does not exist, and `Err(StoreError::HistoryTooLarge)`
-    /// if the stored payload exceeds `max_bytes`.
-    pub(crate) fn read_artifact_bytes(
-        &self,
-        artifact_id: &str,
-        max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, StoreError> {
-        let id = artifact_id
-            .strip_prefix(ARTIFACT_ID_PREFIX)
-            .unwrap_or(artifact_id);
-        if !is_canonical_uuid(id) {
-            return Err(StoreError::InvalidHistory(format!(
-                "artifact id is not a canonical UUID: {artifact_id}"
-            )));
-        }
-        let Some(conn) = schema::open_read_only(&self.db_path)? else {
-            return Ok(None);
-        };
-        let Some(len_i64): Option<i64> = conn
-            .query_row(
-                "SELECT length(CAST(content AS BLOB)) FROM artifacts
-                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![self.conversation_id, self.agent_id, id],
-                |row| row.get(0),
-            )
-            .optional()?
-        else {
-            return Ok(None);
-        };
-        let len = u64::try_from(len_i64)
-            .map_err(|_| StoreError::InvalidDatabase("negative artifact length".into()))?;
-        if len > max_bytes as u64 {
-            return Err(StoreError::HistoryTooLarge { limit: max_bytes });
-        }
-        let bytes = conn.query_row(
-            "SELECT CAST(content AS BLOB) FROM artifacts
-             WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-            params![self.conversation_id, self.agent_id, id],
-            |row| row.get::<_, Vec<u8>>(0),
-        )?;
-        #[cfg(test)]
-        self.artifact_read_count.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(bytes))
-    }
-}
-
-impl tars_context::ports::HistoryArchiveRepository for HistoryStore {
-    fn read_artifact_bytes(
-        &self,
-        artifact_id: &str,
-        max_bytes: usize,
-    ) -> Result<Option<Vec<u8>>, tars_context::ports::ContextStoreError> {
-        HistoryStore::read_artifact_bytes(self, artifact_id, max_bytes).map_err(|err| match err {
-            StoreError::Io(io_err) => tars_context::ports::ContextStoreError::io(io_err),
-            StoreError::InvalidHistory(msg) => {
-                tars_context::ports::ContextStoreError::invalid_history(msg)
-            }
-            other => tars_context::ports::ContextStoreError::Other(other.to_string()),
-        })
-    }
-}
-
-impl HistoryStore {
-    /// Verify that a spilled artifact exists in SQLite `artifacts` and fits
-    /// the 64 MiB limit without reading its payload bytes.
-    pub(crate) fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), StoreError> {
-        if !is_canonical_uuid(artifact_id) {
-            return Err(StoreError::InvalidHistory(format!(
-                "artifact id is not a canonical UUID: {artifact_id}"
-            )));
-        }
-        let Some(conn) = schema::open_read_only(&self.db_path)? else {
-            return Err(not_found_error(format!(
-                "artifact {artifact_id} does not exist"
-            )));
-        };
-        let len_i64: i64 = conn
-            .query_row(
-                "SELECT length(CAST(content AS BLOB)) FROM artifacts
-                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![self.conversation_id, self.agent_id, artifact_id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| not_found_error(format!("artifact {artifact_id} does not exist")))?;
-        let len = u64::try_from(len_i64)
-            .map_err(|_| StoreError::InvalidDatabase("negative artifact length".into()))?;
-        if len > MAX_ARTIFACT_BYTES as u64 {
-            return Err(StoreError::HistoryTooLarge {
-                limit: MAX_ARTIFACT_BYTES,
-            });
-        }
-        Ok(())
+        self.artifact_read_count.load(Ordering::SeqCst)
     }
 
     /// Write one rewrite record document into SQLite `history_records`.
@@ -686,7 +458,7 @@ impl HistoryStore {
             )));
         }
         let record = Arc::new(self.record_for(context.blocks(), &rewrite)?);
-        self.write(&record)?;
+        self.write(&record).map_err(store_error_to_context)?;
         let mut edit = context.edit();
         for replacement in rewrite.replacements {
             edit = edit.replace(replacement.range, replacement.with);
@@ -851,11 +623,108 @@ impl HistoryStore {
     }
 }
 
-fn not_found_error(message: String) -> StoreError {
+impl HistoryArchiveRepository for HistoryStore {
+    fn entries(&self) -> Vec<HistoryRecordEntry> {
+        HistoryStore::entries(self)
+    }
+
+    fn has_record(&self, record_id: &str) -> bool {
+        HistoryStore::has_record(self, record_id)
+    }
+
+    fn written_records(&self) -> Vec<Arc<HistoryRecord>> {
+        HistoryStore::written_records(self)
+    }
+
+    fn get_written_record(&self, record_id: &str) -> Option<Arc<HistoryRecord>> {
+        HistoryStore::get_written_record(self, record_id)
+    }
+
+    fn read_record(&self, record_id: &str) -> Result<HistoryRecord, ContextStoreError> {
+        HistoryStore::read(self, record_id).map_err(store_error_to_context)
+    }
+
+    fn read_original_block(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<ContextBlock, ContextStoreError> {
+        HistoryStore::read_original_block(self, record_id, block_id).map_err(store_error_to_context)
+    }
+
+    fn read_original_block_text(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<String, ContextStoreError> {
+        HistoryStore::read_original_block_text(self, record_id, block_id)
+            .map_err(store_error_to_context)
+    }
+
+    fn verify_artifact_reference(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<(), ContextStoreError> {
+        HistoryStore::verify_artifact_reference(self, record_id, block_id)
+            .map_err(store_error_to_context)
+    }
+
+    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError> {
+        HistoryStore::persist_spilled_artifact(self, data).map_err(store_error_to_context)
+    }
+
+    fn read_spilled_artifact(
+        &self,
+        artifact_id: &str,
+        range: Option<std::ops::Range<u64>>,
+    ) -> Result<Vec<u8>, ContextStoreError> {
+        HistoryStore::read_spilled_artifact(self, artifact_id, range)
+            .map_err(store_error_to_context)
+    }
+
+    fn read_artifact_bytes(
+        &self,
+        artifact_id: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, ContextStoreError> {
+        HistoryStore::read_artifact_bytes(self, artifact_id, max_bytes)
+            .map_err(store_error_to_context)
+    }
+
+    fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), ContextStoreError> {
+        HistoryStore::verify_spilled_artifact(self, artifact_id).map_err(store_error_to_context)
+    }
+
+    fn commit_rewrite(
+        &self,
+        context: &mut Context,
+        rewrite: Rewrite,
+    ) -> Result<HistoryRecordEntry, RewriteError> {
+        HistoryStore::commit_rewrite(self, context, rewrite)
+    }
+
+    fn rollback_record(&self, record_id: &str) {
+        HistoryStore::remove(self, record_id);
+        HistoryStore::remove_entry(self, record_id);
+    }
+
+    #[cfg(test)]
+    fn read_count(&self) -> usize {
+        HistoryStore::read_count(self)
+    }
+
+    #[cfg(test)]
+    fn artifact_read_count(&self) -> usize {
+        HistoryStore::artifact_read_count(self)
+    }
+}
+
+pub(super) fn not_found_error(message: String) -> StoreError {
     StoreError::Io(Arc::new(io::Error::new(io::ErrorKind::NotFound, message)))
 }
 
-fn is_primary_key_violation(err: &rusqlite::Error) -> bool {
+pub(super) fn is_primary_key_violation(err: &rusqlite::Error) -> bool {
     matches!(
         err,
         rusqlite::Error::SqliteFailure(sqlite_err, _)
@@ -867,7 +736,7 @@ fn is_primary_key_violation(err: &rusqlite::Error) -> bool {
 }
 
 #[cfg(test)]
-fn ensure_stub_parent(
+pub(super) fn ensure_stub_parent(
     conn: &rusqlite::Connection,
     session_id: &str,
     agent_id: &str,
@@ -906,209 +775,12 @@ fn missing_block(record_id: &str, block_id: BlockId) -> StoreError {
     ))
 }
 
-/// Remove unreferenced history record rows for `(conversation_id, conversation_id)`.
-pub(crate) fn cleanup_records(
-    store_root: &Path,
-    conversation_id: &str,
-    entries: &[HistoryRecordEntry],
-) -> Result<(), StoreError> {
-    cleanup_records_for_agent(store_root, conversation_id, conversation_id, entries)
-}
-
-/// Remove unreferenced history record rows for `(conversation_id, agent_id)`.
-pub(crate) fn cleanup_records_for_agent(
-    store_root: &Path,
-    conversation_id: &str,
-    agent_id: &str,
-    entries: &[HistoryRecordEntry],
-) -> Result<(), StoreError> {
-    let mut referenced = HashSet::with_capacity(entries.len());
-    for entry in entries {
-        canonical_record_id(&entry.record_id)?;
-        referenced.insert(entry.record_id.as_str());
-    }
-    let db_path = store_root.join("tars.db");
-    if !db_path.exists() {
-        return Ok(());
-    }
-    let conn = schema::open_read_write(&db_path)?;
-    let tx = schema::ImmediateTx::begin(&conn)?;
-    let existing: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT record_id FROM history_records WHERE session_id = ?1 AND agent_id = ?2",
-        )?;
-        stmt.query_map(params![conversation_id, agent_id], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?
-    };
-    for record_id in existing {
-        if !referenced.contains(record_id.as_str()) {
-            conn.execute(
-                "DELETE FROM history_records
-                 WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
-                params![conversation_id, agent_id, record_id],
-            )?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-/// Collect spilled artifact UUIDs and managed `media:sha256:*` keys referenced by `blocks`.
-fn collect_referenced_artifact_ids(blocks: &[ContextBlock], into: &mut HashSet<String>) {
-    let record_media_ref = |reference: &str, into: &mut HashSet<String>| {
-        if tars_kernel::ids::is_managed_media_ref(reference) {
-            into.insert(reference.to_owned());
-        } else if let Ok(artifact_id) = parse_spilled_artifact_id(reference) {
-            into.insert(artifact_id.to_owned());
-        }
-    };
-    for block in blocks {
-        match block.content() {
-            BlockContent::Message { parts, .. } => {
-                for part in parts {
-                    if let ContentPart::Media(media) = part {
-                        record_media_ref(&media.reference, into);
-                    }
-                }
-            }
-            BlockContent::ToolResult(result) => {
-                if let Some(artifact) = &result.output.artifact
-                    && let Ok(artifact_id) = parse_spilled_artifact_id(&artifact.id)
-                {
-                    into.insert(artifact_id.to_owned());
-                }
-                for media in &result.media {
-                    record_media_ref(&media.reference, into);
-                }
-            }
-            BlockContent::ToolCall(_) | BlockContent::ToolChange(_) => {}
-        }
-    }
-}
-
-/// Read one history record from SQLite for orphan artifact scanning without
-/// incrementing a bound store's read counter. Ignores missing or corrupt records
-/// so opening still succeeds and reports them on expansion.
-fn read_record_for_cleanup(
-    conn: &rusqlite::Connection,
-    conversation_id: &str,
-    agent_id: &str,
-    record_id: &str,
-) -> Option<HistoryRecord> {
-    if canonical_record_id(record_id).is_err() {
-        return None;
-    }
-    let (len_i64, document_json): (i64, String) = conn
-        .query_row(
-            "SELECT length(CAST(document_json AS BLOB)), document_json
-             FROM history_records
-             WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
-            params![conversation_id, agent_id, record_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .ok()??;
-    let len = u64::try_from(len_i64).ok()?;
-    if len > MAX_HISTORY_BYTES as u64 {
-        return None;
-    }
-    let record: HistoryRecord = serde_json::from_str(&document_json).ok()?;
-    validate_history_record(&record, conversation_id, record_id).ok()?;
-    Some(record)
-}
-
-/// Remove unreferenced spilled artifact rows under the session write lock.
-///
-/// An artifact is kept if it is referenced by the saved `context` or by any
-/// original block inside an indexed rewrite record. Only reads rewrite records
-/// when `artifacts` contains a row not already referenced by `context`.
-pub(crate) fn cleanup_artifacts(
-    store_root: &Path,
-    conversation_id: &str,
-    entries: &[HistoryRecordEntry],
-    context: Option<&Context>,
-) -> Result<(), StoreError> {
-    cleanup_artifacts_for_agent(
-        store_root,
-        conversation_id,
-        conversation_id,
-        entries,
-        context,
-    )
-}
-
-/// Remove unreferenced spilled artifact rows for a specific `(conversation_id, agent_id)`.
-pub(crate) fn cleanup_artifacts_for_agent(
-    store_root: &Path,
-    conversation_id: &str,
-    agent_id: &str,
-    entries: &[HistoryRecordEntry],
-    context: Option<&Context>,
-) -> Result<(), StoreError> {
-    let db_path = store_root.join("tars.db");
-    if !db_path.exists() {
-        return Ok(());
-    }
-    let conn = schema::open_read_write(&db_path)?;
-    let tx = schema::ImmediateTx::begin(&conn)?;
-    let existing: Vec<String> = {
-        let mut stmt = conn
-            .prepare("SELECT artifact_id FROM artifacts WHERE session_id = ?1 AND agent_id = ?2")?;
-        stmt.query_map(params![conversation_id, agent_id], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?
-    };
-    if existing.is_empty() {
-        tx.commit()?;
-        return Ok(());
-    }
-    let mut referenced = HashSet::new();
-    if let Some(context) = context {
-        collect_referenced_artifact_ids(context.blocks(), &mut referenced);
-    }
-    if existing.iter().any(|name| !referenced.contains(name)) && !entries.is_empty() {
-        for entry in entries {
-            if let Some(record) =
-                read_record_for_cleanup(&conn, conversation_id, agent_id, &entry.record_id)
-            {
-                for replacement in &record.replacements {
-                    collect_referenced_artifact_ids(&replacement.originals, &mut referenced);
-                }
-            }
-        }
-    }
-    for artifact_id in existing {
-        if !referenced.contains(&artifact_id) {
-            conn.execute(
-                "DELETE FROM artifacts
-                 WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-                params![conversation_id, agent_id, artifact_id],
-            )?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-fn canonical_record_id(record_id: &str) -> Result<(), StoreError> {
-    match uuid::Uuid::parse_str(record_id) {
-        Ok(uuid) if uuid.hyphenated().to_string() == record_id => Ok(()),
-        _ => Err(StoreError::InvalidHistory(format!(
+pub(super) fn canonical_record_id(record_id: &str) -> Result<(), StoreError> {
+    if is_canonical_uuid(record_id) {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidHistory(format!(
             "history record identity is not a canonical UUID: {record_id}"
-        ))),
+        )))
     }
-}
-
-/// Validate an index entry read from a session record.
-pub(crate) fn validate_index(entries: &[HistoryRecordEntry]) -> Result<(), StoreError> {
-    let mut seen = std::collections::HashSet::with_capacity(entries.len());
-    for entry in entries {
-        canonical_record_id(&entry.record_id)?;
-        if !seen.insert(entry.record_id.as_str()) {
-            return Err(StoreError::InvalidHistory(format!(
-                "duplicate history record {}",
-                entry.record_id
-            )));
-        }
-    }
-    Ok(())
 }

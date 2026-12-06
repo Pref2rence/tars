@@ -12,10 +12,10 @@ use causa::kernel::{BlockContent, BlockId, BlockMeta, ContextBlock, Role};
 
 /// Upper bound on generated summary tokens; the session output limit wins when
 /// it is smaller. Candidates keep this a constant until real data exists.
-pub(crate) const SUMMARY_MAX_TOKENS: u32 = 16_000;
+pub const SUMMARY_MAX_TOKENS: u32 = 16_000;
 
 /// Fixed prefix of the block that carries the summary to the model.
-pub(crate) const SUMMARY_PREFIX: &str = "The conversation before this point was compacted into the working brief below. The original messages can be read back with the `recall` tool using the id at the end of the brief.\n\n";
+pub const SUMMARY_PREFIX: &str = "The conversation before this point was compacted into the working brief below. The original messages can be read back with the `recall` tool using the id at the end of the brief.\n\n";
 
 pub use tars_kernel::sources::SUMMARY_SOURCE;
 
@@ -24,7 +24,7 @@ pub use tars_kernel::sources::SUMMARY_SOURCE;
 /// `request_in_progress` is set when the current work's request lies in the
 /// summarized interval; it stays verbatim after the brief, so the model is
 /// told not to copy it and to say what of it is already done.
-pub(crate) fn instruction(request_in_progress: bool) -> String {
+pub fn instruction(request_in_progress: bool) -> String {
     let mut text = String::from(
         "Prepare a continuation brief for the conversation above. Rewrite it as a compact, self-contained working brief that lets you continue the task without seeing the original messages. Earlier briefs above are background: cover only the conversation after them and do not repeat them. The most recent messages are kept verbatim after the brief.\n\n\
          Use these sections:\n\
@@ -52,7 +52,7 @@ pub(crate) fn instruction(request_in_progress: bool) -> String {
 ///
 /// It starts like the brief instruction, so a fixture or a log reads both as
 /// brief requests.
-pub(crate) fn merge_instruction() -> String {
+pub fn merge_instruction() -> String {
     String::from(
         "Prepare a continuation brief by merging the working briefs above into one. Each covers an earlier part of the conversation, oldest first; together they are everything before the messages that follow them. Keep what is still needed to continue, let later briefs override earlier ones, and drop what later work superseded.\n\n\
          Use these sections:\n\
@@ -71,7 +71,7 @@ pub(crate) fn merge_instruction() -> String {
 }
 
 /// The merged brief followed by one recall id per brief it replaces.
-pub(crate) fn merged_text(brief: &str, record_id: &str, briefs: &[BlockId]) -> String {
+pub fn merged_text(brief: &str, record_id: &str, briefs: &[BlockId]) -> String {
     let ids: Vec<String> = briefs
         .iter()
         .map(|id| format!("recall id={record_id}/{}", id.0))
@@ -88,7 +88,7 @@ pub(crate) fn merged_text(brief: &str, record_id: &str, briefs: &[BlockId]) -> S
 /// user message, the kept part starts at one, as providers expect. When
 /// nothing fits, only the head, the declaration and the protected blocks are
 /// sent. The dropped blocks are still summarized away and kept in the record.
-pub(crate) fn request_material(
+pub fn request_material(
     blocks: &[ContextBlock],
     head_end: usize,
     k: usize,
@@ -142,7 +142,7 @@ fn is_user_message(block: &ContextBlock) -> bool {
 }
 
 /// The instruction message appended after the material.
-pub(crate) fn instruction_block(text: String) -> ContextBlock {
+pub fn instruction_block(text: String) -> ContextBlock {
     ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, text),
@@ -151,7 +151,7 @@ pub(crate) fn instruction_block(text: String) -> ContextBlock {
 }
 
 /// The brief message.
-pub(crate) fn summary_block(id: BlockId, text: &str) -> ContextBlock {
+pub fn summary_block(id: BlockId, text: &str) -> ContextBlock {
     ContextBlock::new(
         id,
         BlockContent::text(Role::User, format!("{SUMMARY_PREFIX}{text}")),
@@ -160,11 +160,11 @@ pub(crate) fn summary_block(id: BlockId, text: &str) -> ContextBlock {
 }
 
 /// The brief text followed by the recall pointer line.
-pub(crate) fn summary_text(brief: &str, record_id: &str) -> String {
+pub fn summary_text(brief: &str, record_id: &str) -> String {
     format!("{brief}\n\nOriginal messages: recall id={record_id}")
 }
 
 /// Fresh block identity for brief blocks.
-pub(crate) fn new_block_id() -> BlockId {
+pub fn new_block_id() -> BlockId {
     BlockId::new(uuid::Uuid::now_v7())
 }

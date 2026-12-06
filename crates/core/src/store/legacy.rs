@@ -11,15 +11,15 @@ use causa::kernel::{BlockContent, BlockId, ContextBlock};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
+use super::history::{
+    ARTIFACT_ID_PREFIX, HISTORY_FORMAT, HistoryRecord, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
+    parse_artifact_id, parse_spilled_artifact_id,
+};
 use super::{
     MAX_RECORD_BYTES, SavedSessionRecord, SessionStore, StoreError,
     record::{RECORD_FORMAT, canonical_uuid},
     schema::ImmediateTx,
     sqlite::{serialize_record_columns, upsert_session_and_entry_agent},
-};
-use crate::compact::history::{
-    ARTIFACT_ID_PREFIX, HISTORY_FORMAT, HistoryRecord, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
-    parse_artifact_id, parse_spilled_artifact_id,
 };
 
 /// Summary returned after importing a legacy `tars-session-v2.4` record into SQLite.
@@ -424,7 +424,7 @@ fn read_legacy_history_record(
         )));
     }
     let document: HistoryRecord = serde_json::from_slice(&bytes)?;
-    crate::compact::history::validate_history_record(&document, conversation_id, record_id)?;
+    super::history::validate_history_record(&document, conversation_id, record_id)?;
     Ok(document)
 }
 

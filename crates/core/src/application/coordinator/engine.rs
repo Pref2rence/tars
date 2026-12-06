@@ -2187,7 +2187,7 @@ impl SessionCoordinator {
     ) -> Result<
         (
             AgentMaterialSnapshot,
-            Option<Arc<crate::compact::history::HistoryStore>>,
+            Option<Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
         ),
         CoordinatorError,
     > {

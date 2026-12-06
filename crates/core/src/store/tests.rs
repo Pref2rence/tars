@@ -642,19 +642,19 @@ fn session_records_written_before_message_roles_load_and_save_in_the_current_for
 fn duplicate_history_entries_in_record_are_rejected() {
     let record_id = uuid::Uuid::now_v7().to_string();
     let duplicate = vec![
-        crate::compact::HistoryRecordEntry {
+        super::history::HistoryRecordEntry {
             record_id: record_id.clone(),
             created_at_ms: 1,
-            trigger: crate::compact::HistoryTrigger::Auto,
-            kind: crate::compact::RewriteKind::Summarize,
+            trigger: tars_kernel::history::HistoryTrigger::Auto,
+            kind: tars_kernel::history::RewriteKind::Summarize,
             removed_block_count: 1,
             inserted_block_ids: vec![new_block_id()],
         },
-        crate::compact::HistoryRecordEntry {
+        super::history::HistoryRecordEntry {
             record_id,
             created_at_ms: 2,
-            trigger: crate::compact::HistoryTrigger::Manual,
-            kind: crate::compact::RewriteKind::Summarize,
+            trigger: tars_kernel::history::HistoryTrigger::Manual,
+            kind: tars_kernel::history::RewriteKind::Summarize,
             removed_block_count: 1,
             inserted_block_ids: vec![new_block_id()],
         },
@@ -728,7 +728,7 @@ fn test_be02_new_sessions_write_v2_4_and_opening_older_versions_fails_with_advic
     }
 
     // 3. Reading v1 and v1.1 history records from SQLite fails with both version names
-    let history_store = crate::compact::history::HistoryStore::new(folder.path(), &id, Vec::new());
+    let history_store = super::history::HistoryStore::new(folder.path(), &id, Vec::new());
     for old_hist_format in ["tars-history-v1", "tars-history-v1.1"] {
         let old_record_id = Uuid::now_v7().to_string();
         let old_history_payload = serde_json::json!({
@@ -789,7 +789,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
         ContextBlock::new(
             new_block_id(),
             BlockContent::text(Role::User, "compacted brief"),
-            BlockMeta::from_source(crate::compact::SUMMARY_SOURCE),
+            BlockMeta::from_source(tars_kernel::sources::SUMMARY_SOURCE),
         ),
         ContextBlock::new(
             new_block_id(),
@@ -986,8 +986,7 @@ fn strict_history_store_enforces_foreign_key_against_missing_session() {
     let _ = schema::open_read_write(store.db_path()).unwrap();
 
     let missing_id = Uuid::now_v7().to_string();
-    let strict =
-        crate::compact::history::HistoryStore::new_strict(store.root(), &missing_id, Vec::new());
+    let strict = super::history::HistoryStore::new_strict(store.root(), &missing_id, Vec::new());
     assert!(matches!(
         strict.persist_spilled_artifact(b"orphan bytes"),
         Err(StoreError::Sqlite(_))
@@ -996,12 +995,12 @@ fn strict_history_store_enforces_foreign_key_against_missing_session() {
 
 #[test]
 fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_source() {
-    use crate::compact::HistoryTrigger;
-    use crate::compact::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
     use causa::kernel::{
         ArtifactKind, ArtifactRef, Role, ToolCallPayload, ToolOutput, ToolResultPayload,
         ToolResultStatus,
     };
+    use tars_kernel::history::HistoryTrigger;
+    use tars_kernel::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
 
     let folder = tempfile::tempdir().unwrap();
     let legacy_dir = folder.path().join("legacy");
@@ -1039,7 +1038,7 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
     let summary_block = ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, "brief summary"),
-        BlockMeta::from_source(crate::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_kernel::sources::SUMMARY_SOURCE),
     );
     let current_user = ContextBlock::new(
         new_block_id(),
@@ -1119,11 +1118,8 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
     // Verify imported record, history record, and spilled artifact in SQLite.
     let saved = store.read_saved(&conv_id).unwrap().unwrap();
     assert_eq!(saved, record);
-    let history_store = crate::compact::history::HistoryStore::new_strict(
-        store.root(),
-        &conv_id,
-        saved.history.clone(),
-    );
+    let history_store =
+        super::history::HistoryStore::new_strict(store.root(), &conv_id, saved.history.clone());
     assert_eq!(history_store.read(&hist_id).unwrap(), history_doc);
     assert_eq!(
         history_store
@@ -1204,12 +1200,12 @@ fn list_isolates_column_storage_class_mismatch_to_the_corrupt_session() {
 
 #[test]
 fn import_legacy_v2_4_fails_closed_on_malformed_artifact_id_in_history_originals() {
-    use crate::compact::HistoryTrigger;
-    use crate::compact::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
     use causa::kernel::{
         ArtifactKind, ArtifactRef, Role, ToolCallPayload, ToolOutput, ToolResultPayload,
         ToolResultStatus,
     };
+    use tars_kernel::history::HistoryTrigger;
+    use tars_kernel::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
 
     let folder = tempfile::tempdir().unwrap();
     let legacy_dir = folder.path().join("legacy");
@@ -1244,7 +1240,7 @@ fn import_legacy_v2_4_fails_closed_on_malformed_artifact_id_in_history_originals
     let summary_block = ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, "summary"),
-        BlockMeta::from_source(crate::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_kernel::sources::SUMMARY_SOURCE),
     );
     let history_doc = HistoryRecord {
         format: HISTORY_FORMAT.to_owned(),
@@ -1302,13 +1298,13 @@ fn import_legacy_v2_4_fails_closed_on_malformed_artifact_id_in_history_originals
 #[cfg(unix)]
 #[test]
 fn import_legacy_v2_4_rejects_symlinked_directories_and_child_files() {
-    use crate::compact::HistoryTrigger;
-    use crate::compact::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
     use causa::kernel::{
         ArtifactKind, ArtifactRef, Role, ToolCallPayload, ToolOutput, ToolResultPayload,
         ToolResultStatus,
     };
     use std::os::unix::fs::symlink;
+    use tars_kernel::history::HistoryTrigger;
+    use tars_kernel::history::{HISTORY_FORMAT, HistoryRecord, RangeReplacement, RewriteKind};
 
     let conv_id = Uuid::now_v7().to_string();
     let hist_id = Uuid::now_v7().to_string();
@@ -1345,7 +1341,7 @@ fn import_legacy_v2_4_rejects_symlinked_directories_and_child_files() {
     let summary_block = ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, "after"),
-        BlockMeta::from_source(crate::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_kernel::sources::SUMMARY_SOURCE),
     );
     let history_doc = HistoryRecord {
         format: HISTORY_FORMAT.to_owned(),
@@ -1680,12 +1676,8 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
     )
     .unwrap();
     drop(conn);
-    let hist_store = crate::compact::history::HistoryStore::new_strict_for_agent(
-        store.root(),
-        &s1,
-        &s1,
-        Vec::new(),
-    );
+    let hist_store =
+        super::history::HistoryStore::new_strict_for_agent(store.root(), &s1, &s1, Vec::new());
     let art_id = hist_store.persist_spilled_artifact(b"spilled s1").unwrap();
     let rec_id = Uuid::now_v7().to_string();
     let orig_block = ContextBlock::new(
@@ -1694,16 +1686,16 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
         BlockMeta::default(),
     );
     hist_store
-        .write(&crate::compact::HistoryRecord {
-            format: crate::compact::history::HISTORY_FORMAT.into(),
+        .write(&super::history::HistoryRecord {
+            format: super::history::HISTORY_FORMAT.into(),
             conversation_id: s1.clone(),
             record_id: rec_id.clone(),
             created_at_ms: 2_000,
-            trigger: crate::compact::HistoryTrigger::Manual,
-            kind: crate::compact::RewriteKind::Summarize,
+            trigger: tars_kernel::history::HistoryTrigger::Manual,
+            kind: tars_kernel::history::RewriteKind::Summarize,
             estimate_before: 100,
             estimate_after: 20,
-            replacements: vec![crate::compact::RangeReplacement {
+            replacements: vec![super::history::RangeReplacement {
                 range: 0..1,
                 originals: vec![orig_block],
                 inserted_ids: vec![new_block_id()],
@@ -1806,12 +1798,8 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
     writer1.commit(&initial).unwrap();
 
     // Persist a spilled artifact and a history record referencing an original block.
-    let hist_store = crate::compact::history::HistoryStore::new_strict_for_agent(
-        store.root(),
-        &s1,
-        &s1,
-        Vec::new(),
-    );
+    let hist_store =
+        super::history::HistoryStore::new_strict_for_agent(store.root(), &s1, &s1, Vec::new());
     let spilled_id = hist_store
         .persist_spilled_artifact(b"spilled artifact body")
         .unwrap();
@@ -1838,19 +1826,19 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
     let summary_block = ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, "summary"),
-        BlockMeta::from_source(crate::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_kernel::sources::SUMMARY_SOURCE),
     );
     let rec_id = Uuid::now_v7().to_string();
-    let history_doc = crate::compact::HistoryRecord {
-        format: crate::compact::history::HISTORY_FORMAT.into(),
+    let history_doc = super::history::HistoryRecord {
+        format: super::history::HISTORY_FORMAT.into(),
         conversation_id: s1.clone(),
         record_id: rec_id.clone(),
         created_at_ms: 2_000,
-        trigger: crate::compact::HistoryTrigger::Manual,
-        kind: crate::compact::RewriteKind::Summarize,
+        trigger: tars_kernel::history::HistoryTrigger::Manual,
+        kind: tars_kernel::history::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![crate::compact::RangeReplacement {
+        replacements: vec![super::history::RangeReplacement {
             range: 0..2,
             originals: vec![orig_call_block, orig_res_block],
             inserted_ids: vec![summary_block.id()],
@@ -2017,11 +2005,10 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
 
     // Delete S1 completely, then verify S2's HistoryStore still validates and reads both history & artifacts!
     store.delete_session(&s1).unwrap();
-    let s2_hist =
-        crate::compact::history::HistoryStore::open_read_only_for_agent(store.root(), &s2, &s2);
+    let s2_hist = super::history::HistoryStore::open_read_only_for_agent(store.root(), &s2, &s2);
     let read_doc = s2_hist.read(&rec_id).unwrap();
     assert_eq!(read_doc.conversation_id, s2);
-    let s2_hist_indexed = crate::compact::history::HistoryStore::new_strict_for_agent(
+    let s2_hist_indexed = super::history::HistoryStore::new_strict_for_agent(
         store.root(),
         &s2,
         &s2,

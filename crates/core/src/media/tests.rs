@@ -1,7 +1,7 @@
 use super::*;
-use crate::compact::history::{HistoryRecordEntry, HistoryStore};
 use crate::definition::{CredentialRef, Provider, SessionDefinition};
 use crate::store::SavedSessionRecord;
+use crate::store::history::{HistoryRecordEntry, HistoryStore};
 use base64::Engine as _;
 use causa::kernel::{
     ArtifactHint, ArtifactKind, ArtifactStore, BlockContent, BlockMeta, ContentPart, Context,
@@ -322,7 +322,9 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
     let dir = tempfile::tempdir().unwrap();
     let session_id = uuid::Uuid::now_v7().to_string();
     let store = Arc::new(HistoryStore::new(dir.path(), &session_id, vec![]));
-    let artifacts = crate::compact::artifacts::HistoryArtifacts::new(store.clone());
+    let artifacts = crate::compact::artifacts::HistoryArtifacts::new(
+        store.clone() as Arc<dyn tars_context::ports::HistoryArchiveRepository>
+    );
 
     let png_bytes = minimal_png();
     let artifact_ref = artifacts

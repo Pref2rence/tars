@@ -9,13 +9,11 @@
 //! round's usage would remove the wrapper, but the compaction policy remains
 //! TARS's.
 
-use super::SUMMARY_SOURCE;
 use crate::prelude::{
     PRELUDE_AGENTS_SOURCE, PRELUDE_BASE_SOURCE, PRELUDE_DYNAMIC_CUSTOM_SOURCE, PRELUDE_ENV_SOURCE,
     PRELUDE_SKILLS_SOURCE, PRELUDE_STATIC_CUSTOM_SOURCE, PRELUDE_USER_INSTRUCTIONS_SOURCE,
     PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
 };
-use crate::skills::SKILL_SOURCE;
 use causa::kernel::{
     BlockContent, CallControl, ContentPart, Context, ContextBlock, ModelGateway, ModelInvokeError,
     ModelOutput, ModelRequest, ModelStream, StreamDelta,
@@ -23,15 +21,17 @@ use causa::kernel::{
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
+use tars_catalog::skills::SKILL_SOURCE;
+use tars_kernel::sources::{SUMMARY_SOURCE, is_system_reminder_source};
 
 /// Heuristic token estimate per image/media attachment before upstream usage is measured.
-pub(crate) const ESTIMATED_MEDIA_TOKENS: u64 = 1_000;
+pub const ESTIMATED_MEDIA_TOKENS: u64 = 1_000;
 
 /// Byte equivalent per media attachment aligned with [`estimate_bytes`].
-pub(crate) const ESTIMATED_MEDIA_BYTES: u64 = ESTIMATED_MEDIA_TOKENS * 3;
+pub const ESTIMATED_MEDIA_BYTES: u64 = ESTIMATED_MEDIA_TOKENS * 3;
 
 /// Number of media attachments carried by `block` (`ContentPart::Media` or `ToolResult.media`).
-pub(crate) fn block_media_count(block: &ContextBlock) -> u64 {
+pub fn block_media_count(block: &ContextBlock) -> u64 {
     match block.content() {
         BlockContent::ToolResult(result) => u64::try_from(result.media.len()).unwrap_or(u64::MAX),
         BlockContent::Message { parts, .. } => u64::try_from(
@@ -46,14 +46,14 @@ pub(crate) fn block_media_count(block: &ContextBlock) -> u64 {
 }
 
 /// Estimated byte equivalent contributed by media attachments across `context`.
-pub(crate) fn context_media_bytes(context: &Context) -> u64 {
+pub fn context_media_bytes(context: &Context) -> u64 {
     context.blocks().iter().fold(0u64, |total, block| {
         total.saturating_add(block_media_count(block).saturating_mul(ESTIMATED_MEDIA_BYTES))
     })
 }
 
 /// Serialized size of the current material plus media heuristics, used as the estimator's base.
-pub(crate) fn context_bytes(context: &Context) -> u64 {
+pub fn context_bytes(context: &Context) -> u64 {
     serde_json::to_vec(context)
         .map(|bytes| {
             u64::try_from(bytes.len())
@@ -64,7 +64,7 @@ pub(crate) fn context_bytes(context: &Context) -> u64 {
 }
 
 /// Tokens estimated from serialized bytes; one token per three bytes, rounded up.
-pub(crate) fn estimate_bytes(bytes: u64) -> u64 {
+pub fn estimate_bytes(bytes: u64) -> u64 {
     bytes.div_ceil(3)
 }
 
@@ -79,13 +79,13 @@ struct UsageState {
 
 /// Upstream-reported prompt size plus the size noted by the last preparation.
 #[derive(Debug, Default)]
-pub(crate) struct UsageTracker {
+pub struct UsageTracker {
     state: Mutex<UsageState>,
 }
 
 impl UsageTracker {
     /// Remember the provider's prompt size for the round that just finished.
-    pub(crate) fn record_output(&self, output: &ModelOutput) {
+    pub fn record_output(&self, output: &ModelOutput) {
         let Some(usage) = &output.usage else {
             return;
         };
@@ -113,7 +113,7 @@ impl UsageTracker {
     /// The size becomes the estimate's base only together with that round's
     /// usage: a round without usage keeps the older pair, so the material it
     /// added is still counted from bytes.
-    pub(crate) fn note_prepare_bytes(&self, bytes: u64) {
+    pub fn note_prepare_bytes(&self, bytes: u64) {
         let mut state = self.state.lock().expect("usage tracker has no callbacks");
         state.pending_prepare_bytes = Some(bytes);
     }
@@ -123,7 +123,7 @@ impl UsageTracker {
     /// With upstream usage the estimate is that usage plus the material added
     /// since preparation; without usage (a reopened or just-compacted session)
     /// everything is estimated from bytes.
-    pub(crate) fn estimate(&self, current_bytes: u64) -> u64 {
+    pub fn estimate(&self, current_bytes: u64) -> u64 {
         let state = *self.state.lock().expect("usage tracker has no callbacks");
         match state.last_prompt_tokens {
             Some(tokens) => {
@@ -138,13 +138,13 @@ impl UsageTracker {
     }
 
     /// Forget both facts; the next estimate is purely byte-based.
-    pub(crate) fn reset(&self) {
+    pub fn reset(&self) {
         *self.state.lock().expect("usage tracker has no callbacks") = UsageState::default();
     }
 
     /// Clear only the pending preparation size so a trimmed round's upstream
     /// usage is not paired with the untrimmed Context's byte size.
-    pub(crate) fn clear_pending_prepare(&self) {
+    pub fn clear_pending_prepare(&self) {
         self.state
             .lock()
             .expect("usage tracker has no callbacks")
@@ -152,7 +152,7 @@ impl UsageTracker {
     }
 
     /// Most recent upstream-reported prompt size in tokens, if recorded.
-    pub(crate) fn last_prompt_tokens(&self) -> Option<u64> {
+    pub fn last_prompt_tokens(&self) -> Option<u64> {
         self.state
             .lock()
             .expect("usage tracker has no callbacks")
@@ -253,7 +253,7 @@ fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
             Some(PRELUDE_ENV_SOURCE | "tars:prelude:update:env") => {
                 bytes[3] = bytes[3].saturating_add(block_bytes);
             }
-            Some(source) if crate::is_system_reminder_source(source) => {
+            Some(source) if is_system_reminder_source(source) => {
                 bytes[3] = bytes[3].saturating_add(block_bytes);
             }
             Some(source) if source == SUMMARY_SOURCE => {
@@ -330,14 +330,14 @@ pub fn estimate_context_breakdown(
 }
 
 /// Gateway wrapper recording each successful response's prompt usage.
-pub(crate) struct UsageTrackingGateway {
+pub struct UsageTrackingGateway {
     inner: Arc<dyn ModelGateway>,
     tracker: Arc<UsageTracker>,
 }
 
 impl UsageTrackingGateway {
     /// Wrap the actual gateway with usage capture.
-    pub(crate) fn new(inner: Arc<dyn ModelGateway>, tracker: Arc<UsageTracker>) -> Self {
+    pub fn new(inner: Arc<dyn ModelGateway>, tracker: Arc<UsageTracker>) -> Self {
         Self { inner, tracker }
     }
 }

@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CommitStage, PreparedCommit, SavedSessionRecord, StoreError,
+    history::{HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, validate_history_record},
     record::{
         RECORD_FORMAT, WireSessionUsage, canonical_uuid, derive_fork_title, validate_session_title,
     },
     schema::{self, ImmediateTx},
 };
-use crate::compact::HistoryRecordEntry;
 use crate::definition::{SessionDefinition, SessionModelOverride};
 use crate::policy::PermissionMode;
 
@@ -453,8 +453,8 @@ impl SessionStore {
                         limit: tars_kernel::history::MAX_HISTORY_BYTES,
                     });
                 }
-                let mut doc: crate::compact::HistoryRecord = serde_json::from_str(&document_json)?;
-                crate::compact::history::validate_history_record(&doc, source_id, &record_id)?;
+                let mut doc: HistoryRecord = serde_json::from_str(&document_json)?;
+                validate_history_record(&doc, source_id, &record_id)?;
                 doc.conversation_id = new_id.to_owned();
                 let new_document_json = serde_json::to_string(&doc)?;
                 if new_document_json.len() > tars_kernel::history::MAX_HISTORY_BYTES {
@@ -633,7 +633,7 @@ impl Writer {
         &self,
         agent_id: &str,
         context: &Context,
-        history: &[crate::compact::HistoryRecordEntry],
+        history: &[HistoryRecordEntry],
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
         canonical_uuid(agent_id)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
@@ -1436,7 +1436,7 @@ fn load_managed_media_blobs_from_conn(
     session_id: &str,
     agent_id: &str,
     context: &Context,
-    history: &[crate::compact::HistoryRecordEntry],
+    history: &[HistoryRecordEntry],
 ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
     let mut refs = BTreeMap::new();
     collect_blocks_managed_media_block_ids(context.blocks(), &mut refs);
@@ -1454,13 +1454,13 @@ fn load_managed_media_blobs_from_conn(
             let len = u64::try_from(len_i64).map_err(|_| {
                 StoreError::InvalidDatabase("negative history record length".into())
             })?;
-            if len > crate::compact::history::MAX_HISTORY_BYTES as u64 {
+            if len > MAX_HISTORY_BYTES as u64 {
                 return Err(StoreError::HistoryTooLarge {
-                    limit: crate::compact::history::MAX_HISTORY_BYTES,
+                    limit: MAX_HISTORY_BYTES,
                 });
             }
-            let doc: crate::compact::HistoryRecord = serde_json::from_str(&document_json)?;
-            crate::compact::history::validate_history_record(&doc, session_id, &entry.record_id)?;
+            let doc: HistoryRecord = serde_json::from_str(&document_json)?;
+            validate_history_record(&doc, session_id, &entry.record_id)?;
             for replacement in &doc.replacements {
                 collect_blocks_managed_media_block_ids(&replacement.originals, &mut refs);
             }

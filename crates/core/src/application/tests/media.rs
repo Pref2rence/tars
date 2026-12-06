@@ -410,7 +410,7 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
         crate::application::repair::admission_check_with_media(
             &ctx_with_both,
             &[],
-            Some(&history_store_for_check),
+            Some(history_store_for_check.as_ref()),
             Some(&session.media_vault()),
         )
         .is_ok()

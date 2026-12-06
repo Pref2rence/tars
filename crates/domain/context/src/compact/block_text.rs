@@ -6,7 +6,7 @@
 use causa::kernel::{BlockContent, ContentPart, ContextBlock};
 
 /// Render a single Context block into its deterministic plain text representation.
-pub(crate) fn block_to_text(block: &ContextBlock) -> String {
+pub fn block_to_text(block: &ContextBlock) -> String {
     match block.content() {
         BlockContent::Message { parts, .. } => {
             let mut pieces: Vec<String> = Vec::new();

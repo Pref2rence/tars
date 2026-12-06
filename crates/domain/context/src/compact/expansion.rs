@@ -24,13 +24,15 @@
 //! therefore read records in the background, one at a time, only as far as
 //! it scrolls. [`expand_conversation`] drives a cursor with a read function.
 
-use super::HistoryTrigger;
-use super::history::{HistoryRecord, HistoryRecordEntry, RangeReplacement, RewriteKind};
-use crate::store::StoreError;
+use super::{sealed, segment};
+use crate::prelude::is_prelude_prefix_source;
 use causa::kernel::{BlockId, ContextBlock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use tars_kernel::history::{
+    HistoryRecord, HistoryRecordEntry, HistoryTrigger, RangeReplacement, RewriteKind,
+};
 
 /// Provenance of one block in an expanded conversation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -504,14 +506,14 @@ impl ExpansionCursor {
 fn is_stripped(piece: &Piece<'_>, inserted: &[(ContextBlock, BlockStatus)]) -> bool {
     !inserted.is_empty()
         && inserted.iter().all(|(block, _)| {
-            !super::segment::is_brief(block)
+            !segment::is_brief(block)
                 && !matches!(block.content(), causa::kernel::BlockContent::ToolChange(_))
         })
         && piece
             .originals
             .iter()
             .filter(|block| !piece.inserted.contains(&block.id()))
-            .all(super::sealed::has_sealed)
+            .all(sealed::has_sealed)
 }
 
 /// Whether a piece only folded dynamic prelude prefix blocks: every inserted
@@ -523,7 +525,7 @@ fn is_prelude_fold(piece: &Piece<'_>, inserted: &[(ContextBlock, BlockStatus)]) 
             .meta()
             .source
             .as_deref()
-            .is_some_and(crate::prelude::is_prelude_prefix_source)
+            .is_some_and(is_prelude_prefix_source)
             || matches!(block.content(), causa::kernel::BlockContent::ToolChange(_))
     };
     !inserted.is_empty()
@@ -581,14 +583,15 @@ fn pieces(replacement: &RangeReplacement) -> Vec<Piece<'_>> {
 /// read. A missing or corrupt record is reported in `unreadable_records`; its
 /// inserted blocks are shown with [`BlockStatus::Unreadable`] and the rest of
 /// the conversation still expands.
-pub(crate) fn expand_conversation<F>(
+pub fn expand_conversation<F, E>(
     blocks: &[ContextBlock],
     index: &[HistoryRecordEntry],
     last_n: Option<usize>,
     mut read_record: F,
 ) -> ExpandedConversation
 where
-    F: FnMut(&str) -> Result<HistoryRecord, StoreError>,
+    F: FnMut(&str) -> Result<HistoryRecord, E>,
+    E: std::fmt::Display,
 {
     let mut cursor = ExpansionCursor::new(blocks, index.to_vec());
     let mut newest_first = Vec::new();

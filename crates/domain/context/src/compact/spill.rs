@@ -9,7 +9,6 @@
 //! is kept unchanged so tool execution is never disrupted.
 
 use super::estimate;
-use super::recall::TOOL_NAME as RECALL_TOOL_NAME;
 use async_trait::async_trait;
 use causa::kernel::{
     ArtifactHint, ArtifactKind, ArtifactStore, ProcessorContext, ProcessorError, ToolBatch,
@@ -17,18 +16,20 @@ use causa::kernel::{
 };
 use serde_json::Value;
 use std::sync::Arc;
+use tars_catalog::skills::is_skill_tool_output;
+use tars_kernel::definition::BuiltinTool;
 
 /// Estimated token threshold above which tool outputs are spilled at entry.
-pub(crate) const SPILL_THRESHOLD_TOKENS: u64 = 4_000;
+pub const SPILL_THRESHOLD_TOKENS: u64 = 4_000;
 
 /// Maximum number of leading lines kept in a spilled preview.
-pub(crate) const SPILL_PREVIEW_HEAD_LINES: usize = 40;
+pub const SPILL_PREVIEW_HEAD_LINES: usize = 40;
 
 /// Maximum number of trailing lines kept in a spilled preview.
-pub(crate) const SPILL_PREVIEW_TAIL_LINES: usize = 40;
+pub const SPILL_PREVIEW_TAIL_LINES: usize = 40;
 
 /// Maximum estimated token budget for the spilled preview (`head + notice + tail`).
-pub(crate) const SPILL_PREVIEW_MAX_TOKENS: u64 = 2_000;
+pub const SPILL_PREVIEW_MAX_TOKENS: u64 = 2_000;
 
 /// Serialized JSON byte cap matching [`SPILL_PREVIEW_MAX_TOKENS`] at 3 bytes/token.
 const MAX_PREVIEW_JSON_BYTES: usize = (SPILL_PREVIEW_MAX_TOKENS as usize) * 3;
@@ -37,13 +38,13 @@ const MAX_PREVIEW_JSON_BYTES: usize = (SPILL_PREVIEW_MAX_TOKENS as usize) * 3;
 const MAX_DOMINANT_SIBLINGS_JSON_BYTES: usize = 1024;
 
 /// Post-execution processor that spills oversized tool outputs to an [`ArtifactStore`].
-pub(crate) struct OutputSpillProcessor {
+pub struct OutputSpillProcessor {
     store: Arc<dyn ArtifactStore>,
 }
 
 impl OutputSpillProcessor {
     /// Create a spill processor writing oversized outputs into `store`.
-    pub(crate) fn new(store: Arc<dyn ArtifactStore>) -> Self {
+    pub fn new(store: Arc<dyn ArtifactStore>) -> Self {
         Self { store }
     }
 }
@@ -55,16 +56,17 @@ impl ToolBatchProcessor for OutputSpillProcessor {
         batch: &mut ToolBatch,
         _ctx: &ProcessorContext<'_>,
     ) -> Result<(), ProcessorError> {
+        let recall_tool_name = BuiltinTool::Recall.name();
         for entry in batch.results_mut() {
             let tool_name = entry.call().input.tool_name.clone();
-            if tool_name == RECALL_TOOL_NAME {
+            if tool_name == recall_tool_name {
                 continue;
             }
             let call_block_id = entry.call().call_block_id;
             let Some(output) = entry.output_mut() else {
                 continue;
             };
-            if output.artifact.is_some() || crate::skills::is_skill_tool_output(output) {
+            if output.artifact.is_some() || is_skill_tool_output(output) {
                 continue;
             }
 
@@ -236,7 +238,7 @@ fn json_string_len(text: &str) -> usize {
 }
 
 /// Build `head (<=40 lines) + notice + tail (<=40 lines)` bounded within [`SPILL_PREVIEW_MAX_TOKENS`].
-pub(crate) fn build_spill_preview(text: &str, original_tokens: u64, artifact_id: &str) -> String {
+pub fn build_spill_preview(text: &str, original_tokens: u64, artifact_id: &str) -> String {
     build_spill_preview_within(text, original_tokens, artifact_id, MAX_PREVIEW_JSON_BYTES)
 }
 

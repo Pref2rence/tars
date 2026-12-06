@@ -195,9 +195,9 @@ fn validate_agent_materials(
             .map_err(|err| StoreError::Definition(Arc::new(err)))?;
     }
     let context: Context = crate::material::decode_stored(context_json.as_bytes())?;
-    let history: Vec<crate::compact::HistoryRecordEntry> =
+    let history: Vec<super::history::HistoryRecordEntry> =
         serde_json::from_str(history_index_json)?;
-    crate::compact::history::validate_index(&history)?;
+    super::history::validate_index(&history)?;
     crate::material::validate_managed_references(&context, &history)
         .map_err(|err| StoreError::References(Arc::new(err)))?;
     if let Some(usage_raw) = usage_json {

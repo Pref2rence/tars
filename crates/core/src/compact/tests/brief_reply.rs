@@ -79,7 +79,7 @@ fn runtime_with(
     conversation: &str,
     gateway: Arc<dyn ModelGateway>,
 ) -> Arc<CompactionRuntime> {
-    CompactionRuntime::new(
+    super::new_test_compaction_runtime(
         &definition(Some(1_000), None),
         &conversation.into(),
         Some(directory),
@@ -96,7 +96,7 @@ async fn plan(
     runtime: &CompactionRuntime,
     context: &Context,
     trigger: HistoryTrigger,
-) -> Result<super::super::history::Rewrite, CompactionAbandon> {
+) -> Result<crate::compact::Rewrite, CompactionAbandon> {
     runtime
         .plan(
             context,

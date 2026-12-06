@@ -401,7 +401,7 @@ pub(super) async fn io_semaphore<T: Send + 'static, E: Into<ApplicationError> + 
 /// Runs on the blocking pool.
 fn check_artifact_references(
     record: &SavedSessionRecord,
-    history: Option<&crate::compact::history::HistoryStore>,
+    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Result<(), crate::store::StoreError> {
     let check_media = |block_id: causa::kernel::BlockId,
@@ -429,9 +429,7 @@ fn check_artifact_references(
             }
             return Ok(());
         }
-        if let Ok(artifact_id) =
-            crate::compact::history::parse_spilled_artifact_id(&media.reference)
-        {
+        if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference) {
             let history = history.ok_or_else(|| {
                 refused(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
@@ -444,10 +442,18 @@ fn check_artifact_references(
             history
                 .verify_spilled_artifact(artifact_id)
                 .map_err(|error| match error {
-                    crate::store::StoreError::Io(source) => refused(std::io::Error::new(
-                        source.kind(),
-                        format!("media artifact reference {}: {source}", media.reference),
-                    )),
+                    tars_context::ports::ContextStoreError::NotFound(msg) => {
+                        refused(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            format!("media artifact reference {}: {msg}", media.reference),
+                        ))
+                    }
+                    tars_context::ports::ContextStoreError::Io(kind) => {
+                        refused(std::io::Error::other(format!(
+                            "media artifact reference {}: {kind}",
+                            media.reference
+                        )))
+                    }
                     other => refused(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         format!("media artifact reference {}: {other}", media.reference),
@@ -489,28 +495,34 @@ fn check_artifact_references(
                 };
                 if artifact
                     .id
-                    .starts_with(crate::compact::history::ARTIFACT_ID_PREFIX)
+                    .starts_with(tars_kernel::ids::ARTIFACT_ID_PREFIX)
                 {
-                    let artifact_id =
-                        crate::compact::history::parse_spilled_artifact_id(&artifact.id)
-                            .map_err(|reason| invalid(reason.into()))?;
+                    let artifact_id = tars_kernel::ids::parse_spilled_artifact_id(&artifact.id)
+                        .map_err(|reason| invalid(reason.into()))?;
                     let history = history.ok_or_else(|| {
                         invalid("this session keeps no artifact directory".into())
                     })?;
                     history
                         .verify_spilled_artifact(artifact_id)
                         .map_err(|error| match error {
-                            crate::store::StoreError::Io(source) => refused(std::io::Error::new(
-                                source.kind(),
-                                format!("artifact reference {}: {source}", artifact.id),
-                            )),
+                            tars_context::ports::ContextStoreError::NotFound(msg) => {
+                                refused(std::io::Error::new(
+                                    std::io::ErrorKind::NotFound,
+                                    format!("artifact reference {}: {msg}", artifact.id),
+                                ))
+                            }
+                            tars_context::ports::ContextStoreError::Io(kind) => {
+                                refused(std::io::Error::other(format!(
+                                    "artifact reference {}: {kind}",
+                                    artifact.id
+                                )))
+                            }
                             other => invalid(other.to_string()),
                         })?;
                     continue;
                 }
-                let (record_id, block_id) =
-                    crate::compact::history::parse_artifact_id(&artifact.id)
-                        .map_err(|reason| invalid(reason.into()))?;
+                let (record_id, block_id) = tars_kernel::ids::parse_artifact_id(&artifact.id)
+                    .map_err(|reason| invalid(reason.into()))?;
                 if !record
                     .history
                     .iter()
@@ -525,10 +537,18 @@ fn check_artifact_references(
                 history
                     .verify_artifact_reference(record_id, block_id)
                     .map_err(|error| match error {
-                        crate::store::StoreError::Io(source) => refused(std::io::Error::new(
-                            source.kind(),
-                            format!("history artifact reference {}: {source}", artifact.id),
-                        )),
+                        tars_context::ports::ContextStoreError::NotFound(msg) => {
+                            refused(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                format!("history artifact reference {}: {msg}", artifact.id),
+                            ))
+                        }
+                        tars_context::ports::ContextStoreError::Io(kind) => {
+                            refused(std::io::Error::other(format!(
+                                "history artifact reference {}: {kind}",
+                                artifact.id
+                            )))
+                        }
                         other => invalid(other.to_string()),
                     })?;
             }

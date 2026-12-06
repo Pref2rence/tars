@@ -10,6 +10,7 @@
 
 use super::sealed;
 use super::segment;
+use crate::prelude::dynamic_section_from_update_source;
 use causa::kernel::{BlockContent, BlockId, ContextBlock, ContextFrame, Role};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -17,19 +18,19 @@ use std::sync::Mutex;
 /// Block IDs of the work currently in flight, protected during compaction and
 /// temporary frame trimming so the request being answered is never dropped.
 #[derive(Debug, Default)]
-pub(crate) struct ProtectedInputs {
+pub struct ProtectedInputs {
     ids: Mutex<HashSet<BlockId>>,
 }
 
 impl ProtectedInputs {
     /// Remember the active work's submitted input block IDs.
-    pub(crate) fn set(&self, blocks: &[ContextBlock]) {
+    pub fn set(&self, blocks: &[ContextBlock]) {
         *self.ids.lock().expect("work inputs have no callbacks") =
             blocks.iter().map(ContextBlock::id).collect();
     }
 
     /// Stop protecting the finished work's input blocks.
-    pub(crate) fn clear(&self) {
+    pub fn clear(&self) {
         self.ids
             .lock()
             .expect("work inputs have no callbacks")
@@ -37,7 +38,7 @@ impl ProtectedInputs {
     }
 
     /// Snapshot of currently protected block IDs.
-    pub(crate) fn snapshot(&self) -> HashSet<BlockId> {
+    pub fn snapshot(&self) -> HashSet<BlockId> {
         self.ids
             .lock()
             .expect("work inputs have no callbacks")
@@ -46,13 +47,13 @@ impl ProtectedInputs {
 }
 
 /// Outcome of checking and optionally trimming a frame to fit the window.
-pub(crate) struct TrimResult {
+pub struct TrimResult {
     /// Prepared frame (either trimmed or the minimal retainable frame).
-    pub(crate) frame: ContextFrame,
+    pub frame: ContextFrame,
     /// Whether the frame dropped or modified any blocks relative to the input.
-    pub(crate) trimmed: bool,
+    pub trimmed: bool,
     /// Estimated tokens of the returned frame on the caller's scale.
-    pub(crate) after_tokens: u64,
+    pub after_tokens: u64,
 }
 
 /// Effective output token reservation against `window`.
@@ -61,7 +62,7 @@ pub(crate) struct TrimResult {
 /// model's nominal output ceiling equals or exceeds `window` (for example a
 /// narrowed `--context-window`), reserving the full `max_tokens` would leave
 /// zero input headroom and trigger continuous compaction, so clamp to `window / 4`.
-pub(crate) fn reserved_output_tokens(window: u64, max_tokens: Option<u32>) -> u64 {
+pub fn reserved_output_tokens(window: u64, max_tokens: Option<u32>) -> u64 {
     match max_tokens.map(u64::from) {
         Some(output) if output >= window => window / 4,
         Some(output) => output,
@@ -70,7 +71,7 @@ pub(crate) fn reserved_output_tokens(window: u64, max_tokens: Option<u32>) -> u6
 }
 
 /// Whether `estimate_tokens` plus reserved `max_tokens` exceeds `window`.
-pub(crate) fn exceeds_window(estimate_tokens: u64, window: u64, max_tokens: Option<u32>) -> bool {
+pub fn exceeds_window(estimate_tokens: u64, window: u64, max_tokens: Option<u32>) -> bool {
     let output = reserved_output_tokens(window, max_tokens);
     estimate_tokens.saturating_add(output) > window
 }
@@ -79,7 +80,7 @@ pub(crate) fn exceeds_window(estimate_tokens: u64, window: u64, max_tokens: Opti
 ///
 /// Returns `None` when the full frame already fits or nothing after the head
 /// can be dropped.
-pub(crate) fn trim_frame(
+pub fn trim_frame(
     blocks: &[ContextBlock],
     window: u64,
     max_tokens: Option<u32>,
@@ -178,7 +179,7 @@ fn protected_with_latest_prelude_updates(
             .meta()
             .source
             .as_deref()
-            .and_then(crate::prelude::dynamic_section_from_update_source)
+            .and_then(dynamic_section_from_update_source)
         {
             later_sections.insert(sec);
         }
@@ -190,7 +191,7 @@ fn protected_with_latest_prelude_updates(
             .meta()
             .source
             .as_deref()
-            .and_then(crate::prelude::dynamic_section_from_update_source)
+            .and_then(dynamic_section_from_update_source)
             && !later_sections.contains(&sec)
             && seen_dropped.insert(sec)
         {

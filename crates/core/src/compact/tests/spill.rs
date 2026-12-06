@@ -3,12 +3,13 @@
 
 use super::super::artifacts::HistoryArtifacts;
 use super::super::estimate;
-use super::super::history::{HistoryRecord, HistoryStore, MAX_ARTIFACT_BYTES, RewriteKind};
 use super::super::spill::{
     OutputSpillProcessor, SPILL_PREVIEW_HEAD_LINES, SPILL_PREVIEW_MAX_TOKENS,
     SPILL_PREVIEW_TAIL_LINES, SPILL_THRESHOLD_TOKENS,
 };
 use super::{recall_call, recall_control, setup_recall_test};
+use crate::compact::{HistoryRecord, MAX_ARTIFACT_BYTES, RewriteKind};
+use crate::store::history::HistoryStore;
 use async_trait::async_trait;
 use causa::kernel::{
     ArtifactHint, ArtifactKind, ArtifactRef, ArtifactStore, BlockId, CallControl,

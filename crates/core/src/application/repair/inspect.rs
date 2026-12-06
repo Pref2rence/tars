@@ -27,7 +27,7 @@ pub(super) struct Scan {
 pub(super) fn scan(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
 ) -> Scan {
     scan_with_media(context, history, artifacts, None)
 }
@@ -38,7 +38,7 @@ pub(super) fn scan(
 pub(super) fn scan_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Scan {
     let mut diagnosis = RepairDiagnosis {
@@ -94,7 +94,7 @@ pub(super) fn scan_with_media(
                             return false;
                         }
                         if let Ok(artifact_id) =
-                            crate::compact::history::parse_spilled_artifact_id(&artifact.id)
+                            tars_kernel::ids::parse_spilled_artifact_id(&artifact.id)
                         {
                             return !artifacts.is_some_and(|store| {
                                 store.verify_spilled_artifact(artifact_id).is_ok()
@@ -152,7 +152,7 @@ pub(super) fn scan_with_media(
 
 fn media_ref_error(
     media: &causa::kernel::MediaRef,
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Option<&'static str> {
     if crate::media::validate_managed_media_ref(media).is_err() {
@@ -166,7 +166,7 @@ fn media_ref_error(
         }
         return None;
     }
-    if let Ok(artifact_id) = crate::compact::history::parse_spilled_artifact_id(&media.reference)
+    if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference)
         && artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err())
     {
         return Some("Referenced media artifact is missing or unreadable");
@@ -221,7 +221,7 @@ pub(super) fn render(
 pub(in crate::application) fn diagnose_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> RepairDiagnosis {
@@ -231,7 +231,7 @@ pub(in crate::application) fn diagnose_with_media(
 fn diagnose_frame(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
     definition: &SessionDefinition,
     require_frame: bool,
@@ -259,7 +259,7 @@ fn diagnose_frame(
 pub(super) fn candidate_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> Result<(), RepairError> {
@@ -274,7 +274,7 @@ pub(super) fn candidate_check_with_media(
 pub(crate) fn admission_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Result<(), RepairError> {
     // New-key admission only needs the linear material pairing check. Full

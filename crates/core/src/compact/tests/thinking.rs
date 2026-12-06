@@ -2,9 +2,9 @@
 //! lose them, originals stay in the record, an open tool round is summarized.
 
 use super::super::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
-use super::super::history::PlannedReplacement;
 use super::super::{sealed, segment};
 use super::partial::{assistant, brief, call, ids, plan, result, runtime, user};
+use crate::compact::PlannedReplacement;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, SealedPart,
     TextPayload,
@@ -107,7 +107,7 @@ async fn test_be24_a_summary_strips_sealed_items_from_the_replies_it_keeps() {
     // The originals are in the same record, and the stripped ones count as
     // removed: three summarized, the thinking-only block and the old reply.
     let history = runtime.history().unwrap();
-    let record = history.read(&entry.record_id).unwrap();
+    let record = history.read_record(&entry.record_id).unwrap();
     assert_eq!(record.replacements[1].originals, blocks[4..6].to_vec());
     assert_eq!(record.replacements[1].inserted_ids, vec![blocks[4].id()]);
     assert_eq!(record.replacements[2].originals, vec![blocks[6].clone()]);
@@ -117,7 +117,7 @@ async fn test_be24_a_summary_strips_sealed_items_from_the_replies_it_keeps() {
     // original, since the model still sees them, and only the summary
     // brings a divider, though `u1` separates it from the stripped ones.
     let expanded = expand_conversation(context.blocks(), &runtime.entries(), None, |id| {
-        history.read(id)
+        history.read_record(id)
     });
     assert!(expanded.unreadable_records.is_empty());
     let shown: Vec<ContextBlock> = expanded
@@ -142,7 +142,7 @@ async fn test_be24_a_summary_strips_sealed_items_from_the_replies_it_keeps() {
         match cursor.next() {
             ExpansionStep::Rewrite(_) => marks += 1,
             ExpansionStep::NeedRecord(id) => {
-                let record = history.read(&id).map_err(|error| error.to_string());
+                let record = history.read_record(&id).map_err(|error| error.to_string());
                 cursor.supply(&id, record);
             }
             ExpansionStep::Unreadable(unreadable) => panic!("{unreadable:?}"),
@@ -158,7 +158,7 @@ async fn test_be24_a_summary_strips_sealed_items_from_the_replies_it_keeps() {
     let later = runtime.commit_rewrite(&mut context, rewrite).unwrap();
     assert_eq!(context.blocks().len(), 3, "[S1, S2, a2]");
     let expanded = expand_conversation(context.blocks(), &runtime.entries(), None, |id| {
-        history.read(id)
+        history.read_record(id)
     });
     assert!(expanded.unreadable_records.is_empty());
     let shown: Vec<ContextBlock> = expanded
@@ -412,7 +412,7 @@ async fn test_be24_a_thinking_only_reply_after_a_tool_result_puts_the_result_bac
     // The record's replacements contain one whose inserted ids are exactly the
     // alpha result's id and whose originals are [result alpha, thinking t2].
     let history = runtime.history().unwrap();
-    let record = history.read(&entry.record_id).unwrap();
+    let record = history.read_record(&entry.record_id).unwrap();
     let put_back = record
         .replacements
         .iter()
@@ -424,7 +424,7 @@ async fn test_be24_a_thinking_only_reply_after_a_tool_result_puts_the_result_bac
     // with no unreadable records, and the blocks outside the summarized interval
     // are BlockStatus::Original.
     let expanded = expand_conversation(context.blocks(), &runtime.entries(), None, |id| {
-        history.read(id)
+        history.read_record(id)
     });
     assert!(expanded.unreadable_records.is_empty());
     let shown: Vec<ContextBlock> = expanded
@@ -449,7 +449,7 @@ async fn test_be24_a_thinking_only_reply_after_a_tool_result_puts_the_result_bac
 fn divider_stands_after_summarized_piece_before_stripped_tail_reply() {
     use super::super::HistoryTrigger;
     use super::super::expansion::{ExpandedBlock, RewriteMark};
-    use super::super::history::{HistoryRecord, RangeReplacement, RewriteKind};
+    use crate::compact::{HistoryRecord, RangeReplacement, RewriteKind};
     let u1 = user("U1 summarized");
     let a1 = assistant("A1 summarized");
     let brief = brief("summary of U1 and A1");
@@ -458,7 +458,7 @@ fn divider_stands_after_summarized_piece_before_stripped_tail_reply() {
     let u2_tail = user("U2 tail message");
 
     let record = HistoryRecord {
-        format: super::super::history::HISTORY_FORMAT.into(),
+        format: crate::store::history::HISTORY_FORMAT.into(),
         conversation_id: "conversation".into(),
         record_id: "0190a000-0000-7000-8000-000000000011".into(),
         created_at_ms: 100,

@@ -6,7 +6,6 @@ use super::super::HistoryTrigger;
 use super::super::artifacts::HistoryArtifacts;
 use super::super::estimate::{UsageTracker, context_bytes, estimate_bytes};
 use super::super::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
-use super::super::history::{HISTORY_FORMAT, HistoryStore, PlannedReplacement, RewriteKind};
 use super::super::micro::{
     COLD_CACHE_IDLE_MS, HOT_TARGET_PERCENT, MIN_COLD_SAVINGS_TOKENS, MIN_FOLD_BLOCK_TOKENS,
     MIN_HOT_SAVINGS_TOKENS, MIN_SUPERSEDED_READ_TOKENS, MicroCompactGate, plan,
@@ -14,10 +13,12 @@ use super::super::micro::{
 use super::super::{sealed, segment};
 use super::{ToolThenDone, definition, recall_call, recall_control};
 use crate::compact::SUMMARY_SOURCE;
+use crate::compact::{HISTORY_FORMAT, PlannedReplacement, RewriteKind};
 use crate::material::{DETACHED_HISTORY_NOTE, load_session_materials, save_new};
 use crate::session::{ToolReporter, WorkRef};
 use crate::skills::{SKILL_SOURCE, make_standalone_skill_block};
 use crate::store::SavedSessionRecord;
+use crate::store::history::HistoryStore;
 use causa::kernel::{
     ArtifactHint, ArtifactKind, ArtifactRef, ArtifactStore, BlockContent, BlockId, BlockMeta,
     ContentPart, Context, ContextBlock, MediaRef, ModelGateway, Role, SealedPart, TextPayload,
@@ -1086,7 +1087,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
         tool_call_first: false,
         cache_read_tokens: None,
     });
-    let runtime = super::super::CompactionRuntime::new(
+    let runtime = super::new_test_compaction_runtime(
         &def,
         &conv_id.as_str().into(),
         Some(dir.path()),
@@ -1194,7 +1195,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
             ExpansionStep::Block(b) => expanded_rev.push(*b),
             ExpansionStep::Rewrite(_) => rewrite_marks += 1,
             ExpansionStep::NeedRecord(id) => {
-                let rec = store.read(&id).map_err(|e| e.to_string());
+                let rec = store.read_record(&id).map_err(|e| e.to_string());
                 cursor.supply(&id, rec);
             }
             ExpansionStep::Unreadable(u) => panic!("unexpected unreadable: {u:?}"),
@@ -1228,7 +1229,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
         },
         tokio::sync::broadcast::channel(128).0,
     );
-    let recall_tool = super::super::RecallTool::new(runtime.clone(), reporter, 60);
+    let recall_tool = super::super::RecallTool::new(runtime.clone(), Arc::new(reporter), 60);
     let control = recall_control();
 
     let unspilled_recall_id = format!("{}/{}", mc_entry.record_id, unspilled_res.id().0);
@@ -1341,8 +1342,8 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
         BlockContent::text(Role::User, "summary brief"),
         BlockMeta::from_source(SUMMARY_SOURCE),
     );
-    let sum_rewrite = super::super::history::Rewrite {
-        record_id: super::super::history::new_record_id(),
+    let sum_rewrite = crate::compact::Rewrite {
+        record_id: crate::store::history::new_record_id(),
         trigger: HistoryTrigger::Manual,
         kind: RewriteKind::Summarize,
         estimate_before: 10_000,
@@ -1362,7 +1363,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
             ExpansionStep::Block(_) => {}
             ExpansionStep::Rewrite(mark) => nested_marks.push(mark.kind),
             ExpansionStep::NeedRecord(id) => {
-                let rec = store.read(&id).map_err(|e| e.to_string());
+                let rec = store.read_record(&id).map_err(|e| e.to_string());
                 nested_cursor.supply(&id, rec);
             }
             ExpansionStep::Unreadable(u) => panic!("unexpected unreadable: {u:?}"),
@@ -1376,7 +1377,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
     );
 
     let nested_expanded = expand_conversation(context.blocks(), &store.entries(), None, |id| {
-        store.read(id)
+        store.read_record(id)
     });
     assert!(nested_expanded.unreadable_records.is_empty());
     let nested_blocks: Vec<ContextBlock> = nested_expanded

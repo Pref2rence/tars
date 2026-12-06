@@ -1,15 +1,15 @@
 //! Compaction unit and low-level integration tests.
 
 use super::estimate::{UsageTracker, UsageTrackingGateway, context_bytes, estimate_bytes};
-use super::history::{
-    HISTORY_FORMAT, HistoryRecord, HistoryStore, RangeReplacement, RewriteKind, validate_index,
-};
-use super::preparer::CompactionPreparer;
 use super::segment;
 use super::summary;
-use super::{CompactionRuntime, HistoryRecordEntry, HistoryTrigger};
+use crate::assembly::preparer::CompactionPreparer;
+use crate::compact::{
+    CompactionRuntime, HistoryRecordEntry, HistoryTrigger, RangeReplacement, RewriteKind,
+};
 use crate::definition::{CredentialRef, Provider, SessionDefinition};
 use crate::session::{Session, SessionConfig, SubmitRequest, ToolReporter, WorkRef, WorkState};
+use crate::store::history::{HISTORY_FORMAT, HistoryRecord, HistoryStore, validate_index};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, CancellationToken, ContentPart, Context,
     ContextBlock, ModelGateway, ModelInvokeError, ModelOutput, ModelRequest, ModelResponse,
@@ -31,6 +31,31 @@ mod skill_protection;
 mod spill;
 mod thinking;
 mod trim;
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn new_test_compaction_runtime(
+    definition: &SessionDefinition,
+    conversation_id: &crate::session::ConversationId,
+    store_root: Option<&std::path::Path>,
+    history: Vec<HistoryRecordEntry>,
+    current_auto_compact: Option<bool>,
+    current_threshold: Option<u8>,
+    gateway: Arc<dyn ModelGateway>,
+    usage: Arc<UsageTracker>,
+) -> Option<Arc<CompactionRuntime>> {
+    let store_root = store_root?;
+    let store: Arc<dyn tars_context::ports::HistoryArchiveRepository> = Arc::new(
+        HistoryStore::new(store_root, conversation_id.as_str(), history),
+    );
+    Some(CompactionRuntime::with_history(
+        definition,
+        store,
+        current_auto_compact,
+        current_threshold,
+        gateway,
+        usage,
+    ))
+}
 
 fn definition(context_window: Option<u64>, max_output_tokens: Option<u32>) -> SessionDefinition {
     SessionDefinition {
@@ -290,7 +315,7 @@ fn build_session_with_tool(
 ) -> (Session, Arc<CompactionRuntime>) {
     let tracked: Arc<dyn ModelGateway> =
         Arc::new(UsageTrackingGateway::new(gateway, tracker.clone()));
-    let runtime = CompactionRuntime::new(
+    let runtime = new_test_compaction_runtime(
         &definition,
         &"conversation".into(),
         Some(directory),
@@ -605,7 +630,8 @@ fn history_store_writes_reads_and_cleans_unreferenced_records() {
         )
         .unwrap();
     }
-    super::history::cleanup_records(directory.path(), "conversation", &store.entries()).unwrap();
+    crate::store::history::cleanup_records(directory.path(), "conversation", &store.entries())
+        .unwrap();
     assert_eq!(
         history_files(directory.path(), "conversation"),
         vec![record_id_value.clone()]
@@ -763,7 +789,7 @@ fn trigger_rules_use_the_threshold_the_output_reserve_and_the_force_flag() {
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let runtime = CompactionRuntime::new(
+    let runtime = new_test_compaction_runtime(
         &definition(Some(1_000), None),
         &"conversation".into(),
         Some(directory.path()),
@@ -795,7 +821,7 @@ fn trigger_rules_use_the_threshold_the_output_reserve_and_the_force_flag() {
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let reserve = CompactionRuntime::new(
+    let reserve = new_test_compaction_runtime(
         &definition(Some(1_000), Some(800)),
         &"conversation".into(),
         Some(directory.path()),
@@ -822,7 +848,7 @@ fn record_overrides_only_report_values_that_differ_from_the_definition() {
     }) as Arc<dyn ModelGateway>;
     let tracker = Arc::new(UsageTracker::default());
     let definition = definition(Some(1_000), None);
-    let runtime = CompactionRuntime::new(
+    let runtime = new_test_compaction_runtime(
         &definition,
         &"conversation".into(),
         Some(directory.path()),
@@ -1075,10 +1101,10 @@ fn history_files(directory: &std::path::Path, conversation: &str) -> Vec<String>
 }
 
 fn summarize_rewrite(
-    replacements: Vec<super::history::PlannedReplacement>,
-) -> super::history::Rewrite {
-    super::history::Rewrite {
-        record_id: super::history::new_record_id(),
+    replacements: Vec<crate::compact::PlannedReplacement>,
+) -> crate::compact::Rewrite {
+    crate::compact::Rewrite {
+        record_id: crate::store::history::new_record_id(),
         trigger: HistoryTrigger::Auto,
         kind: RewriteKind::Summarize,
         estimate_before: 500,
@@ -1089,7 +1115,7 @@ fn summarize_rewrite(
 
 #[test]
 fn test_be01_shared_commit_path_v1_1_format_multi_range_and_abandonment() {
-    use super::history::{PlannedReplacement, RewriteError};
+    use crate::compact::{PlannedReplacement, RewriteError};
     let directory = tempfile::tempdir().unwrap();
     let store = HistoryStore::new(directory.path(), "conversation-1", Vec::new());
 
@@ -1255,7 +1281,8 @@ fn test_be01_shared_commit_path_v1_1_format_multi_range_and_abandonment() {
             rusqlite::params![&stray_id],
         )
         .unwrap();
-    super::history::cleanup_records(directory.path(), "conversation-1", &store.entries()).unwrap();
+    crate::store::history::cleanup_records(directory.path(), "conversation-1", &store.entries())
+        .unwrap();
     assert_eq!(
         history_files(directory.path(), "conversation-1"),
         vec![record_id]
@@ -1274,7 +1301,7 @@ async fn test_be03_whole_context_compaction_structure_triggers_and_abandon_condi
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let runtime = CompactionRuntime::new(
+    let runtime = new_test_compaction_runtime(
         &definition(Some(1_000), None),
         &"conversation-be03".into(),
         Some(directory.path()),
@@ -1370,7 +1397,7 @@ async fn test_be03_whole_context_compaction_structure_triggers_and_abandon_condi
             Ok(summary_output("   "))
         }
     }
-    let empty_runtime = CompactionRuntime::new(
+    let empty_runtime = new_test_compaction_runtime(
         &definition(Some(1_000), None),
         &"conversation-empty".into(),
         Some(directory.path()),
@@ -1411,7 +1438,7 @@ async fn test_be06_planned_summary_commits_under_the_record_id_allocated_before_
         }
     }
     let directory = tempfile::tempdir().unwrap();
-    let runtime = CompactionRuntime::new(
+    let runtime = new_test_compaction_runtime(
         &definition(Some(1_000), None),
         &"conversation-record-id".into(),
         Some(directory.path()),
@@ -1435,10 +1462,10 @@ async fn test_be06_planned_summary_commits_under_the_record_id_allocated_before_
         .await
         .unwrap();
     let allocated = rewrite.record_id.clone();
-    assert!(super::history::is_canonical_uuid(&allocated));
+    assert!(crate::store::history::is_canonical_uuid(&allocated));
     let entry = runtime.commit_rewrite(&mut context, rewrite).unwrap();
     assert_eq!(entry.record_id, allocated);
-    let record = runtime.history().unwrap().read(&allocated).unwrap();
+    let record = runtime.history().unwrap().read_record(&allocated).unwrap();
     assert_eq!(record.record_id, allocated);
     assert_eq!(record.index_entry(), entry);
 }
@@ -1744,15 +1771,15 @@ fn expansion_puts_back_each_range_of_a_multi_range_record_once() {
         .commit_rewrite(
             &mut context,
             summarize_rewrite(vec![
-                super::history::PlannedReplacement {
+                crate::compact::PlannedReplacement {
                     range: 0..1,
                     with: vec![x.clone()],
                 },
-                super::history::PlannedReplacement {
+                crate::compact::PlannedReplacement {
                     range: 1..2,
                     with: vec![z.clone()],
                 },
-                super::history::PlannedReplacement {
+                crate::compact::PlannedReplacement {
                     range: 3..5,
                     with: vec![y1.clone(), y2.clone()],
                 },
@@ -1831,7 +1858,7 @@ fn whole_context_chain(
         let entry = store
             .commit_rewrite(
                 &mut context,
-                summarize_rewrite(vec![super::history::PlannedReplacement {
+                summarize_rewrite(vec![crate::compact::PlannedReplacement {
                     range,
                     with: vec![brief],
                 }]),
@@ -2032,7 +2059,8 @@ fn test_be06_block_to_text_all_kinds() {
 async fn test_be06_history_artifacts_read_range_and_errors() {
     use super::HistoryTrigger;
     use super::artifacts::HistoryArtifacts;
-    use super::history::{HistoryStore, PlannedReplacement, Rewrite, RewriteKind};
+    use crate::compact::{PlannedReplacement, Rewrite, RewriteKind};
+    use crate::store::history::HistoryStore;
     use causa::kernel::{
         ArtifactHint, ArtifactKind, ArtifactStore, BlockContent, BlockId, BlockMeta, ContentPart,
         Context, ContextBlock, MediaRef, Role, StoreError, TextPayload, ToolCallPayload,
@@ -2099,7 +2127,7 @@ async fn test_be06_history_artifacts_read_range_and_errors() {
         Role::User,
         "compact brief",
     );
-    let record_id = super::history::new_record_id();
+    let record_id = crate::store::history::new_record_id();
     let rewrite = Rewrite {
         record_id: record_id.clone(),
         trigger: HistoryTrigger::Auto,
@@ -2223,7 +2251,8 @@ async fn test_be06_history_artifacts_read_range_and_errors() {
 #[test]
 fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
     use super::HistoryTrigger;
-    use super::history::{HistoryStore, PlannedReplacement, Rewrite, RewriteError, RewriteKind};
+    use crate::compact::{PlannedReplacement, Rewrite, RewriteError, RewriteKind};
+    use crate::store::history::HistoryStore;
 
     let dir = tempfile::tempdir().unwrap();
     let store = HistoryStore::new(dir.path(), "conversation-rec-alloc", Vec::new());
@@ -2233,7 +2262,7 @@ fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
     context.edit().append(vec![b0.clone()]).commit().unwrap();
 
     let brief = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "brief");
-    let allocated_id = super::history::new_record_id();
+    let allocated_id = crate::store::history::new_record_id();
     let rewrite = Rewrite {
         record_id: allocated_id.clone(),
         trigger: HistoryTrigger::Auto,
@@ -2292,9 +2321,21 @@ fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
 pub(super) fn setup_recall_test(
     dir: &std::path::Path,
 ) -> (
-    Arc<super::history::HistoryStore>,
+    Arc<crate::store::history::HistoryStore>,
     Arc<super::CompactionRuntime>,
     super::RecallTool,
+) {
+    let (history, runtime, tool, _reporter) = setup_recall_test_with_reporter(dir);
+    (history, runtime, tool)
+}
+
+fn setup_recall_test_with_reporter(
+    dir: &std::path::Path,
+) -> (
+    Arc<crate::store::history::HistoryStore>,
+    Arc<super::CompactionRuntime>,
+    super::RecallTool,
+    ToolReporter,
 ) {
     let definition = definition(Some(100), None);
     let tracker = Arc::new(UsageTracker::default());
@@ -2305,18 +2346,15 @@ pub(super) fn setup_recall_test(
         tool_call_first: false,
         cache_read_tokens: None,
     });
-    let runtime = super::CompactionRuntime::new(
+    let history = Arc::new(HistoryStore::new(dir, "conversation-recall", Vec::new()));
+    let runtime = CompactionRuntime::with_history(
         &definition,
-        &"conversation-recall".into(),
-        Some(dir),
-        Vec::new(),
+        history.clone() as Arc<dyn tars_context::ports::HistoryArchiveRepository>,
         None,
         None,
         gateway,
         tracker,
-    )
-    .unwrap();
-    let history = runtime.history().unwrap();
+    );
     let turn_id = TurnId::new(uuid::Uuid::now_v7().to_string());
     let reporter = ToolReporter::new(
         WorkRef {
@@ -2325,8 +2363,8 @@ pub(super) fn setup_recall_test(
         },
         tokio::sync::broadcast::channel(128).0,
     );
-    let tool = super::RecallTool::new(runtime.clone(), reporter, 60);
-    (history, runtime, tool)
+    let tool = super::RecallTool::new(runtime.clone(), Arc::new(reporter.clone()), 60);
+    (history, runtime, tool, reporter)
 }
 
 pub(super) fn recall_control() -> CallControl {
@@ -2367,14 +2405,14 @@ async fn test_be07_recall_list_and_paging() {
         Role::User,
         "brief replacing two blocks",
     );
-    let record_id = super::history::new_record_id();
-    let rewrite = super::history::Rewrite {
+    let record_id = crate::store::history::new_record_id();
+    let rewrite = crate::compact::Rewrite {
         record_id: record_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..2,
             with: vec![brief],
         }],
@@ -2447,15 +2485,15 @@ async fn test_be07_recall_read_and_paging_cjk() {
     let mut context = Context::new();
     context.edit().append(vec![b0.clone()]).commit().unwrap();
 
-    let record_id = super::history::new_record_id();
+    let record_id = crate::store::history::new_record_id();
     let brief = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "brief");
-    let rewrite = super::history::Rewrite {
+    let rewrite = crate::compact::Rewrite {
         record_id: record_id.clone(),
         trigger: super::HistoryTrigger::Manual,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..1,
             with: vec![brief],
         }],
@@ -2538,14 +2576,14 @@ async fn test_be07_recall_search() {
         .commit()
         .unwrap();
 
-    let r1_id = super::history::new_record_id();
-    let r1_rewrite = super::history::Rewrite {
+    let r1_id = crate::store::history::new_record_id();
+    let r1_rewrite = crate::compact::Rewrite {
         record_id: r1_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..2,
             with: vec![ContextBlock::text(
                 BlockId::new(uuid::Uuid::now_v7()),
@@ -2576,14 +2614,14 @@ async fn test_be07_recall_search() {
         .commit()
         .unwrap();
 
-    let r2_id = super::history::new_record_id();
-    let r2_rewrite = super::history::Rewrite {
+    let r2_id = crate::store::history::new_record_id();
+    let r2_rewrite = crate::compact::Rewrite {
         record_id: r2_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 1..3,
             with: vec![ContextBlock::text(
                 BlockId::new(uuid::Uuid::now_v7()),
@@ -2684,14 +2722,14 @@ async fn test_be07_recall_search() {
     assert_eq!(content_none, "no hits found for query");
 
     // 8. Unreadable record listed at the end
-    let r3_id = super::history::new_record_id();
-    let r3_rewrite = super::history::Rewrite {
+    let r3_id = crate::store::history::new_record_id();
+    let r3_rewrite = crate::compact::Rewrite {
         record_id: r3_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..1,
             with: vec![ContextBlock::text(
                 BlockId::new(uuid::Uuid::now_v7()),
@@ -2743,17 +2781,17 @@ async fn test_be07_recall_regex_search() {
         .append(vec![error_line.clone(), other.clone()])
         .commit()
         .unwrap();
-    let record_id = super::history::new_record_id();
+    let record_id = crate::store::history::new_record_id();
     store
         .commit_rewrite(
             &mut context,
-            super::history::Rewrite {
+            crate::compact::Rewrite {
                 record_id: record_id.clone(),
                 trigger: super::HistoryTrigger::Manual,
-                kind: super::history::RewriteKind::Summarize,
+                kind: crate::compact::RewriteKind::Summarize,
                 estimate_before: 500,
                 estimate_after: 100,
-                replacements: vec![super::history::PlannedReplacement {
+                replacements: vec![crate::compact::PlannedReplacement {
                     range: 0..2,
                     with: vec![ContextBlock::text(
                         BlockId::new(uuid::Uuid::now_v7()),
@@ -2872,14 +2910,14 @@ async fn test_be07_recall_next_layer_pointers() {
         .unwrap();
 
     let b1 = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "brief B1");
-    let r1_id = super::history::new_record_id();
-    let r1_rewrite = super::history::Rewrite {
+    let r1_id = crate::store::history::new_record_id();
+    let r1_rewrite = crate::compact::Rewrite {
         record_id: r1_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..2,
             with: vec![b1.clone()],
         }],
@@ -2903,14 +2941,14 @@ async fn test_be07_recall_next_layer_pointers() {
         Role::User,
         "summary brief T2",
     );
-    let e_id = super::history::new_record_id();
-    let e_rewrite = super::history::Rewrite {
+    let e_id = crate::store::history::new_record_id();
+    let e_rewrite = crate::compact::Rewrite {
         record_id: e_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 1..2,
             with: vec![t2.clone()],
         }],
@@ -2942,15 +2980,15 @@ async fn test_be07_recall_next_layer_pointers() {
         .commit()
         .unwrap();
 
-    let r2_id = super::history::new_record_id();
+    let r2_id = crate::store::history::new_record_id();
     let r2_brief = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "r2 brief");
-    let r2_rewrite = super::history::Rewrite {
+    let r2_rewrite = crate::compact::Rewrite {
         record_id: r2_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 1..3, // removes T2 and spilled_block
             with: vec![r2_brief.clone()],
         }],
@@ -2970,14 +3008,14 @@ async fn test_be07_recall_next_layer_pointers() {
         .unwrap();
 
     let b3 = ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::User, "merged B3");
-    let m_id = super::history::new_record_id();
-    let m_rewrite = super::history::Rewrite {
+    let m_id = crate::store::history::new_record_id();
+    let m_rewrite = crate::compact::Rewrite {
         record_id: m_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Merge,
+        kind: crate::compact::RewriteKind::Merge,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..1, // removes B1
             with: vec![b3.clone()],
         }],
@@ -3046,14 +3084,14 @@ async fn test_be07_recall_errors() {
     let mut context = Context::new();
     context.edit().append(vec![orig.clone()]).commit().unwrap();
 
-    let rec_id = super::history::new_record_id();
-    let rewrite = super::history::Rewrite {
+    let rec_id = crate::store::history::new_record_id();
+    let rewrite = crate::compact::Rewrite {
         record_id: rec_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 100,
         estimate_after: 20,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..1,
             with: vec![ContextBlock::text(
                 BlockId::new(uuid::Uuid::now_v7()),
@@ -3252,10 +3290,10 @@ async fn test_be07_recall_output_cap() {
     // Append 1000 index entries without files so search produces > 70 KiB of unreadable notes
     for _ in 0..1000 {
         store.append(HistoryRecordEntry {
-            record_id: super::history::new_record_id(),
+            record_id: crate::store::history::new_record_id(),
             created_at_ms: 1_700_000_000_000,
             trigger: super::HistoryTrigger::Auto,
-            kind: super::history::RewriteKind::Summarize,
+            kind: crate::compact::RewriteKind::Summarize,
             removed_block_count: 1,
             inserted_block_ids: vec![],
         });
@@ -3309,7 +3347,10 @@ async fn paused_recall(
     gate: &Arc<crate::tools::TestGate>,
     control: CallControl,
 ) -> tokio::task::JoinHandle<causa::kernel::ToolResultPayload> {
-    *tool.gate.lock().unwrap() = Some(gate.clone());
+    {
+        let g = gate.clone();
+        tool.set_test_gate(Some(Arc::new(move || g.pause(false))));
+    }
     let task = tokio::spawn({
         let tool = tool.clone();
         async move {
@@ -3333,25 +3374,29 @@ async fn test_be07_recall_stops_in_flight_on_cancel_deadline_and_drop() {
     // Each case settles its reporter, so each gets its own tool.
     let fresh = || {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, _runtime, tool) = setup_recall_test(dir.path());
+        let (_store, _runtime, tool, reporter) = setup_recall_test_with_reporter(dir.path());
         let gate = crate::tools::TestGate::new(false);
-        (dir, Arc::new(tool), ReleaseGate(gate.clone()), gate)
+        (
+            dir,
+            Arc::new(tool),
+            reporter,
+            ReleaseGate(gate.clone()),
+            gate,
+        )
     };
 
     // Cancelled while the worker runs: returns Cancelled without waiting for it.
-    let (_dir, tool, _release, gate) = fresh();
+    let (_dir, tool, reporter, _release, gate) = fresh();
     let token = CancellationToken::new();
     let task = paused_recall(&tool, &gate, CallControl::new(token.clone(), None)).await;
     token.cancel();
     let result = tokio::time::timeout(wait, task).await.unwrap().unwrap();
     assert_eq!(result.status, ToolResultStatus::Cancelled);
     gate.release();
-    tokio::time::timeout(wait, tool.reporter().drain())
-        .await
-        .unwrap();
+    tokio::time::timeout(wait, reporter.drain()).await.unwrap();
 
     // Past its deadline while the worker runs: returns TimedOut.
-    let (_dir, tool, _release, gate) = fresh();
+    let (_dir, tool, reporter, _release, gate) = fresh();
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
     let task = paused_recall(
         &tool,
@@ -3362,19 +3407,15 @@ async fn test_be07_recall_stops_in_flight_on_cancel_deadline_and_drop() {
     let result = tokio::time::timeout(wait, task).await.unwrap().unwrap();
     assert_eq!(result.status, ToolResultStatus::TimedOut);
     gate.release();
-    tokio::time::timeout(wait, tool.reporter().drain())
-        .await
-        .unwrap();
+    tokio::time::timeout(wait, reporter.drain()).await.unwrap();
 
     // Dropped while the worker runs: the worker ends once released.
-    let (_dir, tool, _release, gate) = fresh();
+    let (_dir, tool, reporter, _release, gate) = fresh();
     let task = paused_recall(&tool, &gate, recall_control()).await;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     gate.release();
-    tokio::time::timeout(wait, tool.reporter().drain())
-        .await
-        .unwrap();
+    tokio::time::timeout(wait, reporter.drain()).await.unwrap();
 }
 
 #[tokio::test]
@@ -3454,14 +3495,14 @@ async fn test_be08_spilled_preview_and_record_pointer_contain_recall_id_and_reca
     );
     let mut context = Context::new();
     context.edit().append(vec![b0.clone()]).commit().unwrap();
-    let record_id = super::history::new_record_id();
-    let rewrite = super::history::Rewrite {
+    let record_id = crate::store::history::new_record_id();
+    let rewrite = crate::compact::Rewrite {
         record_id: record_id.clone(),
         trigger: super::HistoryTrigger::Auto,
-        kind: super::history::RewriteKind::Summarize,
+        kind: crate::compact::RewriteKind::Summarize,
         estimate_before: 500,
         estimate_after: 100,
-        replacements: vec![super::history::PlannedReplacement {
+        replacements: vec![crate::compact::PlannedReplacement {
             range: 0..1,
             with: vec![summary::summary_block(
                 summary::new_block_id(),

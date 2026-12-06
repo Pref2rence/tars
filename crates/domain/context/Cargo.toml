@@ -5,11 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Pure domain context bounded context: prelude composition, reminders, media vault, and material vocabulary for TARS"
+description = "Pure domain context bounded context: prelude, compaction, reminders, media vault, material vocabulary, and export for TARS"
 
 [features]
-# Explicit test seams (test reminder runtime constructors). Enabled only from a
-# consumer's [dev-dependencies]; normal and release builds omit them.
+# Explicit test seams (test reminder, clock, and recall gate hooks). Enabled only
+# from a consumer's [dev-dependencies]; normal and release builds omit them.
 test-support = []
 
 [dependencies]
@@ -19,12 +19,15 @@ tars-governance.workspace = true
 causa.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+futures-util.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true

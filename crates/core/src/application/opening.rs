@@ -107,8 +107,8 @@ pub(super) async fn initialize(
                     },
                 ))
             };
-            crate::compact::history::cleanup_records(store.root(), &id, &history)?;
-            crate::compact::history::cleanup_artifacts(
+            crate::store::history::cleanup_records(store.root(), &id, &history)?;
+            crate::store::history::cleanup_artifacts(
                 store.root(),
                 &id,
                 &history,
@@ -116,13 +116,13 @@ pub(super) async fn initialize(
             )?;
             let mut child_vaults = HashMap::new();
             for (agent_id, hist, ctx) in &extra_cleanups {
-                crate::compact::history::cleanup_records_for_agent(
+                crate::store::history::cleanup_records_for_agent(
                     store.root(),
                     &id,
                     agent_id,
                     hist,
                 )?;
-                crate::compact::history::cleanup_artifacts_for_agent(
+                crate::store::history::cleanup_artifacts_for_agent(
                     store.root(),
                     &id,
                     agent_id,

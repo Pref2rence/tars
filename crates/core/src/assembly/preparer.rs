@@ -10,10 +10,11 @@
 //! to temporary frame trimming on a copy of the frame without touching the
 //! Context or history.
 
-use super::CompactionProgress;
-use super::estimate::{self, UsageTracker};
-use super::runtime::CompactionRuntime;
-use super::trim::{ProtectedInputs, trim_frame};
+use crate::compact::CompactionProgress;
+use crate::compact::estimate::{self, UsageTracker};
+use crate::compact::runtime::CompactionRuntime;
+use crate::compact::trim::{ProtectedInputs, trim_frame};
+use crate::compact::{CompactionAbandon, HistoryTrigger};
 use crate::events::{InboxDrainHandle, TASK_NOTIFICATION_SOURCE};
 use crate::reminder::ReminderRuntime;
 use crate::session::ToolReporter;
@@ -132,7 +133,7 @@ impl ContextPreparer for CompactionPreparer {
                         self.report(round, CompactionProgress::Abandoned { trigger, reason });
                     }
                 }
-            } else if !(trigger == super::HistoryTrigger::Auto
+            } else if !(trigger == HistoryTrigger::Auto
                 && self.runtime.summary_cannot_shrink(context))
             {
                 // An automatic summary rejected as `no_shrink` is not repeated
@@ -180,7 +181,7 @@ impl ContextPreparer for CompactionPreparer {
                         }
                     }
                     Err(reason) => {
-                        if reason == super::CompactionAbandon::PrefixTooLarge {
+                        if reason == CompactionAbandon::PrefixTooLarge {
                             self.runtime.note_prefix_too_large_reported();
                         }
                         self.report(round, CompactionProgress::Abandoned { trigger, reason });
@@ -195,7 +196,7 @@ impl ContextPreparer for CompactionPreparer {
                 self.report(
                     round,
                     CompactionProgress::MicroCompacted {
-                        trigger: super::HistoryTrigger::Auto,
+                        trigger: HistoryTrigger::Auto,
                         estimate_before,
                         estimate_after,
                         cleared_results,
@@ -327,7 +328,7 @@ impl CompactionPreparer {
         context: &mut Context,
         round: &RoundInfo<'_>,
         control: &CallControl,
-        trigger: super::HistoryTrigger,
+        trigger: HistoryTrigger,
     ) {
         let estimate_tokens = self
             .runtime

@@ -15,52 +15,53 @@
 //! block list so the rules can be tested without a model.
 
 use super::estimate;
-use super::history::PlannedReplacement;
-use super::summary::SUMMARY_SOURCE;
+use crate::ports::PlannedReplacement;
+use crate::prelude::dynamic_section_from_prefix_source;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, ContextBlock, Role, ToolChange, current_tools,
 };
 use std::collections::HashSet;
+use tars_kernel::sources::SUMMARY_SOURCE;
 
 /// Largest retained tail in tokens. A summary keeps at most this much of the
 /// newest material verbatim, however large the window is.
-pub(crate) const RETAINED_TAIL_CAP: u64 = 20_000;
+pub const RETAINED_TAIL_CAP: u64 = 20_000;
 
 /// The retained tail gets at most this fraction (1/4) of the trigger line
 /// minus the fixed prefix, so a small window still leaves room for the brief.
-pub(crate) const RETAINED_TAIL_SHARE: u64 = 4;
+pub const RETAINED_TAIL_SHARE: u64 = 4;
 
 /// Compaction gives up when the fixed prefix alone is over this fraction
 /// (1/2) of the trigger line: no summary could bring the request far enough
 /// below the line to be worth a model call.
-pub(crate) const PREFIX_LIMIT_SHARE: u64 = 2;
+pub const PREFIX_LIMIT_SHARE: u64 = 2;
 
 /// The chain gets this fraction (1/8) of the trigger line minus the fixed
 /// prefix before its briefs are merged into one, unless the floor applies.
-pub(crate) const CHAIN_SHARE: u64 = 8;
+pub const CHAIN_SHARE: u64 = 8;
 
 /// Minimum token budget of the brief chain on small windows so typical briefs
 /// do not immediately merge, capped by [`CHAIN_MAX_SHARE`].
-pub(crate) const CHAIN_BUDGET_FLOOR: u64 = 4_000;
+pub const CHAIN_BUDGET_FLOOR: u64 = 4_000;
 
 /// The brief chain budget never exceeds this fraction (1/2) of the trigger
 /// line minus the fixed prefix, keeping room for the retained tail and new
 /// conversation on tiny windows.
-pub(crate) const CHAIN_MAX_SHARE: u64 = 2;
+pub const CHAIN_MAX_SHARE: u64 = 2;
 
 /// Maximum token budget across all protected `tars:skill` blocks in Context.
-pub(crate) const SKILL_PROTECTION_CAP: u64 = 12_000;
+pub const SKILL_PROTECTION_CAP: u64 = 12_000;
 
 /// Protected skills get at most this fraction (1/4) of the trigger line
 /// minus the fixed prefix, capped at [`SKILL_PROTECTION_CAP`].
-pub(crate) const SKILL_PROTECTION_SHARE: u64 = 4;
+pub const SKILL_PROTECTION_SHARE: u64 = 4;
 
 /// The chain is merged once it holds more briefs than this.
-pub(crate) const MAX_CHAIN_BRIEFS: usize = 8;
+pub const MAX_CHAIN_BRIEFS: usize = 8;
 
 /// Serialized size of one block plus heuristic media equivalent bytes,
-/// matching [`estimate::context_bytes`](super::estimate::context_bytes).
-pub(crate) fn block_bytes(block: &ContextBlock) -> u64 {
+/// matching [`estimate::context_bytes`].
+pub fn block_bytes(block: &ContextBlock) -> u64 {
     serde_json::to_vec(block)
         .map(|bytes| {
             u64::try_from(bytes.len())
@@ -74,14 +75,14 @@ pub(crate) fn block_bytes(block: &ContextBlock) -> u64 {
 }
 
 /// Serialized size of a block list.
-pub(crate) fn blocks_bytes(blocks: &[ContextBlock]) -> u64 {
+pub fn blocks_bytes(blocks: &[ContextBlock]) -> u64 {
     blocks.iter().fold(0u64, |total, block| {
         total.saturating_add(block_bytes(block))
     })
 }
 
 /// Token estimate of a block list, with the same rule as the Context estimate.
-pub(crate) fn blocks_estimate(blocks: &[ContextBlock]) -> u64 {
+pub fn blocks_estimate(blocks: &[ContextBlock]) -> u64 {
     estimate::estimate_bytes(blocks_bytes(blocks))
 }
 
@@ -94,7 +95,8 @@ fn is_system_text(block: &ContextBlock) -> bool {
     )
 }
 
-pub(crate) fn is_user_message(block: &ContextBlock) -> bool {
+/// Whether a block is a `Role::User` message.
+pub fn is_user_message(block: &ContextBlock) -> bool {
     matches!(
         block.content(),
         BlockContent::Message {
@@ -113,18 +115,18 @@ fn is_tool_change(block: &ContextBlock) -> bool {
 }
 
 /// Whether a block is a brief written by an earlier summary.
-pub(crate) fn is_brief(block: &ContextBlock) -> bool {
+pub fn is_brief(block: &ContextBlock) -> bool {
     block.meta().source.as_deref() == Some(SUMMARY_SOURCE)
 }
 
 /// Whether a block is a dynamic prelude prefix block (`tars:prelude:<sec>`).
-pub(crate) fn is_prelude_dynamic_prefix(block: &ContextBlock) -> bool {
+pub fn is_prelude_dynamic_prefix(block: &ContextBlock) -> bool {
     is_user_message(block)
         && block
             .meta()
             .source
             .as_deref()
-            .and_then(crate::prelude::dynamic_section_from_prefix_source)
+            .and_then(dynamic_section_from_prefix_source)
             .is_some()
 }
 
@@ -133,7 +135,7 @@ pub(crate) fn is_prelude_dynamic_prefix(block: &ContextBlock) -> bool {
 /// Tool declarations inside the run do not end it, as in Causa's rendering,
 /// where a `ToolChange` is not a segment. A Context that does not start with
 /// a system block has zero leading system blocks.
-pub(crate) fn leading_system_end(blocks: &[ContextBlock]) -> usize {
+pub fn leading_system_end(blocks: &[ContextBlock]) -> usize {
     let mut end = 0;
     for (index, block) in blocks.iter().enumerate() {
         if is_system_text(block) {
@@ -164,7 +166,7 @@ pub fn fixed_prefix_end(blocks: &[ContextBlock]) -> usize {
 }
 
 /// End of the head: the fixed prefix followed by briefs and tool declarations.
-pub(crate) fn head_end(blocks: &[ContextBlock]) -> usize {
+pub fn head_end(blocks: &[ContextBlock]) -> usize {
     let mut end = fixed_prefix_end(blocks);
     while blocks
         .get(end)
@@ -180,7 +182,7 @@ pub(crate) fn head_end(blocks: &[ContextBlock]) -> usize {
 ///
 /// The declaration is counted whole because Anthropic sends the folded tool
 /// state with every request, wherever the `ToolChange` blocks sit.
-pub(crate) fn fixed_prefix_estimate(blocks: &[ContextBlock]) -> u64 {
+pub fn fixed_prefix_estimate(blocks: &[ContextBlock]) -> u64 {
     let end = fixed_prefix_end(blocks);
     let mut bytes: u64 = blocks[..end]
         .iter()
@@ -200,7 +202,7 @@ pub(crate) fn fixed_prefix_estimate(blocks: &[ContextBlock]) -> u64 {
 
 /// The fixed prefix is too large for compaction to help.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PrefixTooLarge;
+pub struct PrefixTooLarge;
 
 /// The trigger line: `window × threshold%` tokens.
 fn trigger_line(window: u64, threshold_percent: u8) -> u64 {
@@ -213,7 +215,7 @@ fn trigger_line(window: u64, threshold_percent: u8) -> u64 {
 /// gets `min(cap, (line − prefix) / 4)`, and a prefix over half the line
 /// stops compaction. Without a window (manual compaction only) the cap
 /// applies.
-pub(crate) fn retained_tail_budget(
+pub fn retained_tail_budget(
     window: Option<u64>,
     threshold_percent: u8,
     fixed_prefix: u64,
@@ -231,7 +233,7 @@ pub(crate) fn retained_tail_budget(
 /// Token budget for all protected `tars:skill` blocks in Context:
 /// `min((line − fixed_prefix) / 4, 12_000)` when the window is known, or
 /// `12_000` when it is unknown.
-pub(crate) fn skill_protection_budget(
+pub fn skill_protection_budget(
     window: Option<u64>,
     threshold_percent: u8,
     fixed_prefix: u64,
@@ -245,11 +247,7 @@ pub(crate) fn skill_protection_budget(
 
 /// Token budget of the brief chain: `max((line − prefix) / 8, min(4_000, (line − prefix) / 2))`,
 /// or none when the window is unknown and only the number of briefs counts.
-pub(crate) fn chain_budget(
-    window: Option<u64>,
-    threshold_percent: u8,
-    fixed_prefix: u64,
-) -> Option<u64> {
+pub fn chain_budget(window: Option<u64>, threshold_percent: u8, fixed_prefix: u64) -> Option<u64> {
     window.map(|window| {
         let available = trigger_line(window, threshold_percent).saturating_sub(fixed_prefix);
         let share = available / CHAIN_SHARE;
@@ -259,7 +257,7 @@ pub(crate) fn chain_budget(
 }
 
 /// The briefs of the chain, in order.
-pub(crate) fn chain_briefs(blocks: &[ContextBlock]) -> Vec<&ContextBlock> {
+pub fn chain_briefs(blocks: &[ContextBlock]) -> Vec<&ContextBlock> {
     blocks[fixed_prefix_end(blocks)..head_end(blocks)]
         .iter()
         .filter(|block| is_brief(block))
@@ -269,7 +267,7 @@ pub(crate) fn chain_briefs(blocks: &[ContextBlock]) -> Vec<&ContextBlock> {
 /// Whether the brief chain should be merged into one brief: it holds at
 /// least two briefs, and more than [`MAX_CHAIN_BRIEFS`] of them or more
 /// tokens than the chain budget.
-pub(crate) fn chain_needs_merge(
+pub fn chain_needs_merge(
     blocks: &[ContextBlock],
     window: Option<u64>,
     threshold_percent: u8,
@@ -294,7 +292,7 @@ pub(crate) fn chain_needs_merge(
 /// round (a tool result followed by something that is not one). The end of
 /// the Context is always a cut point. A call is therefore never separated
 /// from its result, and parallel calls of one round stay together.
-pub(crate) fn is_cut_point(blocks: &[ContextBlock], index: usize) -> bool {
+pub fn is_cut_point(blocks: &[ContextBlock], index: usize) -> bool {
     if index >= blocks.len() {
         return true;
     }
@@ -309,7 +307,7 @@ pub(crate) fn is_cut_point(blocks: &[ContextBlock], index: usize) -> bool {
 ///
 /// The end of the Context always qualifies, so a tail that never fits is
 /// empty. Returns `head_end` itself only when the head is the whole Context.
-pub(crate) fn tail_start(blocks: &[ContextBlock], head_end: usize, budget: u64) -> usize {
+pub fn tail_start(blocks: &[ContextBlock], head_end: usize, budget: u64) -> usize {
     if head_end >= blocks.len() {
         return blocks.len();
     }
@@ -326,7 +324,7 @@ pub(crate) fn tail_start(blocks: &[ContextBlock], head_end: usize, budget: u64) 
 }
 
 /// Positions in `head_end..k` whose blocks are protected.
-pub(crate) fn protected_positions(
+pub fn protected_positions(
     blocks: &[ContextBlock],
     head_end: usize,
     k: usize,
@@ -338,7 +336,7 @@ pub(crate) fn protected_positions(
 }
 
 /// A declaration of the tool changes between two points, when there are any.
-pub(crate) fn tool_delta(before: &[ContextBlock], after: &[ContextBlock]) -> Option<ContextBlock> {
+pub fn tool_delta(before: &[ContextBlock], after: &[ContextBlock]) -> Option<ContextBlock> {
     let change = ToolChange::between(&current_tools(before), &current_tools(after));
     (!change.is_empty()).then(|| {
         ContextBlock::new(
@@ -358,8 +356,8 @@ pub(crate) fn tool_delta(before: &[ContextBlock], after: &[ContextBlock]) -> Opt
 /// range's originals back where its inserted blocks stand. A protected block
 /// therefore appears both among a range's originals and its inserted ids;
 /// Causa accepts the reuse because content and metadata are unchanged.
-#[cfg(test)]
-pub(crate) fn replacements(
+#[cfg(any(test, feature = "test-support"))]
+pub fn replacements(
     blocks: &[ContextBlock],
     head_end: usize,
     k: usize,
@@ -369,9 +367,9 @@ pub(crate) fn replacements(
     replacements_with_skills(blocks, head_end, k, protected, &[], new_blocks)
 }
 
-/// Like [`replacements`], also inserting promoted standalone `tars:skill` blocks
-/// at the exact `load_skill` `ToolResult` positions they replace.
-pub(crate) fn replacements_with_skills(
+/// Like [`replacements_with_skills`], inserting promoted standalone `tars:skill`
+/// blocks at the exact `load_skill` `ToolResult` positions they replace.
+pub fn replacements_with_skills(
     blocks: &[ContextBlock],
     head_end: usize,
     k: usize,

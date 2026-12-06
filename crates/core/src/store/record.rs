@@ -52,7 +52,7 @@ pub(crate) struct SavedSessionRecord {
     pub(crate) model_override: Option<SessionModelOverride>,
     /// Replaced conversation segments, in creation order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) history: Vec<crate::compact::HistoryRecordEntry>,
+    pub(crate) history: Vec<super::history::HistoryRecordEntry>,
     /// Cumulative session model usage, omitted when zero or untracked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) usage: Option<WireSessionUsage>,
@@ -122,7 +122,7 @@ impl SavedSessionRecord {
         current_mode: Option<crate::policy::PermissionMode>,
         auto_compact: Option<bool>,
         compact_threshold: Option<u8>,
-        history: Vec<crate::compact::HistoryRecordEntry>,
+        history: Vec<super::history::HistoryRecordEntry>,
         usage: Option<crate::usage::SessionUsage>,
         title: Option<String>,
         updated_at_ms: u64,
@@ -226,7 +226,7 @@ impl SavedSessionRecord {
                 .validate()
                 .map_err(|e| StoreError::Definition(Arc::new(e)))?;
         }
-        crate::compact::history::validate_index(&self.history)?;
+        super::history::validate_index(&self.history)?;
         crate::material::validate_managed_references(&self.context, &self.history)
             .map_err(|e| StoreError::References(Arc::new(e)))
     }

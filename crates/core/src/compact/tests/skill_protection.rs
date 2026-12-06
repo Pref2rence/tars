@@ -182,7 +182,7 @@ async fn test_si07_first_and_second_compaction_promote_keep_exact_id_and_expand_
         match cursor1.next() {
             ExpansionStep::Rewrite(mark) => marks1.push(mark.record_id),
             ExpansionStep::NeedRecord(id) => {
-                cursor1.supply(&id, history.read(&id).map_err(|e| e.to_string()));
+                cursor1.supply(&id, history.read_record(&id).map_err(|e| e.to_string()));
             }
             ExpansionStep::Unreadable(err) => panic!("{err:?}"),
             ExpansionStep::Block(_) => {}
@@ -190,7 +190,9 @@ async fn test_si07_first_and_second_compaction_promote_keep_exact_id_and_expand_
         }
     }
     assert_eq!(marks1, vec![r1.record_id.clone()]);
-    let expanded1 = expand_conversation(&after1, &runtime.entries(), None, |id| history.read(id));
+    let expanded1 = expand_conversation(&after1, &runtime.entries(), None, |id| {
+        history.read_record(id)
+    });
     let restored1: Vec<ContextBlock> = expanded1.blocks.iter().map(|b| b.block.clone()).collect();
     assert_eq!(restored1, initial_blocks);
 
@@ -244,7 +246,7 @@ async fn test_si07_first_and_second_compaction_promote_keep_exact_id_and_expand_
         match cursor2.next() {
             ExpansionStep::Rewrite(mark) => marks2.push(mark.record_id),
             ExpansionStep::NeedRecord(id) => {
-                cursor2.supply(&id, history.read(&id).map_err(|e| e.to_string()));
+                cursor2.supply(&id, history.read_record(&id).map_err(|e| e.to_string()));
             }
             ExpansionStep::Unreadable(err) => panic!("{err:?}"),
             ExpansionStep::Block(_) => {}
@@ -252,7 +254,9 @@ async fn test_si07_first_and_second_compaction_promote_keep_exact_id_and_expand_
         }
     }
     assert_eq!(marks2, vec![r2.record_id, r1.record_id]);
-    let expanded2 = expand_conversation(&after2, &runtime.entries(), None, |id| history.read(id));
+    let expanded2 = expand_conversation(&after2, &runtime.entries(), None, |id| {
+        history.read_record(id)
+    });
     let restored2: Vec<ContextBlock> = expanded2.blocks.iter().map(|b| b.block.clone()).collect();
     let mut expected_full = initial_blocks;
     expected_full.extend([u1, c_beta, r_beta, a1, u_tail2]);

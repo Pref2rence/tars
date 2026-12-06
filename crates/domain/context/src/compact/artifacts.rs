@@ -1,51 +1,48 @@
-//! Artifact store backed by a session's rewrite records and `.artifacts/` directory.
+//! Artifact store backed by a session's rewrite records and spilled-artifact archive.
 //!
 //! Exposes both original blocks from committed history rewrite records
 //! (`<record id>/<block id>`) and spilled oversized tool outputs
-//! (`artifact:<artifact id>`) persisted atomically in `<store>/sessions/<id>.artifacts/`.
+//! (`artifact:<artifact id>`) persisted via [`HistoryArchiveRepository`].
 
-use super::history::{
-    ARTIFACT_ID_PREFIX, HistoryStore, parse_artifact_id, parse_spilled_artifact_id,
-};
+use crate::ports::{ContextStoreError, HistoryArchiveRepository};
 use async_trait::async_trait;
 use causa::kernel::{ArtifactHint, ArtifactRef, ArtifactStore, StoreError};
 use std::ops::Range;
 use std::sync::Arc;
+use tars_kernel::ids::{ARTIFACT_ID_PREFIX, parse_artifact_id, parse_spilled_artifact_id};
 
-/// An artifact store bound to one session's history records and spilled artifacts.
+/// An artifact store bound to one session's history rewrite and artifact archive.
 #[derive(Clone)]
-pub(crate) struct HistoryArtifacts {
-    history: Arc<HistoryStore>,
+pub struct HistoryArtifacts {
+    history: Arc<dyn HistoryArchiveRepository>,
 }
 
 impl HistoryArtifacts {
-    /// Bind an artifact store to a session's history and artifact directories.
-    pub(crate) fn new(history: Arc<HistoryStore>) -> Self {
+    /// Bind an artifact store to a session's [`HistoryArchiveRepository`].
+    pub fn new(history: Arc<dyn HistoryArchiveRepository>) -> Self {
         Self { history }
     }
 
     /// Read an artifact (`artifact:<id>` or `<record id>/<block id>`) synchronously.
-    pub(crate) fn read_blocking(
+    pub fn read_blocking(
         &self,
         id: &str,
         range: Option<Range<u64>>,
-    ) -> Result<Vec<u8>, crate::store::StoreError> {
+    ) -> Result<Vec<u8>, ContextStoreError> {
         if id.starts_with(ARTIFACT_ID_PREFIX) {
             let artifact_id = parse_spilled_artifact_id(id).map_err(|reason| {
-                crate::store::StoreError::InvalidHistory(format!(
-                    "malformed artifact id {id}: {reason}"
-                ))
+                ContextStoreError::InvalidHistory(format!("malformed artifact id {id}: {reason}"))
             })?;
             return self.history.read_spilled_artifact(artifact_id, range);
         }
 
         let (record_id, block_id) = parse_artifact_id(id).map_err(|reason| {
-            crate::store::StoreError::InvalidHistory(format!(
+            ContextStoreError::InvalidHistory(format!(
                 "malformed history artifact id {id}: {reason}"
             ))
         })?;
         if !self.history.has_record(record_id) {
-            return Err(crate::store::StoreError::InvalidHistory(format!(
+            return Err(ContextStoreError::InvalidHistory(format!(
                 "history record {record_id} not in session index"
             )));
         }
@@ -59,7 +56,7 @@ impl HistoryArtifacts {
             None => Ok(bytes),
             Some(range) => {
                 if range.start > len || range.start > range.end {
-                    return Err(crate::store::StoreError::InvalidHistory(format!(
+                    return Err(ContextStoreError::InvalidHistory(format!(
                         "invalid byte range {}..{} for artifact length {len}",
                         range.start, range.end
                     )));

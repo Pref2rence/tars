@@ -3,11 +3,11 @@
 
 use super::super::block_to_text as block_text;
 use super::super::expansion::{BlockStatus, expand_conversation};
-use super::super::history::RewriteKind;
 use super::super::segment;
 use super::partial::{assistant, brief, ids, system, user};
 use super::tool_change;
 use super::{CompactionRuntime, HistoryTrigger, ToolThenDone, UsageTracker, definition};
+use crate::compact::RewriteKind;
 use causa::kernel::{
     CallControl, CancellationToken, Context, ContextBlock, GenerationOptions, ModelGateway,
     ModelRef, current_tools,
@@ -28,7 +28,7 @@ fn runtime(directory: &std::path::Path, window: Option<u64>) -> (Arc<CompactionR
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let runtime = CompactionRuntime::new(
+    let runtime = super::new_test_compaction_runtime(
         &definition(window, None),
         &"conversation-merge".into(),
         Some(directory),
@@ -104,14 +104,14 @@ async fn test_be13_a_chain_over_its_budget_merges_into_one_brief_listing_the_old
 
     // The record keeps the chain, declarations included, and not the prefix.
     let history = runtime.history().unwrap();
-    let record = history.read(&entry.record_id).unwrap();
+    let record = history.read_record(&entry.record_id).unwrap();
     assert_eq!(record.kind, RewriteKind::Merge);
     assert_eq!(record.replacements.len(), 1);
     assert_eq!(record.replacements[0].originals, blocks[1..5].to_vec());
 
     // Expanded, the old briefs come back in place.
     let expanded = expand_conversation(context.blocks(), &runtime.entries(), None, |id| {
-        history.read(id)
+        history.read_record(id)
     });
     let shown: Vec<ContextBlock> = expanded
         .blocks

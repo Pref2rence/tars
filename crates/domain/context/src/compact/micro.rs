@@ -7,49 +7,50 @@
 //! gates execution so it neither thrashes a warm prompt cache nor triggers right
 //! before an unavoidable LLM summary.
 
-use super::HistoryTrigger;
-use super::estimate;
-use super::history::{PlannedReplacement, Rewrite, RewriteKind};
-use super::runtime::compute_interval_bounds;
-use super::{sealed, segment};
-use crate::definition::{BuiltinTool, WorkspaceTool};
+use super::planning::compute_interval_bounds;
+use super::{block_text, estimate, sealed, segment, trim};
+use crate::ports::{PlannedReplacement, Rewrite};
 use causa::kernel::{
     ArtifactKind, ArtifactRef, BlockContent, BlockId, ContextBlock, Role, ToolCallPayload,
     ToolResultPayload, ToolResultStatus, Truncation,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use tars_catalog::skills::is_skill_tool_output;
+use tars_kernel::definition::{BuiltinTool, WorkspaceTool};
+use tars_kernel::history::{HistoryTrigger, RewriteKind};
+use tars_kernel::sources::is_system_reminder_source;
 
 /// Minimum estimated tokens for a regular `ToolResult` block to be folded.
-pub(crate) const MIN_FOLD_BLOCK_TOKENS: u64 = 400;
+pub const MIN_FOLD_BLOCK_TOKENS: u64 = 400;
 
 /// Minimum estimated tokens for a superseded `read_file` `ToolResult` block to be folded.
-pub(crate) const MIN_SUPERSEDED_READ_TOKENS: u64 = 200;
+pub const MIN_SUPERSEDED_READ_TOKENS: u64 = 200;
 
 /// Minimum net token savings required on the hot-cache pre-summary path.
-pub(crate) const MIN_HOT_SAVINGS_TOKENS: u64 = 2_000;
+pub const MIN_HOT_SAVINGS_TOKENS: u64 = 2_000;
 
 /// Maximum share (percent) of `trigger_line` allowed after hot-cache micro-compaction.
-pub(crate) const HOT_TARGET_PERCENT: u64 = 75;
+pub const HOT_TARGET_PERCENT: u64 = 75;
 
 /// Idle duration (ms) after which the prompt cache is considered cold (5 minutes).
-pub(crate) const COLD_CACHE_IDLE_MS: u64 = 5 * 60 * 1_000;
+pub const COLD_CACHE_IDLE_MS: u64 = 5 * 60 * 1_000;
 
 /// Minimum net token savings required on the cold-cache opportunistic path.
-pub(crate) const MIN_COLD_SAVINGS_TOKENS: u64 = 4_000;
+pub const MIN_COLD_SAVINGS_TOKENS: u64 = 4_000;
 
 /// Minimum net savings share denominator (`saved_tokens * 4 >= estimate_before`).
-pub(crate) const MIN_COLD_SAVINGS_SHARE_DENOM: u64 = 4;
+pub const MIN_COLD_SAVINGS_SHARE_DENOM: u64 = 4;
 
 /// Number of newest media-carrying `ToolResult` blocks kept unfolded during micro-compaction.
-pub(crate) const RETAINED_RECENT_TOOL_MEDIA: usize = 2;
+pub const RETAINED_RECENT_TOOL_MEDIA: usize = 2;
 
 /// Maximum Unicode scalar values kept in a sanitized tool name or argument snippet.
 const MAX_LABEL_SNIPPET_CHARS: usize = 64;
 
 /// Cache-safety gate evaluated before committing a micro-compaction rewrite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MicroCompactGate {
+pub enum MicroCompactGate {
     /// Path A: pre-summary gate when auto or passive compaction is triggered.
     Hot {
         /// Configured trigger line in tokens (`window * threshold / 100`).
@@ -70,18 +71,19 @@ pub(crate) enum MicroCompactGate {
     },
 }
 
-/// Planned micro-compaction rewrite ready to be committed via `HistoryStore::commit_rewrite`.
+/// Planned micro-compaction rewrite ready to be committed via
+/// [`crate::ports::HistoryArchiveRepository::commit_rewrite`].
 #[derive(Clone, Debug)]
-pub(crate) struct MicroCompactPlan {
-    /// Rewrite ready for `HistoryStore::commit_rewrite`.
-    pub(crate) rewrite: Rewrite,
+pub struct MicroCompactPlan {
+    /// Rewrite ready for repository commit.
+    pub rewrite: Rewrite,
     /// Number of `ToolResult` blocks folded into stubs.
-    pub(crate) cleared_results: usize,
+    pub cleared_results: usize,
 }
 
 /// Plan a zero-LLM micro-compaction over `blocks`, or return `None` when no
 /// eligible candidates exist or the cache-safety `gate` rejects the edit.
-pub(crate) fn plan(
+pub fn plan(
     blocks: &[ContextBlock],
     window: Option<u64>,
     threshold: u8,
@@ -140,7 +142,7 @@ pub(crate) fn plan(
         .take(RETAINED_RECENT_TOOL_MEDIA)
         .collect();
 
-    let record_id = super::history::new_record_id();
+    let record_id = uuid::Uuid::now_v7().hyphenated().to_string();
     let mut candidates: Vec<(usize, ContextBlock)> = Vec::new();
 
     for idx in bounds.head_end..scan_end {
@@ -151,7 +153,7 @@ pub(crate) fn plan(
         let BlockContent::ToolResult(payload) = orig_block.content() else {
             continue;
         };
-        if crate::skills::is_skill_tool_output(&payload.output)
+        if is_skill_tool_output(&payload.output)
             || (!payload.media.is_empty() && protected_recent_media.contains(&idx))
         {
             continue;
@@ -269,7 +271,7 @@ fn is_removable_stale_reminder(
         .meta()
         .source
         .as_deref()
-        .is_some_and(crate::is_system_reminder_source)
+        .is_some_and(is_system_reminder_source)
     {
         return false;
     }
@@ -447,7 +449,7 @@ fn passes_gate(
             if u128::from(estimate_after) > max_after {
                 return false;
             }
-            if super::trim::exceeds_window(estimate_after, window, max_tokens) {
+            if trim::exceeds_window(estimate_after, window, max_tokens) {
                 return false;
             }
             if !cache_is_cold {
@@ -500,7 +502,7 @@ fn build_stub_block(
         }
         None => {
             let recall_id = format!("{record_id}/{}", orig_block.id().0);
-            let orig_content_bytes = super::block_to_text(orig_block).len();
+            let orig_content_bytes = block_text::block_to_text(orig_block).len();
             let artifact = ArtifactRef::new(
                 recall_id.clone(),
                 orig_content_bytes,

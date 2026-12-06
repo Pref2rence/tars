@@ -1858,9 +1858,11 @@ impl ManagedSession {
         if let Some(record) = cached {
             return Ok((*record).clone());
         }
-        history
-            .read(record_id)
-            .map_err(|error| ApplicationError::Store(Arc::new(error)))
+        history.read_record(record_id).map_err(|error| {
+            ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
+                error,
+            )))
+        })
     }
 
     /// Artifact store backed by this session's rewrite records and `.artifacts/` directory.
@@ -1893,7 +1895,11 @@ impl ManagedSession {
         };
         let bytes = history
             .read_spilled_artifact(&artifact_id, None)
-            .map_err(|error| ApplicationError::Store(Arc::new(error)))?;
+            .map_err(|error| {
+                ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
+                    error,
+                )))
+            })?;
         String::from_utf8(bytes).map_err(|_| {
             ApplicationError::Store(Arc::new(crate::store::StoreError::InvalidHistory(format!(
                 "artifact {id} is not valid UTF-8 text"
@@ -1918,9 +1924,11 @@ impl ManagedSession {
                 .artifacts()
                 .ok_or(ApplicationError::CompactionUnavailable)?
         };
-        let bytes = artifacts
-            .read_blocking(id, None)
-            .map_err(|error| ApplicationError::Store(Arc::new(error)))?;
+        let bytes = artifacts.read_blocking(id, None).map_err(|error| {
+            ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
+                error,
+            )))
+        })?;
         String::from_utf8(bytes).map_err(|_| {
             ApplicationError::Store(Arc::new(crate::store::StoreError::InvalidHistory(format!(
                 "artifact {id} is not valid UTF-8 text"
@@ -2862,7 +2870,7 @@ impl Drop for CompactingGuard<'_> {
 fn validate_request_media_references(
     blocks: &[ContextBlock],
     media_vault: &crate::media::MediaVault,
-    artifacts: Option<&crate::compact::history::HistoryStore>,
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
 ) -> Result<(), ApplicationError> {
     let check = |media: &causa::kernel::MediaRef| -> Result<(), ApplicationError> {
         crate::media::validate_managed_media_ref(media)?;
@@ -2875,8 +2883,7 @@ fn validate_request_media_references(
             }
             return Ok(());
         }
-        if let Ok(artifact_id) =
-            crate::compact::history::parse_spilled_artifact_id(&media.reference)
+        if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference)
             && artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err())
         {
             return Err(crate::media::MediaError::MissingMedia {
@@ -2911,11 +2918,11 @@ fn expand_snapshot_with_history(
     blocks: &[ContextBlock],
     history: &[HistoryRecordEntry],
     last_n: Option<usize>,
-    history_store: Option<&crate::compact::history::HistoryStore>,
+    history_store: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
 ) -> crate::compact::ExpandedConversation {
     crate::compact::expand_conversation(blocks, history, last_n, |id| match history_store {
-        Some(store) => store.read(id),
-        None => Err(crate::store::StoreError::InvalidHistory(
+        Some(store) => store.read_record(id),
+        None => Err(tars_context::ports::ContextStoreError::InvalidHistory(
             "this session keeps no history records".into(),
         )),
     })

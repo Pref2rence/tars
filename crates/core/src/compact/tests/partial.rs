@@ -3,11 +3,12 @@
 
 use super::super::CompactionAbandon;
 use super::super::expansion::{BlockStatus, expand_conversation};
-use super::super::history::{HistoryStore, PlannedReplacement, Rewrite};
 use super::super::segment::{self, PrefixTooLarge};
 use super::super::summary;
 use super::{CompactionRuntime, HistoryTrigger, UsageTracker};
 use super::{ToolThenDone, big_block, definition, summarize_rewrite, tool_change};
+use crate::compact::{PlannedReplacement, Rewrite};
+use crate::store::history::HistoryStore;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, CancellationToken, Context, ContextBlock,
     ModelGateway, Role, ToolCallPayload, ToolChange, ToolOutput, ToolResultPayload,
@@ -77,7 +78,7 @@ pub(super) fn runtime_with_inputs(
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let runtime = CompactionRuntime::new(
+    let runtime = super::new_test_compaction_runtime(
         &definition(window, None),
         &"conversation-partial".into(),
         Some(directory),
@@ -268,7 +269,7 @@ async fn test_be14_tool_changes_in_the_interval_fold_into_one_declaration() {
     assert_eq!(rewrite.replacements[0].range, 0..6);
     let without_declaration = {
         let mut broken = rewrite.clone();
-        broken.record_id = super::super::history::new_record_id();
+        broken.record_id = crate::store::history::new_record_id();
         broken.replacements[0]
             .with
             .retain(|block| !matches!(block.content(), BlockContent::ToolChange(_)));
@@ -344,7 +345,11 @@ async fn test_be25_leading_system_blocks_and_their_declaration_are_never_rewritt
     assert_eq!(&after[..3], &blocks[..3], "same ids and content");
     assert!(segment::is_brief(&after[3]));
     assert_eq!(ids(&after[4..]), ids(&blocks[5..]));
-    let record = runtime.history().unwrap().read(&entry.record_id).unwrap();
+    let record = runtime
+        .history()
+        .unwrap()
+        .read_record(&entry.record_id)
+        .unwrap();
     let originals: Vec<BlockId> = record
         .replacements
         .iter()
@@ -377,7 +382,11 @@ async fn test_be27_a_note_in_the_interval_goes_to_the_record_and_one_in_the_tail
     let mut context = Context::from_blocks(blocks.clone()).unwrap();
     let rewrite = plan(&runtime, &context).await.unwrap();
     let entry = runtime.commit_rewrite(&mut context, rewrite).unwrap();
-    let record = runtime.history().unwrap().read(&entry.record_id).unwrap();
+    let record = runtime
+        .history()
+        .unwrap()
+        .read_record(&entry.record_id)
+        .unwrap();
     let originals: Vec<BlockId> = record
         .replacements
         .iter()
@@ -462,7 +471,11 @@ async fn test_be12_the_request_in_progress_is_put_back_after_the_brief_in_the_sa
     assert_eq!(after[2], request, "same id and content");
     let brief_text = serde_json::to_string(&after[1]).unwrap();
     assert!(!brief_text.contains("request in progress"));
-    let record = runtime.history().unwrap().read(&entry.record_id).unwrap();
+    let record = runtime
+        .history()
+        .unwrap()
+        .read_record(&entry.record_id)
+        .unwrap();
     let originals: Vec<BlockId> = record
         .replacements
         .iter()
@@ -658,7 +671,7 @@ async fn first_request(
         tool_call_first: false,
         cache_read_tokens: None,
     }) as Arc<dyn ModelGateway>;
-    let runtime = CompactionRuntime::new(
+    let runtime = super::new_test_compaction_runtime(
         &definition(Some(window), None),
         &"conversation-trim".into(),
         Some(directory.path()),
@@ -736,7 +749,11 @@ async fn round_zero_large_single_work_input_is_excluded_from_brief_and_kept_verb
     assert!(!instruction_serialized.contains("request still in progress"));
 
     let entry = runtime.commit_rewrite(&mut context, rewrite).unwrap();
-    let record = runtime.history().unwrap().read(&entry.record_id).unwrap();
+    let record = runtime
+        .history()
+        .unwrap()
+        .read_record(&entry.record_id)
+        .unwrap();
     let originals: Vec<BlockId> = record
         .replacements
         .iter()

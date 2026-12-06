@@ -2,14 +2,15 @@
 
 use super::types::{AgentDescriptor, AgentSnapshot};
 use crate::compact::HistoryRecordEntry;
-use crate::compact::history::HistoryStore;
 use crate::events::{DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle, InboxEvent};
 use crate::permission::{ApprovalOrigin, PermissionHub};
 use crate::session::{Session, SessionHandle, WorkRef};
+use crate::store::history::HistoryStore;
 use crate::usage::SessionUsage;
 use causa::kernel::Context;
 use std::path::Path;
 use std::sync::Arc;
+use tars_context::ports::HistoryArchiveRepository;
 
 /// Homogeneous runtime state for any agent (entry or child) managed by `SessionCoordinator`.
 pub(crate) struct AgentUnit {
@@ -35,7 +36,7 @@ pub(crate) struct AgentUnit {
     pub(crate) confirmed_work_count: usize,
     /// Authoritative mirror of pending `agent_events` targeting this agent.
     pub(crate) pending_events: Vec<InboxEvent>,
-    pub(crate) history_store: Option<Arc<HistoryStore>>,
+    pub(crate) history_store: Option<Arc<dyn HistoryArchiveRepository>>,
     pub(crate) media_vault: Arc<crate::media::MediaVault>,
 }
 
@@ -57,13 +58,13 @@ impl AgentUnit {
             pending_events.clone(),
             DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
         ));
-        let history_store = store_root.map(|root| {
+        let history_store: Option<Arc<dyn HistoryArchiveRepository>> = store_root.map(|root| {
             Arc::new(HistoryStore::new_strict_for_agent(
                 root,
                 session_id,
                 &descriptor.agent_id,
                 history.clone(),
-            ))
+            )) as Arc<dyn HistoryArchiveRepository>
         });
         let media_vault = Arc::new(crate::media::MediaVault::new());
         if let Some(store) = &history_store {
