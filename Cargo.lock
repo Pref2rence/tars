@@ -2486,6 +2486,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars-config"
+version = "0.3.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tars-governance",
+ "tars-kernel",
+ "tars-sandbox",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "url",
+]
+
+[[package]]
 name = "tars-context"
 version = "0.3.0"
 dependencies = [
@@ -2530,6 +2548,7 @@ dependencies = [
  "similar",
  "tar",
  "tars-catalog",
+ "tars-config",
  "tars-context",
  "tars-execution",
  "tars-governance",
@@ -2540,7 +2559,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "toml",
  "url",
  "uuid",
 ]
@@ -2570,6 +2588,7 @@ dependencies = [
  "causa",
  "serde",
  "serde_json",
+ "similar",
  "tars-kernel",
  "thiserror",
  "tokio",

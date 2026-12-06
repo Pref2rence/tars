@@ -14,6 +14,7 @@ tars-governance.workspace = true
 tars-execution.workspace = true
 tars-context.workspace = true
 tars-sandbox.workspace = true
+tars-config.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 tokio-util.workspace = true
@@ -24,7 +25,6 @@ serde_json.workspace = true
 url.workspace = true
 tempfile.workspace = true
 futures-util.workspace = true
-toml.workspace = true
 async-trait.workspace = true
 similar.workspace = true
 reqwest.workspace = true

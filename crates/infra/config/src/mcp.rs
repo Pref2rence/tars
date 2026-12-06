@@ -1,22 +1,24 @@
-use super::file::ConfigError;
-use crate::definition::{
+//! Safe reading and strict validation for `mcp.json` configuration files.
+
+use crate::error::ConfigError;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Read};
+use std::path::Path;
+use tars_kernel::definition::{
     McpApproval, McpServerConfig, McpToolSetting, is_transport_header, valid_environment_name,
     valid_header_name, valid_header_value_template, valid_server_id, valid_url_template,
     validate_template,
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{self, Read};
-use std::path::Path;
 
 /// Maximum allowed size of an `mcp.json` file (1 MiB).
-pub(crate) const MAX_MCP_FILE_BYTES: usize = 1024 * 1024;
+pub const MAX_MCP_FILE_BYTES: usize = 1024 * 1024;
 
 /// Safely read a regular, non-symlink `mcp.json` file up to `max_bytes`.
 ///
 /// Returns `Ok(None)` when `path` does not exist. Rejects symlinks (including
 /// dangling symlinks via `symlink_metadata` + `O_NOFOLLOW` on Unix), non-regular
 /// files, identity changes between `lstat` and `fstat`, and oversized files.
-pub(crate) fn read_mcp_file_nofollow(
+pub fn read_mcp_file_nofollow(
     path: &Path,
     max_bytes: usize,
 ) -> Result<Option<String>, ConfigError> {
@@ -178,7 +180,7 @@ fn is_exact_var_without_default(val: &str) -> bool {
 ///
 /// Returns the servers and the warnings for ignored foreign fields. Errors omit
 /// all argument, header, environment, and URL values.
-pub(crate) fn parse_mcp_json(
+pub fn parse_mcp_json(
     text: &str,
 ) -> Result<(BTreeMap<String, McpServerConfig>, Vec<String>), ConfigError> {
     let root: serde_json::Value =

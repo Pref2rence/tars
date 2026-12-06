@@ -614,9 +614,11 @@ async fn load_command_rules(
                     .as_ref()
                     .map(|store| crate::permission::WorkspaceRulesBackend {
                         workspace_root: canonical_root,
-                        appender: Arc::new(crate::permission::rules::StoreWorkspaceRulesAppender {
-                            store: store.clone(),
-                        }),
+                        appender: Arc::new(
+                            tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(
+                                Arc::new(store.clone()),
+                            ),
+                        ),
                         trusted: true,
                         trusted_raw_text: None,
                     });
@@ -710,9 +712,11 @@ async fn load_command_rules(
         .as_ref()
         .map(|store| crate::permission::WorkspaceRulesBackend {
             workspace_root: canonical_root.clone(),
-            appender: Arc::new(crate::permission::rules::StoreWorkspaceRulesAppender {
-                store: store.clone(),
-            }),
+            appender: Arc::new(
+                tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(Arc::new(
+                    store.clone(),
+                )),
+            ),
             trusted: is_trusted,
             trusted_raw_text: is_trusted.then(|| loaded.raw_text.clone()),
         });

@@ -4,14 +4,14 @@
 //! environment variables. Error messages and `Debug` representations never echo
 //! secret values or raw TOML text.
 
-use super::{toml_string, user_tars_dir};
-use crate::definition::valid_credential_name;
 use crate::fs_atomic::{ReplaceMode, atomic_write_bytes_with_mode};
+use crate::paths::{toml_string, user_tars_dir};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use tars_kernel::definition::valid_credential_name;
 
 /// Hard size limit for `credentials.toml` (`256 KiB`).
 pub const MAX_CREDENTIALS_FILE_BYTES: usize = 256 * 1024;

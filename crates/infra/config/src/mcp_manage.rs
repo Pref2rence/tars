@@ -1,17 +1,19 @@
 //! Safe `mcp.json` discovery, listing, and atomic add/remove helpers.
 //!
 //! All mutations serialize to canonical `mcp.json` schema, re-validate via
-//! [`super::mcp::parse_mcp_json`] (rejecting plaintext secrets and invalid IDs
+//! [`crate::mcp::parse_mcp_json`] (rejecting plaintext secrets and invalid IDs
 //! or URLs before touching disk), and replace the target atomically.
 
-use super::file::{Config, ConfigError, user_tars_dir};
-use super::mcp::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
-use crate::definition::{McpApproval, McpServerConfig, valid_server_id};
+use crate::error::ConfigError;
+use crate::file::Config;
 use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
+use crate::mcp::{MAX_MCP_FILE_BYTES, parse_mcp_json, read_mcp_file_nofollow};
+use crate::paths::user_tars_dir;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use tars_kernel::definition::{McpApproval, McpServerConfig, valid_server_id};
 
 /// One configured MCP server together with whether the active profile selects it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +30,9 @@ pub fn resolve_mcp_config_path(config: &Config) -> Result<PathBuf, ConfigError> 
     resolve_mcp_config_path_with_env(config, std::env::var_os("TARS_MCP_CONFIG").as_deref())
 }
 
-pub(super) fn resolve_mcp_config_path_with_env(
+/// Resolve the effective `mcp.json` path using an explicit `env_override` in
+/// place of the `TARS_MCP_CONFIG` environment variable.
+pub fn resolve_mcp_config_path_with_env(
     config: &Config,
     env_override: Option<&std::ffi::OsStr>,
 ) -> Result<PathBuf, ConfigError> {

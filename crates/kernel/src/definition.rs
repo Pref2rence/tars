@@ -23,12 +23,13 @@ pub use narrowing::{
 };
 pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
 pub use types::{
-    CredentialRef, DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD,
-    ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions, STANDARD_REASONING_EFFORTS,
-    SessionDefinition, SessionModelOverride, Temperature, apply_reasoning_effort,
-    canonical_reasoning_efforts, canonicalize_known_effort, is_all_standard_efforts, limit_exceeds,
-    min_limit, normalize_reasoning_efforts, valid_credential_name, valid_environment_name,
-    valid_http_endpoint, validate_effort_for_model, validate_reasoning_effort,
+    CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
+    MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,
+    STANDARD_REASONING_EFFORTS, SessionDefinition, SessionModelOverride, Temperature,
+    apply_reasoning_effort, canonical_reasoning_efforts, canonicalize_known_effort,
+    is_all_standard_efforts, limit_exceeds, min_limit, normalize_reasoning_efforts,
+    valid_credential_name, valid_environment_name, valid_http_endpoint, validate_effort_for_model,
+    validate_reasoning_effort,
 };
 pub use workspace::{BuiltinTool, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
 

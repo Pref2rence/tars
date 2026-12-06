@@ -1,17 +1,21 @@
-use super::model::{
+//! Validated `config.toml` parser and immutable startup defaults.
+
+use crate::error::ConfigError;
+use crate::mcp::parse_mcp_json;
+use crate::model::{
     self, DefinitionOverrides, Profile, ProfileCodeExecution, ResolvedPreludeDefaults,
     read_explicit_prelude_file, resolve_and_validate_dynamic_file, resolve_explicit_agent_dir,
     resolve_explicit_skill_dir,
 };
-use crate::definition::{
-    CodeExecutionSettings, DefinitionError, McpServerConfig, SessionDefinition,
-};
-use crate::prelude::DynamicCustomSlot;
+use crate::paths::default_path;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     io::{self, Read},
     path::{Path, PathBuf},
+};
+use tars_kernel::definition::{
+    CodeExecutionSettings, DynamicCustomSlot, McpServerConfig, ModelProfile, SessionDefinition,
 };
 use tars_kernel::ids::ToolSource;
 
@@ -240,7 +244,7 @@ impl Config {
 
     /// Load sibling `mcp.json` (or explicit `TARS_MCP_CONFIG`) into `self` without
     /// altering `self.source` or `self.profiles`.
-    pub(super) fn load_mcp_for_base_dir(
+    pub(crate) fn load_mcp_for_base_dir(
         &mut self,
         base_dir: Option<&Path>,
     ) -> Result<(), ConfigError> {
@@ -278,7 +282,7 @@ impl Config {
                     if text.len() > 1024 * 1024 {
                         return Err(ConfigError::TooLarge);
                     }
-                    let (servers, warnings) = super::mcp::parse_mcp_json(&text)?;
+                    let (servers, warnings) = parse_mcp_json(&text)?;
                     self.mcp_servers = servers;
                     self.warnings = warnings;
                     self.mcp_source = Some(mcp_path);
@@ -297,7 +301,7 @@ impl Config {
         Ok(())
     }
 
-    pub(super) fn validate_profiles(&self) -> Result<(), ConfigError> {
+    pub(crate) fn validate_profiles(&self) -> Result<(), ConfigError> {
         for (name, profile) in &self.profiles {
             if name.trim().is_empty() {
                 return Err(ConfigError::EmptyProfile);
@@ -315,7 +319,7 @@ impl Config {
         Ok(())
     }
 
-    pub(super) fn parse_toml(text: &str, source: &Path) -> Result<Self, ConfigError> {
+    pub(crate) fn parse_toml(text: &str, source: &Path) -> Result<Self, ConfigError> {
         let raw: FileConfig = toml::from_str(text).map_err(|error: toml::de::Error| {
             let offset = error.span().map_or(0, |span| span.start).min(text.len());
             let prefix = &text[..text.floor_char_boundary(offset)];
@@ -571,7 +575,7 @@ impl Config {
     }
 
     /// Credential-free view of all configured named model profiles for child agent delegation.
-    pub fn model_profiles(&self) -> BTreeMap<String, crate::agents::ModelProfile> {
+    pub fn model_profiles(&self) -> BTreeMap<String, ModelProfile> {
         self.profiles
             .iter()
             .map(|(name, profile)| (name.clone(), profile.to_model_profile(name)))
@@ -583,188 +587,23 @@ impl Config {
         self.default_profile.as_deref()
     }
 
-    pub(crate) fn prelude_skill_dirs(&self) -> Option<&[PathBuf]> {
+    /// Top-level configured skill directories from `[skills].dirs`, if specified.
+    pub fn prelude_skill_dirs(&self) -> Option<&[PathBuf]> {
         self.prelude_defaults.skill_dirs.as_deref()
     }
 
-    pub(crate) fn prelude_include_workspace_skills(&self) -> Option<bool> {
+    /// Top-level `[skills].include_workspace` override, if specified.
+    pub fn prelude_include_workspace_skills(&self) -> Option<bool> {
         self.prelude_defaults.include_workspace_skills
     }
 
-    pub(crate) fn prelude_agent_dirs(&self) -> Option<&[PathBuf]> {
+    /// Top-level configured agent preset directories from `[agents].dirs`, if specified.
+    pub fn prelude_agent_dirs(&self) -> Option<&[PathBuf]> {
         self.prelude_defaults.agent_dirs.as_deref()
     }
 
-    pub(crate) fn prelude_include_workspace_agents(&self) -> Option<bool> {
+    /// Top-level `[agents].include_workspace` override, if specified.
+    pub fn prelude_include_workspace_agents(&self) -> Option<bool> {
         self.prelude_defaults.include_workspace_agents
     }
-}
-
-/// Resolve the user-level TARS directory from `TARS_HOME` or the home
-/// directory (`$HOME/.tars` on Unix/macOS, `%USERPROFILE%\.tars` on Windows).
-///
-/// `TARS_HOME` is used directly when set to an absolute path; relative or
-/// empty values are ignored and fall back to `<home>/.tars` when `HOME` (or
-/// `USERPROFILE` on Windows) is an absolute path.
-pub fn user_tars_dir() -> Option<PathBuf> {
-    let tars_home = std::env::var_os("TARS_HOME").map(PathBuf::from);
-    let home = process_home_dir();
-    resolve_user_tars_dir(tars_home.as_deref(), home.as_deref())
-}
-
-pub(crate) fn process_home_dir() -> Option<PathBuf> {
-    let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(key)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-}
-
-pub(crate) fn resolve_user_tars_dir(
-    tars_home: Option<&Path>,
-    home: Option<&Path>,
-) -> Option<PathBuf> {
-    tars_home
-        .filter(|path| path.is_absolute())
-        .map(Path::to_owned)
-        .or_else(|| {
-            home.filter(|path| path.is_absolute())
-                .map(|path| path.join(".tars"))
-        })
-}
-
-fn default_path() -> Option<PathBuf> {
-    user_tars_dir().map(|dir| dir.join("config.toml"))
-}
-
-/// Configuration errors omit TOML source snippets and credential values.
-#[derive(Debug, thiserror::Error)]
-pub enum ConfigError {
-    /// File access failed, without echoing its contents.
-    #[error("configuration file {path:?}: {kind:?}")]
-    Io {
-        /// Requested file.
-        path: PathBuf,
-        /// I/O category.
-        kind: io::ErrorKind,
-    },
-    /// Invalid TOML, unknown field, or a value with the wrong type.
-    #[error("invalid TOML or configuration field at line {line}, column {column}")]
-    Syntax {
-        /// One-based line.
-        line: usize,
-        /// One-based column.
-        column: usize,
-    },
-    /// Invalid mcp.json syntax.
-    #[error("invalid mcp.json syntax at line {line}, column {column}")]
-    McpSyntax {
-        /// One-based line.
-        line: usize,
-        /// One-based column.
-        column: usize,
-    },
-    /// An invalid mcp.json shape or rule violation.
-    #[error("{0}")]
-    InvalidMcpFile(String),
-    /// MCP servers cannot be configured in config.toml.
-    #[error("MCP servers are configured in mcp.json")]
-    McpConfiguredInToml,
-    /// The file format is not supported.
-    #[error("unsupported configuration version {0}; expected 1")]
-    Version(u32),
-    /// File exceeds the startup configuration bound.
-    #[error("configuration exceeds 1 MiB")]
-    TooLarge,
-    /// A present path must not be empty.
-    #[error("configuration directory must not be empty")]
-    EmptyPath,
-    /// Preset names must be nonblank.
-    #[error("profile name must not be blank")]
-    EmptyProfile,
-    /// Profile name does not match the allowed identifier syntax.
-    #[error(
-        "profile name must be 1..=64 ASCII alphanumeric, '_' or '-' characters starting with alphanumeric"
-    )]
-    InvalidProfileName,
-    /// Profile `models` entries must be non-empty, free of control characters, and unique.
-    #[error("profile {0:?} has invalid or duplicate entries in models")]
-    InvalidProfileModels(String),
-    /// Both `credential` and `api_key_env` were set on the same profile.
-    #[error("credential and api_key_env cannot both be set")]
-    ConflictingCredential,
-    /// Anthropic profiles require a positive `max_output_tokens` limit.
-    #[error("Anthropic profiles require a positive max_output_tokens value")]
-    AnthropicRequiresMaxOutputTokens,
-    /// Configuration file path is a symbolic link.
-    #[error("configuration file {0:?} must not be a symlink")]
-    SymlinkNotAllowed(PathBuf),
-    /// Existing `config.toml` uses an inline or dotted `[profiles]` layout that cannot be safely updated in place.
-    #[error(
-        "config.toml uses an inline or dotted [profiles] layout that cannot be safely updated in place"
-    )]
-    UnsupportedProfileLayout,
-    /// The `[external_tools] rg` value is not a usable source.
-    #[error("[external_tools] rg must be \"auto\", \"managed\", \"system\", or an absolute path")]
-    InvalidExternalTool,
-    /// The selected preset does not exist.
-    #[error("unknown configuration profile {0:?}")]
-    UnknownProfile(String),
-    /// No explicit protocol or selected preset supplied a protocol.
-    #[error("provider is required via --provider or a configuration profile")]
-    ProviderRequired,
-    /// No explicit model or selected preset supplied a model.
-    #[error("model is required via --model or a configuration profile")]
-    ModelRequired,
-    /// Configured deadlines use the same range as entry-point arguments.
-    #[error("timeout must be 1..86400 seconds")]
-    InvalidTimeout,
-    /// A selected workspace cannot be fixed to a usable directory.
-    #[error("workspace root is unavailable or is not a directory: {kind:?}")]
-    Workspace {
-        /// Original filesystem failure category.
-        kind: io::ErrorKind,
-    },
-    /// Tool names must be known, unique capabilities.
-    #[error("tools must be a comma-separated selection of {0} without duplicates")]
-    InvalidTools(String),
-    /// A configured MCP server is malformed or a selection repeats an id.
-    /// The message contains only the id, never environment values.
-    #[error("MCP server {0:?} has an invalid definition or is selected more than once")]
-    InvalidMcpServer(String),
-    /// A selected server id has no top-level definition.
-    #[error("unknown MCP server {0:?}")]
-    UnknownMcpServer(String),
-    /// Both `system_prompt` and `system_prompt_file` were set at the same level.
-    #[error("system_prompt and system_prompt_file cannot both be set")]
-    ConflictingSystemPrompt,
-    /// Both `dynamic_context` and `dynamic_context_file` were set at the same level.
-    #[error("dynamic_context and dynamic_context_file cannot both be set")]
-    ConflictingDynamicContext,
-    /// An explicit `system_prompt_file` or `dynamic_context_file` is missing, non-UTF-8, or not a regular file.
-    #[error("prelude file {path:?}: {reason}")]
-    PreludeFile {
-        /// Configured file path.
-        path: PathBuf,
-        /// Validation failure reason.
-        reason: String,
-    },
-    /// An explicit skill directory is unavailable or is not a directory.
-    #[error("skill directory {path:?} is unavailable or is not a directory: {kind:?}")]
-    SkillDirectory {
-        /// Configured directory path.
-        path: PathBuf,
-        /// Original filesystem error category.
-        kind: io::ErrorKind,
-    },
-    /// An explicit agent directory is unavailable or is not a directory.
-    #[error("agent directory {path:?} is unavailable or is not a directory: {kind:?}")]
-    AgentDirectory {
-        /// Configured directory path.
-        path: PathBuf,
-        /// Original filesystem error category.
-        kind: io::ErrorKind,
-    },
-    /// A fixed-definition value is invalid.
-    #[error(transparent)]
-    Definition(DefinitionError),
 }

@@ -3,6 +3,13 @@
 use crate::rules::CommandRule;
 use std::path::Path;
 
+/// Artifact trust key for `<workspace_root>/.tars/permissions.toml`.
+pub const TRUST_KIND_PERMISSIONS_TOML: &str = "permissions_toml";
+/// Artifact trust key for `<workspace_root>/.tars/agents/*.md`.
+pub const TRUST_KIND_WORKSPACE_AGENTS: &str = "workspace_agents";
+/// Artifact trust key for `<workspace_root>/.tars/mcp.json`.
+pub const TRUST_KIND_WORKSPACE_MCP: &str = "workspace_mcp";
+
 /// Generic failure returned by governance persistence port adapters.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -84,8 +91,10 @@ pub trait WorkspaceArtifactTrustStore: Send + Sync {
 /// Domain port for loading parsed user-level and workspace-level command permission rules.
 pub trait CommandRulesRepository: Send + Sync {
     /// Load validated command rules and optional raw UTF-8 source text for `rules_path`.
+    ///
+    /// Returns `Ok(None)` when `rules_path` does not exist.
     fn load_rules_file(
         &self,
         rules_path: &Path,
-    ) -> Result<(Vec<CommandRule>, String), GovernancePortError>;
+    ) -> Result<Option<(Vec<CommandRule>, String)>, GovernancePortError>;
 }

@@ -284,6 +284,16 @@ fn ring_one_domain_crates_have_zero_intra_crate_cycles() {
 }
 
 #[test]
+fn ring_two_infra_crates_have_zero_intra_crate_cycles() {
+    let root = workspace_root();
+    assert_zero_cycles(
+        "tars-config",
+        &root.join("crates/infra/config/src"),
+        &["crate::"],
+    );
+}
+
+#[test]
 fn legacy_crates_strictly_match_shrinking_allowlist() {
     let root = workspace_root();
 

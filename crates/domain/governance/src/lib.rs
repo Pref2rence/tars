@@ -20,13 +20,14 @@ pub use approval::{
 };
 pub use orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
 pub use ports::{
-    CommandRulesRepository, FolderTrustStore, GovernancePortError, WorkspaceAppendError,
+    CommandRulesRepository, FolderTrustStore, GovernancePortError, TRUST_KIND_PERMISSIONS_TOML,
+    TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP, WorkspaceAppendError,
     WorkspaceAppendOutcome, WorkspaceArtifactTrustStore, WorkspaceRulesAppender,
 };
 pub use rules::{
     CommandRule, CommandRuleSet, EvaluatedPermission, FORBIDDEN_SINGLE_WORD_ALLOW, RuleDecision,
     RuleMatch, apply_command_rule, is_forbidden_single_word_allow, parse_command,
-    suggest_command_prefixes,
+    suggest_command_prefixes, workspace_rules_diff,
 };
 pub use tars_kernel::policy::{
     ParsePermissionModeError, PermissionDecision, PermissionDecisionKind, PermissionMode,

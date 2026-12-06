@@ -4,14 +4,11 @@ use super::{SessionStore, StoreError, schema};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
+use tars_governance::ports::{FolderTrustStore, GovernancePortError, WorkspaceArtifactTrustStore};
+pub(crate) use tars_governance::ports::{
+    TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP,
+};
 use tars_kernel::policy::MAX_RULES_FILE_BYTES;
-
-/// Trust kind for `.tars/permissions.toml`.
-pub(crate) const TRUST_KIND_PERMISSIONS_TOML: &str = "permissions_toml";
-/// Trust kind for `.tars/agents/*.md`.
-pub(crate) const TRUST_KIND_WORKSPACE_AGENTS: &str = "workspace_agents";
-/// Trust kind for `.tars/mcp.json`.
-pub(crate) const TRUST_KIND_WORKSPACE_MCP: &str = "workspace_mcp";
 /// Maximum size of a `.tars/mcp.json` trust snapshot (1 MiB).
 const MAX_WORKSPACE_MCP_TRUST_BYTES: usize = 1024 * 1024;
 
@@ -22,6 +19,49 @@ pub struct TrustedWorkspaceFolder {
     pub workspace_root: PathBuf,
     /// Unix epoch timestamp in milliseconds when the folder was trusted.
     pub trusted_at_ms: i64,
+}
+
+impl FolderTrustStore for SessionStore {
+    fn is_folder_trusted(&self, workspace_root: &Path) -> Result<bool, GovernancePortError> {
+        self.is_workspace_folder_trusted(workspace_root)
+            .map_err(|err| GovernancePortError::new(err.to_string()))
+    }
+
+    fn set_folder_trusted(
+        &self,
+        workspace_root: &Path,
+        trusted: bool,
+    ) -> Result<(), GovernancePortError> {
+        if trusted {
+            self.trust_workspace_folder(workspace_root)
+                .map_err(|err| GovernancePortError::new(err.to_string()))
+        } else {
+            self.revoke_workspace_folder_trust(workspace_root)
+                .map(|_| ())
+                .map_err(|err| GovernancePortError::new(err.to_string()))
+        }
+    }
+}
+
+impl WorkspaceArtifactTrustStore for SessionStore {
+    fn read_trusted_snapshot(
+        &self,
+        workspace_root: &Path,
+        artifact_key: &str,
+    ) -> Result<Option<String>, GovernancePortError> {
+        self.read_workspace_trust(workspace_root, artifact_key)
+            .map_err(|err| GovernancePortError::new(err.to_string()))
+    }
+
+    fn write_trusted_snapshot(
+        &self,
+        workspace_root: &Path,
+        artifact_key: &str,
+        raw_text: &str,
+    ) -> Result<(), GovernancePortError> {
+        self.write_workspace_trust(workspace_root, artifact_key, raw_text)
+            .map_err(|err| GovernancePortError::new(err.to_string()))
+    }
 }
 
 impl SessionStore {

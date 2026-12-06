@@ -52,6 +52,8 @@ pub enum CredentialRef {
 pub const MIN_COMPACT_THRESHOLD: u8 = 10;
 /// Largest accepted automatic-compaction trigger percentage.
 pub const MAX_COMPACT_THRESHOLD: u8 = 95;
+/// Default per-operation and work execution timeout in seconds (`600`).
+pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 600;
 
 /// Validated sampling temperature in `0.0..=2.0` (`-0.0` normalized to `+0.0`).
 ///

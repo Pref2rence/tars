@@ -3,13 +3,17 @@
 //! Writes only credential environment variable names (`api_key_env`), never
 //! plaintext API keys, and refuses to overwrite an existing configuration file.
 
-use super::{Config, ConfigError, ConfigSource, toml_string, user_tars_dir};
-use crate::definition::{Provider, WorkspaceTool, valid_environment_name, valid_http_endpoint};
+use crate::error::ConfigError;
+use crate::file::{Config, ConfigSource};
 use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
-use crate::policy::PermissionMode;
+use crate::paths::{toml_string, user_tars_dir};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use tars_kernel::definition::{
+    Provider, WorkspaceTool, valid_environment_name, valid_http_endpoint,
+};
+use tars_kernel::policy::PermissionMode;
 
 /// Return the default user-level `config.toml` path under [`user_tars_dir`].
 pub fn default_config_path() -> Option<PathBuf> {
@@ -54,7 +58,7 @@ pub fn default_tools_for_sandbox(sandbox_available: bool) -> Vec<WorkspaceTool> 
 ///
 /// - On macOS: all seven [`WorkspaceTool`] capabilities (Seatbelt sandbox
 ///   available).
-/// - On Linux: adapts dynamically to [`crate::sandbox::Sandbox::open`]
+/// - On Linux: adapts dynamically to [`tars_sandbox::Sandbox::open`]
 ///   availability (all seven tools when `bwrap` + user namespaces succeed; the
 ///   five non-sandboxed tools when unavailable).
 /// - On other Unix platforms: directory listing, file reading, file finding,
@@ -66,7 +70,7 @@ pub fn default_tools_for_current_platform() -> Vec<WorkspaceTool> {
     if cfg!(target_os = "macos") {
         default_tools_for_sandbox(true)
     } else if cfg!(target_os = "linux") {
-        default_tools_for_sandbox(crate::sandbox::Sandbox::open().is_ok())
+        default_tools_for_sandbox(tars_sandbox::Sandbox::open().is_ok())
     } else {
         default_tools_for_sandbox(false)
     }
@@ -234,7 +238,7 @@ pub fn write_initial_config(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definition::CredentialRef;
+    use tars_kernel::definition::CredentialRef;
 
     fn sample_input(provider: Provider) -> OnboardingInput {
         OnboardingInput {
@@ -466,7 +470,7 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(tools, WorkspaceTool::ALL);
         } else if cfg!(target_os = "linux") {
-            let expected = default_tools_for_sandbox(crate::sandbox::Sandbox::open().is_ok());
+            let expected = default_tools_for_sandbox(tars_sandbox::Sandbox::open().is_ok());
             assert_eq!(tools, expected);
         } else if cfg!(unix) {
             assert_eq!(

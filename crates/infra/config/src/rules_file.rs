@@ -1,14 +1,18 @@
 //! Loading, strict validation, and TOML formatting for command permission rule files.
 
+use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
 use serde::Deserialize;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-pub(crate) use tars_governance::ports::{
-    WorkspaceAppendError, WorkspaceAppendOutcome, WorkspaceRulesAppender,
+use std::sync::Arc;
+use tars_governance::ports::{
+    CommandRulesRepository, GovernancePortError, TRUST_KIND_PERMISSIONS_TOML, WorkspaceAppendError,
+    WorkspaceAppendOutcome, WorkspaceArtifactTrustStore, WorkspaceRulesAppender,
 };
-pub use tars_governance::rules::FORBIDDEN_SINGLE_WORD_ALLOW;
-use tars_governance::rules::{CommandRule, RuleDecision, is_forbidden_single_word_allow};
-
+use tars_governance::rules::{CommandRule, RuleDecision};
+pub use tars_governance::rules::{
+    FORBIDDEN_SINGLE_WORD_ALLOW, is_forbidden_single_word_allow, workspace_rules_diff,
+};
 pub use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Maximum number of `[[command]]` rules allowed in a single rules file.
@@ -121,6 +125,21 @@ struct RawCommandRule {
     decision: RuleDecision,
     #[serde(default)]
     outside_sandbox: Option<bool>,
+}
+
+/// Filesystem/TOML repository adapter implementing [`CommandRulesRepository`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileCommandRulesRepository;
+
+impl CommandRulesRepository for FileCommandRulesRepository {
+    fn load_rules_file(
+        &self,
+        rules_path: &Path,
+    ) -> Result<Option<(Vec<CommandRule>, String)>, GovernancePortError> {
+        load_rules_file(rules_path)
+            .map(|opt| opt.map(|loaded| (loaded.rules, loaded.raw_text)))
+            .map_err(|err| GovernancePortError::new(err.to_string()))
+    }
 }
 
 /// Load and strictly validate a permissions rules file.
@@ -261,23 +280,20 @@ pub fn format_command_rule_block(rule: &CommandRule) -> String {
     out
 }
 
-/// Compute a unified diff between `previous_trusted` and `current_text` for
-/// `<workspace_root>/.tars/permissions.toml`.
-pub fn workspace_rules_diff(previous_trusted: &str, current_text: &str) -> String {
-    similar::TextDiff::from_lines(previous_trusted, current_text)
-        .unified_diff()
-        .context_radius(3)
-        .header("a/.tars/permissions.toml", "b/.tars/permissions.toml")
-        .to_string()
-}
-
-/// Adapter implementing [`WorkspaceRulesAppender`] using [`crate::store::SessionStore`].
+/// Adapter implementing [`WorkspaceRulesAppender`] using a [`WorkspaceArtifactTrustStore`].
 #[derive(Clone)]
-pub(crate) struct StoreWorkspaceRulesAppender {
-    pub(crate) store: crate::store::SessionStore,
+pub struct TrustBackedWorkspaceRulesAppender {
+    trust_store: Arc<dyn WorkspaceArtifactTrustStore>,
 }
 
-impl WorkspaceRulesAppender for StoreWorkspaceRulesAppender {
+impl TrustBackedWorkspaceRulesAppender {
+    /// Construct a [`TrustBackedWorkspaceRulesAppender`] backed by `trust_store`.
+    pub fn new(trust_store: Arc<dyn WorkspaceArtifactTrustStore>) -> Self {
+        Self { trust_store }
+    }
+}
+
+impl WorkspaceRulesAppender for TrustBackedWorkspaceRulesAppender {
     fn append_workspace_rules(
         &self,
         workspace_root: &Path,
@@ -286,7 +302,7 @@ impl WorkspaceRulesAppender for StoreWorkspaceRulesAppender {
     ) -> Result<WorkspaceAppendOutcome, WorkspaceAppendError> {
         append_workspace_rules_file(
             workspace_root,
-            &self.store,
+            self.trust_store.as_ref(),
             expected_trusted_text,
             new_rules,
         )
@@ -296,12 +312,12 @@ impl WorkspaceRulesAppender for StoreWorkspaceRulesAppender {
 /// Safely append `new_rules` to `<workspace_root>/.tars/permissions.toml` with
 /// TOCTOU verification against `expected_trusted_text`, `.tars/.gitignore`
 /// creation (without overwriting an existing `.gitignore`), full TOML validation,
-/// atomic replacement, and Store trust synchronization.
+/// atomic replacement, and trust-store synchronization.
 ///
 /// Never touches `<user_tars_dir>/permissions.toml`.
-pub(crate) fn append_workspace_rules_file(
+pub fn append_workspace_rules_file(
     workspace_root: &Path,
-    store: &crate::store::SessionStore,
+    trust_store: &dyn WorkspaceArtifactTrustStore,
     expected_trusted_text: Option<&str>,
     new_rules: &[CommandRule],
 ) -> Result<WorkspaceAppendOutcome, WorkspaceAppendError> {
@@ -389,16 +405,16 @@ pub(crate) fn append_workspace_rules_file(
     std::fs::create_dir_all(&dot_tars).map_err(|_| WorkspaceAppendError::Failed)?;
     ensure_dot_tars_gitignore(&dot_tars).map_err(|_| WorkspaceAppendError::Failed)?;
 
-    crate::fs_atomic::atomic_write_bytes(
+    atomic_write_bytes(
         &rules_path,
         Some(".permissions.toml.pending-"),
         new_text.as_bytes(),
-        crate::fs_atomic::ReplaceMode::Overwrite,
+        ReplaceMode::Overwrite,
     )
     .map_err(|_| WorkspaceAppendError::Failed)?;
 
-    store
-        .write_workspace_rules_trust(workspace_root, &new_text)
+    trust_store
+        .write_trusted_snapshot(workspace_root, TRUST_KIND_PERMISSIONS_TOML, &new_text)
         .map_err(|_| WorkspaceAppendError::Failed)?;
 
     Ok(WorkspaceAppendOutcome {

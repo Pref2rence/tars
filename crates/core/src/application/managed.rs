@@ -702,9 +702,11 @@ impl ManagedSession {
                     .as_ref()
                     .map(|store| crate::permission::WorkspaceRulesBackend {
                         workspace_root: snapshot.workspace_root,
-                        appender: Arc::new(crate::permission::rules::StoreWorkspaceRulesAppender {
-                            store: store.clone(),
-                        }),
+                        appender: Arc::new(
+                            tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(
+                                Arc::new(store.clone()),
+                            ),
+                        ),
                         trusted: true,
                         trusted_raw_text: Some(snapshot.raw_text),
                     });

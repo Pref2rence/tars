@@ -1347,7 +1347,7 @@ fn prelude_and_skills_reject_same_level_conflicts_and_missing_or_wrong_type_expl
 
 #[test]
 fn user_tars_dir_prefers_absolute_tars_home_and_falls_back_to_dot_tars() {
-    use super::file::resolve_user_tars_dir;
+    use super::resolve_user_tars_dir;
     use std::path::{Path, PathBuf};
 
     let tars_home = std::env::temp_dir().join("tars-home-override");
@@ -2427,7 +2427,7 @@ fn tui_theme_parses_all_variants_defaults_to_auto_and_rejects_invalid_or_unknown
 
 #[test]
 fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_from_config_load() {
-    use super::mcp_manage::{
+    use super::{
         list_configured_mcp_servers, list_mcp_servers, remove_mcp_server,
         resolve_mcp_config_path_with_env, upsert_mcp_server,
     };
