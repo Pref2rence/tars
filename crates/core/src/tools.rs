@@ -31,9 +31,9 @@ pub(crate) use execute::TestGate;
 pub use execute::WorkspaceTools;
 pub(crate) use execute::workspace_tool_definition;
 #[cfg(test)]
-pub(crate) use lifecycle::BatchPrepareState;
+pub(crate) use lifecycle::{BatchPrepareState, ToolCallIntent};
 pub(crate) use lifecycle::{
-    ExecutionGrant, ManagedTool, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata,
+    ExecutionGrant, ManagedTool, ReadOnlyManagedTool, managed_tool_metadata,
 };
 #[cfg(test)]
 pub use resources::ToolMetrics;

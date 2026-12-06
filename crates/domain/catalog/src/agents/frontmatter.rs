@@ -1,7 +1,7 @@
 use super::types::{AgentDiagnosticKind, AgentModelConfig};
-use crate::definition::{BuiltinTool, Temperature};
-use crate::events::AgentInteraction;
 use std::collections::HashSet;
+use tars_kernel::definition::{BuiltinTool, Temperature};
+use tars_kernel::ids::AgentInteraction;
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 1024;

@@ -551,3 +551,38 @@ pub(crate) fn argument_summary(value: &serde_json::Value) -> String {
         text.to_owned()
     }
 }
+
+impl tars_kernel::ports::ToolProgressPort for ToolReporter {
+    fn waiting(&self, call: &ToolCallContext) {
+        ToolReporter::waiting(self, call);
+    }
+
+    fn running(&self, call: &ToolCallContext) {
+        ToolReporter::running(self, call);
+    }
+
+    fn returned(&self, call: &ToolCallContext, status: ToolResultStatus) {
+        ToolReporter::returned(self, call, status);
+    }
+
+    fn record_permission_decision(
+        &self,
+        call: &ToolCallContext,
+        invocation: &InvocationId,
+        decision: crate::policy::PermissionDecision,
+    ) {
+        ToolReporter::record_permission_decision(self, call, invocation, decision);
+    }
+
+    fn spawn_blocking_erased(
+        &self,
+        operation: tars_kernel::ports::BoxedBlockingJob,
+    ) -> tars_kernel::ports::BoxedBlockingJoin {
+        let handle = ToolReporter::spawn_blocking(self, operation);
+        Box::pin(async move {
+            handle
+                .await
+                .map_err(|_| tars_kernel::ports::BlockingTaskError)
+        })
+    }
+}

@@ -6,11 +6,11 @@
 #![deny(missing_docs)]
 
 pub mod agent;
-pub mod agents;
+pub use tars_catalog::agents;
 pub mod application;
 pub(crate) mod assembly;
 pub mod collaboration;
-pub mod commands;
+pub use tars_catalog::commands;
 pub mod compact;
 pub mod config;
 pub mod definition;
@@ -28,7 +28,7 @@ pub mod prelude;
 pub mod reminder;
 pub use tars_sandbox as sandbox;
 pub mod session;
-pub mod skills;
+pub use tars_catalog::skills;
 mod store;
 pub use tars_kernel::time;
 pub(crate) mod tools;

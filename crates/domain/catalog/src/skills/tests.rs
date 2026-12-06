@@ -241,6 +241,41 @@ fn symlinked_skill_dirs_work_while_escaping_skill_md_and_resource_cycles_are_gua
     );
 }
 
+struct NoopToolProgressPort;
+
+impl tars_kernel::ports::ToolProgressPort for NoopToolProgressPort {
+    fn waiting(&self, _call: &causa::kernel::ToolCallContext) {}
+
+    fn running(&self, _call: &causa::kernel::ToolCallContext) {}
+
+    fn returned(
+        &self,
+        _call: &causa::kernel::ToolCallContext,
+        _status: causa::kernel::ToolResultStatus,
+    ) {
+    }
+
+    fn record_permission_decision(
+        &self,
+        _call: &causa::kernel::ToolCallContext,
+        _invocation: &causa::kernel::InvocationId,
+        _decision: tars_kernel::policy::PermissionDecision,
+    ) {
+    }
+
+    fn spawn_blocking_erased(
+        &self,
+        operation: tars_kernel::ports::BoxedBlockingJob,
+    ) -> tars_kernel::ports::BoxedBlockingJoin {
+        let handle = tokio::task::spawn_blocking(operation);
+        Box::pin(async move {
+            handle
+                .await
+                .map_err(|_| tars_kernel::ports::BlockingTaskError)
+        })
+    }
+}
+
 fn make_load_skill_tool(
     registry: SkillRegistry,
 ) -> (
@@ -250,17 +285,10 @@ fn make_load_skill_tool(
 ) {
     let shared_reg = Arc::new(RwLock::new(registry));
     let loaded = Arc::new(LoadedSkillsState::new());
-    let reporter = crate::session::ToolReporter::new(
-        crate::session::WorkRef {
-            conversation_id: "0190a000-0000-7000-8000-000000000099".into(),
-            turn_id: causa::kernel::TurnId::new("t-skill"),
-        },
-        tokio::sync::broadcast::channel(16).0,
-    );
     let tool = Arc::new(LoadSkillTool::new(
         shared_reg.clone(),
         loaded.clone(),
-        reporter,
+        Arc::new(NoopToolProgressPort),
         10,
     ));
     (tool, loaded, shared_reg)
@@ -322,7 +350,7 @@ async fn test_si06_load_skill_reads_external_dir_dedups_reloads_and_lists_availa
     let discovery = SkillDiscovery::discover(std::slice::from_ref(&external_dir), None, false);
     let (tool, _loaded, _reg) = make_load_skill_tool(discovery.registry);
     let metadata = tool.metadata();
-    assert!(metadata.contains::<Arc<dyn crate::tools::ManagedTool>>());
+    assert!(metadata.contains::<Arc<dyn tars_kernel::tool::ManagedTool>>());
     assert!(!metadata.contains::<causa::extension::McpToolAnnotations>());
 
     let control = CallControl::new(CancellationToken::new(), None);

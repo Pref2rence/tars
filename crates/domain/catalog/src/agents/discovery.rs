@@ -4,11 +4,11 @@ use super::types::{
     AgentDiagnostic, AgentDiagnosticKind, AgentDiscovery, AgentPreset, AgentPresetSource,
     AgentRegistry, WorkspaceAgentsSnapshot,
 };
-use crate::events::AgentInteraction;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use tars_kernel::ids::AgentInteraction;
 use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Maximum size in bytes accepted for a single agent `.md` definition file (1 MiB).

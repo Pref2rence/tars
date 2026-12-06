@@ -1,31 +1,28 @@
 //! Permission modes, approval channels, and execution pipeline orchestrator.
 
-mod approval;
-mod orchestrator;
 pub mod rules;
-mod view;
 
 pub use crate::policy::{
     ParsePermissionModeError, PermissionDecision, PermissionDecisionKind, PermissionMode,
     RuleScope, RuleSource, ToolPermissionClass, WriteAction, escape_untrusted_text,
 };
-pub(crate) use approval::ApprovalsHub;
-pub use approval::{
+pub use rules::{
+    CommandRule, CommandRuleSet, RuleDecision, RuleMatch, parse_command, suggest_command_prefixes,
+};
+pub(crate) use tars_governance::approval::ApprovalsHub;
+pub use tars_governance::approval::{
     ApprovalDecision, ApprovalOrigin, ApprovalReceiver, ApprovalReply, ApprovalRequest,
     ApprovalSubject, ClarificationAnswer, ClarificationDecision, ClarificationOption,
     ClarificationQuestion, ClarificationReceiver, ClarificationReply, ClarificationRequest,
     CommandTarget, command_body,
 };
-pub use rules::{
-    CommandRule, CommandRuleSet, RuleDecision, RuleMatch, parse_command, suggest_command_prefixes,
-};
-pub use view::PermissionView;
+pub(crate) use tars_governance::orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
+pub use tars_governance::view::PermissionView;
+pub(crate) use tars_governance::view::{PermissionHub, WorkspaceRulesBackend};
 
 #[cfg(test)]
 #[cfg_attr(not(unix), allow(unused_imports))]
 use crate::policy::{PermissionVerdict, decide};
-pub(crate) use orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
-pub(crate) use view::{PermissionHub, WorkspaceRulesBackend};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;

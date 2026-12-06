@@ -1,0 +1,27 @@
+[package]
+name = "tars-governance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pure domain permission governance, command rules evaluation, and approval orchestration for TARS"
+
+[features]
+# Explicit test seams (test constructors and post-prepare hooks). Enabled only
+# from a consumer's [dev-dependencies]; normal and release builds omit them.
+test-support = []
+
+[dependencies]
+tars-kernel.workspace = true
+causa.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+uuid.workspace = true

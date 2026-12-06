@@ -2453,6 +2453,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars-catalog"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "causa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tars-kernel",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "tars-cli"
 version = "0.3.0"
 dependencies = [
@@ -2490,6 +2507,8 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "tar",
+ "tars-catalog",
+ "tars-governance",
  "tars-kernel",
  "tars-sandbox",
  "tempfile",
@@ -2499,6 +2518,20 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "tars-governance"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "causa",
+ "serde",
+ "serde_json",
+ "tars-kernel",
+ "thiserror",
+ "tokio",
  "uuid",
 ]
 

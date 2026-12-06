@@ -1,12 +1,11 @@
 //! Shared instance permission state, views, and control handles.
 
 use super::approval::{ApprovalReceiver, ApprovalsHub, ClarificationReceiver};
-use super::rules::{
-    CommandRule, CommandRuleSet, RuleDecision, WorkspaceAppendError, append_workspace_rules_file,
-};
-use crate::policy::PermissionMode;
+use super::ports::{WorkspaceAppendError, WorkspaceRulesAppender};
+use super::rules::{CommandRule, CommandRuleSet, RuleDecision};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use tars_kernel::policy::PermissionMode;
 
 struct PermissionStateInner {
     mode: PermissionMode,
@@ -45,20 +44,20 @@ impl PermissionView {
 
 /// Backend state for safely appending rules to `<workspace_root>/.tars/permissions.toml`.
 #[derive(Clone)]
-pub(crate) struct WorkspaceRulesBackend {
+pub struct WorkspaceRulesBackend {
     /// Canonical workspace root path.
-    pub(crate) workspace_root: PathBuf,
-    /// Persistent Store used to synchronize workspace trust records.
-    pub(crate) store: crate::store::SessionStore,
+    pub workspace_root: PathBuf,
+    /// Domain port used to persist new rules and synchronize workspace trust records.
+    pub appender: Arc<dyn WorkspaceRulesAppender>,
     /// Whether the workspace rules file is currently trusted by the user.
-    pub(crate) trusted: bool,
+    pub trusted: bool,
     /// Exact raw UTF-8 text of `.tars/permissions.toml` last trusted by this session,
     /// or `None` when the file did not exist when trusted/opened.
-    pub(crate) trusted_raw_text: Option<String>,
+    pub trusted_raw_text: Option<String>,
 }
 
 /// Instance-level hub managing permission mode state, revisions, rules, and approvals.
-pub(crate) struct PermissionHub {
+pub struct PermissionHub {
     state: Arc<RwLock<PermissionStateInner>>,
     approvals: Arc<ApprovalsHub>,
     rules: Arc<RwLock<CommandRuleSet>>,
@@ -66,12 +65,14 @@ pub(crate) struct PermissionHub {
 }
 
 impl PermissionHub {
-    #[cfg(test)]
-    pub(crate) fn new(initial_mode: PermissionMode) -> Self {
+    /// Construct a [`PermissionHub`] with empty command rules for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn new(initial_mode: PermissionMode) -> Self {
         Self::with_rules_and_backend(initial_mode, CommandRuleSet::new(), None)
     }
 
-    pub(crate) fn with_rules_and_backend(
+    /// Construct a [`PermissionHub`] with preloaded command rules and optional workspace persistence backend.
+    pub fn with_rules_and_backend(
         initial_mode: PermissionMode,
         rules: CommandRuleSet,
         workspace_backend: Option<WorkspaceRulesBackend>,
@@ -84,7 +85,8 @@ impl PermissionHub {
         )
     }
 
-    pub(crate) fn with_shared_approvals(
+    /// Construct a [`PermissionHub`] sharing an existing [`ApprovalsHub`].
+    pub fn with_shared_approvals(
         initial_mode: PermissionMode,
         rules: CommandRuleSet,
         workspace_backend: Option<WorkspaceRulesBackend>,
@@ -101,14 +103,16 @@ impl PermissionHub {
         }
     }
 
-    pub(crate) fn view(&self) -> PermissionView {
+    /// Return a cloneable read-only [`PermissionView`] of mode, revision, and rules.
+    pub fn view(&self) -> PermissionView {
         PermissionView {
             state: self.state.clone(),
             rules: self.rules.clone(),
         }
     }
 
-    pub(crate) fn can_save_workspace_rule(&self) -> bool {
+    /// Return `true` when persistent workspace rules saving is currently authorized.
+    pub fn can_save_workspace_rule(&self) -> bool {
         self.workspace_backend
             .lock()
             .expect("workspace rules backend lock")
@@ -116,7 +120,8 @@ impl PermissionHub {
             .is_some_and(|backend| backend.trusted)
     }
 
-    pub(crate) fn trust_workspace_rules(&self, rules: Vec<CommandRule>, raw_text: String) {
+    /// Mark workspace rules as trusted and install their parsed rule entries.
+    pub fn trust_workspace_rules(&self, rules: Vec<CommandRule>, raw_text: String) {
         let mut backend = self
             .workspace_backend
             .lock()
@@ -131,7 +136,8 @@ impl PermissionHub {
             .set_workspace_rules(rules);
     }
 
-    pub(crate) fn add_session_rules(&self, prefixes: &[Vec<String>], outside_sandbox: bool) {
+    /// Add session-scoped `Allow` command rules for `prefixes`.
+    pub fn add_session_rules(&self, prefixes: &[Vec<String>], outside_sandbox: bool) {
         let mut guard = self.rules.write().expect("command rules lock");
         for prefix in prefixes {
             guard.add_session_rule(CommandRule {
@@ -142,7 +148,8 @@ impl PermissionHub {
         }
     }
 
-    pub(crate) fn remove_session_rule(&self, index: usize) -> bool {
+    /// Remove the session-scoped rule at `index`, returning `true` if one existed.
+    pub fn remove_session_rule(&self, index: usize) -> bool {
         self.rules
             .write()
             .expect("command rules lock")
@@ -150,14 +157,16 @@ impl PermissionHub {
             .is_some()
     }
 
-    pub(crate) fn clear_session_rules(&self) -> usize {
+    /// Clear all session-scoped command rules and return how many were removed.
+    pub fn clear_session_rules(&self) -> usize {
         let mut guard = self.rules.write().expect("command rules lock");
         let count = guard.session_rules().len();
         guard.clear_session_rules();
         count
     }
 
-    pub(crate) fn append_workspace_rules(
+    /// Persist `Allow` rules for `prefixes` through the workspace appender port and update in-memory rules.
+    pub fn append_workspace_rules(
         &self,
         prefixes: &[Vec<String>],
         outside_sandbox: bool,
@@ -180,9 +189,8 @@ impl PermissionHub {
                 outside_sandbox,
             })
             .collect();
-        let outcome = append_workspace_rules_file(
+        let outcome = backend.appender.append_workspace_rules(
             &backend.workspace_root,
-            &backend.store,
             backend.trusted_raw_text.as_deref(),
             &candidate_rules,
         )?;
@@ -194,25 +202,30 @@ impl PermissionHub {
         Ok(())
     }
 
-    pub(crate) fn command_rules(&self) -> CommandRuleSet {
+    /// Return a cloned snapshot of the active command rule layers.
+    pub fn command_rules(&self) -> CommandRuleSet {
         self.rules.read().expect("command rules lock").clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_rules(&self, rules: CommandRuleSet) {
+    /// Replace the active [`CommandRuleSet`] in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_rules(&self, rules: CommandRuleSet) {
         *self.rules.write().expect("command rules lock") = rules;
     }
 
-    pub(crate) fn approvals(&self) -> Arc<ApprovalsHub> {
+    /// Return the underlying [`ApprovalsHub`] shared with session confirmation prompts.
+    pub fn approvals(&self) -> Arc<ApprovalsHub> {
         self.approvals.clone()
     }
 
-    pub(crate) fn get(&self) -> (PermissionMode, u64) {
+    /// Read the active permission mode and monotonic revision counter.
+    pub fn get(&self) -> (PermissionMode, u64) {
         let guard = self.state.read().expect("permission lock");
         (guard.mode, guard.revision)
     }
 
-    pub(crate) fn set(&self, mode: PermissionMode) -> (PermissionMode, u64) {
+    /// Update the active permission mode, bumping the revision when it changes.
+    pub fn set(&self, mode: PermissionMode) -> (PermissionMode, u64) {
         let mut guard = self.state.write().expect("permission lock");
         if guard.mode != mode {
             guard.mode = mode;
@@ -221,11 +234,13 @@ impl PermissionHub {
         (guard.mode, guard.revision)
     }
 
-    pub(crate) fn connect_approvals(&self) -> ApprovalReceiver {
+    /// Connect the active approval request receiver.
+    pub fn connect_approvals(&self) -> ApprovalReceiver {
         self.approvals.connect()
     }
 
-    pub(crate) fn connect_clarifications(&self) -> ClarificationReceiver {
+    /// Connect the active clarification request receiver.
+    pub fn connect_clarifications(&self) -> ClarificationReceiver {
         self.approvals.connect_clarifications()
     }
 }

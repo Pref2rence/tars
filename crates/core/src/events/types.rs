@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
+pub use tars_kernel::ids::{AgentInteraction, ParseAgentInteractionError};
 pub use tars_kernel::sources::TASK_NOTIFICATION_SOURCE;
 
 /// Default maximum inline body bytes for a single rendered `<task-notification>`.
@@ -32,49 +33,6 @@ pub const DEFAULT_MAX_ACTIVE_OPS_PER_AGENT: usize = 4;
 
 /// Default maximum concurrent active child operations across a single session.
 pub const DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION: usize = 4;
-
-/// Error returned when parsing an unrecognized [`AgentInteraction`] string.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown agent interaction: '{0}' (expected 'single_work' or 'reusable')")]
-pub struct ParseAgentInteractionError(pub String);
-
-/// Interaction lifetime policy of a session agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentInteraction {
-    /// Agent accepts a single initial operation and does not accept follow-up `message_agent` calls.
-    SingleWork,
-    /// Agent retains its context and can accept follow-up `message_agent` operations when idle.
-    Reusable,
-}
-
-impl AgentInteraction {
-    /// Canonical `snake_case` database and wire representation.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SingleWork => "single_work",
-            Self::Reusable => "reusable",
-        }
-    }
-}
-
-impl fmt::Display for AgentInteraction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for AgentInteraction {
-    type Err = ParseAgentInteractionError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "single_work" => Ok(Self::SingleWork),
-            "reusable" => Ok(Self::Reusable),
-            other => Err(ParseAgentInteractionError(other.to_owned())),
-        }
-    }
-}
 
 /// Error returned when parsing an unrecognized [`OperationExecutionMode`] string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

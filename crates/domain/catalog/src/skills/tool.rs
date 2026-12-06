@@ -1,9 +1,6 @@
 use super::discovery::{BoundedReadError, collect_resources, read_bounded_file, sha256_hex};
 use super::frontmatter::parse_skill_document;
 use super::types::{SkillEntry, SkillRegistry, SkillResources};
-use crate::definition::BuiltinTool;
-use crate::policy::escape_untrusted_text;
-use crate::session::ToolReporter;
 use async_trait::async_trait;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, ContentPart, ContextBlock, ProcessorContext,
@@ -16,15 +13,19 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use tars_kernel::definition::BuiltinTool;
+use tars_kernel::policy::{ToolPermissionClass, escape_untrusted_text};
+use tars_kernel::ports::{ToolProgressPort, spawn_supervised_blocking};
+use tars_kernel::tool::{ManagedTool, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata};
 use tokio_util::sync::CancellationToken;
 
 pub use tars_kernel::sources::SKILL_SOURCE;
 
 /// Name of the built-in read-only skill loading tool.
-pub(crate) const LOAD_SKILL_TOOL_NAME: &str = BuiltinTool::LoadSkill.name();
+pub const LOAD_SKILL_TOOL_NAME: &str = BuiltinTool::LoadSkill.name();
 
 /// Hard upper bound in bytes for a single `SKILL.md` read by `load_skill` (64 KiB).
-pub(crate) const MAX_LOAD_SKILL_BYTES: usize = 64 * 1024;
+pub const MAX_LOAD_SKILL_BYTES: usize = 64 * 1024;
 
 const SKILL_FILE_NAME: &str = "SKILL.md";
 
@@ -33,7 +34,7 @@ const SKILL_FILE_NAME: &str = "SKILL.md";
 /// The parameter schema deliberately omits any skill list `enum` so adding,
 /// editing, or removing skills at runtime does not mutate tool declarations or
 /// invalidate provider prompt caches.
-pub(crate) fn load_skill_tool_definition() -> ToolDefinition {
+pub fn load_skill_tool_definition() -> ToolDefinition {
     ToolDefinition::new(
         LOAD_SKILL_TOOL_NAME,
         "Load the full instructions for an available skill by its exact name from <available_skills>.",
@@ -53,24 +54,27 @@ pub(crate) fn load_skill_tool_definition() -> ToolDefinition {
 
 /// Snapshot of one loaded skill's active block and content hash in `Context`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LoadedSkillRecord {
-    pub(crate) sha256: String,
-    pub(crate) block_id: BlockId,
+pub struct LoadedSkillRecord {
+    /// Lowercase SHA-256 hex digest of the loaded `SKILL.md` content.
+    pub sha256: String,
+    /// Block identifier of the active skill block in `Context`.
+    pub block_id: BlockId,
 }
 
 /// Session-shared view of skills currently present (un-summarized) in `Context`.
 #[derive(Debug, Default)]
-pub(crate) struct LoadedSkillsState {
+pub struct LoadedSkillsState {
     entries: RwLock<HashMap<String, LoadedSkillRecord>>,
 }
 
 impl LoadedSkillsState {
-    pub(crate) fn new() -> Self {
+    /// Construct an empty loaded-skills state view.
+    pub fn new() -> Self {
         Self::default()
     }
 
     /// Rebuilds the view from `blocks`, keeping each skill's newest active block.
-    pub(crate) fn sync_from_context(&self, blocks: &[ContextBlock]) {
+    pub fn sync_from_context(&self, blocks: &[ContextBlock]) {
         let mut next = HashMap::new();
         for block in blocks {
             if let Some((name, sha256)) = parse_standalone_skill_block(block) {
@@ -94,7 +98,8 @@ impl LoadedSkillsState {
         *self.entries.write().expect("loaded skills lock") = next;
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<LoadedSkillRecord> {
+    /// Look up the active [`LoadedSkillRecord`] for `name`, if currently loaded.
+    pub fn get(&self, name: &str) -> Option<LoadedSkillRecord> {
         self.entries
             .read()
             .expect("loaded skills lock")
@@ -102,12 +107,8 @@ impl LoadedSkillsState {
             .cloned()
     }
 
-    pub(crate) fn record(
-        &self,
-        name: impl Into<String>,
-        sha256: impl Into<String>,
-        block_id: BlockId,
-    ) {
+    /// Record or replace the active block identifier and SHA-256 digest for `name`.
+    pub fn record(&self, name: impl Into<String>, sha256: impl Into<String>, block_id: BlockId) {
         self.entries.write().expect("loaded skills lock").insert(
             name.into(),
             LoadedSkillRecord {
@@ -121,7 +122,7 @@ impl LoadedSkillsState {
     ///
     /// Returns `Some(existing)` when the same hash is already present; otherwise
     /// inserts `(sha256, block_id)` and returns `None`.
-    pub(crate) fn record_if_changed(
+    pub fn record_if_changed(
         &self,
         name: &str,
         sha256: &str,
@@ -145,12 +146,13 @@ impl LoadedSkillsState {
 }
 
 /// Post-execution processor updating [`LoadedSkillsState`] with confirmed `ToolResult` block IDs.
-pub(crate) struct LoadedSkillTrackerProcessor {
+pub struct LoadedSkillTrackerProcessor {
     loaded: Arc<LoadedSkillsState>,
 }
 
 impl LoadedSkillTrackerProcessor {
-    pub(crate) fn new(loaded: Arc<LoadedSkillsState>) -> Self {
+    /// Construct a post-execution tracker bound to `loaded`.
+    pub fn new(loaded: Arc<LoadedSkillsState>) -> Self {
         Self { loaded }
     }
 }
@@ -178,7 +180,7 @@ impl ToolBatchProcessor for LoadedSkillTrackerProcessor {
 }
 
 /// Returns `true` when `output` carries `tars:skill` provenance metadata.
-pub(crate) fn is_skill_tool_output(output: &ToolOutput) -> bool {
+pub fn is_skill_tool_output(output: &ToolOutput) -> bool {
     output
         .meta
         .as_ref()
@@ -201,7 +203,7 @@ fn extract_skill_meta_and_text(output: &ToolOutput) -> Option<(String, String, &
 }
 
 /// Extracts `(name, sha256, promoted_text)` if `block` is a full `load_skill` `ToolResult`.
-pub(crate) fn parse_tool_result_skill(block: &ContextBlock) -> Option<(String, String, String)> {
+pub fn parse_tool_result_skill(block: &ContextBlock) -> Option<(String, String, String)> {
     let BlockContent::ToolResult(result) = block.content() else {
         return None;
     };
@@ -214,7 +216,7 @@ pub(crate) fn parse_tool_result_skill(block: &ContextBlock) -> Option<(String, S
 }
 
 /// Extracts `(name, sha256)` if `block` is a standalone `Role::User` `tars:skill` block.
-pub(crate) fn parse_standalone_skill_block(block: &ContextBlock) -> Option<(String, String)> {
+pub fn parse_standalone_skill_block(block: &ContextBlock) -> Option<(String, String)> {
     if block.meta().source.as_deref() != Some(SKILL_SOURCE) {
         return None;
     }
@@ -240,7 +242,7 @@ pub fn skill_block_name(block: &ContextBlock) -> Option<String> {
 }
 
 /// Builds a standalone `Role::User` `tars:skill` block from promoted `<skill_content>` text.
-pub(crate) fn make_standalone_skill_block(promoted_text: String) -> ContextBlock {
+pub fn make_standalone_skill_block(promoted_text: String) -> ContextBlock {
     ContextBlock::new(
         BlockId::new(uuid::Uuid::now_v7()),
         BlockContent::text(Role::User, promoted_text),
@@ -325,18 +327,19 @@ struct LoadSkillParams {
 }
 
 /// Built-in read-only allowlisted tool loading a skill's `SKILL.md` by exact name.
-pub(crate) struct LoadSkillTool {
+pub struct LoadSkillTool {
     registry: Arc<RwLock<SkillRegistry>>,
     loaded: Arc<LoadedSkillsState>,
-    reporter: ToolReporter,
+    reporter: Arc<dyn ToolProgressPort>,
     timeout_secs: u64,
 }
 
 impl LoadSkillTool {
-    pub(crate) fn new(
+    /// Construct a `load_skill` tool backed by `registry`, `loaded`, and `reporter`.
+    pub fn new(
         registry: Arc<RwLock<SkillRegistry>>,
         loaded: Arc<LoadedSkillsState>,
-        reporter: ToolReporter,
+        reporter: Arc<dyn ToolProgressPort>,
         timeout_secs: u64,
     ) -> Self {
         Self {
@@ -530,10 +533,10 @@ fn read_and_verify_skill(
 }
 
 #[async_trait]
-impl crate::tools::ManagedTool for LoadSkillTool {
-    fn classify(&self, _arguments: &serde_json::Value) -> crate::tools::ToolCallIntent {
-        crate::tools::ToolCallIntent {
-            class: crate::policy::ToolPermissionClass::KnownReadOnly,
+impl ManagedTool for LoadSkillTool {
+    fn classify(&self, _arguments: &serde_json::Value) -> ToolCallIntent {
+        ToolCallIntent {
+            class: ToolPermissionClass::KnownReadOnly,
             command_subject: None,
         }
     }
@@ -546,7 +549,7 @@ impl Tool for LoadSkillTool {
     }
 
     fn metadata(&self) -> causa::kernel::ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        managed_tool_metadata(Arc::new(ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -598,9 +601,9 @@ impl Tool for LoadSkillTool {
         let worker_control = control.clone();
         let worker_dropped = dropped.clone();
         let loaded = self.loaded.clone();
-        let reporter = self.reporter.clone();
+        let reporter = Arc::clone(&self.reporter);
         let call_owned = call.clone();
-        let task = self.reporter.spawn_blocking(move || {
+        let task = spawn_supervised_blocking(self.reporter.as_ref(), move || {
             let stopped_fn = || worker_dropped.is_cancelled() || worker_control.check().is_err();
             if stopped_fn() {
                 return LoadOutcome::Stopped;

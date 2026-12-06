@@ -1402,7 +1402,7 @@ async fn unprepared_preview_in_ask_mode_records_unprepared_decision() {
         let perm_hub = Arc::new(crate::permission::PermissionHub::new(PermissionMode::Ask));
         let _rx = perm_hub.connect_approvals();
         let processor =
-            crate::permission::ToolPolicyProcessor::new(work, reporter.clone(), perm_hub);
+            crate::permission::ToolPolicyProcessor::new(work, Arc::new(reporter.clone()), perm_hub);
 
         let mut batch = ToolBatch::new(vec![call.clone()]).unwrap();
         let declaration_order = [call.call_block_id];
@@ -3766,7 +3766,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
                 [ToolDescription::new(tool.definition()).with_metadata(tool.metadata())];
             let ctx = ProcessorContext::new(&turn_id, RoundId(0), &decl, &control)
                 .with_tools(&bound_desc);
-            let processor = ToolPolicyProcessor::new(work, reporter.clone(), perm_hub);
+            let processor = ToolPolicyProcessor::new(work, Arc::new(reporter.clone()), perm_hub);
             processor.process(&mut batch, &ctx).await.unwrap();
 
             let proc_decision = reporter.snapshot().calls[0]
@@ -3851,7 +3851,7 @@ async fn rc03_orchestrator_evaluates_modes_rules_and_routes_consistently() {
         let bound_desc = [ToolDescription::new(tool.definition()).with_metadata(tool.metadata())];
         let ctx =
             ProcessorContext::new(&turn_id, RoundId(0), &decl, &control).with_tools(&bound_desc);
-        ToolPolicyProcessor::new(work, reporter.clone(), perm_hub.clone())
+        ToolPolicyProcessor::new(work, Arc::new(reporter.clone()), perm_hub.clone())
             .process(&mut batch, &ctx)
             .await
             .unwrap();
@@ -4602,7 +4602,7 @@ async fn tl10_call_attachments_clear_on_cancel_and_reject_in_batch() {
 
     let control = CallControl::new(cancel_token, None);
     let ctx = ProcessorContext::new(&turn_id, RoundId(0), &decl, &control).with_tools(&bound_desc);
-    ToolPolicyProcessor::new(work, reporter, perm_hub)
+    ToolPolicyProcessor::new(work, Arc::new(reporter), perm_hub)
         .process(&mut batch, &ctx)
         .await
         .unwrap();

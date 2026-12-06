@@ -1,0 +1,25 @@
+[package]
+name = "tars-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pure domain catalog of agent presets, custom slash commands, and skills for TARS"
+
+[dependencies]
+tars-kernel.workspace = true
+causa.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+causa = { workspace = true, features = ["extensions"] }
+tempfile.workspace = true
+tokio.workspace = true

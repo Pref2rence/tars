@@ -1,7 +1,10 @@
 //! Shared foundational identifiers, references, and external-tool source selectors.
 
 use causa::kernel::{BlockId, TurnId};
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 /// Application-supplied conversation identity; this is not an access credential.
@@ -196,4 +199,47 @@ pub fn parse_managed_media_sha256(reference: &str) -> Option<&str> {
 /// Return whether `reference` is a canonical `media:sha256:<64hex>` reference.
 pub fn is_managed_media_ref(reference: &str) -> bool {
     parse_managed_media_sha256(reference).is_some()
+}
+
+/// Error returned when parsing an unrecognized [`AgentInteraction`] string.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown agent interaction: '{0}' (expected 'single_work' or 'reusable')")]
+pub struct ParseAgentInteractionError(pub String);
+
+/// Interaction lifetime policy of a session agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentInteraction {
+    /// Agent accepts a single initial operation and does not accept follow-up `message_agent` calls.
+    SingleWork,
+    /// Agent retains its context and can accept follow-up `message_agent` operations when idle.
+    Reusable,
+}
+
+impl AgentInteraction {
+    /// Canonical `snake_case` database and wire representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SingleWork => "single_work",
+            Self::Reusable => "reusable",
+        }
+    }
+}
+
+impl fmt::Display for AgentInteraction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AgentInteraction {
+    type Err = ParseAgentInteractionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "single_work" => Ok(Self::SingleWork),
+            "reusable" => Ok(Self::Reusable),
+            other => Err(ParseAgentInteractionError(other.to_owned())),
+        }
+    }
 }

@@ -1,10 +1,10 @@
 //! Approval requests, decisions, and reviewer connection channel.
 
-use crate::definition::CommandNetwork;
-use crate::policy::{PermissionMode, WriteAction, escape_untrusted_text};
 use causa::kernel::BlockId;
 use std::sync::Mutex;
+use tars_kernel::definition::CommandNetwork;
 use tars_kernel::ids::WorkRef;
+use tars_kernel::policy::{PermissionMode, WriteAction, escape_untrusted_text};
 use tokio::sync::{mpsc, oneshot};
 
 /// Decision returned by a reviewer answering an approval request.
@@ -171,7 +171,8 @@ pub struct ApprovalReply {
 }
 
 impl ApprovalReply {
-    pub(crate) fn new(sender: oneshot::Sender<ApprovalDecision>) -> Self {
+    /// Create a single-use approval reply sender.
+    pub fn new(sender: oneshot::Sender<ApprovalDecision>) -> Self {
         Self { sender }
     }
 
@@ -271,7 +272,8 @@ pub struct ClarificationReply {
 }
 
 impl ClarificationReply {
-    pub(crate) fn new(sender: oneshot::Sender<ClarificationDecision>) -> Self {
+    /// Create a single-use clarification reply sender.
+    pub fn new(sender: oneshot::Sender<ClarificationDecision>) -> Self {
         Self { sender }
     }
 
@@ -303,38 +305,41 @@ pub struct ClarificationRequest {
 pub type ClarificationReceiver = mpsc::Receiver<ClarificationRequest>;
 
 /// Hub managing the single active approval and clarification receiver connections.
-pub(crate) struct ApprovalsHub {
+#[derive(Default)]
+pub struct ApprovalsHub {
     sender: Mutex<Option<mpsc::Sender<ApprovalRequest>>>,
     clarifications: Mutex<Option<mpsc::Sender<ClarificationRequest>>>,
 }
 
 impl ApprovalsHub {
-    pub(crate) fn new() -> Self {
-        Self {
-            sender: Mutex::new(None),
-            clarifications: Mutex::new(None),
-        }
+    /// Construct a disconnected [`ApprovalsHub`].
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub(crate) fn connect(&self) -> ApprovalReceiver {
+    /// Connect the active approval receiver, replacing any previous connection.
+    pub fn connect(&self) -> ApprovalReceiver {
         let (tx, rx) = mpsc::channel(16);
         let mut guard = self.sender.lock().expect("approvals lock");
         *guard = Some(tx);
         rx
     }
 
-    pub(crate) fn get_sender(&self) -> Option<mpsc::Sender<ApprovalRequest>> {
+    /// Clone the currently connected approval sender, if any.
+    pub fn get_sender(&self) -> Option<mpsc::Sender<ApprovalRequest>> {
         self.sender.lock().expect("approvals lock").clone()
     }
 
-    pub(crate) fn connect_clarifications(&self) -> ClarificationReceiver {
+    /// Connect the active clarification receiver, replacing any previous connection.
+    pub fn connect_clarifications(&self) -> ClarificationReceiver {
         let (tx, rx) = mpsc::channel(16);
         let mut guard = self.clarifications.lock().expect("clarifications lock");
         *guard = Some(tx);
         rx
     }
 
-    pub(crate) fn get_clarification_sender(&self) -> Option<mpsc::Sender<ClarificationRequest>> {
+    /// Clone the currently connected clarification sender, if any.
+    pub fn get_clarification_sender(&self) -> Option<mpsc::Sender<ClarificationRequest>> {
         self.clarifications
             .lock()
             .expect("clarifications lock")

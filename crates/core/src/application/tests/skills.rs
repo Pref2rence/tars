@@ -408,7 +408,7 @@ fn test_si08_permission_classification_is_readonly() {
         },
         tokio::sync::broadcast::channel(8).0,
     );
-    let tool = crate::skills::LoadSkillTool::new(registry, loaded, reporter, 10);
+    let tool = crate::skills::LoadSkillTool::new(registry, loaded, Arc::new(reporter), 10);
     assert_eq!(
         tool.classify(&serde_json::json!({"name": "alpha"})).class,
         ToolPermissionClass::KnownReadOnly

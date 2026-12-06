@@ -12,11 +12,6 @@ use super::rules::{
     CommandRuleSet, EvaluatedPermission, apply_command_rule, suggest_command_prefixes,
 };
 use super::view::PermissionHub;
-use crate::policy::{
-    PermissionDecision, PermissionDecisionKind, PermissionMode, PermissionVerdict, RuleScope,
-    RuleSource, ToolPermissionClass, decide,
-};
-use crate::session::ToolReporter;
 use async_trait::async_trait;
 use causa::kernel::{
     BatchError, BlockId, CallControl, InvocationId, ProcessorContext, ProcessorError, ToolBatch,
@@ -24,6 +19,11 @@ use causa::kernel::{
 };
 use std::sync::Arc;
 use tars_kernel::ids::WorkRef;
+use tars_kernel::policy::{
+    PermissionDecision, PermissionDecisionKind, PermissionMode, PermissionVerdict, RuleScope,
+    RuleSource, ToolPermissionClass, decide,
+};
+use tars_kernel::ports::ToolProgressPort;
 use tars_kernel::tool::{
     ApprovalPreview, BatchPrepareState, CommandPreviewTarget, ExecutionGrant, ManagedTool,
     PreparedCall, ToolCallIntent,
@@ -156,19 +156,20 @@ fn build_approval_subject(
 
 /// Single `before` orchestrator handling binding checks, fast gating, preflight
 /// preparation, live mode/rule re-evaluation, approval flows, and attachment commits.
-pub(crate) struct ToolPolicyProcessor {
+pub struct ToolPolicyProcessor {
     work: WorkRef,
     origin: ApprovalOrigin,
-    reporter: ToolReporter,
+    reporter: Arc<dyn ToolProgressPort>,
     permissions: Arc<PermissionHub>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     after_prepare_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ToolPolicyProcessor {
-    pub(crate) fn new(
+    /// Construct a [`ToolPolicyProcessor`] for `work` reporting via `reporter`.
+    pub fn new(
         work: WorkRef,
-        reporter: ToolReporter,
+        reporter: Arc<dyn ToolProgressPort>,
         permissions: Arc<PermissionHub>,
     ) -> Self {
         let origin = ApprovalOrigin::for_work(&work);
@@ -177,18 +178,20 @@ impl ToolPolicyProcessor {
             origin,
             reporter,
             permissions,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             after_prepare_hook: None,
         }
     }
 
-    pub(crate) fn with_origin(mut self, origin: ApprovalOrigin) -> Self {
+    /// Attach explicit subagent origin metadata for approval prompts.
+    pub fn with_origin(mut self, origin: ApprovalOrigin) -> Self {
         self.origin = origin;
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_after_prepare_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
+    /// Attach a synchronous hook invoked right after tool preparation in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_after_prepare_hook(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
         self.after_prepare_hook = Some(hook);
         self
     }
@@ -379,7 +382,7 @@ impl ToolBatchProcessor for ToolPolicyProcessor {
                 }
             };
 
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(hook) = &self.after_prepare_hook {
                 hook();
             }
@@ -709,7 +712,8 @@ fn resolve_call_payload(
     }
 }
 
-pub(crate) async fn wait_for_control_stop(control: &CallControl) {
+/// Wait until either cancellation or the call's execution deadline fires.
+pub async fn wait_for_control_stop(control: &CallControl) {
     let cancel = control.cancellation_token().cancelled();
     if let Some(deadline) = control.deadline() {
         let sleep = tokio::time::sleep_until(deadline.into());
@@ -731,6 +735,36 @@ mod tests {
         ToolDescription, TurnId,
     };
 
+    struct RecordingToolProgressPort;
+
+    impl ToolProgressPort for RecordingToolProgressPort {
+        fn waiting(&self, _call: &causa::kernel::ToolCallContext) {}
+
+        fn running(&self, _call: &causa::kernel::ToolCallContext) {}
+
+        fn returned(&self, _call: &causa::kernel::ToolCallContext, _status: ToolResultStatus) {}
+
+        fn record_permission_decision(
+            &self,
+            _call: &causa::kernel::ToolCallContext,
+            _invocation: &InvocationId,
+            _decision: PermissionDecision,
+        ) {
+        }
+
+        fn spawn_blocking_erased(
+            &self,
+            operation: tars_kernel::ports::BoxedBlockingJob,
+        ) -> tars_kernel::ports::BoxedBlockingJoin {
+            let handle = tokio::task::spawn_blocking(operation);
+            Box::pin(async move {
+                handle
+                    .await
+                    .map_err(|_| tars_kernel::ports::BlockingTaskError)
+            })
+        }
+    }
+
     struct MockWriteTool;
 
     #[async_trait]
@@ -749,7 +783,7 @@ mod tests {
         ) -> Option<ApprovalPreview> {
             Some(ApprovalPreview::FileWrite {
                 path: "notes.txt".into(),
-                action: crate::policy::WriteAction::Created,
+                action: tars_kernel::policy::WriteAction::Created,
                 diff: "+hello\n".into(),
             })
         }
@@ -768,7 +802,7 @@ mod tests {
             "01900000-0000-7000-8000-000000000003",
         );
 
-        let reporter = ToolReporter::new(work.clone(), tokio::sync::broadcast::channel(32).0);
+        let reporter: Arc<dyn ToolProgressPort> = Arc::new(RecordingToolProgressPort);
         let perm_hub = Arc::new(PermissionHub::new(PermissionMode::Ask));
         let mut rx = perm_hub.connect_approvals();
         let processor = ToolPolicyProcessor::new(work, reporter, perm_hub).with_origin(origin);

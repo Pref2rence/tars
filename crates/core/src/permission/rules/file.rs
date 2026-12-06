@@ -1,20 +1,18 @@
 //! Loading, strict validation, and TOML formatting for command permission rule files.
 
-use super::eval::{CommandRule, RuleDecision};
 use serde::Deserialize;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+pub(crate) use tars_governance::ports::{
+    WorkspaceAppendError, WorkspaceAppendOutcome, WorkspaceRulesAppender,
+};
+pub use tars_governance::rules::FORBIDDEN_SINGLE_WORD_ALLOW;
+use tars_governance::rules::{CommandRule, RuleDecision, is_forbidden_single_word_allow};
 
 pub use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 
 /// Maximum number of `[[command]]` rules allowed in a single rules file.
 pub const MAX_RULES_COUNT: usize = 1000;
-
-/// Interpreter and wrapper commands that cannot be allowed as a single-word prefix.
-pub const FORBIDDEN_SINGLE_WORD_ALLOW: &[&str] = &[
-    "bash", "sh", "zsh", "env", "xargs", "find", "sudo", "eval", "exec", "command", "nohup",
-    "time", "timeout", "nice", "python", "python3", "node", "ruby", "perl",
-];
 
 /// Validated rules file together with its exact raw UTF-8 text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,22 +271,26 @@ pub fn workspace_rules_diff(previous_trusted: &str, current_text: &str) -> Strin
         .to_string()
 }
 
-/// Failure when appending rules to `<workspace_root>/.tars/permissions.toml`.
-#[derive(Debug)]
-pub(crate) enum WorkspaceAppendError {
-    /// The file on disk changed since the session trusted it (TOCTOU protection).
-    ExternalModification,
-    /// Rules validation or file/store I/O failed.
-    Failed,
+/// Adapter implementing [`WorkspaceRulesAppender`] using [`crate::store::SessionStore`].
+#[derive(Clone)]
+pub(crate) struct StoreWorkspaceRulesAppender {
+    pub(crate) store: crate::store::SessionStore,
 }
 
-/// Outcome of safely appending rules to `<workspace_root>/.tars/permissions.toml`.
-#[derive(Debug)]
-pub(crate) struct WorkspaceAppendOutcome {
-    /// Updated raw UTF-8 text written to `.tars/permissions.toml` (and trusted in Store).
-    pub(crate) new_raw_text: String,
-    /// Rules that were newly added (identical existing rules are skipped).
-    pub(crate) added_rules: Vec<CommandRule>,
+impl WorkspaceRulesAppender for StoreWorkspaceRulesAppender {
+    fn append_workspace_rules(
+        &self,
+        workspace_root: &Path,
+        expected_trusted_text: Option<&str>,
+        new_rules: &[CommandRule],
+    ) -> Result<WorkspaceAppendOutcome, WorkspaceAppendError> {
+        append_workspace_rules_file(
+            workspace_root,
+            &self.store,
+            expected_trusted_text,
+            new_rules,
+        )
+    }
 }
 
 /// Safely append `new_rules` to `<workspace_root>/.tars/permissions.toml` with
@@ -421,17 +423,6 @@ fn ensure_dot_tars_gitignore(dot_tars: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
-}
-
-pub(crate) fn is_forbidden_single_word_allow(word: &str) -> bool {
-    let base = word
-        .split(['/', '\\'])
-        .rfind(|segment| !segment.is_empty() && *segment != ".")
-        .unwrap_or("");
-    !base.is_empty()
-        && FORBIDDEN_SINGLE_WORD_ALLOW
-            .iter()
-            .any(|forbidden| forbidden.eq_ignore_ascii_case(base))
 }
 
 fn write_toml_basic_string(out: &mut String, value: &str) {

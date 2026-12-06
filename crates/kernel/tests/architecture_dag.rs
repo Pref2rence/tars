@@ -259,10 +259,25 @@ fn ring_zero_crates_have_zero_intra_crate_cycles() {
 }
 
 #[test]
-fn legacy_crates_strictly_match_post_phase1_shrinking_allowlist() {
+fn ring_one_domain_crates_have_zero_intra_crate_cycles() {
+    let root = workspace_root();
+    assert_zero_cycles(
+        "tars-catalog",
+        &root.join("crates/domain/catalog/src"),
+        &["crate::"],
+    );
+    assert_zero_cycles(
+        "tars-governance",
+        &root.join("crates/domain/governance/src"),
+        &["crate::"],
+    );
+}
+
+#[test]
+fn legacy_crates_strictly_match_shrinking_allowlist() {
     let root = workspace_root();
 
-    // Reduced from 20 mutual pairs to 11 after Phase 1 (`tars-kernel` extraction).
+    // Reduced from 20 mutual pairs -> 11 (Phase 1) -> 9 (Phase 2A: tars-catalog + tars-governance).
     // Subsequent phases must only remove pairs from this list.
     assert_matches_shrinking_allowlist(
         "tars-core",
@@ -276,8 +291,6 @@ fn legacy_crates_strictly_match_post_phase1_shrinking_allowlist() {
             ("compact", "session"),
             ("compact", "store"),
             ("compact", "tools"),
-            ("permission", "session"),
-            ("session", "skills"),
             ("session", "tools"),
             ("session", "usage"),
         ],

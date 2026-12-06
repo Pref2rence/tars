@@ -1,6 +1,6 @@
 use super::types::{AgentModelConfig, AgentPreset, AgentPresetSource};
-use crate::definition::{BuiltinTool, WorkspaceTool};
-use crate::events::AgentInteraction;
+use tars_kernel::definition::{BuiltinTool, WorkspaceTool};
+use tars_kernel::ids::AgentInteraction;
 
 const EXPLORE_ROLE_PROMPT: &str = "\
 You are a read-only exploration subagent inside TARS. \

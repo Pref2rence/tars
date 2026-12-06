@@ -1018,7 +1018,7 @@ pub(crate) fn assemble(
                 let load_skill = Arc::new(crate::skills::LoadSkillTool::new(
                     skill_registry_for_work,
                     loaded_skills_for_work.clone(),
-                    reporter.clone(),
+                    Arc::new(reporter.clone()),
                     call_timeout_secs,
                 ));
                 tools.push(load_skill);
@@ -1034,7 +1034,7 @@ pub(crate) fn assemble(
             let mut before: Vec<Arc<dyn ToolBatchProcessor>> = Vec::new();
             let orchestrator = crate::permission::ToolPolicyProcessor::new(
                 work,
-                reporter,
+                Arc::new(reporter),
                 permissions_for_work.clone(),
             );
             let orchestrator = match approval_origin_for_work

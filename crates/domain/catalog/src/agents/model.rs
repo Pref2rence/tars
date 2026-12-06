@@ -1,10 +1,10 @@
 use super::types::AgentModelConfig;
-use crate::definition::{
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use tars_kernel::definition::{
     ChildModelOverride, CredentialRef, Provider, SessionDefinition, Temperature,
     validate_effort_for_model,
 };
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 pub use tars_kernel::definition::{ModelLimits, ModelProfile};
 
 /// Optional per-call `model` overrides accepted by `spawn_agent`.

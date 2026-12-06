@@ -1,8 +1,8 @@
 //! Command rule matching, three-layer merging, and permission mode composition.
 
 use super::parse::parse_command;
-use crate::policy::{PermissionDecisionKind, PermissionVerdict, RuleScope, RuleSource};
 use serde::Deserialize;
+use tars_kernel::policy::{PermissionDecisionKind, PermissionVerdict, RuleScope, RuleSource};
 
 /// Decision configured by a command rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -200,21 +200,21 @@ impl CommandRuleSet {
 
 /// Result of combining the base permission mode verdict with a command rule match.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EvaluatedPermission {
+pub struct EvaluatedPermission {
     /// Effective verdict (`Execute`, `Ask`, or `Reject`).
-    pub(crate) verdict: PermissionVerdict,
+    pub verdict: PermissionVerdict,
     /// Immediate decision kind when `verdict` does not prompt (`DirectExecution`,
     /// `RuleAllowed`, `ModeRefused`, or `RuleDenied`).
-    pub(crate) fixed_kind: Option<PermissionDecisionKind>,
+    pub fixed_kind: Option<PermissionDecisionKind>,
     /// Rule provenance when a rule governed or modified the verdict.
-    pub(crate) rule: Option<RuleSource>,
+    pub rule: Option<RuleSource>,
 }
 
 /// Combine the base permission mode verdict with a command rule match.
 ///
-/// [`ToolPolicyProcessor`](crate::permission::ToolPolicyProcessor) evaluates calls
+/// [`ToolPolicyProcessor`](crate::orchestrator::ToolPolicyProcessor) evaluates calls
 /// through this single transition table in both fast gating and post-prepare review.
-pub(crate) fn apply_command_rule(
+pub fn apply_command_rule(
     base: PermissionVerdict,
     matched: Option<RuleMatch>,
 ) -> EvaluatedPermission {

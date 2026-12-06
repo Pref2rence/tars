@@ -1,6 +1,22 @@
 //! Conservative shell command parser and prefix suggestion helper.
 
-use super::file::is_forbidden_single_word_allow;
+/// Interpreter and wrapper commands that cannot be allowed as a single-word prefix.
+pub const FORBIDDEN_SINGLE_WORD_ALLOW: &[&str] = &[
+    "bash", "sh", "zsh", "env", "xargs", "find", "sudo", "eval", "exec", "command", "nohup",
+    "time", "timeout", "nice", "python", "python3", "node", "ruby", "perl",
+];
+
+/// Return `true` when `word` names a forbidden single-word interpreter or wrapper allow prefix.
+pub fn is_forbidden_single_word_allow(word: &str) -> bool {
+    let base = word
+        .split(['/', '\\'])
+        .rfind(|segment| !segment.is_empty() && *segment != ".")
+        .unwrap_or("");
+    !base.is_empty()
+        && FORBIDDEN_SINGLE_WORD_ALLOW
+            .iter()
+            .any(|forbidden| forbidden.eq_ignore_ascii_case(base))
+}
 
 /// Parse a shell command string into a non-empty list of simple commands, each
 /// represented as a non-empty list of unquoted/dequoted words.

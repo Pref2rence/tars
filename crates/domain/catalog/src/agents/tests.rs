@@ -1,13 +1,13 @@
 use super::*;
-use crate::definition::{
-    BuiltinTool, ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition, Temperature,
-    WorkspaceTool, WorkspaceToolLimits, narrow_child_definition,
-};
-use crate::events::AgentInteraction;
-use crate::permission::PermissionMode;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use tars_kernel::definition::{
+    BuiltinTool, ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition, Temperature,
+    WorkspaceTool, WorkspaceToolLimits, narrow_child_definition,
+};
+use tars_kernel::ids::AgentInteraction;
+use tars_kernel::policy::PermissionMode;
 
 fn sample_parent_definition(root: &Path) -> SessionDefinition {
     SessionDefinition {
