@@ -1,4 +1,4 @@
-use crate::app::{CONFIRM_GUARD_WINDOW, GuardWindow};
+use crate::text::{CONFIRM_GUARD_WINDOW, GuardWindow};
 use std::{path::PathBuf, time::Instant};
 
 /// Interactive folder-trust wizard shown before creating or loading workspace context.

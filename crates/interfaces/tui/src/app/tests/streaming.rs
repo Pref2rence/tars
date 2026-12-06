@@ -47,7 +47,7 @@ fn entry(turn: &str, width: u16, capacity: usize) -> (Entry, Sender) {
     entry.rows = Some(Rows::wrap(
         entry.transcript.clone(),
         width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     let (sender, receiver) = broadcast::channel(capacity);
     entry.bind_progress(receiver);
@@ -271,7 +271,7 @@ fn finished_or_closed_observation_clears_temporary_content_and_receiver() {
     app.entries[0].rows = Some(Rows::wrap(
         app.entries[0].transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     assert!(screen(&app, 80, 24).contains("actual final response"));
     let (sender, receiver) = broadcast::channel(128);
@@ -338,7 +338,7 @@ fn incremental_markdown_preview_matches_committed_layout_across_split_unicode() 
         },
         false,
     );
-    let theme = crate::render::theme::Theme::dark();
+    let theme = crate::theme::Theme::dark();
     for delta in [
         "你",
         "好 ",
@@ -448,7 +448,7 @@ async fn streaming_resource_probe() {
     entry.rows = Some(Rows::wrap(
         entry.transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     let history = entry.transcript.clone();
     app.entries.push(entry);
@@ -1018,7 +1018,7 @@ fn long_multibyte_chinese_stream_without_blank_lines_never_panics() {
         },
         false,
     );
-    let theme = crate::render::theme::Theme::dark();
+    let theme = crate::theme::Theme::dark();
     // Stream multi-byte 3-byte Chinese characters past MAX_REFLOW_TAIL (4096 bytes) so
     // `target + 256` traverses inside '全' across successive byte offsets.
     let chunk = "全";

@@ -8,7 +8,10 @@ mod markdown;
 mod options;
 mod preview;
 mod render;
+mod runner;
 mod terminal;
+mod text;
+mod theme;
 mod transcript;
 
 use futures_util::FutureExt;
@@ -64,7 +67,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 
 async fn run_interactive(options: options::Options) -> ExitCode {
     let mut app = app::App::new(options);
-    if app.theme_mode == render::theme::ThemeMode::Auto
+    if app.theme_mode == theme::ThemeMode::Auto
         && let Some(detected_dark) =
             terminal::probe_terminal_dark(std::time::Duration::from_millis(80))
     {
@@ -77,7 +80,7 @@ async fn run_interactive(options: options::Options) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = AssertUnwindSafe(app.run(&mut terminal.terminal))
+    let result = AssertUnwindSafe(runner::run(&mut app, &mut terminal.terminal))
         .catch_unwind()
         .await;
     drop(terminal);

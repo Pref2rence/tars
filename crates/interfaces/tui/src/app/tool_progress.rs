@@ -1,5 +1,5 @@
 //! Bounded transient tool state; complete content comes from material cache.
-use crate::render::theme::{self, Theme};
+use crate::theme::{self, Theme};
 use causa::kernel::ToolResultStatus;
 use ratatui::{
     style::{Modifier, Style},

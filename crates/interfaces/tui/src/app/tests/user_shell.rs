@@ -154,8 +154,8 @@ async fn shell_mode_entry_exit_styling_and_guards() {
     // and attach footer hint across themes.
     assert_ne!(theme.shell_attach, theme.warn);
     assert_ne!(
-        crate::render::theme::Theme::light().shell_attach,
-        crate::render::theme::Theme::light().warn
+        crate::theme::Theme::light().shell_attach,
+        crate::theme::Theme::light().warn
     );
     app.event(key(KeyCode::Char('!')));
     let attach_buf = render_buf(&app, 100, 30);
@@ -257,7 +257,7 @@ async fn shell_mode_entry_exit_styling_and_guards() {
     app.event(key(KeyCode::Esc));
 
     // 8. Light theme shell mode uses `Theme::light().warn` (never `Color::Yellow`).
-    app.theme_mode = crate::render::theme::ThemeMode::Light;
+    app.theme_mode = crate::theme::ThemeMode::Light;
     app.event(key(KeyCode::Char('!')));
     let light_buf = render_buf(&app, 100, 30);
     assert!(
@@ -386,7 +386,7 @@ async fn user_shell_bang_and_double_bang_execute_sandboxed_with_zero_llm_turns_a
         "{view2}"
     );
     assert!(view2.contains("hello-double-bang"), "{view2}");
-    let dark = crate::render::theme::Theme::dark();
+    let dark = crate::theme::Theme::dark();
     assert!(
         attach_buf
             .content()

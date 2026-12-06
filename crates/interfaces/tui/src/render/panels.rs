@@ -1,9 +1,14 @@
-use super::theme::{SPINNER_FRAMES, Theme};
+use crate::app::layout::{
+    approval_hint_text, build_clarification_layout, file_write_diff_lines,
+    truncate_spans_display_width,
+};
 use crate::app::{
     App, AtPopupState, McpAddField, McpDetailLineKind, McpPanelState, Panel, RewindPanelState,
     RewindStep, SlashCommandKind,
     provider::{ModelFetchStatus, ProviderFieldKind, ProviderWizardState, ProviderWizardStep},
 };
+use crate::text::{display_single_line, wrapped_hint_rows};
+use crate::theme::{SPINNER_FRAMES, Theme};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -18,58 +23,6 @@ fn list_highlight_style(theme: &Theme) -> Style {
         .fg(theme.accent)
         .bg(theme.surface)
         .add_modifier(Modifier::BOLD)
-}
-
-pub(super) fn approval_hint_text(
-    subject: &tars_app::permission::ApprovalSubject,
-    reason_open: bool,
-    width: u16,
-) -> &'static str {
-    let compact = width < 48;
-    if reason_open {
-        return if compact {
-            "Enter deny · Esc back"
-        } else {
-            "Enter deny with reason · Esc back to options"
-        };
-    }
-    match subject {
-        tars_app::permission::ApprovalSubject::Command {
-            suggested_prefixes,
-            can_save_workspace_rule,
-            ..
-        } if !suggested_prefixes.is_empty() && *can_save_workspace_rule => {
-            if compact {
-                "1/y 2/s 3/w · n · r · Esc"
-            } else {
-                "1/y/Enter allow once · 2/s allow for session · 3/w always in workspace · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-            }
-        }
-        tars_app::permission::ApprovalSubject::Command {
-            suggested_prefixes, ..
-        } if !suggested_prefixes.is_empty() => {
-            if compact {
-                "1/y 2/s · n · r · Esc"
-            } else {
-                "1/y/Enter allow once · 2/s allow for session · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-            }
-        }
-        _ => {
-            if compact {
-                "y/Enter · n · r · Esc"
-            } else {
-                "Enter / y allow · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
-            }
-        }
-    }
-}
-
-pub(super) fn approval_hint_rows(
-    subject: &tars_app::permission::ApprovalSubject,
-    reason_open: bool,
-    width: u16,
-) -> u16 {
-    wrapped_hint_rows(approval_hint_text(subject, reason_open, width), width)
 }
 
 fn popup_overflow_title(
@@ -213,7 +166,7 @@ pub(super) fn commands_popup(
                 Span::raw(label),
                 Span::styled(detail, Style::default().fg(theme.muted)),
             ];
-            spans = super::surface::truncate_spans_display_width(spans, max_item_width, theme);
+            spans = truncate_spans_display_width(spans, max_item_width, theme);
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -274,14 +227,13 @@ pub(super) fn at_popup(
         .candidates
         .iter()
         .map(|candidate| {
-            let escaped = crate::transcript::display_single_line(&candidate.relative_path);
+            let escaped = display_single_line(&candidate.relative_path);
             let span = if candidate.is_dir {
                 Span::styled(format!("{escaped}/"), Style::default().fg(theme.accent))
             } else {
                 Span::raw(escaped)
             };
-            let spans =
-                super::surface::truncate_spans_display_width(vec![span], max_item_width, theme);
+            let spans = truncate_spans_display_width(vec![span], max_item_width, theme);
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -545,8 +497,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 .iter()
                 .map(|choice| {
                     let is_active = app.is_model_choice_active(choice);
-                    let escaped_name = crate::transcript::display_single_line(&choice.profile_name);
-                    let escaped_model = crate::transcript::display_single_line(&choice.model_id);
+                    let escaped_name = display_single_line(&choice.profile_name);
+                    let escaped_model = display_single_line(&choice.model_id);
                     let title = if is_active {
                         format!("{escaped_name} · {escaped_model}  [active]")
                     } else {
@@ -648,7 +600,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(crate::transcript::display_single_line(query)),
+            Span::raw(display_single_line(query)),
             Span::styled(
                 badge,
                 Style::default().fg(if filter_active {
@@ -674,11 +626,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 ""
             };
             let short_id = entry.id().get(..8).unwrap_or(entry.id());
-            let model = crate::transcript::display_single_line(entry.model());
+            let model = display_single_line(entry.model());
             let time_str = tars_app::format_timestamp_utc(entry.updated_at_ms());
             let ws_label = entry.effective_workspace_root().map_or_else(
                 || "(no workspace)".to_owned(),
-                |ws| super::surface::format_workspace_label(&ws, 36),
+                |ws| crate::text::format_workspace_label(&ws, 36),
             );
             let (first_line, detail_line) = match entry.title() {
                 Some(title) => (
@@ -860,14 +812,14 @@ fn repair_panel(
             .options
             .iter()
             .map(|opt| {
-                let title = super::surface::truncate_spans_display_width(
+                let title = truncate_spans_display_width(
                     vec![Span::raw(tars_app::permission::escape_untrusted_text(
                         &opt.label,
                     ))],
                     max_item_width,
                     theme,
                 );
-                let detail = super::surface::truncate_spans_display_width(
+                let detail = truncate_spans_display_width(
                     vec![Span::styled(
                         format!(
                             "  {}",
@@ -950,7 +902,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                 .iter()
                 .map(|point| {
                     let short_id = point.checkpoint_id.get(..8).unwrap_or(&point.checkpoint_id);
-                    let prompt = crate::transcript::display_single_line(&point.prompt_preview);
+                    let prompt = display_single_line(&point.prompt_preview);
                     let mut line1_spans = vec![Span::raw(format!(
                         "turn #{} · {short_id} · {prompt}",
                         point.turn_seq
@@ -967,11 +919,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                         };
                         line1_spans.push(Span::styled(tag, Style::default().fg(theme.warn)));
                     }
-                    line1_spans = super::surface::truncate_spans_display_width(
-                        line1_spans,
-                        max_item_width,
-                        theme,
-                    );
+                    line1_spans = truncate_spans_display_width(line1_spans, max_item_width, theme);
                     let files_detail = if point.files_changed.is_empty() {
                         "  no files modified in this turn".to_owned()
                     } else {
@@ -979,7 +927,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                             .files_changed
                             .iter()
                             .take(4)
-                            .map(|f| crate::transcript::display_single_line(f))
+                            .map(|f| display_single_line(f))
                             .collect();
                         let extra = point.files_changed.len().saturating_sub(4);
                         if extra > 0 {
@@ -996,7 +944,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                             )
                         }
                     };
-                    let line2_spans = super::surface::truncate_spans_display_width(
+                    let line2_spans = truncate_spans_display_width(
                         vec![Span::styled(files_detail, Style::default().fg(theme.muted))],
                         max_item_width,
                         theme,
@@ -1027,9 +975,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
             let short_id = point.checkpoint_id.get(..8).unwrap_or(&point.checkpoint_id);
             let mut summary_lines = vec![Line::from(vec![
                 Span::styled("Prompt: ", Style::default().fg(theme.muted)),
-                Span::raw(crate::transcript::display_single_line(
-                    &point.prompt_preview,
-                )),
+                Span::raw(display_single_line(&point.prompt_preview)),
             ])];
             let files_text = if point.files_changed.is_empty() {
                 "none in this turn (later turns may still be restored)".to_owned()
@@ -1037,7 +983,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                 point
                     .files_changed
                     .iter()
-                    .map(|f| crate::transcript::display_single_line(f))
+                    .map(|f| display_single_line(f))
                     .collect::<Vec<_>>()
                     .join(", ")
             };
@@ -1164,7 +1110,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
             ];
             for path in conflict_paths {
                 body.push(Line::styled(
-                    format!("  • {}", crate::transcript::display_single_line(path)),
+                    format!("  • {}", display_single_line(path)),
                     Style::default().fg(theme.err),
                 ));
             }
@@ -1197,7 +1143,7 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
 pub(super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rect, theme: &Theme) {
     let wizard = app.folder_trust.as_ref().unwrap();
     let compact = area.height < 16 || area.width < 46;
-    let short_path = super::surface::format_workspace_label(&wizard.workspace_root, usize::MAX);
+    let short_path = crate::text::format_workspace_label(&wizard.workspace_root, usize::MAX);
     let full_path =
         tars_app::permission::escape_untrusted_text(&wizard.workspace_root.display().to_string());
 
@@ -1379,7 +1325,7 @@ fn inline_card_block(
     };
     let title_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
     let max_title = usize::from(max_width.saturating_sub(4)).max(1);
-    let fitted = super::surface::truncate_spans_display_width(
+    let fitted = truncate_spans_display_width(
         vec![Span::styled(title.to_owned(), title_style)],
         max_title,
         theme,
@@ -1388,37 +1334,6 @@ fn inline_card_block(
         .borders(Borders::ALL)
         .border_style(Style::default().fg(color))
         .title(Line::from(fitted))
-}
-
-fn wrapped_hint_rows(hint: &str, width: u16) -> u16 {
-    use unicode_width::UnicodeWidthStr;
-    let w = usize::from(width.max(1));
-    hint.lines()
-        .map(|line| line.width().div_ceil(w).max(1))
-        .sum::<usize>()
-        .max(1) as u16
-}
-
-pub(super) fn file_write_diff_lines(
-    escaped_diff: &str,
-    action: tars_app::permission::WriteAction,
-) -> Vec<&str> {
-    let lines: Vec<&str> = escaped_diff.lines().collect();
-    if action == tars_app::permission::WriteAction::Created {
-        let filtered: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|line| {
-                !line.starts_with("--- ")
-                    && !line.starts_with("+++ ")
-                    && !line.starts_with("@@ -0,0 ")
-            })
-            .collect();
-        if !filtered.is_empty() {
-            return filtered;
-        }
-    }
-    lines
 }
 
 pub(super) fn approval(
@@ -1484,7 +1399,7 @@ pub(super) fn approval(
         }
     };
 
-    let agent_prefix = super::surface::approval_agent_prefix(&req.origin, entry.id());
+    let agent_prefix = crate::app::layout::approval_agent_prefix(&req.origin, entry.id());
     let title_line = format!("{agent_prefix}{title_line}");
 
     let current_mode = entry
@@ -1663,333 +1578,6 @@ pub(super) fn approval(
             .style(hint_style),
         regions[3],
     );
-}
-
-fn wrap_text_to_width(text: &str, max_width: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
-    let max_w = max_width.max(1);
-    let mut lines = Vec::new();
-    for raw_line in text.lines() {
-        if raw_line.is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        let mut current_w = 0usize;
-        for word in raw_line.split_inclusive(' ') {
-            let word_w: usize = word.chars().map(|c| c.width().unwrap_or(0)).sum();
-            if current_w > 0 && current_w + word_w > max_w {
-                lines.push(current.trim_end().to_owned());
-                current.clear();
-                current_w = 0;
-            }
-            if word_w <= max_w {
-                current.push_str(word);
-                current_w += word_w;
-            } else {
-                for ch in word.chars() {
-                    let ch_w = ch.width().unwrap_or(0);
-                    if current_w > 0 && current_w + ch_w > max_w {
-                        lines.push(current.trim_end().to_owned());
-                        current.clear();
-                        current_w = 0;
-                    }
-                    current.push(ch);
-                    current_w += ch_w;
-                }
-            }
-        }
-        if !current.is_empty() {
-            lines.push(current.trim_end().to_owned());
-        }
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
-fn clarification_hint(
-    req: &crate::app::PendingClarification,
-    question: &tars_app::permission::ClarificationQuestion,
-    compact: bool,
-) -> &'static str {
-    if req.custom_editing {
-        if compact {
-            "Enter · Esc back"
-        } else {
-            "Type answer · Enter confirm · Esc back to options"
-        }
-    } else if question.multi_select {
-        if compact {
-            "↑↓ · Space · Enter · Esc"
-        } else if req.current_question > 0 {
-            "↑↓ move · Space/1-N toggle · Enter confirm · ←/Shift-Tab prev · Esc cancel"
-        } else {
-            "↑↓ move · Space/1-N toggle · Enter confirm · Esc cancel"
-        }
-    } else if compact {
-        "↑↓ · 1-N/Enter · Esc"
-    } else if req.current_question > 0 {
-        "↑↓ move · 1-N / Enter select · ←/Shift-Tab prev · Esc cancel"
-    } else {
-        "↑↓ move · 1-N / Enter select · Esc cancel"
-    }
-}
-
-struct ClarificationLayout<'a> {
-    header_lines: Vec<Line<'a>>,
-    body_lines: Vec<Line<'a>>,
-    row_ranges: Vec<(usize, usize)>,
-    hint: &'static str,
-}
-
-fn build_clarification_layout<'a>(
-    entry: &crate::app::Entry,
-    req: &crate::app::PendingClarification,
-    inner_width: u16,
-    theme: &Theme,
-) -> ClarificationLayout<'a> {
-    use unicode_width::UnicodeWidthStr;
-
-    let width = usize::from(inner_width.max(1));
-    let question = req
-        .current()
-        .expect("clarification request must have at least one question");
-    let q_idx = req.current_question;
-
-    let agent_prefix = super::surface::approval_agent_prefix(&req.origin, entry.id());
-    let mut title_spans = Vec::new();
-    if !agent_prefix.is_empty() {
-        title_spans.push(Span::styled(
-            agent_prefix,
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    title_spans.push(Span::styled(
-        "Clarification",
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ));
-    if req.questions.len() > 1 {
-        title_spans.push(Span::styled(
-            format!(" [{}/{}]", q_idx + 1, req.questions.len()),
-            Style::default().fg(theme.muted),
-        ));
-    }
-    let waiting = entry.pending_prompt_count().saturating_sub(1);
-    if waiting > 0 {
-        title_spans.push(Span::styled(
-            format!(" (+{waiting} waiting)"),
-            Style::default().fg(theme.warn),
-        ));
-    }
-    let mut header_lines = vec![Line::from(super::surface::truncate_spans_display_width(
-        title_spans,
-        width,
-        theme,
-    ))];
-
-    let escaped_question = tars_app::permission::escape_untrusted_text(&question.question);
-    for q_line in wrap_text_to_width(&escaped_question, width) {
-        header_lines.push(Line::styled(
-            q_line,
-            Style::default()
-                .fg(theme.primary)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    let mut body_lines = Vec::new();
-    let mut row_ranges =
-        Vec::with_capacity(question.options.len() + usize::from(question.allow_custom));
-
-    for (idx, opt) in question.options.iter().enumerate() {
-        let start_line = body_lines.len();
-        let is_focused = !req.custom_editing && req.cursor == idx;
-        let is_selected = if question.multi_select {
-            req.multi_selections
-                .get(q_idx)
-                .and_then(|flags| flags.get(idx))
-                .copied()
-                .unwrap_or(false)
-        } else {
-            req.single_selections.get(q_idx).copied().flatten() == Some(idx)
-        };
-        let glyph = if question.multi_select {
-            if is_selected { "[✓]" } else { "[ ]" }
-        } else if is_selected {
-            "(●)"
-        } else {
-            "( )"
-        };
-        let cursor_prefix = if is_focused { "> " } else { "  " };
-        let num_prefix = format!("{}. ", idx + 1);
-        let prefix_w = cursor_prefix.width() + glyph.width() + 1 + num_prefix.width();
-        let text_w = width.saturating_sub(prefix_w).max(6);
-        let indent = " ".repeat(prefix_w);
-
-        let escaped_label = tars_app::permission::escape_untrusted_text(&opt.label);
-        let label_style = if is_focused {
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.primary)
-        };
-        let glyph_style = if is_selected {
-            Style::default().fg(theme.ok).add_modifier(Modifier::BOLD)
-        } else if is_focused {
-            Style::default().fg(theme.accent)
-        } else {
-            Style::default().fg(theme.muted)
-        };
-        let cursor_style = if is_focused {
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-
-        let wrapped_label = wrap_text_to_width(&escaped_label, text_w);
-        for (line_idx, chunk) in wrapped_label.into_iter().enumerate() {
-            if line_idx == 0 {
-                body_lines.push(Line::from(vec![
-                    Span::styled(cursor_prefix, cursor_style),
-                    Span::styled(glyph, glyph_style),
-                    Span::raw(" "),
-                    Span::styled(num_prefix.clone(), Style::default().fg(theme.muted)),
-                    Span::styled(chunk, label_style),
-                ]));
-            } else {
-                body_lines.push(Line::from(vec![
-                    Span::raw(indent.clone()),
-                    Span::styled(chunk, label_style),
-                ]));
-            }
-        }
-        if let Some(desc) = &opt.description {
-            let escaped_desc = tars_app::permission::escape_untrusted_text(desc);
-            for chunk in wrap_text_to_width(&escaped_desc, text_w) {
-                body_lines.push(Line::from(vec![
-                    Span::raw(indent.clone()),
-                    Span::styled(chunk, Style::default().fg(theme.muted)),
-                ]));
-            }
-        }
-        row_ranges.push((start_line, body_lines.len()));
-    }
-
-    if question.allow_custom {
-        let start_line = body_lines.len();
-        let custom_idx = question.options.len();
-        let is_focused = req.custom_editing || req.cursor == custom_idx;
-        let saved_custom = req.custom_texts.get(q_idx).and_then(|c| c.as_deref());
-        let is_selected = saved_custom.is_some();
-        let glyph = if question.multi_select {
-            if is_selected { "[✓]" } else { "[ ]" }
-        } else if is_selected {
-            "(●)"
-        } else {
-            "( )"
-        };
-        if req.custom_editing {
-            let prefix = "> Custom: ";
-            let max_draft_w = width.saturating_sub(prefix.width() + 1).max(4);
-            let escaped_draft = crate::transcript::display_single_line(&req.custom_draft);
-            let shown = super::surface::tail_slice_display_width(&escaped_draft, max_draft_w);
-            body_lines.push(Line::from(vec![
-                Span::styled(
-                    prefix,
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(shown.to_owned(), Style::default().fg(theme.primary)),
-                Span::styled(
-                    "▏",
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
-        } else {
-            let cursor_prefix = if is_focused { "> " } else { "  " };
-            let prefix_w = cursor_prefix.width() + glyph.width() + 1;
-            let text_w = width.saturating_sub(prefix_w).max(6);
-            let label = match saved_custom {
-                Some(saved) => format!("Custom: {}", crate::transcript::display_single_line(saved)),
-                None => "Custom input…".to_owned(),
-            };
-            let glyph_style = if is_selected {
-                Style::default().fg(theme.ok).add_modifier(Modifier::BOLD)
-            } else if is_focused {
-                Style::default().fg(theme.accent)
-            } else {
-                Style::default().fg(theme.muted)
-            };
-            let label_style = if is_focused {
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
-            } else if is_selected {
-                Style::default().fg(theme.primary)
-            } else {
-                Style::default().fg(theme.muted)
-            };
-            let cursor_style = if is_focused {
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
-            let indent = " ".repeat(prefix_w);
-            for (line_idx, chunk) in wrap_text_to_width(&label, text_w).into_iter().enumerate() {
-                if line_idx == 0 {
-                    body_lines.push(Line::from(vec![
-                        Span::styled(cursor_prefix, cursor_style),
-                        Span::styled(glyph, glyph_style),
-                        Span::raw(" "),
-                        Span::styled(chunk, label_style),
-                    ]));
-                } else {
-                    body_lines.push(Line::from(vec![
-                        Span::raw(indent.clone()),
-                        Span::styled(chunk, label_style),
-                    ]));
-                }
-            }
-        }
-        row_ranges.push((start_line, body_lines.len()));
-    }
-
-    let compact = inner_width < 48;
-    let hint = clarification_hint(req, question, compact);
-    ClarificationLayout {
-        header_lines,
-        body_lines,
-        row_ranges,
-        hint,
-    }
-}
-
-pub(super) fn clarification_card_desired_rows(
-    entry: &crate::app::Entry,
-    inner_width: u16,
-    theme: &Theme,
-) -> Option<(u16, u16, u16)> {
-    let req = entry.clarification_queue.front()?;
-    req.current()?;
-    let layout = build_clarification_layout(entry, req, inner_width, theme);
-    let header_rows = (layout.header_lines.len().max(1)) as u16;
-    let body_rows = (layout.body_lines.len().max(1)) as u16;
-    let hint_rows = wrapped_hint_rows(layout.hint, inner_width.max(1));
-    Some((header_rows, body_rows, hint_rows))
 }
 
 pub(super) fn clarification(
@@ -2391,7 +1979,7 @@ fn provider_wizard(
             let mut items: Vec<ListItem<'_>> = profiles
                 .iter()
                 .map(|(name, profile)| {
-                    let escaped_name = crate::transcript::display_single_line(name);
+                    let escaped_name = display_single_line(name);
                     let mut badges = String::new();
                     if active_profile.as_deref() == Some(name.as_str()) {
                         badges.push_str("  [active]");
@@ -2405,8 +1993,8 @@ fn provider_wizard(
                     } else {
                         let avail = profile.available_models();
                         let primary = avail.first().map_or_else(
-                            || crate::transcript::display_single_line(&profile.model),
-                            |m| crate::transcript::display_single_line(m),
+                            || display_single_line(&profile.model),
+                            |m| display_single_line(m),
                         );
                         let models_label = if avail.len() > 1 {
                             format!("{primary} (+{})", avail.len() - 1)
@@ -2424,14 +2012,13 @@ fn provider_wizard(
                                     {
                                         "stored".to_owned()
                                     }
-                                    _ => format!(
-                                        "missing cred '{}'",
-                                        crate::transcript::display_single_line(cred_name)
-                                    ),
+                                    _ => {
+                                        format!("missing cred '{}'", display_single_line(cred_name))
+                                    }
                                 }
                             }
                             tars_app::definition::CredentialRef::Environment(var) => {
-                                format!("env:{}", crate::transcript::display_single_line(var))
+                                format!("env:{}", display_single_line(var))
                             }
                         };
                         let mut detail = format!("  {models_label} · {cred_label}");
@@ -2577,7 +2164,7 @@ fn provider_wizard(
             let title = if wizard.editing_existing {
                 format!(
                     "Edit provider: {} (2/4)",
-                    crate::transcript::display_single_line(&wizard.profile_name)
+                    display_single_line(&wizard.profile_name)
                 )
             } else if wizard.is_custom {
                 "Configure custom provider (2/4)".to_owned()
@@ -2598,7 +2185,7 @@ fn provider_wizard(
                 let info_line = if wizard.editing_existing {
                     format!(
                         "Profile: {}  (leave API key blank to keep stored credential)",
-                        crate::transcript::display_single_line(&wizard.profile_name)
+                        display_single_line(&wizard.profile_name)
                     )
                 } else {
                     format!(
@@ -2647,13 +2234,13 @@ fn provider_wizard(
                                 Some(tars_app::definition::CredentialRef::Store(name)) => {
                                     format!(
                                         " [missing stored credential '{}']",
-                                        crate::transcript::display_single_line(name)
+                                        display_single_line(name)
                                     )
                                 }
                                 Some(tars_app::definition::CredentialRef::Environment(var)) => {
                                     format!(
                                         " [env:{} · enter key to migrate]",
-                                        crate::transcript::display_single_line(var)
+                                        display_single_line(var)
                                     )
                                 }
                                 None if app
@@ -2739,7 +2326,7 @@ fn provider_wizard(
             ])
             .split(area);
 
-            let profile_label = crate::transcript::display_single_line(&wizard.profile_name);
+            let profile_label = display_single_line(&wizard.profile_name);
             let spinner = SPINNER_FRAMES[(app.spinner_tick as usize) % SPINNER_FRAMES.len()];
             let status_span = match &wizard.model_fetch_status {
                 ModelFetchStatus::Idle => Span::styled(
@@ -2763,7 +2350,7 @@ fn provider_wizard(
                     Style::default().fg(theme.warn),
                 ),
             };
-            let query_escaped = crate::transcript::display_single_line(&wizard.model_query);
+            let query_escaped = display_single_line(&wizard.model_query);
             let mut header_lines = vec![Line::from(vec![
                 Span::styled(
                     format!("Select models · {profile_label} (3/4)"),
@@ -2799,9 +2386,9 @@ fn provider_wizard(
                 let items: Vec<ListItem<'_>> = candidates
                     .iter()
                     .map(|candidate| {
-                        let escaped_id = crate::transcript::display_single_line(&candidate.id);
+                        let escaped_id = display_single_line(&candidate.id);
                         if candidate.is_custom_entry {
-                            let spans = super::surface::truncate_spans_display_width(
+                            let spans = truncate_spans_display_width(
                                 vec![Span::styled(
                                     format!("+ Use custom model \"{escaped_id}\""),
                                     Style::default().fg(theme.accent),
@@ -2824,12 +2411,12 @@ fn provider_wizard(
                             let display = candidate
                                 .display_name
                                 .as_deref()
-                                .map(crate::transcript::display_single_line)
+                                .map(display_single_line)
                                 .filter(|name| !name.is_empty() && name != &escaped_id);
                             let owner = candidate
                                 .owned_by
                                 .as_deref()
-                                .map(crate::transcript::display_single_line)
+                                .map(display_single_line)
                                 .filter(|own| !own.is_empty());
                             let meta = match (display, owner) {
                                 (Some(d), Some(o)) => Some(format!("  {d} · {o}")),
@@ -2841,7 +2428,7 @@ fn provider_wizard(
                                 spans.push(Span::styled(meta, Style::default().fg(theme.muted)));
                             }
                         }
-                        ListItem::new(Line::from(super::surface::truncate_spans_display_width(
+                        ListItem::new(Line::from(truncate_spans_display_width(
                             spans,
                             max_item_width,
                             theme,
@@ -2863,11 +2450,11 @@ fn provider_wizard(
 
             if error_rows > 0 {
                 let err_text = if !wizard.error.is_empty() {
-                    crate::transcript::display_single_line(&wizard.error)
+                    display_single_line(&wizard.error)
                 } else if let ModelFetchStatus::Failed(err) = &wizard.model_fetch_status {
                     format!(
                         "Model discovery failed: {} (type model ID or Ctrl-R to retry)",
-                        crate::transcript::display_single_line(err)
+                        display_single_line(err)
                     )
                 } else {
                     String::new()
@@ -2914,7 +2501,7 @@ fn provider_wizard(
             ])
             .split(area);
 
-            let profile_label = crate::transcript::display_single_line(&wizard.profile_name);
+            let profile_label = display_single_line(&wizard.profile_name);
             let mut header_lines = vec![Line::from(vec![
                 Span::styled(
                     format!("Configure models · {profile_label} (4/4)"),
@@ -2981,7 +2568,7 @@ fn provider_wizard(
                     .skip(start_idx)
                 {
                     let is_model_active = m_idx == active_model_idx;
-                    let escaped_id = crate::transcript::display_single_line(model_id);
+                    let escaped_id = display_single_line(model_id);
                     let default_tag = if m_idx == 0 { " (default)" } else { "" };
                     let draft = wizard.model_limit_drafts.get(model_id);
                     let max_val = draft.map_or("", |d| d.max_output_tokens.as_str());
@@ -2999,7 +2586,7 @@ fn provider_wizard(
                         let def_suffix = default_effort
                             .map(|d| format!(" · def {d}"))
                             .unwrap_or_default();
-                        body_lines.push(Line::from(super::surface::truncate_spans_display_width(
+                        body_lines.push(Line::from(truncate_spans_display_width(
                             vec![
                                 Span::styled(
                                     format!("  ▸ {escaped_id}{default_tag}"),
@@ -3019,7 +2606,7 @@ fn provider_wizard(
                     }
 
                     if active_card_lines > 1 {
-                        body_lines.push(Line::from(super::surface::truncate_spans_display_width(
+                        body_lines.push(Line::from(truncate_spans_display_width(
                             vec![Span::styled(
                                 format!("❯ {escaped_id}{default_tag}"),
                                 Style::default()
@@ -3055,11 +2642,7 @@ fn provider_wizard(
                             } else {
                                 spans.push(Span::raw(val.to_owned()));
                             }
-                            Line::from(super::surface::truncate_spans_display_width(
-                                spans,
-                                max_item_width,
-                                theme,
-                            ))
+                            Line::from(truncate_spans_display_width(spans, max_item_width, theme))
                         };
 
                     let max_label = if compact {
@@ -3122,7 +2705,7 @@ fn provider_wizard(
 
             if let Some((msg, color)) = status_message {
                 frame.render_widget(
-                    Paragraph::new(crate::transcript::display_single_line(msg))
+                    Paragraph::new(display_single_line(msg))
                         .wrap(Wrap { trim: false })
                         .style(Style::default().fg(color)),
                     rows[2],
@@ -3217,14 +2800,9 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
     let title_path = panel
         .config_path
         .as_ref()
-        .map(|p| {
-            format!(
-                " · {}",
-                crate::transcript::display_single_line(&p.display().to_string())
-            )
-        })
+        .map(|p| format!(" · {}", display_single_line(&p.display().to_string())))
         .unwrap_or_default();
-    let header = Line::from(super::surface::truncate_spans_display_width(
+    let header = Line::from(truncate_spans_display_width(
         vec![
             Span::styled(
                 format!("MCP servers ({})", rows.len()),
@@ -3246,7 +2824,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
             Style::default().fg(theme.warn)
         };
         frame.render_widget(
-            Paragraph::new(crate::transcript::display_single_line(&text)).style(style),
+            Paragraph::new(display_single_line(&text)).style(style),
             layout[1],
         );
     }
@@ -3311,7 +2889,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
                         Style::default().fg(if row.enabled { theme.err } else { theme.muted }),
                     ));
                 }
-                ListItem::new(Line::from(super::surface::truncate_spans_display_width(
+                ListItem::new(Line::from(truncate_spans_display_width(
                     spans,
                     max_item_width,
                     theme,
@@ -3372,7 +2950,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
             Style::default().fg(theme.muted)
         };
         frame.render_widget(
-            Paragraph::new(crate::transcript::display_single_line(&text)).style(style),
+            Paragraph::new(display_single_line(&text)).style(style),
             layout[3],
         );
     }
@@ -3409,9 +2987,9 @@ fn mcp_add_form(
     let target_label = panel
         .config_path
         .as_ref()
-        .map(|p| crate::transcript::display_single_line(&p.display().to_string()))
+        .map(|p| display_single_line(&p.display().to_string()))
         .unwrap_or_else(|| "disabled (--no-config)".to_owned());
-    let header = Line::from(super::surface::truncate_spans_display_width(
+    let header = Line::from(truncate_spans_display_width(
         vec![
             Span::styled(
                 "Add MCP server to mcp.json",
@@ -3445,7 +3023,7 @@ fn mcp_add_form(
         let value = form.field_value(*field);
         let display_value = match field {
             McpAddField::Env | McpAddField::Headers => mask_kv_for_display(&value),
-            _ => crate::transcript::display_single_line(&value),
+            _ => display_single_line(&value),
         };
         let value_span = if matches!(field, McpAddField::Transport | McpAddField::Approval) {
             Span::styled(
@@ -3459,7 +3037,7 @@ fn mcp_add_form(
         } else {
             Span::raw(display_value)
         };
-        field_lines.push(Line::from(super::surface::truncate_spans_display_width(
+        field_lines.push(Line::from(truncate_spans_display_width(
             vec![
                 Span::styled(format!("{marker}{}: ", field.label()), label_style),
                 value_span,
@@ -3476,8 +3054,7 @@ fn mcp_add_form(
 
     if let Some(err) = &form.error {
         frame.render_widget(
-            Paragraph::new(crate::transcript::display_single_line(err))
-                .style(Style::default().fg(theme.err)),
+            Paragraph::new(display_single_line(err)).style(Style::default().fg(theme.err)),
             layout[2],
         );
     }
@@ -3505,7 +3082,7 @@ fn mask_kv_for_display(raw: &str) -> String {
         "credentials",
         "authorization",
     ];
-    let escaped = crate::transcript::display_single_line(raw);
+    let escaped = display_single_line(raw);
     escaped
         .split(',')
         .map(|segment| {
@@ -3579,9 +3156,7 @@ fn render_default_effort_line(
             Style::default().fg(theme.muted),
         ));
     }
-    Line::from(super::surface::truncate_spans_display_width(
-        spans, max_width, theme,
-    ))
+    Line::from(truncate_spans_display_width(spans, max_width, theme))
 }
 
 fn render_effort_chips_line(
@@ -3709,7 +3284,5 @@ fn render_effort_chips_line(
         ));
     }
 
-    Line::from(super::surface::truncate_spans_display_width(
-        spans, max_width, theme,
-    ))
+    Line::from(truncate_spans_display_width(spans, max_width, theme))
 }

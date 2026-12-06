@@ -2,15 +2,16 @@
 mod panels;
 mod splash;
 mod surface;
-pub(crate) mod theme;
 
 #[cfg(test)]
-pub(crate) use surface::{
-    activity_bar_height, footer_base_height, format_attachment_bar, format_queue_preview,
-    format_workspace_label_with_home, header_height, highlight_line_matches, scroll_bar_height,
-    truncate_spans_display_width,
+pub(crate) use crate::app::layout::{
+    activity_bar_height, conversation_height, footer_base_height, header_height,
+    highlight_line_matches, scroll_bar_height, transcript_width, truncate_spans_display_width,
 };
-pub(crate) use surface::{
-    conversation_height, draw, extract_selected_conversation_text, format_path_clean,
-    format_queued_prompt_preview, format_workspace_label, transcript_width,
+#[cfg(test)]
+pub(crate) use crate::text::{
+    format_queue_preview, format_workspace_label, format_workspace_label_with_home,
 };
+pub(crate) use surface::draw;
+#[cfg(test)]
+pub(crate) use surface::format_attachment_bar;

@@ -1,93 +1,11 @@
+use super::layout::{conversation_height, extract_selected_conversation_text, transcript_width};
 use super::state::{App, Confirmation};
-use crate::{input, render};
-use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
-use futures_util::StreamExt;
-use ratatui::DefaultTerminal;
-use std::{io, time::Duration};
+use crate::{input, text::CTRL_C_EXIT_GRACE_WINDOW};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use tars_app::application::ClosePolicy;
 
 impl App {
-    pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
-        let mut events = EventStream::new();
-        let mut tick = tokio::time::interval(Duration::from_millis(50));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Environment checks begin after terminal initialization; the main
-        // screen is only drawn once the splash settles.
-        self.begin_startup();
-        loop {
-            tokio::select! {
-                event = events.next() => match event {
-                    Some(Ok(event)) => {
-                        self.event(event);
-                        if let Some(pending) = self.pending_external_edit.take() {
-                            let edit_result = match crate::input::editor::resolve_editor_command() {
-                                Ok(cmd) => {
-                                    drop(events);
-                                    let res = match crate::terminal::run_with_suspended_terminal(
-                                        terminal,
-                                        || {
-                                            crate::input::editor::edit_prompt_with_command(
-                                                &cmd,
-                                                &pending.initial,
-                                            )
-                                        },
-                                    ) {
-                                        Ok(res) => res,
-                                        Err(io_err) => {
-                                            Err(format!("Terminal suspend/resume failed: {io_err}"))
-                                        }
-                                    };
-                                    events = EventStream::new();
-                                    res
-                                }
-                                Err(err) => Err(err),
-                            };
-                            self.apply_external_edit_result(&pending.key, edit_result);
-                            let size = terminal.size()?;
-                            self.view_width = render::transcript_width(size.width);
-                            self.view_height = size.height;
-                            self.refresh_size_flags();
-                            self.viewport_height =
-                                render::conversation_height(size.height, size.width, self);
-                            terminal.draw(|frame| render::draw(frame, self))?;
-                            self.dirty = false;
-                        }
-                    }
-                    Some(Err(error)) => return Err(error),
-                    None => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "terminal input closed")),
-                },
-                result = self.jobs.join_next(), if !self.jobs.is_empty() => {
-                    match result {
-                        Some(Ok(message)) => self.complete(message),
-                        // A cancelled or ended adapter must not close other
-                        // sessions. Panics already arrive as JobPanicked.
-                        // Quitting the splash aborts its checks, so a cancelled
-                        // startup job is not a UI failure.
-                        Some(Err(error)) if error.is_cancelled() => {}
-                        Some(Err(error)) => {
-                            self.notice = format!("UI task ended: {error}");
-                            self.dirty = true;
-                        }
-                        None => {},
-                    }
-                },
-                _ = tick.tick() => {
-                    let size = terminal.size()?;
-                    self.view_width = render::transcript_width(size.width);
-                    self.view_height = size.height;
-                    self.refresh_size_flags();
-                    self.viewport_height = render::conversation_height(size.height, size.width, self);
-                    self.poll();
-                    if self.done { return Ok(()); }
-                    if self.dirty {
-                        terminal.draw(|frame| render::draw(frame, self))?;
-                        self.dirty = false;
-                    }
-                },
-            }
-        }
-    }
-    pub(super) fn event(&mut self, event: Event) {
+    pub(crate) fn event(&mut self, event: Event) {
         if let Event::Mouse(mouse) = event {
             self.mouse_event(mouse);
             return;
@@ -106,10 +24,10 @@ impl App {
         let is_workspace_trust_guarded = self.is_workspace_trust_guarded();
         if let Event::Resize(width, height) = event {
             self.text_selection = None;
-            self.view_width = render::transcript_width(width);
+            self.view_width = transcript_width(width);
             self.view_height = height;
             self.refresh_size_flags();
-            self.viewport_height = render::conversation_height(height, width, self);
+            self.viewport_height = conversation_height(height, width, self);
             let theme = self.theme();
             if let Some(entry) = self.entries.get_mut(self.selected) {
                 entry.live_view_width = self.view_width;
@@ -1021,7 +939,7 @@ impl App {
                     if !sel.is_empty()
                         && let Some(entry) = self.entries.get(self.selected)
                     {
-                        let selected = render::extract_selected_conversation_text(self, entry, sel);
+                        let selected = extract_selected_conversation_text(self, entry, sel);
                         if !selected.trim_matches('\n').is_empty() {
                             self.text_selection = Some(sel);
                             let chars = selected.chars().count();
@@ -1389,7 +1307,7 @@ impl App {
             return;
         }
         let in_grace = self.last_ctrl_c_cancel_at.is_some_and(|cancel_at| {
-            now.saturating_duration_since(cancel_at) < super::state::CTRL_C_EXIT_GRACE_WINDOW
+            now.saturating_duration_since(cancel_at) < CTRL_C_EXIT_GRACE_WINDOW
         });
         if in_grace && !self.ctrl_c_exit_armed {
             self.ctrl_c_exit_armed = true;

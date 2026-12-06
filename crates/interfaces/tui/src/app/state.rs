@@ -3,6 +3,7 @@ use super::jobs::Message;
 use crate::{
     input::{self, FolderTrustWizard},
     options::Options,
+    text::CTRL_C_EXIT_GRACE_WINDOW,
     transcript::{Rows, Transcript},
 };
 use ratatui_textarea::TextArea;
@@ -10,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tars_app::application::{ManagedSession, MaterialVersion, PreparedCreate, SessionHost};
 use tars_app::permission::{
     ApprovalDecision, ApprovalOrigin, ApprovalReceiver, ApprovalRequest, ApprovalSubject,
@@ -27,50 +28,7 @@ pub(crate) const MAX_QUEUED_PROMPTS: usize = 8;
 pub(crate) const MAX_USER_SHELL_CARDS: usize = 128;
 pub(crate) const USER_SHELL_PREVIEW_LINES: usize = 12;
 
-/// How long keys are ignored after sensitive confirmation content appears or
-/// changes without a key press, so keys typed for something else do not decide it.
-pub(crate) const CONFIRM_GUARD_WINDOW: Duration = Duration::from_millis(500);
-
-/// Grace window after a `Ctrl+C` cancellation during which an idle `Ctrl+C`
-/// arms exit confirmation instead of quitting immediately.
-pub(crate) const CTRL_C_EXIT_GRACE_WINDOW: Duration = Duration::from_millis(1500);
-
-/// Minimum active turn duration before emitting a terminal desktop notification.
-pub(crate) const NOTIFY_MIN_TURN_DURATION: Duration = Duration::from_secs(5);
-
-/// Armable window that ignores keys until it expires.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GuardWindow {
-    until: Option<Instant>,
-}
-
-impl GuardWindow {
-    pub(crate) const fn new() -> Self {
-        Self { until: None }
-    }
-
-    pub(crate) fn arm(&mut self, now: Instant, duration: Duration) {
-        self.until = Some(now + duration);
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.until = None;
-    }
-
-    pub(crate) fn is_guarded(&self, now: Instant) -> bool {
-        self.until.is_some_and(|until| now < until)
-    }
-
-    /// Disarm once expired and report it, so the caller can redraw the hint.
-    pub(crate) fn check_expired(&mut self, now: Instant) -> bool {
-        if self.until.is_some_and(|until| now >= until) {
-            self.until = None;
-            true
-        } else {
-            false
-        }
-    }
-}
+pub(crate) use crate::text::{CONFIRM_GUARD_WINDOW, GuardWindow};
 
 static NEXT_APPROVAL_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_PROMPT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -92,7 +50,7 @@ pub(crate) enum PromptKind {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Key {
+pub(crate) struct Key {
     pub id: String,
     pub generation: u64,
 }
@@ -665,7 +623,7 @@ impl UserShellCard {
         result: &tars_app::application::UserShellResult,
         silent: bool,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) -> Self {
         let escaped_lines = result
             .output
@@ -696,7 +654,7 @@ impl UserShellCard {
         silent: bool,
         error: String,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) -> Self {
         let escaped_lines = error
             .lines()
@@ -721,8 +679,8 @@ impl UserShellCard {
         card
     }
 
-    pub(crate) fn rebuild_lines(&mut self, view_width: u16, theme: &crate::render::theme::Theme) {
-        use crate::render::theme as ui_theme;
+    pub(crate) fn rebuild_lines(&mut self, view_width: u16, theme: &crate::theme::Theme) {
+        use crate::theme as ui_theme;
         use ratatui::{
             style::{Modifier, Style},
             text::{Line, Span},
@@ -974,7 +932,7 @@ pub(crate) struct Entry {
     pub(crate) last_turn_error: Option<String>,
     pub(crate) last_turn_error_lines: Vec<ratatui::text::Line<'static>>,
     last_turn_error_width: u16,
-    last_turn_error_theme: Option<crate::render::theme::Theme>,
+    last_turn_error_theme: Option<crate::theme::Theme>,
     pub editor: TextArea<'static>,
     pub(crate) paste_store: input::PasteStore,
     pub(crate) input_history: Vec<String>,
@@ -1043,7 +1001,7 @@ pub(crate) struct Entry {
     pub(crate) user_shell_cancel: Option<causa::kernel::CancellationToken>,
     pub(crate) user_shell_cards: Vec<UserShellCard>,
     user_shell_width: u16,
-    user_shell_theme: Option<crate::render::theme::Theme>,
+    user_shell_theme: Option<crate::theme::Theme>,
     pub(crate) pending_shell_context: Vec<String>,
     /// `App::provider_config_generation` active when this entry was created or opened.
     pub(crate) config_generation: u64,
@@ -1349,7 +1307,7 @@ impl Entry {
         &mut self,
         error: Option<String>,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         self.last_turn_error = error;
         self.rebuild_turn_error_lines(view_width, theme);
@@ -1358,7 +1316,7 @@ impl Entry {
     pub(crate) fn refresh_turn_error_lines(
         &mut self,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         let target_width = view_width.max(24);
         if self.last_turn_error.is_some()
@@ -1372,7 +1330,7 @@ impl Entry {
     pub(crate) fn rebuild_turn_error_lines(
         &mut self,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         let Some(error) = &self.last_turn_error else {
             self.last_turn_error_lines.clear();
@@ -1386,7 +1344,7 @@ impl Entry {
         let mut lines = Vec::new();
         for raw_line in escaped.split('\n') {
             let text = if lines.is_empty() {
-                format!("{} {raw_line}", crate::render::theme::TOOL_ERR_GLYPH)
+                format!("{} {raw_line}", crate::theme::TOOL_ERR_GLYPH)
             } else {
                 format!("  {raw_line}")
             };
@@ -1452,7 +1410,7 @@ impl Entry {
         &mut self,
         card: UserShellCard,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         if self.user_shell_cards.len() >= MAX_USER_SHELL_CARDS {
             let drop_count = self.user_shell_cards.len() + 1 - MAX_USER_SHELL_CARDS;
@@ -1466,7 +1424,7 @@ impl Entry {
     pub(crate) fn refresh_user_shell_lines(
         &mut self,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         let target_width = view_width.max(24);
         if !self.user_shell_cards.is_empty()
@@ -1479,7 +1437,7 @@ impl Entry {
     pub(crate) fn rebuild_user_shell_lines(
         &mut self,
         view_width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) {
         if self.user_shell_cards.is_empty() {
             self.user_shell_width = 0;
@@ -1614,9 +1572,9 @@ pub(crate) struct HistorySearchState {
     pub(crate) saved_cursor: (usize, usize),
 }
 
-pub(super) struct PendingExternalEdit {
-    pub(super) key: Key,
-    pub(super) initial: String,
+pub(crate) struct PendingExternalEdit {
+    pub(crate) key: Key,
+    pub(crate) initial: String,
 }
 /// Injectable clipboard writer callback for capturing OSC 52 payloads in tests.
 pub(crate) type ClipboardSink = Box<dyn FnMut(&[u8]) -> std::io::Result<()> + Send>;
@@ -1668,8 +1626,8 @@ pub(crate) struct App {
     pub exit_reports: Vec<String>,
     pub(super) jobs: JoinSet<Message>,
     pub(super) listing: bool,
-    pub(super) view_width: u16,
-    pub(super) view_height: u16,
+    pub(crate) view_width: u16,
+    pub(crate) view_height: u16,
     /// Screen rectangle of the last drawn conversation area, for mouse hit testing.
     pub(crate) transcript_hit_rect: std::cell::Cell<ratatui::layout::Rect>,
     /// One thinking hit per conversation row last drawn, parallel to the screen rows.
@@ -1683,8 +1641,8 @@ pub(crate) struct App {
     /// Active or recently finalized conversation drag selection.
     pub(crate) text_selection: Option<TextSelection>,
     pub(crate) too_small: bool,
-    pub(super) dirty: bool,
-    pub(super) done: bool,
+    pub(crate) dirty: bool,
+    pub(crate) done: bool,
     pub(super) progress_cursor: usize,
     pub(crate) clock: Clock,
     pub(crate) last_visible_approval: Option<VisibleApproval>,
@@ -1697,7 +1655,7 @@ pub(crate) struct App {
     pub(crate) startup_backend: Arc<dyn super::startup::StartupBackend>,
     /// Shortened by tests so the timeout path needs no real wait.
     #[cfg(test)]
-    pub(crate) test_startup_timeout: Duration,
+    pub(crate) test_startup_timeout: std::time::Duration,
     /// The probed sandbox, kept for `/status`.
     pub(crate) sandbox: Option<super::startup::SandboxCheck>,
     /// Raw 5-dimension sandbox status reused by `/doctor` without re-probing.
@@ -1714,8 +1672,8 @@ pub(crate) struct App {
     pub(crate) credential_store_cache: super::provider::CredentialStoreCache,
     /// Whether startup workspace validation failed (blocks auto-opening sessions after `/provider`).
     pub(crate) invalid_startup_workspace: bool,
-    /// Deferred external `$EDITOR` request executed by `App::run` outside `EventStream`.
-    pub(super) pending_external_edit: Option<PendingExternalEdit>,
+    /// Deferred external `$EDITOR` request executed by `runner::run` outside `EventStream`.
+    pub(crate) pending_external_edit: Option<PendingExternalEdit>,
     /// Whether the startup action (`Default`, `-c`, `-r`) still awaits initial `list()`.
     pub(crate) startup_action_pending: bool,
     /// Deferred `/resume <selector>` target resolved once `list()` completes.
@@ -1771,7 +1729,7 @@ pub(crate) struct App {
     /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
     pub(crate) provider_config_generation: u64,
     /// Configured or runtime-selected TUI theme mode (`auto`, `dark`, `light`, `high-contrast`).
-    pub(crate) theme_mode: crate::render::theme::ThemeMode,
+    pub(crate) theme_mode: crate::theme::ThemeMode,
     /// Terminal background polarity detected at startup (`true` = dark, `false` = light).
     pub(crate) detected_terminal_dark: bool,
 }
@@ -1790,7 +1748,7 @@ impl App {
             .config_dir()
             .map(|dir| dir.join("permissions.toml"));
         let credentials_path = options.credentials_path.clone();
-        let theme_mode = crate::render::theme::ThemeMode::from_config(options.config.tui_theme());
+        let theme_mode = crate::theme::ThemeMode::from_config(options.config.tui_theme());
         let host = SessionHost::new(Some(options.store.clone()))
             .with_user_rules_path(user_rules_path.clone())
             .with_credentials_path(credentials_path.clone())
@@ -1892,17 +1850,17 @@ impl App {
         app
     }
 
-    /// Resolve the active [`Theme`](crate::render::theme::Theme) from `theme_mode` and
+    /// Resolve the active [`Theme`](crate::theme::Theme) from `theme_mode` and
     /// `detected_terminal_dark`.
-    pub(crate) fn theme(&self) -> crate::render::theme::Theme {
-        crate::render::theme::Theme::for_mode(self.theme_mode, self.detected_terminal_dark)
+    pub(crate) fn theme(&self) -> crate::theme::Theme {
+        crate::theme::Theme::for_mode(self.theme_mode, self.detected_terminal_dark)
     }
 
     /// Update the detected terminal background polarity and invalidate cached styled rows.
     pub(crate) fn set_detected_terminal_dark(&mut self, detected_dark: bool) {
         self.detected_terminal_dark = detected_dark;
         if detected_dark
-            && self.theme_mode == crate::render::theme::ThemeMode::Light
+            && self.theme_mode == crate::theme::ThemeMode::Light
             && self.notice.is_empty()
         {
             self.notice =
@@ -2052,7 +2010,7 @@ impl App {
     }
     /// A pending confirmation needs room for its title, body and hint; below
     /// that size its decisions are not offered at all.
-    pub(super) fn refresh_size_flags(&mut self) {
+    pub(crate) fn refresh_size_flags(&mut self) {
         let width = self.view_width.saturating_add(4);
         let theme = self.theme();
         for entry in &mut self.entries {
@@ -2074,7 +2032,7 @@ impl App {
     }
     pub(super) fn refresh_viewport_height(&mut self) {
         if self.view_height > 0 {
-            self.viewport_height = crate::render::conversation_height(
+            self.viewport_height = crate::app::layout::conversation_height(
                 self.view_height,
                 self.view_width.saturating_add(4),
                 self,
@@ -2316,7 +2274,7 @@ impl App {
         }
     }
     #[cfg(test)]
-    pub(crate) fn advance_clock(&mut self, duration: Duration) {
+    pub(crate) fn advance_clock(&mut self, duration: std::time::Duration) {
         self.clock.advance(duration);
         self.update_approval_guard();
         self.update_workspace_trust_guard();

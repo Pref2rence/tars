@@ -56,7 +56,7 @@ async fn uxb01_light_theme_surface_fg_and_dark_terminal_warning() {
     app.event(Event::Paste("/theme light".into()));
     app.event(key(KeyCode::Enter));
 
-    let light = crate::render::theme::Theme::light();
+    let light = crate::theme::Theme::light();
     assert_ne!(light.surface_fg, Color::Reset);
     assert!(
         app.entries[0].notice.contains("dark terminal"),

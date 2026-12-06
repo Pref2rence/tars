@@ -1017,7 +1017,7 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
     app.event(Event::Paste("long turn".into()));
     app.event(key(KeyCode::Enter));
     until(&mut app, |_| server.requests.lock().unwrap().len() == 2).await;
-    app.advance_clock(crate::app::state::NOTIFY_MIN_TURN_DURATION);
+    app.advance_clock(crate::text::NOTIFY_MIN_TURN_DURATION);
     server.release.add_permits(1);
     until(&mut app, |a| {
         a.entries[0].execution == "Completed" && !a.entries[0].is_turn_running()

@@ -45,7 +45,7 @@ fn unicode_paste_newlines_editing_and_release_keys_do_not_submit() {
 #[test]
 fn grapheme_wrapping_never_splits_combining_marks_or_zwj_sequences() {
     let text = "中e\u{301}👩‍💻文\nabc";
-    let dark = crate::render::theme::Theme::dark();
+    let dark = crate::theme::Theme::dark();
     let rows = Rows::wrap(
         Arc::new(Transcript {
             text: text.into(),

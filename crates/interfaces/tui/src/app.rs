@@ -5,6 +5,7 @@ mod commands;
 mod events;
 pub(crate) mod history;
 mod jobs;
+pub(crate) mod layout;
 pub(crate) mod mcp;
 mod progress;
 pub(crate) mod provider;
@@ -13,6 +14,8 @@ mod rewind;
 mod startup;
 mod state;
 
+#[cfg(test)]
+pub(crate) use crate::text::{CONFIRM_GUARD_WINDOW, CTRL_C_EXIT_GRACE_WINDOW};
 #[allow(unused_imports)]
 pub(crate) use clock::Clock;
 #[allow(unused_imports)]
@@ -26,12 +29,9 @@ pub(crate) use mcp::{McpAddField, McpDetailLineKind, McpPanelState};
 pub(crate) use progress::ActiveEpisodeRendered;
 pub(crate) use rewind::{RewindPanelState, RewindStep};
 pub(crate) use startup::Startup;
-#[cfg(test)]
-pub(crate) use state::CTRL_C_EXIT_GRACE_WINDOW;
 pub(crate) use state::{
-    App, AtPopupState, CONFIRM_GUARD_WINDOW, Confirmation, Entry, GuardWindow,
-    PendingClarification, PromptKind, QueuedPrompt, StickyPromptTarget, TextSelection,
-    WorkspaceTrustLine, WorkspaceTrustLineKind,
+    App, AtPopupState, Confirmation, Entry, PendingClarification, PromptKind, QueuedPrompt,
+    StickyPromptTarget, TextSelection, WorkspaceTrustLine, WorkspaceTrustLineKind,
 };
 #[allow(unused_imports)]
 pub(crate) use state::{ChildAgentLiveState, FindState, HistorySearchState, UserShellCard};

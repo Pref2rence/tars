@@ -194,7 +194,7 @@ fn run_clipboard_write_with_timeout(
     let stderr_bytes = stderr_thread.join().unwrap_or_default();
     if !status.success() {
         let detail = String::from_utf8_lossy(&stderr_bytes);
-        let single = crate::transcript::display_single_line(detail.trim());
+        let single = crate::text::display_single_line(detail.trim());
         let msg = if single.is_empty() {
             format!("{program} exited with status {status}")
         } else {
@@ -543,7 +543,7 @@ fn run_clipboard_command_with_timeout(
     }
     if !status.success() {
         let detail = String::from_utf8_lossy(&stderr_bytes);
-        let single = crate::transcript::display_single_line(detail.trim());
+        let single = crate::text::display_single_line(detail.trim());
         let msg = if single.is_empty() {
             format!("{program} exited with status {status}")
         } else {

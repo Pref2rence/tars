@@ -304,9 +304,9 @@ impl App {
         self.dirty = true;
         match event {
             Event::Resize(width, height) => {
-                self.view_width = crate::render::transcript_width(width);
+                self.view_width = crate::app::layout::transcript_width(width);
                 self.view_height = height;
-                self.viewport_height = crate::render::conversation_height(height, width, self);
+                self.viewport_height = crate::app::layout::conversation_height(height, width, self);
             }
             Event::Key(key) => self.startup_key(key),
             _ => {}
@@ -579,7 +579,7 @@ impl App {
 fn ready_detail(status: &ToolStatus) -> String {
     let version = status.version.as_deref().unwrap_or(RIPGREP_VERSION);
     match status.path.as_deref() {
-        Some(path) => format!("rg {version} at {}", crate::render::format_path_clean(path)),
+        Some(path) => format!("rg {version} at {}", crate::text::format_path_clean(path)),
         None => format!("rg {version}"),
     }
 }

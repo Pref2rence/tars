@@ -843,7 +843,7 @@ async fn cc03_model_panel_direct_switch_tab_completion_and_definition_immutabili
 #[test]
 fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
     use crate::app::{InfoKind, state::Entry};
-    use crate::render::theme;
+    use crate::theme;
     use causa::kernel::{
         BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload, ToolOutput,
         ToolResultPayload, ToolResultStatus,
@@ -984,7 +984,7 @@ fn cc04_theme_uses_cyan_accent_and_ctrl_o_opens_tools_with_repeat_guard() {
 #[test]
 fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
     use crate::app::tool_progress::ToolView;
-    use crate::render::theme;
+    use crate::theme;
     use causa::kernel::{InvocationId, RoundId, ToolResultStatus, TurnId};
     use std::time::{Duration, Instant};
     use tars_app::permission::{
@@ -1110,7 +1110,7 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
 #[tokio::test]
 async fn cc06_tick_animation_idle_zero_redraw_and_activity_strip_variants() {
     use crate::app::Entry;
-    use crate::render::theme;
+    use crate::theme;
     use causa::kernel::{InvocationId, RoundId, TurnId};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1270,7 +1270,7 @@ async fn cc06_tick_animation_idle_zero_redraw_and_activity_strip_variants() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_sizes() {
     use super::support::{Server, create, ctrl};
-    use crate::render::theme;
+    use crate::theme;
     use ratatui::style::Modifier;
     use tars_app::permission::{ApprovalSubject, PermissionMode};
 
@@ -1507,7 +1507,7 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
     app.entries[0].rows = Some(Rows::wrap(
         app.entries[0].transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
 
     let work = WorkRef {
@@ -1670,7 +1670,7 @@ fn cc08_fine_grained_keyboard_scroll_and_editor_home_end_separation() {
     entry.rows = Some(Rows::wrap(
         entry.transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     app.entries.push(entry);
 
@@ -2805,7 +2805,7 @@ async fn d4_inline_approval_and_tars_trust_cards_layout_guards_and_colors() {
     app.entries[0].rows = Some(crate::transcript::Rows::wrap(
         transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     app.entries[0].transcript = transcript;
     app.entries[0].editor.insert_str("draft-still-kept");
@@ -3190,7 +3190,7 @@ async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
     app.entries[0].rows = Some(crate::transcript::Rows::wrap(
         transcript.clone(),
         app.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     ));
     app.entries[0].transcript = transcript;
     app.entries[0].record_reads = 0;
@@ -3241,7 +3241,7 @@ async fn d6_find_in_conversation_sessions_workspace_filter_and_grouped_help() {
     let _ = render_buffer(&app, 100, 26);
 
     // Direct UTF-8 safety test on highlight_line_matches for 'İ', 'ẞ', 'K'.
-    let dark = crate::render::theme::Theme::dark();
+    let dark = crate::theme::Theme::dark();
     for (needle, input) in [("i", "İ"), ("ß", "ẞ"), ("k", "K")] {
         let highlighted = render::highlight_line_matches(
             ratatui::text::Line::from(format!("prefix {input} suffix")),
@@ -3369,7 +3369,7 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
     use super::support::{Server, create, ctrl};
     use crate::app::{Panel, state::Entry};
     use crate::input::ModelArgCompletion;
-    use crate::render::theme::{Theme, ThemeMode};
+    use crate::theme::{Theme, ThemeMode};
     use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, Role};
     use ratatui::style::{Color, Modifier};
     use std::sync::Arc;

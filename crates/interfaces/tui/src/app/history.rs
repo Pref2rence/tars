@@ -928,7 +928,7 @@ mod tests {
                 ..Default::default()
             }),
             80,
-            &crate::render::theme::Theme::dark(),
+            &crate::theme::Theme::dark(),
         )
     }
 

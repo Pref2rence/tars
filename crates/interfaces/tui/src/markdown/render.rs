@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::highlight::{highlight_code, sanitize_single_line, sanitize_text};
-use crate::render::theme::Theme;
+use crate::theme::Theme;
 
 #[derive(Clone)]
 enum PrefixFrame {

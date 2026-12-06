@@ -1,5 +1,11 @@
-use super::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
+use crate::app::layout::{
+    ConversationSlices, FOOTER_STACK_BELOW, content_notice_lines_and_height, footer_base_rows,
+    format_queued_prompt_preview, has_inline_confirm, header_height, highlight_line_matches,
+    highlight_line_selection, inset, layout_heights, truncate_spans_display_width,
+};
 use crate::app::{App, Confirmation, Entry};
+use crate::text::{format_queue_preview, format_workspace_label, tail_slice_display_width};
+use crate::theme::{SPINNER_FRAMES, THINKING_GLYPH, Theme};
 use crate::transcript::RowHit;
 use ratatui::{
     Frame,
@@ -8,324 +14,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
 };
-use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-pub(crate) fn transcript_width(width: u16) -> u16 {
-    width.saturating_sub(4).max(1)
-}
-
-pub(crate) fn header_height(height: u16) -> u16 {
-    if height <= 14 { 1 } else { 2 }
-}
-
-/// Below this content-column width there is not enough room for a key hint and
-/// the session status on one line, so the footer falls back to two rows.
-const FOOTER_STACK_BELOW: u16 = 56;
-
-fn footer_base_rows(width: u16) -> u16 {
-    if width < FOOTER_STACK_BELOW { 2 } else { 1 }
-}
-
-#[cfg(test)]
-pub(crate) fn footer_base_height(app: &App) -> u16 {
-    let _ = app;
-    footer_base_rows(u16::MAX)
-}
-
-fn footer_base_height_for(width: u16) -> u16 {
-    footer_base_rows(width)
-}
-
-fn has_inline_confirm(app: &App) -> bool {
-    app.panel.is_none()
-        && app.folder_trust.is_none()
-        && app.confirmation.is_none()
-        && app.entries.get(app.selected).is_some_and(|e| {
-            e.workspace_rules_trust.is_some()
-                || e.workspace_agents_trust.is_some()
-                || e.workspace_mcp_trust.is_some()
-                || e.has_pending_prompt()
-        })
-}
-
-fn is_obscured(app: &App) -> bool {
-    app.panel
-        .as_ref()
-        .is_some_and(|p| !matches!(p, crate::app::Panel::Commands { .. }))
-        || app.folder_trust.is_some()
-        || app.confirmation.is_some()
-        || has_inline_confirm(app)
-}
-
-pub(crate) fn activity_bar_height(app: &App) -> u16 {
-    u16::from(
-        !is_obscured(app)
-            && app
-                .entries
-                .get(app.selected)
-                .is_some_and(Entry::is_animating),
-    )
-}
-
-pub(crate) fn scroll_bar_height(app: &App) -> u16 {
-    u16::from(
-        !is_obscured(app)
-            && app
-                .entries
-                .get(app.selected)
-                .is_some_and(|e| e.scroll.is_some()),
-    )
-}
-
-fn find_bar_height(app: &App) -> u16 {
-    u16::from(!is_obscured(app) && !has_inline_confirm(app) && app.find.is_some())
-}
-
-fn history_search_bar_height(app: &App) -> u16 {
-    if !is_obscured(app) && !has_inline_confirm(app) && app.history_search.is_some() {
-        2
-    } else {
-        0
-    }
-}
-
-fn attachment_bar_height(app: &App) -> u16 {
-    u16::from(
-        !is_obscured(app)
-            && !has_inline_confirm(app)
-            && app
-                .entries
-                .get(app.selected)
-                .is_some_and(|e| !e.pending_images.is_empty()),
-    )
-}
-
-fn queue_bar_height(app: &App) -> u16 {
-    u16::from(
-        app.entries
-            .get(app.selected)
-            .is_some_and(|e| !e.queued_prompts.is_empty()),
-    )
-}
-
-fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) -> u16 {
-    if !has_inline_confirm(app) || avail == 0 {
-        return 0;
-    }
-    let Some(entry) = app.entries.get(app.selected) else {
-        return 0;
-    };
-    let body_width = width.saturating_sub(4).max(1);
-    let inner_width = usize::from(body_width.saturating_sub(2).max(1));
-    let (header_rows, body_rows, reason_rows, hint_rows) = if let Some(prompt) =
-        &entry.workspace_rules_trust
-    {
-        let mut h = 2u16;
-        if prompt.has_outside_sandbox {
-            h += 1;
-        }
-        if inner_width >= 48 {
-            h += 1;
-        }
-        let b = prompt.body_lines.len().max(1) as u16;
-        (h, b, 0u16, 1u16)
-    } else if let Some(prompt) = &entry.workspace_agents_trust {
-        let h = if inner_width >= 48 { 3u16 } else { 2u16 };
-        let b = prompt.body_lines.len().max(1) as u16;
-        (h, b, 0u16, 1u16)
-    } else if let Some(prompt) = &entry.workspace_mcp_trust {
-        let mut h = 2u16;
-        if prompt.malformed_reason.is_some() || inner_width >= 48 {
-            h += 1;
-        }
-        let b = prompt.body_lines.len().max(1) as u16;
-        (h, b, 0u16, 1u16)
-    } else if let Some(front_kind) = entry.front_prompt_kind() {
-        match front_kind {
-            crate::app::PromptKind::Approval => {
-                let Some(req) = entry.approval_queue.front() else {
-                    return 0;
-                };
-                let mut h = 1u16;
-                let current_mode = entry
-                    .session
-                    .as_ref()
-                    .and_then(|s| s.permission_mode())
-                    .map(|(m, _)| m);
-                if current_mode.is_some_and(|m| m != req.mode) {
-                    h += 1;
-                }
-                if entry.pending_prompt_count() > 1 {
-                    h += 1;
-                }
-                let b = match &req.subject {
-                    tars_app::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
-                        let escaped = tars_app::permission::escape_untrusted_text(diff);
-                        super::panels::file_write_diff_lines(&escaped, *action)
-                            .len()
-                            .max(1) as u16
-                    }
-                    tars_app::permission::ApprovalSubject::Command { .. } => {
-                        tars_app::permission::command_body(&req.subject)
-                            .map_or(1, |lines| lines.len().max(1)) as u16
-                    }
-                    tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
-                        tars_app::permission::escape_untrusted_text(arguments)
-                            .lines()
-                            .count()
-                            .max(1) as u16
-                    }
-                };
-                let r = u16::from(entry.approval_reason.is_some());
-                let hint = super::panels::approval_hint_rows(
-                    &req.subject,
-                    entry.approval_reason.is_some(),
-                    inner_width.max(1) as u16,
-                );
-                (h, b, r, hint)
-            }
-            crate::app::PromptKind::Clarification => {
-                let theme = app.theme();
-                let Some((h, b, hint)) = super::panels::clarification_card_desired_rows(
-                    entry,
-                    inner_width as u16,
-                    &theme,
-                ) else {
-                    return 0;
-                };
-                (h, b, 0u16, hint)
-            }
-        }
-    } else {
-        return 0;
-    };
-
-    // Outer border uses 2 rows (top + bottom); no inner body border.
-    let desired = 2u16
-        .saturating_add(header_rows)
-        .saturating_add(body_rows)
-        .saturating_add(reason_rows)
-        .saturating_add(hint_rows);
-
-    if height >= 22 && avail >= 12 {
-        let max_cap = ((u32::from(avail) * 55 / 100) as u16).max(9).min(avail);
-        let min_with_body = 2u16
-            .saturating_add(header_rows)
-            .saturating_add(body_rows.min(5))
-            .saturating_add(reason_rows)
-            .saturating_add(hint_rows);
-        desired.max(min_with_body).min(max_cap)
-    } else {
-        desired.min(avail)
-    }
-}
-
-struct LayoutHeights {
-    header: u16,
-    scroll_bar: u16,
-    activity_bar: u16,
-    find_bar: u16,
-    history_bar: u16,
-    attachment_bar: u16,
-    input: u16,
-    inline_card: u16,
-    queue_bar: u16,
-    footer_base: u16,
-}
-
-fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeights {
-    let header = header_height(height);
-    let footer_base = footer_base_height_for(width);
-    if has_inline_confirm(app) {
-        let queue_bar = queue_bar_height(app).min(height.saturating_sub(header + footer_base));
-        let avail = height.saturating_sub(header + footer_base + queue_bar);
-        let inline_card = inline_confirm_card_height(app, height, avail, width);
-        return LayoutHeights {
-            header,
-            scroll_bar: 0,
-            activity_bar: 0,
-            find_bar: 0,
-            history_bar: 0,
-            attachment_bar: 0,
-            input: 0,
-            inline_card,
-            queue_bar,
-            footer_base,
-        };
-    }
-
-    // Reserve at least 1 row for conversation and 3 rows for the input box.
-    let slack = height.saturating_sub(header + footer_base + 1 + 3);
-    let attachment_bar = attachment_bar_height(app).min(slack);
-    let rem = slack - attachment_bar;
-    let queue_bar = queue_bar_height(app).min(rem);
-    let rem = rem - queue_bar;
-    let find_bar = find_bar_height(app).min(rem);
-    let rem = rem - find_bar;
-    let history_bar = history_search_bar_height(app).min(rem);
-    let rem = rem - history_bar;
-    let activity_bar = activity_bar_height(app).min(rem);
-    let rem = rem - activity_bar;
-    let scroll_bar = scroll_bar_height(app).min(rem);
-    let extra_bars =
-        attachment_bar + queue_bar + find_bar + history_bar + activity_bar + scroll_bar;
-
-    // `width` is already the inset content column; the editor area loses the
-    // rounded border (2) and the prompt gutter (4) inside it.
-    let cells = usize::from(width.saturating_sub(6).max(1));
-    let rows = app
-        .active_editor()
-        .lines()
-        .iter()
-        .map(|line| line.width().div_ceil(cells).max(1))
-        .sum::<usize>()
-        .clamp(1, 6) as u16;
-    let max_input = height
-        .saturating_sub(header + footer_base + 1 + extra_bars)
-        .max(3);
-    let input = (rows + 2).min(max_input);
-    LayoutHeights {
-        header,
-        scroll_bar,
-        activity_bar,
-        find_bar,
-        history_bar,
-        attachment_bar,
-        input,
-        inline_card: 0,
-        queue_bar,
-        footer_base,
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    let mut chars = text.chars();
-    let preview: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{preview}…")
-    } else {
-        preview
-    }
-}
-
-pub(super) fn tail_slice_display_width(text: &str, max_width: usize) -> &str {
-    if text.width() <= max_width {
-        return text;
-    }
-    let mut cols = 0usize;
-    let mut start = text.len();
-    for (offset, grapheme) in text.grapheme_indices(true).rev() {
-        let w = grapheme.width();
-        if cols + w > max_width {
-            break;
-        }
-        cols += w;
-        start = offset;
-    }
-    &text[start..]
-}
 
 fn truncate_display_width(text: &str, max_width: usize) -> String {
     if text.width() <= max_width {
@@ -351,191 +41,6 @@ fn truncate_display_width(text: &str, max_width: usize) -> String {
     format!("{}…", &text[..end])
 }
 
-pub(crate) fn truncate_spans_display_width(
-    spans: Vec<Span<'static>>,
-    max_width: usize,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    let total: usize = spans.iter().map(|s| s.content.width()).sum();
-    if total <= max_width {
-        return spans;
-    }
-    if max_width == 0 {
-        return Vec::new();
-    }
-    if max_width == 1 {
-        let style = spans
-            .last()
-            .map_or_else(|| Style::default().fg(theme.muted), |s| s.style);
-        return vec![Span::styled("…", style)];
-    }
-    let limit = max_width - 1;
-    let mut cols = 0usize;
-    let mut out = Vec::new();
-    let mut last_style = Style::default().fg(theme.muted);
-    for span in spans {
-        last_style = span.style;
-        let w = span.content.width();
-        if cols + w <= limit {
-            cols += w;
-            out.push(span);
-        } else {
-            let remaining = limit.saturating_sub(cols);
-            let mut end = 0usize;
-            for (offset, grapheme) in span.content.grapheme_indices(true) {
-                let gw = grapheme.width();
-                if cols + gw > limit {
-                    break;
-                }
-                cols += gw;
-                end = offset + grapheme.len();
-            }
-            if end > 0 && remaining > 0 {
-                out.push(Span::styled(span.content[..end].to_owned(), span.style));
-            }
-            out.push(Span::styled("…", span.style));
-            return out;
-        }
-    }
-    out.push(Span::styled("…", last_style));
-    out
-}
-
-/// Strip redundant `.` path segments, apply `$HOME` -> `~`, and sanitize control chars.
-pub(crate) fn format_path_clean(path: &Path) -> String {
-    let mut normalized = PathBuf::new();
-    for comp in path.components() {
-        if !matches!(comp, std::path::Component::CurDir) {
-            normalized.push(comp);
-        }
-    }
-    let clean = if normalized.as_os_str().is_empty() {
-        path
-    } else {
-        normalized.as_path()
-    };
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    let home_replaced = match home.as_deref() {
-        Some(home) => {
-            if clean == home {
-                "~".to_owned()
-            } else if let Ok(rel) = clean.strip_prefix(home) {
-                let rel_str = rel.to_string_lossy();
-                if rel_str.is_empty() {
-                    "~".to_owned()
-                } else {
-                    format!("~/{rel_str}")
-                }
-            } else {
-                clean.display().to_string()
-            }
-        }
-        None => clean.display().to_string(),
-    };
-    crate::transcript::display_single_line(&home_replaced)
-}
-
-/// Format a workspace path with `$HOME` -> `~` substitution and tail-preserving ellipsis.
-pub(crate) fn format_workspace_label(path: &Path, max_width: usize) -> String {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    format_workspace_label_with_home(path, home.as_deref(), max_width)
-}
-
-/// Format a workspace path using an explicit home directory (for deterministic tests).
-pub(crate) fn format_workspace_label_with_home(
-    path: &Path,
-    home: Option<&Path>,
-    max_width: usize,
-) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let home_replaced = match home {
-        Some(home) if !home.as_os_str().is_empty() => {
-            if path == home {
-                "~".to_owned()
-            } else if let Ok(rel) = path.strip_prefix(home) {
-                let rel_str = rel.to_string_lossy();
-                if rel_str.is_empty() {
-                    "~".to_owned()
-                } else {
-                    format!("~/{rel_str}")
-                }
-            } else {
-                path.display().to_string()
-            }
-        }
-        _ => path.display().to_string(),
-    };
-    let escaped = crate::transcript::display_single_line(&home_replaced);
-    if escaped.width() <= max_width {
-        return escaped;
-    }
-
-    let parts: Vec<&str> = escaped
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .collect();
-    let has_tilde = escaped == "~" || escaped.starts_with("~/") || escaped.starts_with("~\\");
-
-    if has_tilde && parts.len() > 2 {
-        let mut tail_parts: Vec<&str> = Vec::new();
-        for &part in parts[1..].iter().rev() {
-            let tail_width: usize = tail_parts.iter().map(|p| 1 + p.width()).sum();
-            let candidate_len = "~/…".width() + tail_width + 1 + part.width();
-            if candidate_len <= max_width {
-                tail_parts.push(part);
-            } else {
-                break;
-            }
-        }
-        if !tail_parts.is_empty() {
-            tail_parts.reverse();
-            return format!("~/…/{}", tail_parts.join("/"));
-        }
-    }
-
-    if parts.len() >= 2 {
-        let mut tail_parts: Vec<&str> = Vec::new();
-        for &part in parts.iter().rev() {
-            if has_tilde && part == "~" {
-                break;
-            }
-            let tail_width: usize = tail_parts.iter().map(|p| 1 + p.width()).sum();
-            let candidate_len = "…".width() + tail_width + 1 + part.width();
-            if candidate_len <= max_width {
-                tail_parts.push(part);
-            } else {
-                break;
-            }
-        }
-        if !tail_parts.is_empty() {
-            tail_parts.reverse();
-            return format!("…/{}", tail_parts.join("/"));
-        }
-    }
-
-    if max_width == 1 {
-        return "…".to_owned();
-    }
-    let limit = max_width - 1;
-    let mut cols = 0usize;
-    let mut start = escaped.len();
-    for (offset, grapheme) in escaped.grapheme_indices(true).rev() {
-        let w = grapheme.width();
-        if cols + w > limit {
-            break;
-        }
-        cols += w;
-        start = offset;
-    }
-    format!("…{}", &escaped[start..])
-}
-
 pub(crate) fn format_attachment_bar(
     images: &[tars_app::media::PreparedImage],
     max_width: usize,
@@ -551,487 +56,6 @@ pub(crate) fn format_attachment_bar(
         joined.push_str(&format!("[{}: {escaped} ({size})]", idx + 1));
     }
     truncate_display_width(&joined, max_width)
-}
-
-pub(crate) fn format_queue_preview(text: &str, max_chars: usize) -> String {
-    let collapsed: String = text
-        .chars()
-        .map(|c| match c {
-            '\n' | '\r' | '\t' => ' ',
-            other => other,
-        })
-        .collect();
-    let escaped = tars_app::permission::escape_untrusted_text(collapsed.trim());
-    truncate_chars(&escaped, max_chars)
-}
-
-pub(crate) fn format_queued_prompt_preview(
-    prompt: &crate::app::QueuedPrompt,
-    max_chars: usize,
-) -> String {
-    let badge = match prompt.images.len() {
-        0 => String::new(),
-        1 => "[1 image]".to_owned(),
-        n => format!("[{n} images]"),
-    };
-    if prompt.text.trim().is_empty() {
-        return if badge.is_empty() {
-            String::new()
-        } else {
-            truncate_chars(&badge, max_chars)
-        };
-    }
-    if badge.is_empty() {
-        return format_queue_preview(&prompt.text, max_chars);
-    }
-    let badge_prefix = format!("{badge} ");
-    let badge_chars = badge_prefix.chars().count();
-    if max_chars <= badge_chars {
-        return truncate_chars(&badge, max_chars);
-    }
-    let text_preview = format_queue_preview(&prompt.text, max_chars - badge_chars);
-    format!("{badge_prefix}{text_preview}")
-}
-
-fn content_notice_lines_and_height(
-    app: &App,
-    entry: Option<&Entry>,
-    avail_width: u16,
-    avail_height: u16,
-    terminal_height: u16,
-    theme: &Theme,
-) -> (Vec<Line<'static>>, u16) {
-    if avail_height <= 1 || avail_width == 0 {
-        return (Vec::new(), 0);
-    }
-    let notice_strings = collect_content_notices(app, entry, terminal_height);
-    let notice_lines = content_notice_visual_lines(&notice_strings, avail_width, theme);
-    if notice_lines.is_empty() {
-        return (Vec::new(), 0);
-    }
-    let max_notice = (avail_height / 2)
-        .max(1)
-        .min(avail_height.saturating_sub(1));
-    let notice_height = u16::try_from(notice_lines.len())
-        .unwrap_or(u16::MAX)
-        .min(max_notice);
-    (notice_lines, notice_height)
-}
-
-pub(crate) fn conversation_height(height: u16, width: u16, app: &App) -> usize {
-    let body_width = inset(Rect::new(0, 0, width, height)).width;
-    let h = layout_heights(app, body_width, height);
-    let non_conv = h.header
-        + h.scroll_bar
-        + h.activity_bar
-        + h.find_bar
-        + h.history_bar
-        + h.attachment_bar
-        + h.input
-        + h.inline_card
-        + h.queue_bar
-        + h.footer_base;
-    if has_inline_confirm(app) {
-        usize::from(height.saturating_sub(non_conv))
-    } else {
-        let region_height = height.saturating_sub(non_conv).max(1);
-        let notice_height = if app.panel.is_none() && app.at_popup.is_none() {
-            let entry = app.entries.get(app.selected);
-            let theme = app.theme();
-            content_notice_lines_and_height(app, entry, body_width, region_height, height, &theme).1
-        } else {
-            0
-        };
-        usize::from(region_height.saturating_sub(notice_height).max(1))
-    }
-}
-
-/// Highlight all case-insensitive occurrences of `needle_lower` in `line` using
-/// a per-character folded offset map so multi-byte case expansions (e.g. `'İ'`,
-/// `'ẞ'`, `'K'`) never slice mid-character.
-pub(crate) fn highlight_line_matches(
-    line: Line<'static>,
-    needle_lower: &str,
-    is_active: bool,
-    theme: &Theme,
-) -> Line<'static> {
-    if needle_lower.is_empty() || line.spans.is_empty() {
-        return line;
-    }
-    let mut folded = String::new();
-    let mut char_map: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
-    for (span_idx, span) in line.spans.iter().enumerate() {
-        for (byte_idx, ch) in span.content.char_indices() {
-            let orig_start = byte_idx;
-            let orig_end = byte_idx + ch.len_utf8();
-            let f_start = folded.len();
-            for lc in ch.to_lowercase() {
-                folded.push(lc);
-            }
-            let f_end = folded.len();
-            char_map.push((f_start, f_end, span_idx, orig_start, orig_end));
-        }
-    }
-    let mut folded_hits: Vec<(usize, usize)> = Vec::new();
-    let mut search_from = 0usize;
-    while search_from <= folded.len() {
-        let Some(rel) = folded[search_from..].find(needle_lower) else {
-            break;
-        };
-        let hit_start = search_from + rel;
-        let hit_end = hit_start + needle_lower.len();
-        folded_hits.push((hit_start, hit_end));
-        search_from = hit_end.max(search_from + 1);
-    }
-    if folded_hits.is_empty() {
-        return line;
-    }
-
-    let mut per_span_flags: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); line.spans.len()];
-    let mut hit_idx = 0usize;
-    for &(f_start, f_end, span_idx, orig_start, orig_end) in &char_map {
-        while hit_idx < folded_hits.len() && folded_hits[hit_idx].1 <= f_start {
-            hit_idx += 1;
-        }
-        let matched = hit_idx < folded_hits.len()
-            && folded_hits[hit_idx].0 < f_end
-            && folded_hits[hit_idx].1 > f_start;
-        let span_runs = &mut per_span_flags[span_idx];
-        if let Some(last) = span_runs.last_mut()
-            && last.2 == matched
-            && last.1 == orig_start
-        {
-            last.1 = orig_end;
-        } else {
-            span_runs.push((orig_start, orig_end, matched));
-        }
-    }
-
-    let mut new_spans = Vec::with_capacity(line.spans.len());
-    for (span_idx, span) in line.spans.into_iter().enumerate() {
-        let runs = &per_span_flags[span_idx];
-        if runs.is_empty() || runs.iter().all(|&(_, _, matched)| !matched) {
-            new_spans.push(span);
-            continue;
-        }
-        let highlight_style = theme.find_highlight_style(span.style, is_active);
-        for &(start, end, matched) in runs {
-            let slice = &span.content[start..end];
-            let style = if matched { highlight_style } else { span.style };
-            new_spans.push(Span::styled(slice.to_owned(), style));
-        }
-    }
-    Line {
-        style: line.style,
-        alignment: line.alignment,
-        spans: new_spans,
-    }
-}
-
-fn trimmed_line_cell_width(line: &Line<'_>) -> usize {
-    let mut plain = String::new();
-    for span in &line.spans {
-        plain.push_str(&span.content);
-    }
-    plain.trim_end_matches(' ').width()
-}
-
-fn selection_cell_range_for_row(
-    row_idx: usize,
-    selection: crate::app::TextSelection,
-    trimmed_width: usize,
-) -> Option<(usize, usize)> {
-    if selection.is_empty() || trimmed_width == 0 {
-        return None;
-    }
-    let (start, end) = selection.ordered();
-    if row_idx < start.line || row_idx > end.line {
-        return None;
-    }
-    let (from_col, to_col) = if start.line == end.line {
-        (start.col, Some(end.col))
-    } else if row_idx == start.line {
-        (start.col, None)
-    } else if row_idx == end.line {
-        (0, Some(end.col))
-    } else {
-        (0, None)
-    };
-    let last_col = trimmed_width - 1;
-    if from_col > last_col {
-        return None;
-    }
-    let effective_to = to_col.unwrap_or(last_col).min(last_col);
-    (from_col <= effective_to).then_some((from_col, effective_to))
-}
-
-/// Apply reverse-video selection highlight across display-cell coordinates of a rendered `Line`.
-pub(crate) fn highlight_line_selection(
-    line: Line<'static>,
-    row_idx: usize,
-    selection: crate::app::TextSelection,
-) -> Line<'static> {
-    let trimmed_width = trimmed_line_cell_width(&line);
-    let Some((from_col, to_col)) = selection_cell_range_for_row(row_idx, selection, trimmed_width)
-    else {
-        return line;
-    };
-    let mut cell_x = 0usize;
-    let mut prev_selected = false;
-    let mut new_spans = Vec::with_capacity(line.spans.len());
-    for span in line.spans {
-        let mut runs: Vec<(usize, usize, bool)> = Vec::new();
-        for (byte_idx, grapheme) in span.content.grapheme_indices(true) {
-            let g_start = byte_idx;
-            let g_end = byte_idx + grapheme.len();
-            let g_w = grapheme.width();
-            let selected = if g_w == 0 {
-                prev_selected
-            } else {
-                cell_x <= to_col && cell_x + g_w > from_col
-            };
-            prev_selected = selected;
-            cell_x += g_w;
-            if let Some(last) = runs.last_mut()
-                && last.2 == selected
-                && last.1 == g_start
-            {
-                last.1 = g_end;
-            } else {
-                runs.push((g_start, g_end, selected));
-            }
-        }
-        if runs.is_empty() || runs.iter().all(|&(_, _, selected)| !selected) {
-            new_spans.push(span);
-            continue;
-        }
-        let sel_style = span.style.add_modifier(Modifier::REVERSED);
-        for (start, end, selected) in runs {
-            let slice = &span.content[start..end];
-            let style = if selected { sel_style } else { span.style };
-            new_spans.push(Span::styled(slice.to_owned(), style));
-        }
-    }
-    Line {
-        style: line.style,
-        alignment: line.alignment,
-        spans: new_spans,
-    }
-}
-
-fn slice_line_cells(line: &Line<'_>, from_col: usize, to_col: usize) -> String {
-    let mut out = String::new();
-    let mut cell_x = 0usize;
-    let mut prev_selected = false;
-    for span in &line.spans {
-        for grapheme in span.content.grapheme_indices(true).map(|(_, g)| g) {
-            let g_w = grapheme.width();
-            let selected = if g_w == 0 {
-                prev_selected
-            } else {
-                cell_x <= to_col && cell_x + g_w > from_col
-            };
-            prev_selected = selected;
-            cell_x += g_w;
-            if selected {
-                out.push_str(grapheme);
-            }
-        }
-    }
-    out
-}
-
-struct ConversationSlices {
-    history: usize,
-    committed: usize,
-    merge_committed_tail: bool,
-    show_live_root: bool,
-    user_shell_start: usize,
-    error_start: usize,
-    active_episode_start: usize,
-    preview_start: usize,
-    child_start: usize,
-    active_episode: crate::app::ActiveEpisodeRendered,
-    child_lines: Vec<Line<'static>>,
-}
-
-impl ConversationSlices {
-    fn new(app: &App, entry: &Entry, width: usize, theme: &Theme) -> Self {
-        let history = entry
-            .history_rows
-            .as_ref()
-            .map_or(0, crate::transcript::Rows::len);
-        let merge_committed_tail = entry.should_merge_committed_tail();
-        let current = entry.rows.as_ref().map_or(0, |rows| {
-            if merge_committed_tail {
-                rows.tail_episode_row_start
-            } else {
-                rows.len()
-            }
-        });
-        let committed = history + current;
-        let show_live_root = entry.viewed_agent_id.is_none();
-        let user_shell_count = if show_live_root {
-            entry.user_shell_line_count()
-        } else {
-            0
-        };
-        let error_count = if show_live_root {
-            entry.error_line_count()
-        } else {
-            0
-        };
-        let active_episode = if show_live_root {
-            entry.active_episode_rendered(
-                app.clock.now(),
-                u16::try_from(width).unwrap_or(u16::MAX),
-                theme,
-            )
-        } else {
-            crate::app::ActiveEpisodeRendered {
-                lines: Vec::new(),
-                hits: Vec::new(),
-                body_header_offset: None,
-            }
-        };
-        let child_lines = if show_live_root {
-            build_child_progress_lines(app, entry, width, theme)
-        } else {
-            Vec::new()
-        };
-        let user_shell_start = committed;
-        let error_start = user_shell_start + user_shell_count;
-        let active_episode_start = error_start + error_count;
-        let preview_start = active_episode_start
-            + active_episode
-                .body_header_offset
-                .unwrap_or(active_episode.lines.len());
-        let child_start = active_episode_start + active_episode.lines.len();
-        Self {
-            history,
-            committed,
-            merge_committed_tail,
-            show_live_root,
-            user_shell_start,
-            error_start,
-            active_episode_start,
-            preview_start,
-            child_start,
-            active_episode,
-            child_lines,
-        }
-    }
-
-    fn line_and_hit(
-        &self,
-        entry: &Entry,
-        index: usize,
-        _theme: &Theme,
-    ) -> Option<(Line<'static>, Option<RowHit>)> {
-        if index < self.history {
-            let line = entry
-                .history_rows
-                .as_ref()
-                .and_then(|rows| rows.line(index))?
-                .clone();
-            let hit = entry.history_rows.as_ref().and_then(|rows| rows.hit(index));
-            Some((line, hit))
-        } else if index < self.committed {
-            let rel = index - self.history;
-            let rows = entry.rows.as_ref()?;
-            if self.merge_committed_tail && rel >= rows.tail_episode_row_start {
-                return None;
-            }
-            let line = rows.line(rel)?.clone();
-            let hit = rows.hit(rel);
-            Some((line, hit))
-        } else if self.show_live_root && index < self.error_start {
-            let line =
-                user_shell_card_line(&entry.user_shell_cards, index - self.user_shell_start)?
-                    .clone();
-            Some((line, None))
-        } else if self.show_live_root && index < self.active_episode_start {
-            let line = entry
-                .last_turn_error_lines
-                .get(index - self.error_start)?
-                .clone();
-            Some((line, None))
-        } else if self.show_live_root && index < self.child_start {
-            let offset = index - self.active_episode_start;
-            let line = self.active_episode.lines.get(offset)?.clone();
-            let hit = self.active_episode.hits.get(offset).copied().flatten();
-            Some((line, hit))
-        } else if self.show_live_root {
-            let line = self.child_lines.get(index - self.child_start)?.clone();
-            Some((line, None))
-        } else {
-            None
-        }
-    }
-}
-
-/// Extract plain selected text across logical conversation rows in display-cell order.
-pub(crate) fn extract_selected_conversation_text(
-    app: &App,
-    entry: &Entry,
-    selection: crate::app::TextSelection,
-) -> String {
-    if selection.is_empty() {
-        return String::new();
-    }
-    let total = entry.conversation_len();
-    if total == 0 {
-        return String::new();
-    }
-    let (start, end) = selection.ordered();
-    let max_idx = total - 1;
-    if start.line > max_idx {
-        return String::new();
-    }
-    let theme = app.theme();
-    let width = usize::from(app.transcript_hit_rect.get().width).max(1);
-    let slices = ConversationSlices::new(app, entry, width, &theme);
-    let end_line = end.line.min(max_idx);
-    let mut out_lines = Vec::with_capacity(end_line - start.line + 1);
-    for idx in start.line..=end_line {
-        let Some((line, _)) = slices.line_at_trimmed_source(entry, idx, &theme) else {
-            out_lines.push(String::new());
-            continue;
-        };
-        let trimmed_width = trimmed_line_cell_width(&line);
-        if let Some((from_col, to_col)) =
-            selection_cell_range_for_row(idx, selection, trimmed_width)
-        {
-            out_lines.push(slice_line_cells(&line, from_col, to_col));
-        } else {
-            out_lines.push(String::new());
-        }
-    }
-    out_lines.join("\n")
-}
-
-impl ConversationSlices {
-    fn line_at_trimmed_source(
-        &self,
-        entry: &Entry,
-        index: usize,
-        theme: &Theme,
-    ) -> Option<(Line<'static>, Option<RowHit>)> {
-        self.line_and_hit(entry, index, theme)
-    }
-}
-
-/// The content column: [`transcript_width`] wide, with a 2-cell margin on each
-/// side. Every surface that belongs to the conversation uses it, so the
-/// transcript, composer, footer and cards share one left edge and fill the
-/// terminal horizontally.
-pub(super) fn inset(area: Rect) -> Rect {
-    Rect::new(
-        area.x.saturating_add(2),
-        area.y,
-        transcript_width(area.width),
-        area.height,
-    )
 }
 
 fn is_empty_landing(entry: Option<&Entry>) -> bool {
@@ -1091,12 +115,10 @@ fn build_header_lines(
             let label = e.viewed_agent_label.as_deref().unwrap_or(agent_id.as_str());
             format!(
                 "agent: {} (read-only)",
-                crate::transcript::display_single_line(label)
+                crate::text::display_single_line(label)
             )
         });
-        let session_title = e
-            .title()
-            .map(|t| crate::transcript::display_single_line(&t));
+        let session_title = e.title().map(|t| crate::text::display_single_line(&t));
         let agent_reserve = agent_part.as_ref().map_or(0, |a| 3 + a.width());
 
         if let Some(title) = session_title
@@ -1154,10 +176,7 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
     let active_tools: Vec<_> = entry.tools.active_calls().collect();
 
     let spans = if let Some(label) = entry.busy {
-        let primary = format!(
-            "{spinner} {}…",
-            crate::transcript::display_single_line(label)
-        );
+        let primary = format!("{spinner} {}…", crate::text::display_single_line(label));
         let elapsed = elapsed_suffix(entry.busy_started_at, now);
         let mut s = vec![Span::styled(primary, Style::default().fg(theme.accent))];
         if !elapsed.is_empty() {
@@ -1175,7 +194,7 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
         let fixed_cols =
             11usize + prefix.len() + unicode_width::UnicodeWidthStr::width(suffix.as_str());
         let escaped_cmd = truncate_display_width(
-            &crate::transcript::display_single_line(cmd),
+            &crate::text::display_single_line(cmd),
             max_width.saturating_sub(fixed_cols).max(8),
         );
         vec![
@@ -1317,8 +336,8 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
             let elapsed = now
                 .saturating_duration_since(first.started_at)
                 .as_secs_f64();
-            let name = crate::transcript::display_single_line(&first.name);
-            let status = crate::transcript::display_single_line(&first.status_label);
+            let name = crate::text::display_single_line(&first.name);
+            let status = crate::text::display_single_line(&first.status_label);
             spans.push(Span::styled(
                 format!(" · [{name}] {status} ({elapsed:.1}s)"),
                 Style::default().fg(theme.muted),
@@ -1329,8 +348,8 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
         let elapsed = now
             .saturating_duration_since(first.started_at)
             .as_secs_f64();
-        let name = crate::transcript::display_single_line(&first.name);
-        let status = crate::transcript::display_single_line(&first.status_label);
+        let name = crate::text::display_single_line(&first.name);
+        let status = crate::text::display_single_line(&first.status_label);
         let mut spans = vec![
             Span::styled(
                 format!("[{name}] "),
@@ -1362,79 +381,6 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
     };
 
     Line::from(truncate_spans_display_width(spans, max_width, theme))
-}
-
-fn build_child_progress_lines(
-    app: &App,
-    entry: &Entry,
-    max_width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    if entry.viewed_agent_id.is_some() || entry.child_progress.is_empty() {
-        return Vec::new();
-    }
-    let now = app.clock.now();
-    let spinner = SPINNER_FRAMES[(app.spinner_tick as usize) % SPINNER_FRAMES.len()];
-    let mut name_totals: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    for child in &entry.child_progress {
-        *name_totals
-            .entry(crate::transcript::display_single_line(&child.name))
-            .or_insert(0) += 1;
-    }
-    let mut name_ordinals: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    let shown: Vec<_> = entry.child_progress.iter().take(3).collect();
-    let hidden = entry.child_progress.len().saturating_sub(3);
-    let last_idx = shown.len().saturating_sub(1);
-    shown
-        .into_iter()
-        .enumerate()
-        .map(|(idx, child)| {
-            let branch = if idx == last_idx {
-                "  └─ "
-            } else {
-                "  ├─ "
-            };
-            let elapsed = now
-                .saturating_duration_since(child.started_at)
-                .as_secs_f64();
-            let name = crate::transcript::display_single_line(&child.name);
-            let total = name_totals.get(&name).copied().unwrap_or(1);
-            let badge = if total > 1 {
-                let ord = name_ordinals
-                    .entry(name.clone())
-                    .and_modify(|n| *n += 1)
-                    .or_insert(1);
-                format!("[{name} #{ord}] ")
-            } else {
-                format!("[{name}] ")
-            };
-            let status = crate::transcript::display_single_line(&child.status_label);
-            let mut spans = vec![
-                Span::styled(branch, Style::default().fg(theme.muted)),
-                Span::styled(
-                    badge,
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("{spinner} "), Style::default().fg(theme.accent)),
-                Span::styled(status, Style::default().fg(theme.primary)),
-                Span::styled(
-                    format!(" ({elapsed:.1}s)"),
-                    Style::default().fg(theme.muted),
-                ),
-            ];
-            if idx == last_idx && hidden > 0 {
-                spans.push(Span::styled(
-                    format!(" (+{hidden} more)"),
-                    Style::default().fg(theme.muted),
-                ));
-            }
-            Line::from(truncate_spans_display_width(spans, max_width, theme))
-        })
-        .collect()
 }
 
 fn sticky_user_prompt_lines(
@@ -1830,7 +776,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         && let Some(find) = &app.find
     {
         let width = usize::from(regions[4].width);
-        let escaped_query = crate::transcript::display_single_line(&find.query);
+        let escaped_query = crate::text::display_single_line(&find.query);
         let suffix = if find.query.is_empty() {
             "type to search · Esc close".to_owned()
         } else if find.matches.is_empty() {
@@ -1963,7 +909,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             ..inner
         };
         if let Some(query) = commands_query {
-            let escaped = crate::transcript::display_single_line(query);
+            let escaped = crate::text::display_single_line(query);
             let full = format!("/{escaped}");
             let max_text_width = usize::from(editor_area.width.saturating_sub(1));
             let shown = tail_slice_display_width(&full, max_text_width);
@@ -2105,20 +1051,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
 }
 
-fn user_shell_card_line(
-    cards: &[crate::app::UserShellCard],
-    mut offset: usize,
-) -> Option<&Line<'static>> {
-    for card in cards {
-        let len = card.styled_lines.len();
-        if offset < len {
-            return card.styled_lines.get(offset);
-        }
-        offset -= len;
-    }
-    None
-}
-
 fn render_history_search_bar(
     frame: &mut Frame<'_>,
     app: &App,
@@ -2137,7 +1069,7 @@ fn render_history_search_bar(
         "all"
     };
     let prefix = format!("History ({scope}): ");
-    let escaped_query = crate::transcript::display_single_line(&search.query);
+    let escaped_query = crate::text::display_single_line(&search.query);
     let matches = app.matching_history_items(search);
     let selected_idx = if matches.is_empty() {
         0
@@ -2200,27 +1132,6 @@ fn render_history_search_bar(
         frame.render_widget(Paragraph::new(vec![line1, line2]), area);
     } else {
         frame.render_widget(Paragraph::new(line1), area);
-    }
-}
-
-pub(super) fn approval_agent_prefix(
-    origin: &tars_app::permission::ApprovalOrigin,
-    entry_id: &str,
-) -> String {
-    let is_child_id = !origin.agent_id.is_empty() && origin.agent_id != entry_id;
-    let is_child_name = !origin.agent_name.is_empty() && origin.agent_name != "main";
-    if is_child_id || is_child_name {
-        let name = if origin.agent_name.is_empty() {
-            origin.agent_id.as_str()
-        } else {
-            origin.agent_name.as_str()
-        };
-        format!(
-            "[agent: {}] ",
-            tars_app::permission::escape_untrusted_text(name)
-        )
-    } else {
-        String::new()
     }
 }
 
@@ -2340,7 +1251,7 @@ fn welcome(frame: &mut Frame<'_>, app: &App, area: Rect, entry: Option<&Entry>, 
     };
 
     if let Some((model, context_window)) = model_and_window {
-        let escaped_model = crate::transcript::display_single_line(&model);
+        let escaped_model = crate::text::display_single_line(&model);
         let ctx_hint = match context_window {
             Some(window) if window > 0 => {
                 format!("ctx window: {}", crate::app::history::window_label(window))
@@ -2518,99 +1429,6 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
     truncate_spans_display_width(chosen, max_width, theme)
 }
 
-fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
-    let other_waiting = app
-        .entries
-        .iter()
-        .enumerate()
-        .find(|(i, e)| *i != app.selected && e.has_pending_prompt())
-        .map(|(_, e)| {
-            let what = match e.front_prompt_kind() {
-                Some(crate::app::PromptKind::Clarification) => "clarification",
-                _ => "confirmation",
-            };
-            format!(
-                "Session {} is waiting for {what}",
-                e.id().get(..8).unwrap_or(e.id())
-            )
-        });
-
-    let self_waiting =
-        if (app.panel.is_some() || app.folder_trust.is_some() || app.confirmation.is_some())
-            && entry.is_some_and(Entry::has_pending_prompt)
-        {
-            entry.and_then(|e| match e.front_prompt_kind()? {
-                crate::app::PromptKind::Approval => e.approval_queue.front().map(|req| {
-                    let prefix = approval_agent_prefix(&req.origin, e.id());
-                    format!(
-                        "{prefix}{} is waiting for confirmation · Esc to return",
-                        tars_app::permission::escape_untrusted_text(&req.tool_name)
-                    )
-                }),
-                crate::app::PromptKind::Clarification => e.clarification_queue.front().map(|req| {
-                    let prefix = approval_agent_prefix(&req.origin, e.id());
-                    format!("{prefix}ask_user is waiting for clarification · Esc to return")
-                }),
-            })
-        } else {
-            None
-        };
-
-    let waiting_hint = self_waiting.or(other_waiting);
-
-    let raw_entry_notice = entry.map_or("", |e| e.notice.as_str());
-    let hide_for_info_panel = matches!(app.panel, Some(crate::app::Panel::Info { .. }));
-    let inline_turn_error_duplicate = entry.is_some_and(|e| {
-        !raw_entry_notice.is_empty() && e.last_turn_error.as_deref() == Some(raw_entry_notice)
-    });
-    let entry_notice = if hide_for_info_panel
-        || raw_entry_notice == "Ready · new session"
-        || raw_entry_notice == "Opened; only materials are restored, not old work records"
-    {
-        ""
-    } else if inline_turn_error_duplicate {
-        if entry.is_some_and(|e| e.scroll.is_some()) {
-            "Last turn failed — press End to view error"
-        } else {
-            ""
-        }
-    } else {
-        raw_entry_notice
-    };
-    let mut notice = if app.notice.starts_with("Exit paused") {
-        format!("Exit paused · resolve the save failure to quit.\n{entry_notice}")
-    } else if !hide_for_info_panel
-        && !app.notice.starts_with("Config:")
-        && !app.notice.starts_with("F2 ")
-        && !app.notice.is_empty()
-    {
-        format!("{}\n{entry_notice}", app.notice)
-    } else {
-        entry_notice.to_owned()
-    };
-    if let Some(hint) = waiting_hint {
-        if notice.is_empty() {
-            notice = hint;
-        } else {
-            notice = format!("{hint}\n{notice}");
-        }
-    }
-    // Search availability is a startup fact, so it stays in the status area
-    // even after later notices replace the transient message above it.
-    if let Some(search) = app.search_unavailable_notice() {
-        notice = if notice.is_empty() {
-            search
-        } else {
-            format!("{search}\n{notice}")
-        };
-    }
-    notice
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
 fn permission_mode_style(mode: tars_app::permission::PermissionMode, theme: &Theme) -> Style {
     match mode {
         tars_app::permission::PermissionMode::FullAccess => Style::default()
@@ -2636,72 +1454,6 @@ fn trim_trailing_orphaned_table_border(lines: &mut Vec<Line<'_>>) {
     }
 }
 
-const MAX_CONTENT_NOTICE_ROWS: usize = 4;
-
-fn content_notice_visual_lines(
-    notices: &[String],
-    width: u16,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    if notices.is_empty() || width == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for notice in notices {
-        let color = if is_error_notice(notice) {
-            theme.err
-        } else if is_warning_notice(notice) {
-            theme.warn
-        } else {
-            theme.muted
-        };
-        let style = Style::default().fg(color);
-        for wrapped in crate::transcript::detail_rows(std::slice::from_ref(notice), width) {
-            if out.len() >= MAX_CONTENT_NOTICE_ROWS {
-                return out;
-            }
-            out.push(Line::styled(wrapped.to_owned(), style));
-        }
-    }
-    out
-}
-
-fn collect_content_notices(app: &App, entry: Option<&Entry>, height: u16) -> Vec<String> {
-    let notices = collect_notice_strings(app, entry);
-    if height <= 14 {
-        notices
-            .into_iter()
-            .filter(|line| is_error_notice(line) || is_warning_notice(line))
-            .take(1)
-            .collect()
-    } else {
-        notices.into_iter().take(2).collect()
-    }
-}
-
-fn is_error_notice(line: &str) -> bool {
-    line.contains("failed")
-        || line.contains("Failed")
-        || line.contains("Model error:")
-        || line.contains("rejected")
-        || line.contains("Rejected")
-        || line.contains("timed out")
-        || line.contains("Timed out")
-        || line.contains("UNRESOLVED")
-        || line.starts_with("Error:")
-}
-
-fn is_warning_notice(line: &str) -> bool {
-    !is_error_notice(line)
-        && (line.starts_with("search unavailable:")
-            || line.contains("paused")
-            || line.contains("retained")
-            || line.contains("waiting for confirmation")
-            || line.contains("waiting for clarification")
-            || line.contains("Unknown command")
-            || line.contains("dark terminal"))
-}
-
 /// Permission mode, model, and reasoning effort shown as a legend on the composer's bottom border.
 ///
 /// This is the only place the mode and reasoning effort appear during normal
@@ -2721,7 +1473,7 @@ fn composer_badge(
     let raw_model = entry
         .map(|e| e.model.as_str())
         .or_else(|| app.options.preset.as_ref().map(|p| p.model.as_str()))?;
-    let model = crate::transcript::display_single_line(raw_model);
+    let model = crate::text::display_single_line(raw_model);
     let mode = entry
         .and_then(|e| e.session.as_ref())
         .and_then(|s| s.permission_mode())
@@ -2756,7 +1508,7 @@ fn composer_badge(
                     .reasoning_effort;
                 let is_override = Some(effort.as_str()) != baseline.as_deref();
                 if !is_off || is_override {
-                    Some(crate::transcript::display_single_line(&effort))
+                    Some(crate::text::display_single_line(&effort))
                 } else {
                     None
                 }
@@ -2771,7 +1523,7 @@ fn composer_badge(
                 let is_off =
                     effort.eq_ignore_ascii_case("off") || effort.eq_ignore_ascii_case("none");
                 if !is_off {
-                    Some(crate::transcript::display_single_line(effort))
+                    Some(crate::text::display_single_line(effort))
                 } else {
                     None
                 }
@@ -3018,8 +1770,8 @@ fn footer(frame: &mut Frame<'_>, app: &App, area: Rect, show_queue: bool, theme:
 
 #[cfg(test)]
 mod tests {
-    use super::super::theme::Theme;
-    use super::{context_label, context_label_color, inset, transcript_width};
+    use super::{context_label, context_label_color, inset};
+    use crate::{app::layout::transcript_width, theme::Theme};
     use ratatui::layout::Rect;
     use tars_app::application::ContextUsage;
 

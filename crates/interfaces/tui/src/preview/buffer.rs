@@ -1,4 +1,4 @@
-use crate::render::theme::Theme;
+use crate::theme::Theme;
 use causa::kernel::InvocationId;
 use ratatui::{style::Style, text::Line};
 use std::ops::Range;
@@ -223,7 +223,7 @@ impl Preview {
             self.reasoning_header.clear();
             return;
         }
-        let glyph = crate::render::theme::THINKING_GLYPH;
+        let glyph = crate::theme::THINKING_GLYPH;
         self.reasoning_header = if !self.is_reasoning_collapsed() {
             format!("{glyph} Thinking…")
         } else if self.ready {

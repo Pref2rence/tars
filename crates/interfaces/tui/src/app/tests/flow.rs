@@ -581,7 +581,7 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         for x in 0..100 {
             let cell = &buf[(x, y)];
             line.push_str(cell.symbol());
-            if cell.fg == crate::render::theme::Theme::dark().err && y < 18 {
+            if cell.fg == crate::theme::Theme::dark().err && y < 18 {
                 has_err_in_conversation = true;
             }
         }
@@ -617,12 +617,12 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
         if line.contains("Saved provider commandcode") {
             info_line_is_muted = (0..120).any(|x| {
                 split_buf[(x, y)].symbol() == "S"
-                    && split_buf[(x, y)].fg == crate::render::theme::Theme::dark().muted
+                    && split_buf[(x, y)].fg == crate::theme::Theme::dark().muted
             });
         }
         if line.contains("Last turn failed") {
             err_line_is_red =
-                (0..120).any(|x| split_buf[(x, y)].fg == crate::render::theme::Theme::dark().err);
+                (0..120).any(|x| split_buf[(x, y)].fg == crate::theme::Theme::dark().err);
         }
     }
     assert!(info_line_is_muted, "info line above error should use MUTED");

@@ -4,7 +4,8 @@ use super::support::{
 };
 use crate::{
     app::{InfoKind, Panel, jobs::Message, state::Entry},
-    render::{self, theme::Theme},
+    render,
+    theme::Theme,
     transcript::{Rows, Transcript},
 };
 

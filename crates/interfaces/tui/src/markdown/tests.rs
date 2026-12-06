@@ -1,5 +1,5 @@
 use super::{MAX_HIGHLIGHT_BYTES, wrap_styled_line};
-use crate::render::theme::Theme;
+use crate::theme::Theme;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -141,7 +141,7 @@ fn inline_formatting_and_nesting_preserve_style_stack() {
             .add_modifier
             .contains(Modifier::CROSSED_OUT)
     );
-    let code_theme = crate::render::theme::Theme::dark();
+    let code_theme = crate::theme::Theme::dark();
     assert_eq!(span_for("code").style.fg, Some(code_theme.inline_code));
     assert_eq!(span_for("code").style.bg, None);
 

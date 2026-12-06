@@ -3,9 +3,8 @@
 //! Every row and the action line come from the startup state, so the splash
 //! only lays out text the state machine already owns.
 
-use super::surface::inset;
-use super::theme::Theme;
-use crate::app::Startup;
+use crate::app::{Startup, layout::inset};
+use crate::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},

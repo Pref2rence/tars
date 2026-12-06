@@ -226,27 +226,6 @@ fn assert_zero_cycles(label: &str, base_dir: &Path, prefixes: &[&str]) {
     );
 }
 
-fn assert_matches_shrinking_allowlist(
-    label: &str,
-    base_dir: &Path,
-    prefixes: &[&str],
-    allowlist: &[(&str, &str)],
-) {
-    let graph = build_module_graph(base_dir, prefixes);
-    let observed = find_mutual_pairs(&graph);
-    let expected: BTreeSet<(String, String)> = allowlist
-        .iter()
-        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
-        .collect();
-
-    let unexpected: Vec<_> = observed.difference(&expected).collect();
-    let stale: Vec<_> = expected.difference(&observed).collect();
-    assert!(
-        unexpected.is_empty() && stale.is_empty(),
-        "{label} mutual-pair allowlist drift: unexpected={unexpected:?}, stale={stale:?}"
-    );
-}
-
 #[test]
 fn ring_zero_crates_have_zero_intra_crate_cycles() {
     let root = workspace_root();
@@ -319,29 +298,17 @@ fn ring_three_app_crate_has_zero_intra_crate_cycles() {
 }
 
 #[test]
-fn ring_four_cli_crate_has_zero_intra_crate_cycles() {
+fn ring_four_interface_crates_have_zero_intra_crate_cycles() {
     let root = workspace_root();
+    assert_zero_cycles(
+        "tars-tui",
+        &root.join("crates/interfaces/tui/src"),
+        &["crate::"],
+    );
     assert_zero_cycles(
         "tars-cli",
         &root.join("crates/interfaces/cli/src/cli"),
         &["crate::cli::", "super::"],
-    );
-}
-
-#[test]
-fn legacy_crates_strictly_match_shrinking_allowlist() {
-    let root = workspace_root();
-
-    assert_matches_shrinking_allowlist(
-        "tars-tui",
-        &root.join("crates/interfaces/tui/src"),
-        &["crate::"],
-        &[
-            ("app", "input"),
-            ("app", "render"),
-            ("app", "transcript"),
-            ("render", "transcript"),
-        ],
     );
 }
 

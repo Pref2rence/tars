@@ -242,7 +242,7 @@ impl Theme {
 pub(crate) const THINKING_GLYPH: &str = "◇";
 /// Geometric glyph for succeeded tool cards in the committed transcript.
 pub(crate) const TOOL_OK_GLYPH: &str = "▸";
-/// Geometric glyph for succeeded live tools in [`crate::app::tool_progress::ToolView`].
+/// Geometric glyph for succeeded live tools in `ToolView`.
 pub(crate) const TOOL_DONE_GLYPH: &str = "▸";
 /// Geometric glyph for failed or denied tools.
 pub(crate) const TOOL_ERR_GLYPH: &str = "✗";

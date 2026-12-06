@@ -43,7 +43,7 @@ fn push_episode_thinking_lines(
     spec: ThinkingRenderSpec<'_>,
     thinking_state: &crate::transcript::ThinkingState,
     max_width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     lines: &mut Vec<ratatui::text::Line<'static>>,
     hits: &mut Vec<Option<crate::transcript::RowHit>>,
 ) -> bool {
@@ -59,7 +59,7 @@ fn push_episode_thinking_lines(
         return false;
     }
 
-    let glyph = crate::render::theme::THINKING_GLYPH;
+    let glyph = crate::theme::THINKING_GLYPH;
     let committed_id = spec.committed.map(|t| t.block_id);
     let is_open = committed_id.is_some_and(|id| thinking_state.is_open(id));
 
@@ -602,7 +602,7 @@ impl Entry {
             .active_episode_rendered(
                 Instant::now(),
                 self.live_view_width,
-                &crate::render::theme::Theme::dark(),
+                &crate::theme::Theme::dark(),
             )
             .body_header_offset;
         let before_preview = active_offset.map(|offset| {
@@ -693,7 +693,7 @@ impl Entry {
         &self,
         now: Instant,
         width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
     ) -> ActiveEpisodeRendered {
         use ratatui::text::Line;
         if self.viewed_agent_id.is_some() {
@@ -905,7 +905,7 @@ impl Entry {
                 .active_episode_rendered(
                     Instant::now(),
                     self.live_view_width,
-                    &crate::render::theme::Theme::dark(),
+                    &crate::theme::Theme::dark(),
                 )
                 .lines
                 .len();

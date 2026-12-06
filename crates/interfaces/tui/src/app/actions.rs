@@ -2760,7 +2760,7 @@ impl App {
         }
     }
 
-    pub(super) fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         self.poll_startup();
         self.poll_progress();
         let now = self.clock.now();
@@ -3527,7 +3527,7 @@ impl App {
         );
     }
 
-    pub(super) fn apply_external_edit_result(
+    pub(crate) fn apply_external_edit_result(
         &mut self,
         key: &super::state::Key,
         result: Result<String, String>,

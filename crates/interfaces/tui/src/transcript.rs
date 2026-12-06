@@ -17,7 +17,7 @@ pub(crate) struct FormattedToolJson {
     pub diff_lines: Option<Range<usize>>,
 }
 
-/// Structural per-item line metadata for [`InfoKind::Tools`](crate::app::InfoKind::Tools)
+/// Structural per-item line metadata for [`InfoKind::Tools`](InfoKind::Tools)
 /// so untrusted tool output can never spoof or break diff/header styling.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ToolDetailMeta {
@@ -104,7 +104,7 @@ impl ToolCardData {
                 ToolRailLine::Note { text, .. } => text.clone(),
                 ToolRailLine::Diff(line) => display_single_line(line),
             };
-            lines.push(format!("{}{body}", crate::render::theme::RAIL_PREFIX));
+            lines.push(format!("{}{body}", crate::theme::RAIL_PREFIX));
         }
         lines
     }
@@ -1519,7 +1519,7 @@ fn summarize_tool_result(
     tool_name: Option<&str>,
     result: &causa::kernel::ToolResultPayload,
 ) -> (ToolCardTone, &'static str, Option<String>, Option<String>) {
-    use crate::render::theme;
+    use crate::theme;
     use causa::kernel::ToolResultStatus;
 
     let artifact_label = result.output.artifact.as_ref().map(|artifact| {
@@ -1886,7 +1886,7 @@ fn build_tool_card(
     call: Option<&causa::kernel::ToolCallPayload>,
     result: Option<&causa::kernel::ToolResultPayload>,
 ) -> ToolCardData {
-    use crate::render::theme;
+    use crate::theme;
 
     match (call, result) {
         (Some(call), Some(result)) => {
@@ -1990,14 +1990,7 @@ fn tool_result_summary(content: &serde_json::Value) -> String {
     summary(&body)
 }
 
-pub(crate) fn display(value: &str) -> String {
-    tars_app::permission::escape_untrusted_text(value).replace('\t', "    ")
-}
-
-/// Escape untrusted text and collapse line breaks into spaces for single-line headers/labels.
-pub(crate) fn display_single_line(value: &str) -> String {
-    display(value).replace('\n', " ")
-}
+pub(crate) use crate::text::{display, display_single_line};
 
 fn short_media_reference(raw: &str) -> String {
     let clean = display_single_line(raw);
@@ -2449,7 +2442,7 @@ pub(crate) fn tools_detail_lines(
     items: &[String],
     meta: &[ToolDetailMeta],
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
     let max_width = usize::from(width.max(1));
     let mut out = Vec::new();
@@ -2493,35 +2486,41 @@ pub(crate) fn tools_detail_lines(
     out
 }
 
-/// Render an [`InfoKind`](crate::app::InfoKind) panel body at `width` so
+/// Presentation mode for an info panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InfoKind {
+    Plain,
+    Markdown,
+    Tools(Vec<ToolDetailMeta>),
+}
+
+/// Render an [`InfoKind`] panel body at `width` so
 /// drawing and scroll-bound calculations stay 1:1.
 pub(crate) fn info_panel_lines(
-    kind: &crate::app::InfoKind,
+    kind: &InfoKind,
     lines: &[String],
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
     match kind {
-        crate::app::InfoKind::Plain => detail_rows(lines, width)
+        InfoKind::Plain => detail_rows(lines, width)
             .map(|row| Line::from(row.to_owned()))
             .collect(),
-        crate::app::InfoKind::Markdown => {
-            crate::markdown::render_markdown(&lines.join("\n"), width, theme)
-        }
-        crate::app::InfoKind::Tools(meta) => tools_detail_lines(lines, meta, width, theme),
+        InfoKind::Markdown => crate::markdown::render_markdown(&lines.join("\n"), width, theme),
+        InfoKind::Tools(meta) => tools_detail_lines(lines, meta, width, theme),
     }
 }
 
-/// Exact row count for an [`InfoKind`](crate::app::InfoKind) panel at `width`.
+/// Exact row count for an [`InfoKind`] panel at `width`.
 pub(crate) fn info_panel_row_count(
-    kind: &crate::app::InfoKind,
+    kind: &InfoKind,
     lines: &[String],
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> usize {
     match kind {
-        crate::app::InfoKind::Plain => detail_rows(lines, width).count(),
-        crate::app::InfoKind::Markdown | crate::app::InfoKind::Tools(_) => {
+        InfoKind::Plain => detail_rows(lines, width).count(),
+        InfoKind::Markdown | InfoKind::Tools(_) => {
             info_panel_lines(kind, lines, width, theme).len()
         }
     }
@@ -2533,7 +2532,7 @@ pub(crate) fn info_panel_row_count(
 pub(crate) fn shortcuts_panel_lines(
     lines: &[String],
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> Vec<Line<'static>> {
     use unicode_width::UnicodeWidthStr;
 
@@ -2629,7 +2628,7 @@ pub(crate) fn shortcuts_panel_lines(
 pub(crate) fn shortcuts_panel_row_count(
     lines: &[String],
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> usize {
     shortcuts_panel_lines(lines, width, theme).len()
 }
@@ -2637,7 +2636,7 @@ pub(crate) fn shortcuts_panel_row_count(
 pub(crate) struct Rows {
     pub transcript: Arc<Transcript>,
     pub width: u16,
-    pub theme: crate::render::theme::Theme,
+    pub theme: crate::theme::Theme,
     pub lines: Vec<Line<'static>>,
     /// One entry per rendered line: the thinking block it belongs to, if any.
     pub(crate) hits: Vec<Option<RowHit>>,
@@ -2685,11 +2684,7 @@ impl Rows {
 
     // Run on the blocking pool on new materials/width/theme, never for every frame.
     #[cfg(test)]
-    pub fn wrap(
-        transcript: Arc<Transcript>,
-        width: u16,
-        theme: &crate::render::theme::Theme,
-    ) -> Self {
+    pub fn wrap(transcript: Arc<Transcript>, width: u16, theme: &crate::theme::Theme) -> Self {
         Self::wrap_with_thinking(transcript, width, theme, &ThinkingState::default())
     }
 
@@ -2699,7 +2694,7 @@ impl Rows {
     pub fn wrap_with_thinking(
         transcript: Arc<Transcript>,
         width: u16,
-        theme: &crate::render::theme::Theme,
+        theme: &crate::theme::Theme,
         thinking: &ThinkingState,
     ) -> Self {
         let wrapped = if transcript.segments.is_empty() {
@@ -2752,7 +2747,7 @@ fn wrap_segments(
     segments: &[TranscriptSegment],
     tail_episode_seg_start: Option<usize>,
     width: u16,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     thinking: &ThinkingState,
 ) -> WrappedSegments {
     let max_width = usize::from(width.max(1));
@@ -2967,7 +2962,7 @@ fn wrap_segments(
 
 pub(crate) fn format_worked_divider_line(
     elapsed: std::time::Duration,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
 ) -> Line<'static> {
     Line::styled(
         format!("─ Worked for {:.1}s ─", elapsed.as_secs_f64()),
@@ -3000,13 +2995,13 @@ pub(crate) fn format_thinking_header_label(
 fn wrap_thinking(
     item: &ThinkingSegment,
     max_width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     thinking: &ThinkingState,
     next_is_episode_child: bool,
     out: &mut Vec<Line<'static>>,
     totals: &mut std::collections::HashMap<BlockId, usize>,
 ) -> (usize, usize) {
-    let glyph = crate::render::theme::THINKING_GLYPH;
+    let glyph = crate::theme::THINKING_GLYPH;
     let open = thinking.is_open(item.block_id);
     let mut body_rows: Vec<Line<'static>> = Vec::new();
     if open && matches!(item.kind, ThinkingKind::Text) && !item.body.is_empty() {
@@ -3062,7 +3057,7 @@ fn wrap_thinking(
 pub(crate) fn wrap_tool_card(
     card: &ToolCardData,
     max_width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     out: &mut Vec<Line<'static>>,
 ) {
     let (glyph_color, summary_color) = match card.tone {
@@ -3108,9 +3103,9 @@ pub(crate) fn wrap_tool_card(
     ));
 
     let rail_prefix = if card.indented {
-        format!("  {}", crate::render::theme::RAIL_PREFIX)
+        format!("  {}", crate::theme::RAIL_PREFIX)
     } else {
-        crate::render::theme::RAIL_PREFIX.to_owned()
+        crate::theme::RAIL_PREFIX.to_owned()
     };
     let rail_span = Span::styled(rail_prefix, Style::default().fg(theme.muted));
     for rail in &card.rail_lines {
@@ -3339,7 +3334,7 @@ fn push_folded_tools(cards: &[ToolCardData], indented: bool, out: &mut Vec<Trans
 fn wrap_activity(
     activity: &ToolActivity,
     max_width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     out: &mut Vec<Line<'static>>,
 ) {
     wrap_activity_parts(&activity.parts, activity.indented, max_width, theme, out);
@@ -3349,7 +3344,7 @@ pub(crate) fn wrap_activity_parts(
     parts: &[ActivityPart],
     indented: bool,
     max_width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     out: &mut Vec<Line<'static>>,
 ) {
     if parts.is_empty() {
@@ -3396,7 +3391,7 @@ pub(crate) fn wrap_activity_parts(
 fn wrap_user_turn(
     body: &str,
     width: usize,
-    theme: &crate::render::theme::Theme,
+    theme: &crate::theme::Theme,
     out: &mut Vec<Line<'static>>,
 ) {
     let width = width.max(1);
@@ -3476,11 +3471,7 @@ fn wrap_grapheme_line(line: &str, max_width: usize, style: Style, out: &mut Vec<
     out.push(Line::styled(line[start..].to_owned(), style));
 }
 
-fn wrap_legacy_text(
-    text: &str,
-    width: u16,
-    theme: &crate::render::theme::Theme,
-) -> Vec<Line<'static>> {
+fn wrap_legacy_text(text: &str, width: u16, theme: &crate::theme::Theme) -> Vec<Line<'static>> {
     let max_width = usize::from(width.max(1));
     let mut out = Vec::new();
     let mut start = 0;
@@ -3524,7 +3515,7 @@ fn wrap_legacy_text(
     out
 }
 
-fn legacy_conversation_style(text: &str, theme: &crate::render::theme::Theme) -> Style {
+fn legacy_conversation_style(text: &str, theme: &crate::theme::Theme) -> Style {
     if text.starts_with("❯ ") {
         Style::default()
             .fg(theme.accent)
@@ -3989,7 +3980,7 @@ mod tests {
     #[test]
     fn user_turn_block_fills_the_content_width_at_80_100_120_columns() {
         use super::Rows;
-        use crate::render::theme::Theme;
+        use crate::theme::Theme;
         use causa::kernel::BlockMeta;
         use ratatui::{Terminal, backend::TestBackend, widgets::Paragraph};
         use std::sync::Arc;
@@ -4042,7 +4033,7 @@ mod tests {
     #[test]
     fn md05_segmented_isolation_parses_only_assistant_and_expanded_summary_bodies() {
         use super::{Rows, TranscriptSegment};
-        use crate::render::theme::Theme;
+        use crate::theme::Theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
@@ -4111,7 +4102,7 @@ mod tests {
                 .any(|s| matches!(s, TranscriptSegment::PlainBody(body) if body == md_payload))
         );
 
-        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(transcript, 80, &crate::theme::Theme::dark());
         let all_row_text: Vec<String> =
             (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         // User/System/Tool lines must retain literal `#`, `**`, and ```` ```rust ```` with default style.
@@ -4251,7 +4242,7 @@ mod tests {
                 TranscriptSegment::MarkdownBody("And **summary**.".into()),
             ]
         );
-        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(transcript, 80, &crate::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert!(row_texts.iter().any(|l| l == "Chart"));
         assert!(row_texts.iter().any(|l| l == "See image:"));
@@ -4315,7 +4306,7 @@ mod tests {
             .collect();
         assert_eq!(md_segments, vec!["## Expanded Brief\n\n- **Goal**: ship"]);
 
-        let rows = Rows::wrap(transcript, 80, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(transcript, 80, &crate::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert!(row_texts.iter().any(|l| l == "# RawPrelude"));
         assert!(row_texts.iter().any(|l| l == "**not_bold_prelude**"));
@@ -4332,7 +4323,7 @@ mod tests {
     #[test]
     fn md08_tool_result_diff_expansion_and_styling() {
         use super::tools_detail_lines;
-        use crate::render::theme::Theme;
+        use crate::theme::Theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
@@ -4522,7 +4513,7 @@ mod tests {
         assert!(!transcript.text.contains('\u{202e}'));
         assert!(!transcript.text.contains("iVBORw0KGgo"));
 
-        let rows = Rows::wrap(transcript, 100, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(transcript, 100, &crate::theme::Theme::dark());
         let joined: String = (0..rows.len())
             .map(|i| rows.row_text(i).unwrap())
             .collect::<Vec<_>>()
@@ -4585,7 +4576,7 @@ mod tests {
     #[test]
     fn cc04_batched_tool_pairing_orders_cards_without_uuids_and_preserves_full_tools_panel() {
         use super::{Rows, TranscriptSegment};
-        use crate::render::theme;
+        use crate::theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
@@ -4769,7 +4760,7 @@ mod tests {
     #[test]
     fn successful_tool_batch_folds_into_one_activity_sentence() {
         use super::{Rows, ToolCardTone, TranscriptSegment};
-        use crate::render::theme;
+        use crate::theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
@@ -4910,7 +4901,7 @@ mod tests {
     #[test]
     fn cc05_inline_diff_paths_truncation_sanitization_and_zero_disk_reads() {
         use super::{MAX_INLINE_DIFF_LINES, Rows};
-        use crate::render::theme;
+        use crate::theme;
         use causa::kernel::{
             BlockMeta, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         };
@@ -5239,7 +5230,7 @@ mod tests {
         ];
         let ctx = Context::from_blocks(blocks).unwrap();
         let tr = Arc::new(Transcript::from_materials(&ctx, &[]));
-        let rows = Rows::wrap(tr.clone(), 120, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(tr.clone(), 120, &crate::theme::Theme::dark());
 
         let forbidden = [
             '\x1b', '\r', '\0', '\x07', '\x08', '\x0c', '\x7f', '\t', '\n', '\u{061c}', '\u{200e}',
@@ -5311,7 +5302,7 @@ mod tests {
         assert_eq!(cards[1].title, "Read");
         assert_eq!(cards[1].summary, None);
 
-        let rows = Rows::wrap(tr.clone(), 100, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(tr.clone(), 100, &crate::theme::Theme::dark());
         let row_texts: Vec<String> = (0..rows.len()).map(|i| rows.row_text(i).unwrap()).collect();
         assert_eq!(
             row_texts
@@ -5381,7 +5372,7 @@ mod tests {
         let tr = Arc::new(Transcript::from_materials(&ctx, &[]));
 
         for width in 1u16..=4 {
-            let rows = Rows::wrap(tr.clone(), width, &crate::render::theme::Theme::dark());
+            let rows = Rows::wrap(tr.clone(), width, &crate::theme::Theme::dark());
             assert!(!rows.is_empty());
             let mut combined = String::new();
             for i in 0..rows.len() {
@@ -5456,7 +5447,7 @@ mod tests {
                 TranscriptSegment::MarkdownBody("Visible answer".into()),
             ]
         );
-        let rows = Rows::wrap(tr, 80, &crate::render::theme::Theme::dark());
+        let rows = Rows::wrap(tr, 80, &crate::theme::Theme::dark());
         let non_empty: Vec<String> = (0..rows.len())
             .map(|i| rows.row_text(i).unwrap())
             .filter(|l| !l.is_empty())
@@ -5843,7 +5834,7 @@ mod tests {
             ],
             ..Default::default()
         });
-        let theme = crate::render::theme::Theme::dark();
+        let theme = crate::theme::Theme::dark();
         let mut state = ThinkingState::default();
 
         let rows = Rows::wrap_with_thinking(transcript.clone(), 80, &theme, &state);
@@ -5939,7 +5930,7 @@ mod tests {
         };
         use serde_json::json;
 
-        let theme = crate::render::theme::Theme::dark();
+        let theme = crate::theme::Theme::dark();
         let thinking = ContentPart::Sealed(SealedPart::new(
             "anthropic_messages",
             json!({"type": "thinking", "thinking": "check"}),

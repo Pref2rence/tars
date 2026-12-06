@@ -1,7 +1,7 @@
 //! Pure-Rust, zero-unsafe, single-pass `O(n)` lexical syntax highlighter and
 //! unified diff line highlighter.
 
-use crate::render::theme::Theme;
+use crate::theme::Theme;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},

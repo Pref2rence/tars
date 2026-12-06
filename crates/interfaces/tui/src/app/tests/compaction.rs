@@ -1080,11 +1080,8 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
 
     // Simulate a rebuild updating the entry's transcript to a new version with prepended rows.
     let old_transcript = app.entries[0].transcript.clone();
-    let old_rows = crate::transcript::Rows::wrap(
-        old_transcript,
-        app.view_width,
-        &crate::render::theme::Theme::dark(),
-    );
+    let old_rows =
+        crate::transcript::Rows::wrap(old_transcript, app.view_width, &crate::theme::Theme::dark());
     let new_transcript = std::sync::Arc::new(crate::transcript::Transcript::from_materials(
         &text_context(
             &("prefix\n".repeat(5)
@@ -1108,11 +1105,8 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
     assert!(app.entries[0].scroll_anchor.is_some());
 
     // Now the matching wrap arrives.
-    let matching_rows = crate::transcript::Rows::wrap(
-        new_transcript,
-        app.view_width,
-        &crate::render::theme::Theme::dark(),
-    );
+    let matching_rows =
+        crate::transcript::Rows::wrap(new_transcript, app.view_width, &crate::theme::Theme::dark());
     app.complete(crate::app::jobs::Message::Wrapped(
         key.clone(),
         matching_rows,
@@ -1292,7 +1286,7 @@ async fn test_mc07_tui_micro_compact_zero_reads_on_open_tools_on_demand_and_scro
     let pre_rows = crate::transcript::Rows::wrap(
         pre_transcript.clone(),
         app1.view_width,
-        &crate::render::theme::Theme::dark(),
+        &crate::theme::Theme::dark(),
     );
     let pre_version = app1.entries[0].material_version.clone();
 
@@ -1591,7 +1585,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
         .buffer()
         .content()
         .iter()
-        .filter(|c| c.fg == crate::render::theme::Theme::dark().warn)
+        .filter(|c| c.fg == crate::theme::Theme::dark().warn)
         .collect();
     assert!(
         !warn_cells.is_empty(),
@@ -1616,7 +1610,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
         .buffer()
         .content()
         .iter()
-        .filter(|c| c.fg == crate::render::theme::Theme::dark().err)
+        .filter(|c| c.fg == crate::theme::Theme::dark().err)
         .collect();
     assert!(
         !err_cells.is_empty(),

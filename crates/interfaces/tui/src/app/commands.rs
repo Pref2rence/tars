@@ -12,13 +12,7 @@ pub(crate) struct ModelChoice {
     pub(crate) is_default_in_profile: bool,
 }
 
-/// Presentation mode for [`Panel::Info`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum InfoKind {
-    Plain,
-    Markdown,
-    Tools(Vec<crate::transcript::ToolDetailMeta>),
-}
+pub(crate) use crate::transcript::InfoKind;
 
 pub(crate) enum Panel {
     Commands {
@@ -252,7 +246,7 @@ impl App {
                 let matches_model = entry.model().to_lowercase().contains(&query);
                 let matches_ws = entry_ws.is_some_and(|ws| {
                     ws.display().to_string().to_lowercase().contains(&query)
-                        || crate::render::format_workspace_label(&ws, usize::MAX)
+                        || crate::text::format_workspace_label(&ws, usize::MAX)
                             .to_lowercase()
                             .contains(&query)
                 });
@@ -671,16 +665,16 @@ impl App {
                         self.options
                             .config_path
                             .as_ref()
-                            .map(|p| crate::render::format_path_clean(p))
+                            .map(|p| crate::text::format_path_clean(p))
                             .unwrap_or_else(|| "none".into())
                     ),
                     format!(
                         "Store: {}",
-                        crate::render::format_path_clean(&self.options.store)
+                        crate::text::format_path_clean(&self.options.store)
                     ),
                     format!(
                         "Recovery exports: {}",
-                        crate::render::format_path_clean(&self.options.recovery_dir)
+                        crate::text::format_path_clean(&self.options.recovery_dir)
                     ),
                 ];
                 if let Some(line) = self.search_status_line() {
@@ -912,7 +906,7 @@ impl App {
                 });
                 lines.push(String::new());
                 for (idx, prompt) in entry.queued_prompts.iter().enumerate() {
-                    let preview = crate::render::format_queued_prompt_preview(prompt, 160);
+                    let preview = crate::app::layout::format_queued_prompt_preview(prompt, 160);
                     lines.push(format!("{}. {preview}", idx + 1));
                 }
             }
@@ -1418,7 +1412,7 @@ impl App {
         let trimmed = arg.trim();
         if trimmed.is_empty() {
             let resolved = self.theme_mode.resolved_label(self.detected_terminal_dark);
-            let label = if self.theme_mode == crate::render::theme::ThemeMode::Auto {
+            let label = if self.theme_mode == crate::theme::ThemeMode::Auto {
                 format!("auto ({resolved})")
             } else {
                 self.theme_mode.as_str().to_owned()
@@ -1429,7 +1423,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        let Some(mode) = crate::render::theme::ThemeMode::parse(trimmed) else {
+        let Some(mode) = crate::theme::ThemeMode::parse(trimmed) else {
             self.set_active_notice("Usage: /theme [auto | dark | light | high-contrast]");
             self.dirty = true;
             return;
@@ -1437,9 +1431,9 @@ impl App {
         self.theme_mode = mode;
         self.refresh_theme_caches();
         let resolved = mode.resolved_label(self.detected_terminal_dark);
-        let msg = if mode == crate::render::theme::ThemeMode::Auto {
+        let msg = if mode == crate::theme::ThemeMode::Auto {
             format!("Theme set to auto ({resolved})")
-        } else if mode == crate::render::theme::ThemeMode::Light && self.detected_terminal_dark {
+        } else if mode == crate::theme::ThemeMode::Light && self.detected_terminal_dark {
             "Theme set to light (dark terminal detected; try /theme auto or /theme dark for contrast)"
                 .to_owned()
         } else {

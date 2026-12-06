@@ -1,5 +1,8 @@
 use super::state::{App, Entry, Key};
-use crate::transcript::{Rows, Transcript};
+use crate::{
+    text::NOTIFY_MIN_TURN_DURATION,
+    transcript::{Rows, Transcript},
+};
 use std::sync::Arc;
 use tars_app::application::{
     ApplicationError, CloseOutcome, ManagedSession, MaterialVersion, SaveStatus, SessionListing,
@@ -432,6 +435,26 @@ pub(super) fn close_label(outcome: &CloseOutcome) -> String {
 }
 
 impl App {
+    pub(crate) fn has_jobs(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    pub(crate) async fn drive_next_job(&mut self) {
+        match self.jobs.join_next().await {
+            Some(Ok(message)) => self.complete(message),
+            // A cancelled or ended adapter must not close other
+            // sessions. Panics already arrive as JobPanicked.
+            // Quitting the splash aborts its checks, so a cancelled
+            // startup job is not a UI failure.
+            Some(Err(error)) if error.is_cancelled() => {}
+            Some(Err(error)) => {
+                self.notice = format!("UI task ended: {error}");
+                self.dirty = true;
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn complete(&mut self, message: Message) {
         self.dirty = true;
         let message = match message {
@@ -850,9 +873,7 @@ impl App {
                     let outcome = result.as_ref().map(|(result, _)| WorkOutcome::of(result));
                     let completed = matches!(&outcome, Ok(o) if o.kind == "completed");
                     let outcome_kind = outcome.as_ref().ok().map(|o| o.kind);
-                    if turn_elapsed
-                        .is_some_and(|elapsed| elapsed >= super::state::NOTIFY_MIN_TURN_DURATION)
-                    {
+                    if turn_elapsed.is_some_and(|elapsed| elapsed >= NOTIFY_MIN_TURN_DURATION) {
                         notify_body = match outcome_kind {
                             Some("completed") => Some("Turn completed"),
                             Some("cancelled") => None,

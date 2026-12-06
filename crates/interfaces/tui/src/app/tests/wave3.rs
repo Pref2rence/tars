@@ -620,7 +620,7 @@ async fn w3_rounded_wireframe_composer_borders_padding_wrap_and_popups() {
     assert_eq!(shell_buf[(37, shell_bang_pos.1 + 1)].symbol(), "╯");
     assert_eq!(shell_buf[(37, shell_bang_pos.1 + 1)].fg, theme.warn);
 
-    app.theme_mode = crate::render::theme::ThemeMode::Light;
+    app.theme_mode = crate::theme::ThemeMode::Light;
     let light_shell_buf = render_buf(&app, 40, 14);
     assert!(
         !light_shell_buf
@@ -629,7 +629,7 @@ async fn w3_rounded_wireframe_composer_borders_padding_wrap_and_popups() {
             .any(|c| c.fg == Color::Yellow),
         "light theme rounded shell border must never emit Color::Yellow"
     );
-    app.theme_mode = crate::render::theme::ThemeMode::Dark;
+    app.theme_mode = crate::theme::ThemeMode::Dark;
     app.event(key(KeyCode::Esc));
     assert!(!app.shell_mode);
 
