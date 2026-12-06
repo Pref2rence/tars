@@ -6,7 +6,6 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::highlight::{highlight_code, sanitize_single_line, sanitize_text};
@@ -35,7 +34,7 @@ struct LinkState {
     plain_text: String,
 }
 
-struct TableState {
+pub(super) struct TableState {
     alignments: Vec<Alignment>,
     headers: Vec<Vec<Span<'static>>>,
     rows: Vec<Vec<Vec<Span<'static>>>>,
@@ -45,10 +44,10 @@ struct TableState {
     in_cell: bool,
 }
 
-struct Renderer<'a> {
-    width: usize,
-    theme: &'a Theme,
-    out: Vec<Line<'static>>,
+pub(super) struct Renderer<'a> {
+    pub(super) width: usize,
+    pub(super) theme: &'a Theme,
+    pub(super) out: Vec<Line<'static>>,
     inline_spans: Vec<Span<'static>>,
     style_stack: Vec<Style>,
     prefix_stack: Vec<PrefixFrame>,
@@ -88,7 +87,7 @@ impl<'a> Renderer<'a> {
         self.style_stack.last().copied().unwrap_or_default()
     }
 
-    fn push_span(&mut self, text: &str, style: Style) {
+    pub(super) fn push_span(&mut self, text: &str, style: Style) {
         if text.is_empty() {
             return;
         }
@@ -124,7 +123,7 @@ impl<'a> Renderer<'a> {
         prefix
     }
 
-    fn emit_blank_separator_if_needed(&mut self) {
+    pub(super) fn emit_blank_separator_if_needed(&mut self) {
         if !self.need_blank_line || self.out.is_empty() {
             self.need_blank_line = false;
             return;
@@ -138,7 +137,7 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn take_line_prefixes(&mut self) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    pub(super) fn take_line_prefixes(&mut self) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
         let mut first = Vec::new();
         let mut cont = Vec::new();
         for frame in &mut self.prefix_stack {
@@ -702,326 +701,6 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn render_table(&mut self, table: TableState) {
-        let num_cols = table
-            .alignments
-            .len()
-            .max(table.headers.len())
-            .max(table.rows.iter().map(Vec::len).max().unwrap_or(0));
-        if num_cols == 0 {
-            return;
-        }
-
-        let (first_prefix, cont_prefix) = self.take_line_prefixes();
-        let prefix_w: usize = cont_prefix.iter().map(Span::width).sum();
-        let avail = self.width.saturating_sub(prefix_w).max(1);
-
-        let overhead = num_cols * 3 + 1;
-        let min_box_width = overhead + num_cols;
-
-        if avail >= 20 && avail >= min_box_width {
-            self.render_boxed_table(table, num_cols, avail, &first_prefix, &cont_prefix);
-        } else {
-            self.render_stacked_table(table, num_cols, avail, &first_prefix, &cont_prefix);
-        }
-    }
-
-    fn render_boxed_table(
-        &mut self,
-        table: TableState,
-        num_cols: usize,
-        avail: usize,
-        first_prefix: &[Span<'static>],
-        cont_prefix: &[Span<'static>],
-    ) {
-        let mut natural = vec![1usize; num_cols];
-        let mut min_widths = vec![1usize; num_cols];
-        for (c, cell) in table.headers.iter().enumerate() {
-            let w: usize = cell.iter().map(Span::width).sum();
-            natural[c] = natural[c].max(w);
-            let max_word = cell
-                .iter()
-                .flat_map(|s| s.content.split_whitespace())
-                .map(UnicodeWidthStr::width)
-                .max()
-                .unwrap_or(1);
-            min_widths[c] = min_widths[c].max(max_word).min(natural[c]);
-        }
-        for row in &table.rows {
-            for (c, cell) in row.iter().enumerate() {
-                let w: usize = cell.iter().map(Span::width).sum();
-                natural[c] = natural[c].max(w);
-            }
-        }
-
-        let avail_content = avail.saturating_sub(num_cols * 3 + 1);
-        let total_natural: usize = natural.iter().sum();
-        let col_widths = if total_natural <= avail_content {
-            natural
-        } else {
-            let min_sum: usize = min_widths.iter().sum();
-            let base = if min_sum.saturating_mul(2) <= avail_content {
-                min_widths
-            } else {
-                vec![1usize; num_cols]
-            };
-            let mut widths = base.clone();
-            let mut remaining = avail_content.saturating_sub(base.iter().sum::<usize>());
-            let total_excess: usize = natural
-                .iter()
-                .zip(base.iter())
-                .map(|(&n, &b)| n.saturating_sub(b))
-                .sum();
-            for (c, &nat) in natural.iter().enumerate() {
-                let excess = nat.saturating_sub(base[c]);
-                let target_extra = if total_excess == 0 {
-                    0
-                } else {
-                    ((excess as u128 * remaining as u128) / total_excess as u128) as usize
-                };
-                let extra = target_extra.min(excess);
-                widths[c] += extra;
-            }
-            remaining = avail_content.saturating_sub(widths.iter().sum::<usize>());
-            while remaining > 0 {
-                let mut best: Option<(usize, usize)> = None;
-                for (c, &nat) in natural.iter().enumerate() {
-                    let deficit = nat.saturating_sub(widths[c]);
-                    if deficit > 0 && best.is_none_or(|(_, d)| deficit > d) {
-                        best = Some((c, deficit));
-                    }
-                }
-                let Some((c, _)) = best else { break };
-                widths[c] += 1;
-                remaining -= 1;
-            }
-            widths
-        };
-
-        let mut used_first = false;
-        let mut next_prefix = || -> Vec<Span<'static>> {
-            if !used_first {
-                used_first = true;
-                first_prefix.to_vec()
-            } else {
-                cont_prefix.to_vec()
-            }
-        };
-
-        // Top border
-        self.out.push(table_border_line(
-            &next_prefix(),
-            '┌',
-            '┬',
-            '┐',
-            &col_widths,
-            self.theme,
-        ));
-
-        // Header row
-        if !table.headers.is_empty() {
-            let header_cells: Vec<Vec<Span<'static>>> = (0..num_cols)
-                .map(|c| {
-                    table
-                        .headers
-                        .get(c)
-                        .map(|spans| {
-                            spans
-                                .iter()
-                                .map(|s| {
-                                    Span::styled(
-                                        s.content.clone(),
-                                        s.style.add_modifier(Modifier::BOLD),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                })
-                .collect();
-            self.push_boxed_table_row(
-                &header_cells,
-                &col_widths,
-                &table.alignments,
-                &mut next_prefix,
-            );
-            if !table.rows.is_empty() {
-                self.out.push(table_border_line(
-                    &next_prefix(),
-                    '├',
-                    '┼',
-                    '┤',
-                    &col_widths,
-                    self.theme,
-                ));
-            }
-        }
-
-        // Body rows
-        for row in &table.rows {
-            let row_empty = row
-                .iter()
-                .all(|cell| cell.iter().all(|s| s.content.trim().is_empty()));
-            if row_empty {
-                continue;
-            }
-            self.push_boxed_table_row(row, &col_widths, &table.alignments, &mut next_prefix);
-        }
-
-        // Bottom border
-        self.out.push(table_border_line(
-            &next_prefix(),
-            '└',
-            '┴',
-            '┘',
-            &col_widths,
-            self.theme,
-        ));
-    }
-
-    fn push_boxed_table_row<F>(
-        &mut self,
-        row: &[Vec<Span<'static>>],
-        col_widths: &[usize],
-        alignments: &[Alignment],
-        next_prefix: &mut F,
-    ) where
-        F: FnMut() -> Vec<Span<'static>>,
-    {
-        let wrapped_cols: Vec<Vec<Line<'static>>> = col_widths
-            .iter()
-            .enumerate()
-            .map(|(c, &w)| {
-                let cell_spans = row.get(c).cloned().unwrap_or_default();
-                if cell_spans.is_empty() {
-                    vec![Line::default()]
-                } else {
-                    wrap_styled_line_impl(Line::from(cell_spans), w, &[], true)
-                }
-            })
-            .collect();
-        let row_height = wrapped_cols.iter().map(Vec::len).max().unwrap_or(1).max(1);
-        let border_style = Style::default().fg(self.theme.muted);
-
-        for line_idx in 0..row_height {
-            let mut spans = next_prefix();
-            spans.push(Span::styled("│", border_style));
-            for (c, &col_w) in col_widths.iter().enumerate() {
-                spans.push(Span::raw(" "));
-                let cell_line = wrapped_cols[c].get(line_idx);
-                let cell_w = cell_line.map_or(0, Line::width);
-                let pad = col_w.saturating_sub(cell_w);
-                let align = alignments.get(c).copied().unwrap_or(Alignment::None);
-                let (left_pad, right_pad) = match align {
-                    Alignment::Right => (pad, 0),
-                    Alignment::Center => (pad / 2, pad - pad / 2),
-                    Alignment::None | Alignment::Left => (0, pad),
-                };
-                if left_pad > 0 {
-                    spans.push(Span::raw(" ".repeat(left_pad)));
-                }
-                if let Some(cl) = cell_line {
-                    for s in &cl.spans {
-                        push_merged_span(&mut spans, &s.content, s.style);
-                    }
-                }
-                if right_pad > 0 {
-                    spans.push(Span::raw(" ".repeat(right_pad)));
-                }
-                spans.push(Span::raw(" "));
-                spans.push(Span::styled("│", border_style));
-            }
-            self.out.push(Line::from(spans));
-        }
-    }
-
-    fn render_stacked_table(
-        &mut self,
-        table: TableState,
-        num_cols: usize,
-        avail: usize,
-        first_prefix: &[Span<'static>],
-        cont_prefix: &[Span<'static>],
-    ) {
-        let mut used_first = false;
-        let emit_wrapped =
-            |line: Line<'static>, out: &mut Vec<Line<'static>>, used_first: &mut bool| {
-                let prefix = if !*used_first {
-                    *used_first = true;
-                    first_prefix
-                } else {
-                    cont_prefix
-                };
-                let mut combined = prefix.to_vec();
-                for s in line.spans {
-                    push_merged_span(&mut combined, &s.content, s.style);
-                }
-                out.extend(wrap_styled_line_impl(
-                    Line::from(combined),
-                    self.width,
-                    cont_prefix,
-                    true,
-                ));
-            };
-
-        if table.rows.is_empty() {
-            for c in 0..num_cols {
-                if let Some(cell) = table.headers.get(c)
-                    && !cell.is_empty()
-                {
-                    let bold_spans: Vec<Span<'static>> = cell
-                        .iter()
-                        .map(|s| {
-                            Span::styled(s.content.clone(), s.style.add_modifier(Modifier::BOLD))
-                        })
-                        .collect();
-                    emit_wrapped(Line::from(bold_spans), &mut self.out, &mut used_first);
-                }
-            }
-            return;
-        }
-
-        for (row_idx, row) in table.rows.iter().enumerate() {
-            if row_idx > 0 {
-                let div_len = avail.clamp(1, 3);
-                let mut div = if !used_first {
-                    used_first = true;
-                    first_prefix.to_vec()
-                } else {
-                    cont_prefix.to_vec()
-                };
-                div.push(Span::styled(
-                    "─".repeat(div_len),
-                    Style::default().fg(self.theme.muted),
-                ));
-                self.out.push(Line::from(div));
-            }
-            for c in 0..num_cols {
-                let mut line_spans = Vec::new();
-                if let Some(header) = table.headers.get(c)
-                    && !header.is_empty()
-                {
-                    for s in header {
-                        push_merged_span(
-                            &mut line_spans,
-                            &s.content,
-                            s.style.fg(self.theme.muted).add_modifier(Modifier::BOLD),
-                        );
-                    }
-                    push_merged_span(&mut line_spans, ": ", Style::default().fg(self.theme.muted));
-                }
-                if let Some(cell) = row.get(c) {
-                    for s in cell {
-                        push_merged_span(&mut line_spans, &s.content, s.style);
-                    }
-                }
-                if !line_spans.is_empty() {
-                    emit_wrapped(Line::from(line_spans), &mut self.out, &mut used_first);
-                }
-            }
-        }
-    }
-
     fn finish(mut self) -> Vec<Line<'static>> {
         self.flush_inline();
         while let Some(last) = self.out.last() {
@@ -1033,30 +712,6 @@ impl<'a> Renderer<'a> {
         }
         self.out
     }
-}
-
-fn table_border_line(
-    prefix: &[Span<'static>],
-    left: char,
-    mid: char,
-    right: char,
-    col_widths: &[usize],
-    theme: &Theme,
-) -> Line<'static> {
-    let mut border = String::new();
-    border.push(left);
-    for (idx, &w) in col_widths.iter().enumerate() {
-        if idx > 0 {
-            border.push(mid);
-        }
-        for _ in 0..(w + 2) {
-            border.push('─');
-        }
-    }
-    border.push(right);
-    let mut spans = prefix.to_vec();
-    spans.push(Span::styled(border, Style::default().fg(theme.muted)));
-    Line::from(spans)
 }
 
 fn heading_style(level: HeadingLevel, theme: &Theme) -> Style {
@@ -1076,20 +731,6 @@ fn heading_style(level: HeadingLevel, theme: &Theme) -> Style {
             .add_modifier(Modifier::BOLD),
     }
 }
-
-fn push_merged_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(last) = spans.last_mut()
-        && last.style == style
-    {
-        last.content.to_mut().push_str(text);
-        return;
-    }
-    spans.push(Span::styled(text.to_owned(), style));
-}
-
 /// Render GFM Markdown into wrapped [`Line<'static>`] values bounded by `width`
 /// display columns using `theme`.
 ///
@@ -1111,252 +752,8 @@ pub(crate) fn render_markdown(input: &str, width: u16, theme: &Theme) -> Vec<Lin
     renderer.finish()
 }
 
-/// Wrap a styled [`Line<'static>`] by grapheme display width, prepending
-/// `continuation_prefix` to wrapped continuation lines.
-pub(crate) fn wrap_styled_line(
-    line: Line<'static>,
-    width: usize,
-    continuation_prefix: &[Span<'static>],
-) -> Vec<Line<'static>> {
-    wrap_styled_line_impl(line, width, continuation_prefix, true)
-}
+mod tables;
+mod wrap;
 
-struct WrapUnit {
-    pieces: Vec<(String, Style)>,
-    width: usize,
-    is_whitespace: bool,
-}
-
-fn wrap_styled_line_impl(
-    line: Line<'static>,
-    width: usize,
-    continuation_prefix: &[Span<'static>],
-    word_wrap: bool,
-) -> Vec<Line<'static>> {
-    let max_width = width.max(1);
-    if line.spans.is_empty() || line.spans.iter().all(|s| s.content.is_empty()) {
-        return vec![line];
-    }
-
-    let prefix_width: usize = continuation_prefix.iter().map(Span::width).sum();
-    let apply_prefix = prefix_width > 0 && prefix_width < max_width;
-
-    if !word_wrap {
-        return wrap_by_grapheme(
-            line.spans,
-            max_width,
-            continuation_prefix,
-            prefix_width,
-            apply_prefix,
-        );
-    }
-
-    // Group contiguous non-whitespace graphemes into word units across style runs
-    // so styled inline spans like `**hello**world` stay intact on a single wrap unit.
-    let mut units: Vec<WrapUnit> = Vec::new();
-    let mut current_word: Vec<(String, Style)> = Vec::new();
-    let mut current_word_w = 0usize;
-
-    for span in line.spans {
-        let style = span.style;
-        for grapheme in span.content.graphemes(true) {
-            let gw = grapheme.width();
-            if grapheme.chars().all(char::is_whitespace) {
-                if !current_word.is_empty() {
-                    units.push(WrapUnit {
-                        pieces: std::mem::take(&mut current_word),
-                        width: current_word_w,
-                        is_whitespace: false,
-                    });
-                    current_word_w = 0;
-                }
-                units.push(WrapUnit {
-                    pieces: vec![(grapheme.to_owned(), style)],
-                    width: gw,
-                    is_whitespace: true,
-                });
-            } else {
-                push_piece(&mut current_word, grapheme, style);
-                current_word_w += gw;
-            }
-        }
-    }
-    if !current_word.is_empty() {
-        units.push(WrapUnit {
-            pieces: current_word,
-            width: current_word_w,
-            is_whitespace: false,
-        });
-    }
-
-    let mut out = Vec::new();
-    let mut cur_spans: Vec<Span<'static>> = Vec::new();
-    let mut cur_col = 0usize;
-    let mut has_content = false;
-
-    for unit in units {
-        if !has_content || cur_col + unit.width <= max_width {
-            if !has_content && unit.width > max_width {
-                // Single unit exceeds max_width even on an empty line: split by grapheme.
-                wrap_oversized_pieces(
-                    &unit.pieces,
-                    max_width,
-                    continuation_prefix,
-                    prefix_width,
-                    apply_prefix,
-                    &mut out,
-                    &mut cur_spans,
-                    &mut cur_col,
-                    &mut has_content,
-                );
-            } else {
-                for (text, style) in &unit.pieces {
-                    push_merged_span(&mut cur_spans, text, *style);
-                }
-                cur_col += unit.width;
-                has_content = true;
-            }
-            continue;
-        }
-
-        // Current line has content and unit would overflow.
-        out.push(Line::from(std::mem::take(&mut cur_spans)));
-        start_continuation_line(
-            continuation_prefix,
-            prefix_width,
-            apply_prefix,
-            &mut cur_spans,
-            &mut cur_col,
-            &mut has_content,
-        );
-
-        if unit.is_whitespace {
-            // Drop the single breaking whitespace at the wrap boundary.
-            continue;
-        }
-
-        if cur_col + unit.width <= max_width {
-            for (text, style) in &unit.pieces {
-                push_merged_span(&mut cur_spans, text, *style);
-            }
-            cur_col += unit.width;
-            has_content = true;
-        } else {
-            wrap_oversized_pieces(
-                &unit.pieces,
-                max_width,
-                continuation_prefix,
-                prefix_width,
-                apply_prefix,
-                &mut out,
-                &mut cur_spans,
-                &mut cur_col,
-                &mut has_content,
-            );
-        }
-    }
-
-    if has_content || out.is_empty() {
-        out.push(Line::from(cur_spans));
-    }
-    out
-}
-
-fn wrap_by_grapheme(
-    spans: Vec<Span<'static>>,
-    max_width: usize,
-    continuation_prefix: &[Span<'static>],
-    prefix_width: usize,
-    apply_prefix: bool,
-) -> Vec<Line<'static>> {
-    let mut out = Vec::new();
-    let mut cur_spans: Vec<Span<'static>> = Vec::new();
-    let mut cur_col = 0usize;
-    let mut has_content = false;
-
-    for span in spans {
-        let style = span.style;
-        for grapheme in span.content.graphemes(true) {
-            let gw = grapheme.width();
-            if has_content && cur_col + gw > max_width {
-                out.push(Line::from(std::mem::take(&mut cur_spans)));
-                start_continuation_line(
-                    continuation_prefix,
-                    prefix_width,
-                    apply_prefix,
-                    &mut cur_spans,
-                    &mut cur_col,
-                    &mut has_content,
-                );
-            }
-            push_merged_span(&mut cur_spans, grapheme, style);
-            cur_col += gw;
-            has_content = true;
-        }
-    }
-
-    if has_content || out.is_empty() {
-        out.push(Line::from(cur_spans));
-    }
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn wrap_oversized_pieces(
-    pieces: &[(String, Style)],
-    max_width: usize,
-    continuation_prefix: &[Span<'static>],
-    prefix_width: usize,
-    apply_prefix: bool,
-    out: &mut Vec<Line<'static>>,
-    cur_spans: &mut Vec<Span<'static>>,
-    cur_col: &mut usize,
-    has_content: &mut bool,
-) {
-    for (text, style) in pieces {
-        for grapheme in text.graphemes(true) {
-            let gw = grapheme.width();
-            if *has_content && *cur_col + gw > max_width {
-                out.push(Line::from(std::mem::take(cur_spans)));
-                start_continuation_line(
-                    continuation_prefix,
-                    prefix_width,
-                    apply_prefix,
-                    cur_spans,
-                    cur_col,
-                    has_content,
-                );
-            }
-            push_merged_span(cur_spans, grapheme, *style);
-            *cur_col += gw;
-            *has_content = true;
-        }
-    }
-}
-
-fn start_continuation_line(
-    continuation_prefix: &[Span<'static>],
-    prefix_width: usize,
-    apply_prefix: bool,
-    cur_spans: &mut Vec<Span<'static>>,
-    cur_col: &mut usize,
-    has_content: &mut bool,
-) {
-    if apply_prefix {
-        cur_spans.extend(continuation_prefix.iter().cloned());
-        *cur_col = prefix_width;
-    } else {
-        *cur_col = 0;
-    }
-    *has_content = false;
-}
-
-fn push_piece(pieces: &mut Vec<(String, Style)>, text: &str, style: Style) {
-    if let Some((last_text, last_style)) = pieces.last_mut()
-        && *last_style == style
-    {
-        last_text.push_str(text);
-        return;
-    }
-    pieces.push((text.to_owned(), style));
-}
+pub(crate) use wrap::wrap_styled_line;
+use wrap::{push_merged_span, wrap_styled_line_impl};
