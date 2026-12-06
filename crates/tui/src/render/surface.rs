@@ -161,18 +161,18 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
                     h += 1;
                 }
                 let b = match &req.subject {
-                    tars_core::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
-                        let escaped = tars_core::permission::escape_untrusted_text(diff);
+                    tars_app::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
+                        let escaped = tars_app::permission::escape_untrusted_text(diff);
                         super::panels::file_write_diff_lines(&escaped, *action)
                             .len()
                             .max(1) as u16
                     }
-                    tars_core::permission::ApprovalSubject::Command { .. } => {
-                        tars_core::permission::command_body(&req.subject)
+                    tars_app::permission::ApprovalSubject::Command { .. } => {
+                        tars_app::permission::command_body(&req.subject)
                             .map_or(1, |lines| lines.len().max(1)) as u16
                     }
-                    tars_core::permission::ApprovalSubject::McpCall { arguments, .. } => {
-                        tars_core::permission::escape_untrusted_text(arguments)
+                    tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
+                        tars_app::permission::escape_untrusted_text(arguments)
                             .lines()
                             .count()
                             .max(1) as u16
@@ -537,7 +537,7 @@ pub(crate) fn format_workspace_label_with_home(
 }
 
 pub(crate) fn format_attachment_bar(
-    images: &[tars_core::media::PreparedImage],
+    images: &[tars_app::media::PreparedImage],
     max_width: usize,
 ) -> String {
     let mut joined = String::new();
@@ -546,7 +546,7 @@ pub(crate) fn format_attachment_bar(
             joined.push(' ');
         }
         let name = img.name.as_deref().unwrap_or("image");
-        let escaped = tars_core::permission::escape_untrusted_text(name);
+        let escaped = tars_app::permission::escape_untrusted_text(name);
         let size = crate::input::image::format_human_size(img.size_bytes);
         joined.push_str(&format!("[{}: {escaped} ({size})]", idx + 1));
     }
@@ -561,7 +561,7 @@ pub(crate) fn format_queue_preview(text: &str, max_chars: usize) -> String {
             other => other,
         })
         .collect();
-    let escaped = tars_core::permission::escape_untrusted_text(collapsed.trim());
+    let escaped = tars_app::permission::escape_untrusted_text(collapsed.trim());
     truncate_chars(&escaped, max_chars)
 }
 
@@ -1189,7 +1189,7 @@ fn build_activity_line(app: &App, entry: &Entry, max_width: usize, theme: &Theme
         let running_tools: Vec<_> = active_tools
             .iter()
             .copied()
-            .filter(|call| call.phase == tars_core::session::ToolPhase::Running)
+            .filter(|call| call.phase == tars_app::session::ToolPhase::Running)
             .collect();
         let (verb, shown_tools) = if running_tools.is_empty() {
             ("Waiting", active_tools.as_slice())
@@ -1740,7 +1740,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         Line::styled(
                             format!(
                                 "Child agent {} (read-only)",
-                                tars_core::permission::escape_untrusted_text(label)
+                                tars_app::permission::escape_untrusted_text(label)
                             ),
                             Style::default().add_modifier(Modifier::BOLD),
                         ),
@@ -2204,7 +2204,7 @@ fn render_history_search_bar(
 }
 
 pub(super) fn approval_agent_prefix(
-    origin: &tars_core::permission::ApprovalOrigin,
+    origin: &tars_app::permission::ApprovalOrigin,
     entry_id: &str,
 ) -> String {
     let is_child_id = !origin.agent_id.is_empty() && origin.agent_id != entry_id;
@@ -2217,7 +2217,7 @@ pub(super) fn approval_agent_prefix(
         };
         format!(
             "[agent: {}] ",
-            tars_core::permission::escape_untrusted_text(name)
+            tars_app::permission::escape_untrusted_text(name)
         )
     } else {
         String::new()
@@ -2227,7 +2227,7 @@ pub(super) fn approval_agent_prefix(
 /// Footer estimate from `ManagedSession::context_usage`: a percentage of a
 /// known window, or a token estimate when the window is unknown, plus an
 /// `auto off` marker while automatic compaction is disabled.
-pub(super) fn context_label(usage: Option<tars_core::application::ContextUsage>) -> Option<String> {
+pub(super) fn context_label(usage: Option<tars_app::application::ContextUsage>) -> Option<String> {
     let usage = usage?;
     let mut label = match usage.context_window {
         Some(window) if window > 0 => {
@@ -2250,7 +2250,7 @@ pub(super) fn context_label(usage: Option<tars_core::application::ContextUsage>)
 }
 
 pub(super) fn context_label_color(
-    usage: Option<tars_core::application::ContextUsage>,
+    usage: Option<tars_app::application::ContextUsage>,
     theme: &Theme,
 ) -> ratatui::style::Color {
     let Some(usage) = usage else {
@@ -2489,7 +2489,7 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
         }
         if let Some(agent_id) = &e.viewed_agent_id {
             let name = e.viewed_agent_label.as_deref().unwrap_or(agent_id.as_str());
-            let escaped_name = tars_core::permission::escape_untrusted_text(name);
+            let escaped_name = tars_app::permission::escape_untrusted_text(name);
             let display_name = if compact {
                 truncate_display_width(&escaped_name, 16)
             } else {
@@ -2544,7 +2544,7 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
                     let prefix = approval_agent_prefix(&req.origin, e.id());
                     format!(
                         "{prefix}{} is waiting for confirmation · Esc to return",
-                        tars_core::permission::escape_untrusted_text(&req.tool_name)
+                        tars_app::permission::escape_untrusted_text(&req.tool_name)
                     )
                 }),
                 crate::app::PromptKind::Clarification => e.clarification_queue.front().map(|req| {
@@ -2611,14 +2611,14 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
         .collect()
 }
 
-fn permission_mode_style(mode: tars_core::permission::PermissionMode, theme: &Theme) -> Style {
+fn permission_mode_style(mode: tars_app::permission::PermissionMode, theme: &Theme) -> Style {
     match mode {
-        tars_core::permission::PermissionMode::FullAccess => Style::default()
+        tars_app::permission::PermissionMode::FullAccess => Style::default()
             .fg(theme.full_access)
             .add_modifier(Modifier::BOLD),
-        tars_core::permission::PermissionMode::WorkspaceAccess => Style::default().fg(theme.accent),
-        tars_core::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
-        tars_core::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
+        tars_app::permission::PermissionMode::WorkspaceAccess => Style::default().fg(theme.accent),
+        tars_app::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
+        tars_app::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
     }
 }
 
@@ -3021,7 +3021,7 @@ mod tests {
     use super::super::theme::Theme;
     use super::{context_label, context_label_color, inset, transcript_width};
     use ratatui::layout::Rect;
-    use tars_core::application::ContextUsage;
+    use tars_app::application::ContextUsage;
 
     #[test]
     fn content_column_fills_the_terminal_width() {

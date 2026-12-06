@@ -16,7 +16,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use tars_core::{
+use tars_app::{
     application::ClosePolicy,
     config::{Config, ConfigSource, CredentialsStore, PROVIDER_PRESETS},
     definition::{CredentialRef, Provider},
@@ -1138,7 +1138,7 @@ async fn provider_wizard_disables_window_inference_and_configures_per_model_limi
         .config
         .definition(
             Some("custom-multi-limits"),
-            tars_core::config::DefinitionOverrides {
+            tars_app::config::DefinitionOverrides {
                 model: Some("custom-discovered-256k".into()),
                 ..Default::default()
             },
@@ -1711,7 +1711,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;
@@ -1726,7 +1726,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
         a.jobs.is_empty()
             && matches!(
                 a.entries[0].session.as_ref().unwrap().status().save,
-                tars_core::application::SaveStatus::Saved { .. }
+                tars_app::application::SaveStatus::Saved { .. }
             )
     })
     .await;
@@ -1745,7 +1745,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;
@@ -1765,7 +1765,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
         a.jobs.is_empty()
             && matches!(
                 a.entries[0].session.as_ref().unwrap().status().save,
-                tars_core::application::SaveStatus::Saved { .. }
+                tars_app::application::SaveStatus::Saved { .. }
             )
     })
     .await;
@@ -1775,7 +1775,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;
@@ -1793,7 +1793,7 @@ async fn step4_default_reasoning_effort_and_sqlite_interactive_memory_precedence
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;

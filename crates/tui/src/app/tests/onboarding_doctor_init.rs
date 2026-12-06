@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, PreparedCreate, SessionHost},
     config::{Config, ConfigSource, default_store_dir, default_tools_for_sandbox},
 };
@@ -709,7 +709,7 @@ async fn ux06_doctor_menu_tab_complete_async_report_and_early_close() {
     // Open a session with workspace so workspace checks appear too.
     let mut def = fixture_definition("openai-chat", "http://127.0.0.1:9/chat/completions");
     def.workspace_root = Some(ws.clone());
-    def.tools = tars_core::config::parse_tools("read_file,find_files").unwrap();
+    def.tools = tars_app::config::parse_tools("read_file,find_files").unwrap();
     create_with_definition(&mut app, def).await;
 
     // Tab completion completes `/doc` -> `/doctor`.
@@ -785,14 +785,14 @@ async fn ux06_doctor_menu_tab_complete_async_report_and_early_close() {
     app.event(key(KeyCode::Esc));
 
     // When `app.sandbox_status` is populated, `/doctor` reuses it without re-probing.
-    let status = match tars_core::sandbox::Sandbox::open() {
+    let status = match tars_app::sandbox::Sandbox::open() {
         Ok(sb) => {
             let mut report = sb.report().clone();
             report.network =
-                tars_core::sandbox::Capability::Unsupported("injected-doctor-reuse-check".into());
-            tars_core::sandbox::SandboxStatus::Available(report)
+                tars_app::sandbox::Capability::Unsupported("injected-doctor-reuse-check".into());
+            tars_app::sandbox::SandboxStatus::Available(report)
         }
-        Err(unavail) => tars_core::sandbox::SandboxStatus::Unavailable(unavail),
+        Err(unavail) => tars_app::sandbox::SandboxStatus::Unavailable(unavail),
     };
     let expected_status_str = status.to_string();
     app.sandbox_status = Some(status);
@@ -815,7 +815,7 @@ async fn ux06_doctor_menu_tab_complete_async_report_and_early_close() {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if matches!(
         app.sandbox_status,
-        Some(tars_core::sandbox::SandboxStatus::Available(_))
+        Some(tars_app::sandbox::SandboxStatus::Available(_))
     ) {
         assert!(
             lines
@@ -866,7 +866,7 @@ async fn ux07_init_guardrails_and_writable_vs_readonly_submission() {
     let mut def = fixture_definition("openai-chat", server.endpoint.as_str());
     def.workspace_root = Some(ws.clone());
     def.tools =
-        tars_core::config::parse_tools("list_directory,read_file,write_file,edit_file").unwrap();
+        tars_app::config::parse_tools("list_directory,read_file,write_file,edit_file").unwrap();
     create_with_definition(&mut app, def).await;
     assert_eq!(app.selected, 1);
 
@@ -901,7 +901,7 @@ async fn ux07_init_guardrails_and_writable_vs_readonly_submission() {
     // 5. Read-only workspace session submits read-only draft prompt.
     let mut ro_def = fixture_definition("openai-chat", server.endpoint.as_str());
     ro_def.workspace_root = Some(ws.clone());
-    ro_def.tools = tars_core::config::parse_tools("list_directory,read_file").unwrap();
+    ro_def.tools = tars_app::config::parse_tools("list_directory,read_file").unwrap();
     create_with_definition(&mut app, ro_def).await;
     assert_eq!(app.selected, 2);
 
@@ -928,7 +928,7 @@ async fn ux07_init_guardrails_and_writable_vs_readonly_submission() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn folder_trust_reuses_startup_sandbox_status_for_default_tools() {
-    use tars_core::sandbox::{Capability, Sandbox, SandboxPolicy, SandboxStatus};
+    use tars_app::sandbox::{Capability, Sandbox, SandboxPolicy, SandboxStatus};
 
     let root = tempfile::tempdir().unwrap();
     let policy = SandboxPolicy::new([root.path().to_path_buf()], []).unwrap();

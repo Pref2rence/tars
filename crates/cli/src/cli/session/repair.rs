@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
 };
-use tars_core::application::{ClosePolicy, RepairError, RepairMode, RepairSummary, SaveStatus};
+use tars_app::application::{ClosePolicy, RepairError, RepairMode, RepairSummary, SaveStatus};
 
 pub(super) async fn run(
     store: PathBuf,

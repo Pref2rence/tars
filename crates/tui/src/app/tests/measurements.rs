@@ -3,8 +3,8 @@ use crate::{app::state::Entry, render};
 use causa::kernel::Context;
 use ratatui::{Terminal, backend::TestBackend};
 use std::time::Instant;
-use tars_core::application::{PreparedCreate, text_input};
-use tars_core::definition::CredentialRef;
+use tars_app::application::{PreparedCreate, text_input};
+use tars_app::definition::CredentialRef;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "local resource measurement; explicit isolated process only"]

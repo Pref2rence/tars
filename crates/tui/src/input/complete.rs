@@ -1,8 +1,8 @@
 use ratatui_textarea::{CursorMove, TextArea};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use tars_core::permission::escape_untrusted_text;
-use tars_core::workspace::{WorkspacePathCandidate, complete_workspace_paths};
+use tars_app::permission::escape_untrusted_text;
+use tars_app::workspace::{WorkspacePathCandidate, complete_workspace_paths};
 
 const MAX_WORKSPACE_CANDIDATES: usize = 64;
 const MAX_NOTICE_CANDIDATES: usize = 6;

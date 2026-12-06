@@ -2,7 +2,7 @@ use super::support::*;
 use crate::{app::state::Entry, render};
 use crossterm::event::KeyCode;
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::config::{Config, DefinitionOverrides};
+use tars_app::config::{Config, DefinitionOverrides};
 
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -33,7 +33,7 @@ async fn test_be20_tui_prompt_cache_resolution_and_new_inheritance() {
         .definition(
             None,
             DefinitionOverrides {
-                provider: Some(tars_core::definition::Provider::OpenAiChat),
+                provider: Some(tars_app::definition::Provider::OpenAiChat),
                 model: Some("fixture-model".into()),
                 api_key_env: Some("PATH".into()),
                 ..Default::default()
@@ -46,7 +46,7 @@ async fn test_be20_tui_prompt_cache_resolution_and_new_inheritance() {
         .definition(
             None,
             DefinitionOverrides {
-                provider: Some(tars_core::definition::Provider::OpenAiChat),
+                provider: Some(tars_app::definition::Provider::OpenAiChat),
                 model: Some("fixture-model".into()),
                 api_key_env: Some("PATH".into()),
                 prompt_cache: Some(false),

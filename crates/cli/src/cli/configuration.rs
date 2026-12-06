@@ -1,5 +1,5 @@
 use std::{collections::HashMap, ffi::OsString, path::PathBuf, process::ExitCode};
-use tars_core::{
+use tars_app::{
     config::{
         Config, ConfigSource, DefinitionOverrides, DynamicCustomOverride, PreludeOverrides,
         StaticCustomOverride, parse_mcp, parse_tools,
@@ -193,7 +193,7 @@ pub(super) fn credentials_path_for(config: &Config, no_config: bool) -> Option<P
         .map(|dir| dir.join("credentials.toml"))
         .or_else(|| {
             (!no_config)
-                .then(tars_core::config::default_credentials_path)
+                .then(tars_app::config::default_credentials_path)
                 .flatten()
         })
 }
@@ -320,7 +320,7 @@ pub(super) fn definition(
         ));
     }
     if let Some(ref name) = credential
-        && !tars_core::definition::valid_credential_name(name)
+        && !tars_app::definition::valid_credential_name(name)
     {
         return Err(CliError::argument(
             "--credential must be 1..=64 ASCII alphanumeric, '_' or '-' characters starting with alphanumeric",
@@ -349,7 +349,7 @@ pub(super) fn definition(
         permission_mode: string(values, "--permission-mode")?
             .map(|value| {
                 value
-                    .parse::<tars_core::permission::PermissionMode>()
+                    .parse::<tars_app::permission::PermissionMode>()
                     .map_err(|_| {
                         CliError::argument(
                             "--permission-mode must be read-only, ask, workspace-access, or full-access",
@@ -422,11 +422,11 @@ pub(super) fn definition(
 /// command line stays an argument error. `Config::load` resolves every profile
 /// first, so a definition error here can only come from an explicit override.
 fn definition_error(
-    error: tars_core::config::ConfigError,
+    error: tars_app::config::ConfigError,
     values: &Values<'_>,
     has_skill_dirs: bool,
 ) -> CliError {
-    use tars_core::config::ConfigError;
+    use tars_app::config::ConfigError;
     let explicit = match &error {
         ConfigError::UnknownMcpServer(_) | ConfigError::InvalidMcpServer(_) => {
             values.contains_key("--mcp")

@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::application::SessionHost;
-use tars_core::config::default_store_dir;
-use tars_core::permission::escape_untrusted_text;
+use tars_app::application::SessionHost;
+use tars_app::config::default_store_dir;
+use tars_app::permission::escape_untrusted_text;
 
 pub(super) const HELP: &str = "Manage trusted workspace folders
 
@@ -253,7 +253,7 @@ async fn list(store: PathBuf, json: bool) -> ExitCode {
     for folder in &folders {
         let escaped = escape_untrusted_text(&folder.workspace_root.display().to_string());
         let timestamp = if folder.trusted_at_ms >= 0 {
-            tars_core::format_timestamp_utc(folder.trusted_at_ms as u64)
+            tars_app::format_timestamp_utc(folder.trusted_at_ms as u64)
         } else {
             folder.trusted_at_ms.to_string()
         };

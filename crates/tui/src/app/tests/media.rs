@@ -9,7 +9,7 @@ use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayl
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::path::Path;
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, PreparedCreate, SaveStatus},
     definition::{CredentialRef, Provider, SessionDefinition},
     media::MAX_IMAGES_PER_MESSAGE,
@@ -664,7 +664,7 @@ async fn mm08_busy_queue_with_images_preview_pop_auto_drain_and_rollback() {
         code_execution: None,
     };
     let broken_ctx = Context::from_blocks(vec![
-        tars_core::application::text_input("prior"),
+        tars_app::application::text_input("prior"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(

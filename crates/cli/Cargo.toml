@@ -12,7 +12,7 @@ name = "tars"
 path = "src/main.rs"
 
 [dependencies]
-tars-core = { path = "../core" }
+tars-app.workspace = true
 tars-tui = { path = "../tui" }
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio = { workspace = true, features = ["signal"] }

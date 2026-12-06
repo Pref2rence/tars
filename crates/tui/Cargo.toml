@@ -8,7 +8,7 @@ license.workspace = true
 description = "Native terminal interface for TARS"
 
 [dependencies]
-tars-core = { path = "../core" }
+tars-app.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
 futures-util.workspace = true

@@ -1,7 +1,7 @@
 //! Serialization of usage statistics into standard JSON shapes.
 
 use serde_json::{Value, json};
-use tars_core::usage::{LastCall, PurposeUsage, SessionUsage, UsageFigures, WorkUsage};
+use tars_app::usage::{LastCall, PurposeUsage, SessionUsage, UsageFigures, WorkUsage};
 
 /// The token fields shared by every usage block; `null` where unreported.
 fn figures_fields(figures: &UsageFigures) -> serde_json::Map<String, Value> {
@@ -83,7 +83,7 @@ pub fn session_usage_value(session_usage: &SessionUsage) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tars_core::usage::{CallCounts, CallUsage, UsageTotals};
+    use tars_app::usage::{CallCounts, CallUsage, UsageTotals};
 
     #[test]
     fn us01_display_json_blocks() {

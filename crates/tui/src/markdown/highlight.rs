@@ -44,7 +44,7 @@ struct LexerState {
 
 /// Sanitize untrusted text before placing it into Ratatui `Span`s.
 pub(super) fn sanitize_text(input: &str) -> String {
-    let escaped = tars_core::permission::escape_untrusted_text(input);
+    let escaped = tars_app::permission::escape_untrusted_text(input);
     if escaped.contains('\t') {
         escaped.replace('\t', "    ")
     } else {

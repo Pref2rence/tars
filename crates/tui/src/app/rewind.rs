@@ -4,7 +4,7 @@ use super::{
     state::Key,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use tars_core::application::{
+use tars_app::application::{
     ApplicationError, RewindMode, RewindOutcome, RewindPoint, WorkspaceDiffReport,
     WorkspaceDiffSource, WorkspaceDiffStatus,
 };
@@ -84,7 +84,7 @@ impl App {
             Err(err) => {
                 let msg = format!(
                     "Workspace diff failed: {}",
-                    tars_core::permission::escape_untrusted_text(&err.to_string())
+                    tars_app::permission::escape_untrusted_text(&err.to_string())
                 );
                 if let Some(entry) = self.entry_mut(&key) {
                     entry.notice = msg;
@@ -125,7 +125,7 @@ impl App {
                         vec!["No workspace or checkpoint changes in this session.".to_owned()];
                     if let Some(notice) = &report.notice {
                         lines.push(String::new());
-                        lines.push(tars_core::permission::escape_untrusted_text(notice));
+                        lines.push(tars_app::permission::escape_untrusted_text(notice));
                     }
                     lines
                 } else {
@@ -171,7 +171,7 @@ impl App {
             Err(err) => {
                 entry.notice = format!(
                     "Cannot list checkpoints: {}",
-                    tars_core::permission::escape_untrusted_text(&err.to_string())
+                    tars_app::permission::escape_untrusted_text(&err.to_string())
                 );
                 return;
             }
@@ -257,7 +257,7 @@ impl App {
                             let reason = point.conversation_block_reason.as_deref().unwrap_or(
                                 "Conversation rewind is unavailable for this checkpoint; use Files only.",
                             );
-                            let escaped = tars_core::permission::escape_untrusted_text(reason);
+                            let escaped = tars_app::permission::escape_untrusted_text(reason);
                             panel.error = Some(escaped.clone());
                             if let Some(entry) = self.entry_mut(&panel.key) {
                                 entry.notice = escaped;
@@ -360,7 +360,7 @@ impl App {
                         entry.clear_busy();
                     }
                     while let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::Deny {
+                        req.respond(tars_app::permission::ApprovalDecision::Deny {
                             reason: Some("session rewound".into()),
                         });
                     }
@@ -418,15 +418,15 @@ impl App {
                     entry.notice = match &err {
                         ApplicationError::RewindConflict(paths) => format!(
                             "Rewind conflict on manually modified file(s): {}",
-                            tars_core::permission::escape_untrusted_text(&paths.join(", "))
+                            tars_app::permission::escape_untrusted_text(&paths.join(", "))
                         ),
                         ApplicationError::RewindBlocked(reason) => format!(
                             "Rewind blocked: {}",
-                            tars_core::permission::escape_untrusted_text(reason)
+                            tars_app::permission::escape_untrusted_text(reason)
                         ),
                         other => format!(
                             "Rewind failed: {}",
-                            tars_core::permission::escape_untrusted_text(&other.to_string())
+                            tars_app::permission::escape_untrusted_text(&other.to_string())
                         ),
                     };
                 }
@@ -444,10 +444,10 @@ impl App {
                         }
                         ApplicationError::RewindBlocked(reason) => {
                             panel.error =
-                                Some(tars_core::permission::escape_untrusted_text(&reason));
+                                Some(tars_app::permission::escape_untrusted_text(&reason));
                         }
                         other => {
-                            panel.error = Some(tars_core::permission::escape_untrusted_text(
+                            panel.error = Some(tars_app::permission::escape_untrusted_text(
                                 &other.to_string(),
                             ));
                         }
@@ -461,7 +461,7 @@ impl App {
 fn format_workspace_diff_markdown(report: &WorkspaceDiffReport) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(notice) = &report.notice {
-        lines.push(tars_core::permission::escape_untrusted_text(notice));
+        lines.push(tars_app::permission::escape_untrusted_text(notice));
         lines.push(String::new());
     }
     if report.truncated {
@@ -480,8 +480,8 @@ fn format_workspace_diff_markdown(report: &WorkspaceDiffReport) -> Vec<String> {
             "### {safe_path} ({status}, +{} / -{})",
             file.lines_added, file.lines_removed
         ));
-        let sanitized_diff = tars_core::permission::escape_untrusted_text(&file.diff);
-        let fence = tars_core::export::safe_backtick_fence(&sanitized_diff);
+        let sanitized_diff = tars_app::permission::escape_untrusted_text(&file.diff);
+        let fence = tars_app::export::safe_backtick_fence(&sanitized_diff);
         lines.push(format!("{fence}diff"));
         let diff_body = sanitized_diff.strip_suffix('\n').unwrap_or(&sanitized_diff);
         if !diff_body.is_empty() {

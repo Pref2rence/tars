@@ -6,17 +6,17 @@ use causa::runtime::TurnResult;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::application::{
+use tars_app::application::{
     ApplicationError, ClosePolicy, PreparedCreate, SessionHost, WorkOutcome,
 };
-use tars_core::definition::SessionDefinition;
-use tars_core::external_tools::ExternalTools;
-use tars_core::session::{ModelFailure, WorkResult};
+use tars_app::definition::SessionDefinition;
+use tars_app::external_tools::ExternalTools;
+use tars_app::session::{ModelFailure, WorkResult};
 
 pub(super) struct TransientRunRequest {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,
@@ -94,7 +94,7 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
         Err(error) => return (early_failure_with_format(output_format, &error), false),
     };
     let imported_context = match &request.load {
-        Some(path) => match tars_core::material::load(path) {
+        Some(path) => match tars_app::material::load(path) {
             Ok(context) => Some(context),
             Err(error) => {
                 return (
@@ -195,7 +195,7 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
         match session.read_materials() {
             Ok(materials) => {
                 let context = materials.detached_context();
-                match tars_core::material::save(&path, &context) {
+                match tars_app::material::save(&path, &context) {
                     Ok(()) => saved = true,
                     Err(_) => {
                         error = Some("material save failed".to_owned());
@@ -339,7 +339,7 @@ pub(super) fn application_error_message(error: &ApplicationError) -> String {
             let outcome = WorkOutcome::from_assembly_error(asm_error);
             let mut message = format_cli_error(&outcome);
             if let Some(detail) = &outcome.detail {
-                let escaped = tars_core::permission::escape_untrusted_text(detail);
+                let escaped = tars_app::permission::escape_untrusted_text(detail);
                 message.push_str(&format!(" ({escaped})"));
             }
             message
@@ -351,7 +351,7 @@ pub(super) fn application_error_message(error: &ApplicationError) -> String {
 /// Prints the raw error detail associated with a failed work outcome.
 pub(super) fn report_detail(detail: Option<&str>) {
     if let Some(detail) = detail {
-        let escaped = tars_core::permission::escape_untrusted_text(detail);
+        let escaped = tars_app::permission::escape_untrusted_text(detail);
         let _ = writeln!(io::stderr().lock(), "TARS: detail: {escaped}");
     }
 }

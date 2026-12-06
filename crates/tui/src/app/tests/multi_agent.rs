@@ -16,7 +16,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SpawnAgentOutcome, SpawnAgentRequest},
     definition::ChildNarrowingRequest,
     events::{
@@ -331,15 +331,15 @@ async fn agents_panel_readonly_child_view_input_interception_and_stale_discard()
     app.complete(Message::Compacted(
         key_now.clone(),
         Ok(crate::app::jobs::CompactedReload {
-            outcome: tars_core::compact::CompactionOutcome {
-                trigger: tars_core::compact::HistoryTrigger::Manual,
+            outcome: tars_app::compact::CompactionOutcome {
+                trigger: tars_app::compact::HistoryTrigger::Manual,
                 estimate_before: 1000,
                 estimate_after: 200,
-                record: tars_core::compact::HistoryRecordEntry {
+                record: tars_app::compact::HistoryRecordEntry {
                     record_id: "rec-1".into(),
                     created_at_ms: 1,
-                    trigger: tars_core::compact::HistoryTrigger::Manual,
-                    kind: tars_core::compact::RewriteKind::Summarize,
+                    trigger: tars_app::compact::HistoryTrigger::Manual,
+                    kind: tars_app::compact::RewriteKind::Summarize,
                     removed_block_count: 1,
                     inserted_block_ids: Vec::new(),
                 },
@@ -493,7 +493,7 @@ async fn child_agent_approval_prefix_escapes_controls_and_responds() {
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "src/lib.rs".into(),
-                action: tars_core::permission::WriteAction::Updated,
+                action: tars_app::permission::WriteAction::Updated,
                 diff: "+hello\n".into(),
             },
             ApprovalOrigin::new("child-agent-42", "evil\u{202e}\x1b[31mscout", "op-99"),
@@ -541,7 +541,7 @@ async fn child_agent_approval_prefix_escapes_controls_and_responds() {
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "README.md".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+hi\n".into(),
             },
             ApprovalOrigin::new(root_id, "main", "op-root"),

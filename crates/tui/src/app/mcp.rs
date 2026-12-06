@@ -6,13 +6,13 @@ use super::{
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tars_core::application::Lifecycle;
-use tars_core::config::{
+use tars_app::application::Lifecycle;
+use tars_app::config::{
     ConfiguredMcpServerEntry, list_configured_mcp_servers, resolve_mcp_config_path,
     upsert_mcp_server,
 };
-use tars_core::definition::{McpApproval, McpServerConfig};
-use tars_core::{McpServerStatus, McpTransport, WorkspaceMcpReport};
+use tars_app::definition::{McpApproval, McpServerConfig};
+use tars_app::{McpServerStatus, McpTransport, WorkspaceMcpReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpAddField {
@@ -377,7 +377,7 @@ impl McpPanelState {
 
 pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
     let mut lines = Vec::new();
-    let esc_id = tars_core::permission::escape_untrusted_text(&row.id);
+    let esc_id = tars_app::permission::escape_untrusted_text(&row.id);
     lines.push(McpDetailLine {
         kind: McpDetailLineKind::Heading,
         text: format!(
@@ -396,7 +396,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
 
     if let Some(cfg) = &row.config {
         if let Some(cmd) = &cfg.command {
-            let cmd_esc = tars_core::permission::escape_untrusted_text(cmd);
+            let cmd_esc = tars_app::permission::escape_untrusted_text(cmd);
             lines.push(McpDetailLine {
                 kind: McpDetailLineKind::Normal,
                 text: format!("Command: {cmd_esc}"),
@@ -405,7 +405,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 let args: Vec<String> = cfg
                     .args
                     .iter()
-                    .map(|a| tars_core::permission::escape_untrusted_text(a))
+                    .map(|a| tars_app::permission::escape_untrusted_text(a))
                     .collect();
                 lines.push(McpDetailLine {
                     kind: McpDetailLineKind::Muted,
@@ -417,12 +417,9 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                     .env
                     .iter()
                     .map(|(k, v)| {
-                        let k_esc = tars_core::permission::escape_untrusted_text(k);
+                        let k_esc = tars_app::permission::escape_untrusted_text(k);
                         if is_template_only(v) {
-                            format!(
-                                "{k_esc}={}",
-                                tars_core::permission::escape_untrusted_text(v)
-                            )
+                            format!("{k_esc}={}", tars_app::permission::escape_untrusted_text(v))
                         } else {
                             format!("{k_esc}=<set>")
                         }
@@ -436,18 +433,18 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
         } else if let Some(url) = &cfg.url {
             lines.push(McpDetailLine {
                 kind: McpDetailLineKind::Normal,
-                text: format!("URL: {}", tars_core::permission::escape_untrusted_text(url)),
+                text: format!("URL: {}", tars_app::permission::escape_untrusted_text(url)),
             });
             if !cfg.headers.is_empty() {
                 let entries: Vec<String> = cfg
                     .headers
                     .iter()
                     .map(|(k, v)| {
-                        let k_esc = tars_core::permission::escape_untrusted_text(k);
+                        let k_esc = tars_app::permission::escape_untrusted_text(k);
                         if is_template_only(v) || v.contains("${") {
                             format!(
                                 "{k_esc}: {}",
-                                tars_core::permission::escape_untrusted_text(v)
+                                tars_app::permission::escape_untrusted_text(v)
                             )
                         } else {
                             format!("{k_esc}: <set>")
@@ -482,7 +479,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 },
                 text: format!(
                     "Diagnostic: {}",
-                    tars_core::permission::escape_untrusted_text(reason)
+                    tars_app::permission::escape_untrusted_text(reason)
                 ),
             });
         }
@@ -497,9 +494,9 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
             });
         } else {
             for tool in &status.ready_tools {
-                let name = tars_core::permission::escape_untrusted_text(&tool.name);
+                let name = tars_app::permission::escape_untrusted_text(&tool.name);
                 let approval = approval_label(tool.approval);
-                let desc = tars_core::permission::escape_untrusted_text(&tool.description);
+                let desc = tars_app::permission::escape_untrusted_text(&tool.description);
                 let text = if desc.is_empty() {
                     format!("  {name} [{approval}]")
                 } else {
@@ -517,8 +514,8 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 text: format!("Skipped tools ({}):", status.skipped_tools.len()),
             });
             for tool in &status.skipped_tools {
-                let name = tars_core::permission::escape_untrusted_text(&tool.name);
-                let reason = tars_core::permission::escape_untrusted_text(&tool.reason);
+                let name = tars_app::permission::escape_untrusted_text(&tool.name);
+                let reason = tars_app::permission::escape_untrusted_text(&tool.reason);
                 lines.push(McpDetailLine {
                     kind: McpDetailLineKind::Warn,
                     text: format!("  {name} ({reason})"),
@@ -878,7 +875,7 @@ impl App {
     fn active_mcp_session(
         &self,
         panel: &McpPanelState,
-    ) -> Result<(super::state::Key, tars_core::application::ManagedSession), String> {
+    ) -> Result<(super::state::Key, tars_app::application::ManagedSession), String> {
         let Some(entry) = self.entries.get(self.selected) else {
             return Err("Open a session first to manage live MCP servers".to_owned());
         };
@@ -917,7 +914,7 @@ impl App {
         if !row.in_session {
             panel.error = Some(format!(
                 "Server '{}' is configured in mcp.json only (not attached to this session)",
-                tars_core::permission::escape_untrusted_text(&row.id)
+                tars_app::permission::escape_untrusted_text(&row.id)
             ));
             return;
         }
@@ -936,7 +933,7 @@ impl App {
         panel.notice = None;
         panel.busy = Some(format!(
             "Reconnecting '{}'…",
-            tars_core::permission::escape_untrusted_text(&server_id)
+            tars_app::permission::escape_untrusted_text(&server_id)
         ));
         let id_for_job = server_id.clone();
         let key_for_job = key.clone();
@@ -963,7 +960,7 @@ impl App {
         if !row.in_session {
             panel.error = Some(format!(
                 "Server '{}' is configured in mcp.json only (not attached to this session)",
-                tars_core::permission::escape_untrusted_text(&row.id)
+                tars_app::permission::escape_untrusted_text(&row.id)
             ));
             return;
         }
@@ -988,7 +985,7 @@ impl App {
             } else {
                 "Disabling"
             },
-            tars_core::permission::escape_untrusted_text(&server_id)
+            tars_app::permission::escape_untrusted_text(&server_id)
         ));
         let id_for_job = server_id.clone();
         let key_for_job = key.clone();

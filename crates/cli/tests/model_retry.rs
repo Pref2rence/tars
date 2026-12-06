@@ -150,7 +150,7 @@ fn workspace(dir: &Path) -> std::path::PathBuf {
 }
 
 fn tool_results(material: &Path) -> usize {
-    tars_core::material::load(material)
+    tars_app::material::load(material)
         .unwrap()
         .blocks()
         .iter()

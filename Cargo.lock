@@ -2453,6 +2453,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "tars-app"
+version = "0.3.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "causa",
+ "futures-util",
+ "regex",
+ "rmcp",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "similar",
+ "tars-catalog",
+ "tars-config",
+ "tars-context",
+ "tars-execution",
+ "tars-extensions",
+ "tars-governance",
+ "tars-kernel",
+ "tars-sandbox",
+ "tars-store-sqlite",
+ "tars-tools",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "tars-catalog"
 version = "0.3.0"
 dependencies = [
@@ -2479,7 +2513,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
- "tars-core",
+ "tars-app",
  "tars-tui",
  "tempfile",
  "tokio",
@@ -2522,40 +2556,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
- "uuid",
-]
-
-[[package]]
-name = "tars-core"
-version = "0.3.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "causa",
- "futures-util",
- "regex",
- "rmcp",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "tars-catalog",
- "tars-config",
- "tars-context",
- "tars-execution",
- "tars-extensions",
- "tars-governance",
- "tars-kernel",
- "tars-sandbox",
- "tars-store-sqlite",
- "tars-tools",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-util",
- "url",
  "uuid",
 ]
 
@@ -2697,7 +2697,7 @@ dependencies = [
  "ratatui-textarea",
  "rusqlite",
  "serde_json",
- "tars-core",
+ "tars-app",
  "tempfile",
  "tokio",
  "unicode-segmentation",

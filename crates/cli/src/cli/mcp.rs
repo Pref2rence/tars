@@ -8,13 +8,13 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::config::{
+use tars_app::config::{
     ConfiguredMcpServerEntry, list_configured_mcp_servers, remove_mcp_server,
     resolve_mcp_config_path, upsert_mcp_server,
 };
-use tars_core::definition::{McpApproval, McpServerConfig};
-use tars_core::permission::escape_untrusted_text;
-use tars_core::{McpServerStatus, McpTransport, test_mcp_server_connection};
+use tars_app::definition::{McpApproval, McpServerConfig};
+use tars_app::permission::escape_untrusted_text;
+use tars_app::{McpServerStatus, McpTransport, test_mcp_server_connection};
 
 pub(super) const HELP: &str = "Manage and test MCP servers in mcp.json
 
@@ -660,7 +660,7 @@ fn valid_server_id(id: &str) -> bool {
 
 fn load_config_and_path(
     config_flag: Option<&OsString>,
-) -> Result<(tars_core::config::Config, PathBuf), CliError> {
+) -> Result<(tars_app::config::Config, PathBuf), CliError> {
     let mut values: HashMap<&'static str, &OsString> = HashMap::new();
     if let Some(path) = config_flag {
         values.insert("--config", path);

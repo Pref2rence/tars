@@ -7,7 +7,7 @@ use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, Role, ToolCa
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Modifier};
 use std::sync::Arc;
-use tars_core::permission::{ApprovalDecision, ApprovalSubject, PermissionMode, WriteAction};
+use tars_app::permission::{ApprovalDecision, ApprovalSubject, PermissionMode, WriteAction};
 
 fn render_buf(app: &App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -152,7 +152,7 @@ async fn uxp04_uxp05_prelude_files_clean_approval_header_status_and_sessions_ded
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "<user_instructions>user rule</user_instructions>"),
-            BlockMeta::from_source(tars_core::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE),
+            BlockMeta::from_source(tars_app::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE),
         ),
         ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -160,7 +160,7 @@ async fn uxp04_uxp05_prelude_files_clean_approval_header_status_and_sessions_ded
                 Role::User,
                 "<workspace_instructions>\nroot\n<!-- sub/CLAUDE.md -->\nsub\n</workspace_instructions>",
             ),
-            BlockMeta::from_source(tars_core::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE),
+            BlockMeta::from_source(tars_app::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE),
         ),
         ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -859,7 +859,7 @@ async fn header_minimal_chrome_and_sticky_user_prompt_on_scroll() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_spawn_agent_cards_and_child_progress_stay_distinct() {
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let server = Server::new().await;

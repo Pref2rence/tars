@@ -4,7 +4,7 @@ use super::support::*;
 use crate::{app::Panel, render};
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::application::SaveStatus;
+use tars_app::application::SaveStatus;
 
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
@@ -36,7 +36,7 @@ fn info_lines(app: &crate::app::App) -> Vec<String> {
     }
 }
 
-fn settings(app: &crate::app::App) -> tars_core::application::CompactionSettings {
+fn settings(app: &crate::app::App) -> tars_app::application::CompactionSettings {
     app.entries[0]
         .session
         .as_ref()
@@ -49,7 +49,7 @@ fn settings(app: &crate::app::App) -> tars_core::application::CompactionSettings
 async fn auto_compact_command_reports_changes_and_rejects_invalid_arguments() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
     let initial = settings(&app);
@@ -92,7 +92,7 @@ async fn auto_compact_command_reports_changes_and_rejects_invalid_arguments() {
 async fn status_bar_reports_the_window_and_auto_off_and_status_lists_work_capacity() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     create_in_view(
         &mut app,
         history_definition(Some(200_000)),
@@ -130,7 +130,7 @@ async fn status_bar_reports_the_window_and_auto_off_and_status_lists_work_capaci
 async fn compact_job_keeps_the_replaced_conversation_and_summary_panel() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     app.viewport_height = 60;
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
@@ -274,7 +274,7 @@ fn compact_command_is_offered_before_auto_compact_for_the_same_word() {
 async fn automatic_compaction_inside_a_work_keeps_the_old_conversation_visible() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     // A 2,000-token trigger line, above twice the `recall` declaration every
     // persistent session carries. The earlier conversation (about 1,000
@@ -349,7 +349,7 @@ async fn automatic_compaction_inside_a_work_keeps_the_old_conversation_visible()
 async fn stale_materials_view_after_successful_compacted_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
     app.event(Event::Paste("recorded before compaction ".repeat(200)));
@@ -425,7 +425,7 @@ async fn stale_materials_view_after_successful_compacted_is_dropped() {
 async fn materials_view_delivered_while_compacting_is_ignored_and_failed_compaction_reloads() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
 
@@ -515,7 +515,7 @@ async fn manual_compact_keeping_tail_displays_all_blocks_once_with_no_reads_and_
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
 
     // Window 4,000 and threshold 50% give line 2,000 and tail budget 500 tokens.
@@ -624,7 +624,7 @@ async fn automatic_compaction_inside_work_with_tool_round_protects_u_with_no_rea
  {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let query_arg = format!("MARKER_TOOL_QUERY: {}", "arg ".repeat(150));
     let delta = serde_json::json!({
         "role": "assistant",
@@ -745,7 +745,7 @@ async fn compaction_summarizing_and_merging_displays_all_blocks_once_with_no_rea
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::with_summary(format!(
         "fixture summary: continue the task. {}",
         "detail ".repeat(85)
@@ -862,18 +862,18 @@ async fn summary_command_shows_all_briefs_in_chain_oldest_first() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
 
     // Create session whose context directly has a chain of two briefs.
     let b0 = ContextBlock::new(
         causa::runtime::new_block_id(),
         BlockContent::text(Role::User, "brief 0: first summary"),
-        BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
     );
     let b1 = ContextBlock::new(
         causa::runtime::new_block_id(),
         BlockContent::text(Role::User, "brief 1: second summary"),
-        BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
     );
     let current = text_context("current active text");
     let mut blocks = vec![b0, b1];
@@ -896,7 +896,7 @@ async fn summary_command_shows_all_briefs_in_chain_oldest_first() {
 async fn automatic_compaction_during_work_preserves_scroll_position_on_live_rebuild() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
 
     // Window 4,000 and threshold 50% gives line 2,000.
@@ -975,7 +975,7 @@ async fn automatic_compaction_during_work_preserves_scroll_position_on_live_rebu
 async fn material_view_with_same_index_does_not_drop_in_flight_history_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let id = write_history_session(
         &dir.path().join("store"),
         &text_context(&"current line\n".repeat(40)),
@@ -1058,7 +1058,7 @@ async fn material_view_with_same_index_does_not_drop_in_flight_history_anchor() 
 async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     let mut def = history_definition(None);
     def.endpoint = Some(server.endpoint.clone());
@@ -1130,7 +1130,7 @@ async fn stale_wrap_after_rebuild_does_not_consume_or_apply_scroll_anchor() {
 async fn manual_scroll_clears_pending_scroll_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     let mut def = history_definition(None);
     def.endpoint = Some(server.endpoint.clone());
@@ -1161,12 +1161,12 @@ async fn manual_scroll_clears_pending_scroll_anchor() {
 
 #[test]
 fn compaction_progress_trimmed_updates_entry_notice_and_survives_finish() {
-    use tars_core::compact::CompactionProgress;
-    use tars_core::session::{ProgressUpdate, WorkProgress, WorkRef};
+    use tars_app::compact::CompactionProgress;
+    use tars_app::session::{ProgressUpdate, WorkProgress, WorkRef};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let turn_id = causa::kernel::TurnId::new("work-trim");
     let work = WorkRef {
         conversation_id: "session-trim".into(),
@@ -1197,7 +1197,7 @@ fn compaction_progress_trimmed_updates_entry_notice_and_survives_finish() {
         "Request frame temporarily trimmed: ~12k -> ~4k tokens"
     );
 
-    let result = std::sync::Arc::new(tars_core::session::WorkResult::Run(
+    let result = std::sync::Arc::new(tars_app::session::WorkResult::Run(
         causa::runtime::TurnResult::Completed {
             final_output: causa::kernel::ModelOutput::new(
                 causa::kernel::ModelResponse {
@@ -1507,7 +1507,7 @@ async fn context_command_opens_breakdown_panel_handles_unknown_window_and_busy_n
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
-    app.host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
 
     // 1. Unknown context_window -> /context reports unknown window & inactive auto-compaction
     let server = Server::new().await;

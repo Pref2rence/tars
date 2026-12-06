@@ -535,7 +535,7 @@ fn export_markdown_supports_stdout_file_last_agent_dynamic_fences_and_unreadable
             role: Role::Assistant,
             parts: vec![ContentPart::Text(TextPayload::new("summary brief"))],
         },
-        BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+        BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
     );
     let prelude_block = ContextBlock::new(
         causa::runtime::new_block_id(),
@@ -543,7 +543,7 @@ fn export_markdown_supports_stdout_file_last_agent_dynamic_fences_and_unreadable
             role: Role::System,
             parts: vec![ContentPart::Text(TextPayload::new("INTERNAL PRELUDE"))],
         },
-        BlockMeta::from_source(tars_core::prelude::PRELUDE_BASE_SOURCE),
+        BlockMeta::from_source(tars_app::prelude::PRELUDE_BASE_SOURCE),
     );
     let live_user = ContextBlock::new(
         causa::runtime::new_block_id(),
@@ -1024,7 +1024,7 @@ fn completions_and_dedicated_help_outputs_match_contract() {
 
 #[test]
 fn doctor_cli_inspects_sibling_credentials_store_and_flags_insecure_permissions() {
-    use tars_core::config::CredentialsStore;
+    use tars_app::config::CredentialsStore;
 
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");

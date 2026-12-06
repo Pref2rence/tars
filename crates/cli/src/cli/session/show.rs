@@ -6,7 +6,7 @@ use crate::cli::managed_execution;
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::prelude::DynamicCustomSlot;
+use tars_app::prelude::DynamicCustomSlot;
 
 /// Report the saved revision, materials, context usage, retained-work
 /// capacity, history count, and prelude/skills summary without resolving
@@ -109,15 +109,12 @@ pub(super) async fn show(
         if let Some(title) = &inspection.title {
             text.push_str(&format!("Title: {title}\n"));
         }
-        if let Some(created) = inspection
-            .created_at_ms
-            .map(tars_core::format_timestamp_utc)
-        {
+        if let Some(created) = inspection.created_at_ms.map(tars_app::format_timestamp_utc) {
             text.push_str(&format!("Created: {created}\n"));
         }
         text.push_str(&format!(
             "Last activity: {}\n",
-            tars_core::format_timestamp_utc(inspection.updated_at_ms)
+            tars_app::format_timestamp_utc(inspection.updated_at_ms)
         ));
         text.push_str(&format!(
             "Saved revision {} · {} block(s) · {} history record(s)\n",
@@ -211,7 +208,7 @@ pub(super) async fn show(
             },
             inspection.skills_count,
         ));
-        for line in tars_core::usage::session_usage_lines(&inspection.usage) {
+        for line in tars_app::usage::session_usage_lines(&inspection.usage) {
             text.push_str(&line);
             text.push('\n');
         }
@@ -223,7 +220,7 @@ pub(super) async fn show(
                 text.push_str(&format!(
                     "  {} · {} ({role}, preset: {preset}, {}) · {} block(s) · {} op(s)\n",
                     agent.agent_id,
-                    tars_core::permission::escape_untrusted_text(&agent.name),
+                    tars_app::permission::escape_untrusted_text(&agent.name),
                     agent.interaction.as_str(),
                     agent.block_count,
                     agent.operation_count,
@@ -239,8 +236,8 @@ pub(super) async fn show(
 }
 
 async fn show_agent(
-    host: tars_core::application::SessionHost,
-    id: tars_core::session::ConversationId,
+    host: tars_app::application::SessionHost,
+    id: tars_app::session::ConversationId,
     selector: String,
     json_output: bool,
 ) -> ExitCode {
@@ -295,7 +292,7 @@ async fn show_agent(
         let mut text = format!(
             "Agent {} ({}) in conversation {}\n",
             inspection.agent_id,
-            tars_core::permission::escape_untrusted_text(&inspection.name),
+            tars_app::permission::escape_untrusted_text(&inspection.name),
             inspection.conversation_id.as_str(),
         );
         text.push_str(&format!(
@@ -339,7 +336,7 @@ async fn show_agent(
             provider_name(&inspection.definition),
             inspection.definition.model,
         ));
-        for line in tars_core::usage::session_usage_lines(&inspection.usage) {
+        for line in tars_app::usage::session_usage_lines(&inspection.usage) {
             text.push_str(&line);
             text.push('\n');
         }
@@ -365,8 +362,8 @@ async fn show_agent(
     ExitCode::SUCCESS
 }
 
-fn provider_name(definition: &tars_core::definition::SessionDefinition) -> &'static str {
-    use tars_core::definition::Provider;
+fn provider_name(definition: &tars_app::definition::SessionDefinition) -> &'static str {
+    use tars_app::definition::Provider;
     match definition.provider {
         Provider::OpenAiChat => "openai-chat",
         Provider::OpenAiResponses => "openai-responses",

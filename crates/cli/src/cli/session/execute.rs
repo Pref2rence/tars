@@ -13,12 +13,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
-use tars_core::application::{
+use tars_app::application::{
     ApplicationError, CloseOutcome, ClosePolicy, CommitDisposition, Lifecycle, PreparedCreate,
     SaveStatus, SessionHost, SessionSelectorError,
 };
-use tars_core::definition::SessionDefinition;
-use tars_core::session::ConversationId;
+use tars_app::definition::SessionDefinition;
+use tars_app::session::ConversationId;
 
 pub(crate) fn run(command: SessionCommand) -> ExitCode {
     if let SessionCommand::ExportMaterials {
@@ -27,11 +27,11 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
         json: json_output,
     } = command
     {
-        let context = match tars_core::material::load_session_materials(&record) {
+        let context = match tars_app::material::load_session_materials(&record) {
             Ok(context) => context,
             Err(error) => return early_failure(json_output, &error.to_string()),
         };
-        return match tars_core::material::save_new(&path, &context) {
+        return match tars_app::material::save_new(&path, &context) {
             Ok(saved) => {
                 if !saved.importable {
                     let _ = writeln!(
@@ -288,7 +288,7 @@ pub(super) async fn resolve_selector_with_format(
     }
 }
 
-fn report_unreadable_history_records(records: &[tars_core::compact::UnreadableRecord]) {
+fn report_unreadable_history_records(records: &[tars_app::compact::UnreadableRecord]) {
     for unreadable in records {
         let _ = writeln!(
             io::stderr().lock(),
@@ -340,10 +340,10 @@ async fn export_markdown(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .ok();
-    let markdown = tars_core::export::render_conversation_markdown(
+    let markdown = tars_app::export::render_conversation_markdown(
         &resolved_id,
         &expansion,
-        &tars_core::export::MarkdownExportOptions {
+        &tars_app::export::MarkdownExportOptions {
             title: inspection.title,
             model,
             agent_label,
@@ -356,7 +356,7 @@ async fn export_markdown(
         let write_path = path.clone();
         let write_md = markdown.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            tars_core::export::save_markdown_new(&write_path, &write_md)
+            tars_app::export::save_markdown_new(&write_path, &write_md)
         })
         .await;
         match saved {
@@ -572,8 +572,8 @@ async fn fork(store: PathBuf, id: String, title: Option<String>, json_output: bo
 async fn create(
     store: PathBuf,
     definition: SessionDefinition,
-    external_tools: tars_core::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    external_tools: tars_app::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -584,7 +584,7 @@ async fn create(
     json_output: bool,
 ) -> ExitCode {
     let imported_context = match load {
-        Some(path) => match tars_core::material::load(path) {
+        Some(path) => match tars_app::material::load(path) {
             Ok(context) => Some(context),
             Err(error) => {
                 return early_failure(
@@ -605,7 +605,7 @@ async fn create(
     // Creating saves the definition and closes; it starts no MCP server.
     let host = SessionHost::with_options(
         Some(store),
-        tars_core::application::HostOptions {
+        tars_app::application::HostOptions {
             connect_mcp_servers: false,
             trust_workspace_mcp,
             ..Default::default()
@@ -715,7 +715,7 @@ fn export_initial_recovery(
     directory: &Path,
 ) -> Result<RecoveryFile, &'static str> {
     let path = directory.join(format!("tars-recovery-{}.json", new_block_id().0));
-    let saved = tars_core::material::save_new(&path, context)
+    let saved = tars_app::material::save_new(&path, context)
         .map_err(|_| "recovery material export failed")?;
     Ok(RecoveryFile {
         path,
@@ -727,8 +727,8 @@ fn export_initial_recovery(
 async fn run_saved(
     store: PathBuf,
     id: String,
-    external_tools: tars_core::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    external_tools: tars_app::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -737,7 +737,7 @@ async fn run_saved(
     input: Option<String>,
     stdin: bool,
     images: Vec<PathBuf>,
-    permission_mode: Option<tars_core::permission::PermissionMode>,
+    permission_mode: Option<tars_app::permission::PermissionMode>,
     recovery_dir: PathBuf,
     output_format: OutputFormat,
 ) -> (ExitCode, bool) {
@@ -781,8 +781,8 @@ async fn run_saved(
 pub(crate) async fn run_saved_with_format(
     store: PathBuf,
     id: String,
-    external_tools: tars_core::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    external_tools: tars_app::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -790,8 +790,8 @@ pub(crate) async fn run_saved_with_format(
     trust_workspace_mcp: bool,
     input: Option<String>,
     used_stdin_input: bool,
-    prepared_images: Vec<tars_core::media::PreparedImage>,
-    permission_mode: Option<tars_core::permission::PermissionMode>,
+    prepared_images: Vec<tars_app::media::PreparedImage>,
+    permission_mode: Option<tars_app::permission::PermissionMode>,
     reasoning_effort: Option<String>,
     recovery_dir: PathBuf,
     output_format: OutputFormat,
@@ -799,7 +799,7 @@ pub(crate) async fn run_saved_with_format(
     let connect_approvals = crate::cli::approval::should_connect_stdio(used_stdin_input);
     let host = SessionHost::with_options(
         Some(store),
-        tars_core::application::HostOptions {
+        tars_app::application::HostOptions {
             trust_workspace_mcp,
             ask_user_enabled: connect_approvals,
             ..Default::default()
@@ -895,9 +895,9 @@ pub(crate) async fn run_saved_with_format(
         if let Err(error) = session.set_reasoning_effort(next) {
             let is_arg_error = matches!(
                 error,
-                tars_core::application::ApplicationError::Definition(
-                    tars_core::definition::DefinitionError::InvalidReasoningEffort
-                        | tars_core::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+                tars_app::application::ApplicationError::Definition(
+                    tars_app::definition::DefinitionError::InvalidReasoningEffort
+                        | tars_app::definition::DefinitionError::UnsupportedReasoningEffort { .. }
                 )
             );
             let _ = host
@@ -1112,7 +1112,7 @@ async fn list(store: PathBuf, json_output: bool) -> ExitCode {
                 let id = entry.conversation_id.as_str();
                 match &entry.record {
                     Ok(summary) => {
-                        let last_activity = tars_core::format_timestamp_utc(summary.updated_at_ms);
+                        let last_activity = tars_app::format_timestamp_utc(summary.updated_at_ms);
                         let status = if entry.active.as_ref().ok() == Some(&true) {
                             "active"
                         } else {
@@ -1192,6 +1192,6 @@ mod tests {
         let file = export_initial_recovery(&Context::new(), directory.path()).unwrap();
         assert_eq!(file.path.parent(), Some(directory.path()));
         assert!(file.importable);
-        assert!(tars_core::material::load(&file.path).is_ok());
+        assert!(tars_app::material::load(&file.path).is_ok());
     }
 }

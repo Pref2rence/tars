@@ -206,7 +206,7 @@ fn tools_help_and_argument_errors_name_the_commands() {
     assert!(tools_help.contains("tars tools install rg"));
     assert!(tools_help.contains(&format!(
         "ripgrep {}",
-        tars_core::external_tools::RIPGREP_VERSION
+        tars_app::external_tools::RIPGREP_VERSION
     )));
     assert!(tools_help.contains("[external_tools] rg"));
 

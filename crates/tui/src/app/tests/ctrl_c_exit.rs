@@ -22,7 +22,7 @@ use std::{
     },
     time::Duration,
 };
-use tars_core::{
+use tars_app::{
     config::{Config, ConfigSource},
     definition::CommandNetwork,
     external_tools::{ExternalTools, ToolEnvironment},
@@ -168,7 +168,7 @@ async fn ft06_startup_splash_ctrl_c_bypasses_guard_and_quits_across_all_phases()
     }
 
     // 2. Asking phase inside 500ms guard window: y/n/Esc are ignored, Ctrl+C quits immediately.
-    if tars_core::external_tools::ripgrep_asset().is_some() {
+    if tars_app::external_tools::ripgrep_asset().is_some() {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(BlockingStartupBackend::new(dir.path()));
         let mut app = app(dir.path());
@@ -197,7 +197,7 @@ async fn ft06_startup_splash_ctrl_c_bypasses_guard_and_quits_across_all_phases()
     }
 
     // 3. Downloading phase: Ctrl+C aborts download and exits cleanly.
-    if tars_core::external_tools::ripgrep_asset().is_some() {
+    if tars_app::external_tools::ripgrep_asset().is_some() {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(BlockingStartupBackend::new(dir.path()));
         let mut app = app(dir.path());
@@ -347,7 +347,7 @@ async fn ft06_idle_surfaces_new_form_repair_guard_and_too_small_ctrl_c() {
     {
         let mut app = app(dir.path());
         let context = causa::kernel::Context::from_blocks(vec![
-            tars_core::application::text_input("old input"),
+            tars_app::application::text_input("old input"),
             causa::kernel::ContextBlock::new(
                 causa::runtime::new_block_id(),
                 causa::kernel::BlockContent::ToolCall(causa::kernel::ToolCallPayload::new(
@@ -360,7 +360,7 @@ async fn ft06_idle_surfaces_new_form_repair_guard_and_too_small_ctrl_c() {
         .unwrap();
         let session = app
             .host
-            .create(tars_core::application::PreparedCreate::persistent(
+            .create(tars_app::application::PreparedCreate::persistent(
                 super::support::history_definition(None),
                 context,
             ))
@@ -376,7 +376,7 @@ async fn ft06_idle_surfaces_new_form_repair_guard_and_too_small_ctrl_c() {
             .session
             .as_ref()
             .unwrap()
-            .plan_repair(tars_core::application::RepairMode::RemoveUnpaired)
+            .plan_repair(tars_app::application::RepairMode::RemoveUnpaired)
             .unwrap();
         let mut repair_panel = crate::app::repair::RepairPanel::for_test(vec!["plan".into()]);
         let now = app.clock.now();
@@ -478,7 +478,7 @@ async fn ft07_pending_approval_and_workspace_trust_ctrl_c_priorities() {
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "a.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+a".into(),
             },
             |_| {},

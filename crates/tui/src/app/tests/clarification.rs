@@ -15,7 +15,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SpawnAgentOutcome, SpawnAgentRequest},
     definition::ChildNarrowingRequest,
     events::{AgentInteraction, OnParentComplete, OperationExecutionMode},

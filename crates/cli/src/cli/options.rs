@@ -3,9 +3,9 @@ use super::output_format::{OutputFormat, OutputFormatBuilder};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use tars_core::definition::SessionDefinition;
-use tars_core::external_tools::ExternalTools;
-use tars_core::permission::escape_untrusted_text;
+use tars_app::definition::SessionDefinition;
+use tars_app::external_tools::ExternalTools;
+use tars_app::permission::escape_untrusted_text;
 
 pub(super) const HELP: &str = "Execute one transient work with a real model
 
@@ -64,7 +64,7 @@ pub(super) struct RunOptions {
     pub definition: SessionDefinition,
     /// Resolved once from the loaded configuration and handed to the host.
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,

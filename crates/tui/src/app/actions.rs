@@ -5,8 +5,8 @@ use super::{
 use crate::{input, transcript::Rows};
 use causa::runtime::new_block_id;
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use tars_core::application::{ClosePolicy, ManagedSession, PreparedCreate, SaveStatus};
-use tars_core::session::{SubmitRequest, WorkState};
+use tars_app::application::{ClosePolicy, ManagedSession, PreparedCreate, SaveStatus};
+use tars_app::session::{SubmitRequest, WorkState};
 
 pub(super) fn export_warning(importable: bool) -> &'static str {
     if importable {
@@ -23,18 +23,18 @@ pub(super) fn export(
     let snapshot = session.read_materials().map_err(|e| e.to_string())?;
     let path = directory.join(format!("tars-recovery-{}.json", new_block_id().0));
     let context = snapshot.detached_context();
-    let saved = tars_core::material::save_new(&path, &context).map_err(|e| e.to_string())?;
+    let saved = tars_app::material::save_new(&path, &context).map_err(|e| e.to_string())?;
     Ok((path.display().to_string(), saved.importable))
 }
 
 impl App {
-    pub(super) fn default_workspace_tools(&self) -> Vec<tars_core::definition::WorkspaceTool> {
+    pub(super) fn default_workspace_tools(&self) -> Vec<tars_app::definition::WorkspaceTool> {
         self.sandbox_status
             .as_ref()
-            .map(tars_core::sandbox::SandboxStatus::is_available)
+            .map(tars_app::sandbox::SandboxStatus::is_available)
             .or_else(|| self.sandbox.as_ref().map(|check| check.available))
-            .map(tars_core::config::default_tools_for_sandbox)
-            .unwrap_or_else(tars_core::config::default_tools_for_current_platform)
+            .map(tars_app::config::default_tools_for_sandbox)
+            .unwrap_or_else(tars_app::config::default_tools_for_current_platform)
     }
 
     pub(crate) fn active_or_cli_workspace(&self) -> Option<PathBuf> {
@@ -57,7 +57,7 @@ impl App {
     pub(super) fn profile_matches_definition(
         &self,
         profile_name: &str,
-        def: &tars_core::definition::SessionDefinition,
+        def: &tars_app::definition::SessionDefinition,
     ) -> bool {
         self.options
             .config
@@ -70,7 +70,7 @@ impl App {
 
     pub(super) fn unambiguous_profile_for_definition(
         &self,
-        def: &tars_core::definition::SessionDefinition,
+        def: &tars_app::definition::SessionDefinition,
     ) -> Option<String> {
         let profiles = self.options.config.model_profiles();
         let matches: Vec<_> = profiles
@@ -99,7 +99,7 @@ impl App {
 
     pub(super) fn infer_profile_for_definition(
         &self,
-        def: &tars_core::definition::SessionDefinition,
+        def: &tars_app::definition::SessionDefinition,
         preferred_profile: Option<&str>,
     ) -> Option<String> {
         preferred_profile
@@ -124,14 +124,14 @@ impl App {
 
     pub(super) fn prepare_and_open_definition(
         &mut self,
-        definition: tars_core::definition::SessionDefinition,
+        definition: tars_app::definition::SessionDefinition,
     ) -> Result<(String, String), String> {
         self.prepare_and_open_definition_with_profile(definition, None)
     }
 
     pub(super) fn prepare_and_open_definition_with_profile(
         &mut self,
-        definition: tars_core::definition::SessionDefinition,
+        definition: tars_app::definition::SessionDefinition,
         explicit_profile: Option<String>,
     ) -> Result<(String, String), String> {
         let profile = explicit_profile
@@ -291,7 +291,7 @@ impl App {
 
     pub(super) fn apply_remembered_reasoning_effort(
         &self,
-        definition: &mut tars_core::definition::SessionDefinition,
+        definition: &mut tars_app::definition::SessionDefinition,
     ) {
         if self.options.no_config || definition.reasoning_effort.is_some() {
             return;
@@ -299,7 +299,7 @@ impl App {
         if let Some(remembered) = self
             .model_reasoning_preferences
             .get(definition.model.trim())
-            && let Ok(valid) = tars_core::definition::validate_effort_for_model(
+            && let Ok(valid) = tars_app::definition::validate_effort_for_model(
                 remembered,
                 definition.enabled_reasoning_efforts.as_deref(),
             )
@@ -345,16 +345,16 @@ impl App {
     pub(super) fn resolve_preset_definition(
         &self,
         profile: Option<&str>,
-        preset: &tars_core::definition::SessionDefinition,
+        preset: &tars_app::definition::SessionDefinition,
         workspace_root: Option<PathBuf>,
-        tools: Option<Vec<tars_core::definition::WorkspaceTool>>,
-    ) -> Result<tars_core::definition::SessionDefinition, String> {
+        tools: Option<Vec<tars_app::definition::WorkspaceTool>>,
+    ) -> Result<tars_app::definition::SessionDefinition, String> {
         let mut definition = if self.options.config.preset(profile).ok().flatten().is_some() {
             self.options
                 .config
                 .definition(
                     profile,
-                    tars_core::config::DefinitionOverrides {
+                    tars_app::config::DefinitionOverrides {
                         model: (!preset.model.trim().is_empty()).then(|| preset.model.clone()),
                         workspace_root,
                         tools,
@@ -500,7 +500,7 @@ impl App {
                 .unwrap_or_else(|| session.definition());
             let mut resolved_def = match self.options.config.definition(
                 Some(trimmed),
-                tars_core::config::DefinitionOverrides {
+                tars_app::config::DefinitionOverrides {
                     model: explicit_model.clone(),
                     workspace_root: current_effective_def.workspace_root.clone(),
                     tools: (!current_effective_def.tools.is_empty())
@@ -522,7 +522,7 @@ impl App {
                 }
             };
             self.apply_remembered_reasoning_effort(&mut resolved_def);
-            let target = tars_core::definition::ModelSwitchTarget::from_definition(
+            let target = tars_app::definition::ModelSwitchTarget::from_definition(
                 Some(trimmed.to_owned()),
                 &resolved_def,
             );
@@ -533,7 +533,7 @@ impl App {
                         .config
                         .definition(
                             Some(trimmed),
-                            tars_core::config::DefinitionOverrides {
+                            tars_app::config::DefinitionOverrides {
                                 model: explicit_model,
                                 code_execution_enabled: self.options.code_execution_enabled,
                                 ..Default::default()
@@ -575,26 +575,26 @@ impl App {
                 }
                 Err(error) => {
                     self.notice = match error {
-                        tars_core::application::ApplicationError::Session(
-                            tars_core::session::SessionError::Busy { .. },
+                        tars_app::application::ApplicationError::Session(
+                            tars_app::session::SessionError::Busy { .. },
                         ) => "Cannot switch models while a turn is running; wait or press Esc to interrupt"
                             .into(),
-                        tars_core::application::ApplicationError::Compacting => {
+                        tars_app::application::ApplicationError::Compacting => {
                             "Cannot switch models while session is compacting; wait for it to finish"
                                 .into()
                         }
-                        tars_core::application::ApplicationError::Saving => {
+                        tars_app::application::ApplicationError::Saving => {
                             "Cannot switch models while session is saving; try again in a moment"
                                 .into()
                         }
-                        tars_core::application::ApplicationError::RewindBlocked(reason)
-                        | tars_core::application::ApplicationError::ForkNotReady(reason) => {
+                        tars_app::application::ApplicationError::RewindBlocked(reason)
+                        | tars_app::application::ApplicationError::ForkNotReady(reason) => {
                             format!(
                                 "Cannot switch models: {}",
                                 crate::transcript::display_single_line(&reason)
                             )
                         }
-                        tars_core::application::ApplicationError::SaveBlocked(store_err) => {
+                        tars_app::application::ApplicationError::SaveBlocked(store_err) => {
                             format!(
                                 "Cannot switch models while session save is blocked ({}); retry or export first",
                                 crate::transcript::display_single_line(&store_err.to_string())
@@ -619,7 +619,7 @@ impl App {
         let active_or_cli_ws = self.active_or_cli_workspace();
         let base_def = match self.options.config.definition(
             Some(trimmed),
-            tars_core::config::DefinitionOverrides {
+            tars_app::config::DefinitionOverrides {
                 model: explicit_model.clone(),
                 workspace_root: active_or_cli_ws.clone(),
                 code_execution_enabled: self.options.code_execution_enabled,
@@ -644,7 +644,7 @@ impl App {
             let tools = needs_tools.then(|| self.default_workspace_tools());
             match self.options.config.definition(
                 Some(trimmed),
-                tars_core::config::DefinitionOverrides {
+                tars_app::config::DefinitionOverrides {
                     model: explicit_model.clone(),
                     workspace_root,
                     tools,
@@ -675,7 +675,7 @@ impl App {
                     .config
                     .definition(
                         Some(trimmed),
-                        tars_core::config::DefinitionOverrides {
+                        tars_app::config::DefinitionOverrides {
                             model: explicit_model,
                             code_execution_enabled: self.options.code_execution_enabled,
                             ..Default::default()
@@ -828,7 +828,7 @@ impl App {
                     .map_or((clean, ""), |(w, r)| (w, r.trim_start()));
                 if let Some(custom_cmd) = self.custom_commands.commands.get(word).cloned() {
                     let expanded =
-                        tars_core::commands::expand_command_template(&custom_cmd.body, raw_args);
+                        tars_app::commands::expand_command_template(&custom_cmd.body, raw_args);
                     if expanded.trim().is_empty() {
                         *self.active_editor_mut() = input::editor();
                         self.clear_active_paste_store();
@@ -837,7 +837,7 @@ impl App {
                         }
                         self.set_active_notice(format!(
                             "Custom command '/{}' expanded to an empty prompt.",
-                            tars_core::permission::escape_untrusted_text(&custom_cmd.name)
+                            tars_app::permission::escape_untrusted_text(&custom_cmd.name)
                         ));
                         return;
                     }
@@ -932,7 +932,7 @@ impl App {
                 entry.active_bg_count = session.active_background_tasks();
                 let has_running_tool_cmd = entry.tools.calls.iter().any(|call| {
                     call.tool_name == "run_command"
-                        && call.phase == tars_core::session::ToolPhase::Running
+                        && call.phase == tars_app::session::ToolPhase::Running
                 });
                 if entry.user_shell_running.is_some() && !has_running_tool_cmd {
                     entry.user_shell_running = None;
@@ -1049,8 +1049,8 @@ impl App {
                         }
                         if matches!(
                             reason,
-                            tars_core::application::ApplicationError::Repair(
-                                tars_core::application::RepairError::Materials(_)
+                            tars_app::application::ApplicationError::Repair(
+                                tars_app::application::RepairError::Materials(_)
                             )
                         ) {
                             needs_repair_flow = true;
@@ -1074,7 +1074,7 @@ impl App {
         index: usize,
         text: String,
         push_history: bool,
-    ) -> Result<(), tars_core::application::ApplicationError> {
+    ) -> Result<(), tars_app::application::ApplicationError> {
         match self.submit_prompt_at(index, super::state::QueuedPrompt::from(text), push_history) {
             Ok(()) => Ok(()),
             Err((Some(reason), _)) => Err(reason),
@@ -1090,7 +1090,7 @@ impl App {
     ) -> Result<
         (),
         (
-            Option<tars_core::application::ApplicationError>,
+            Option<tars_app::application::ApplicationError>,
             super::state::QueuedPrompt,
         ),
     > {
@@ -1128,7 +1128,7 @@ impl App {
         let submit_result = if prompt.images.is_empty() {
             let request = SubmitRequest {
                 request_key: new_block_id().0.to_string(),
-                blocks: vec![tars_core::application::text_input(submitted_text)],
+                blocks: vec![tars_app::application::text_input(submitted_text)],
             };
             session.submit(request).map_err(|rejected| rejected.reason)
         } else {
@@ -1156,7 +1156,7 @@ impl App {
                 let media_refs: Vec<causa::kernel::MediaRef> = prompt
                     .images
                     .iter()
-                    .map(tars_core::media::PreparedImage::media_ref)
+                    .map(tars_app::media::PreparedImage::media_ref)
                     .collect();
                 let echo_text = has_text.then_some(prompt.text.as_str());
                 if entry.refreshing {
@@ -1342,7 +1342,7 @@ impl App {
                 let report = session.open_report();
                 let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
                     let escaped =
-                        tars_core::permission::escape_untrusted_text(&path.display().to_string());
+                        tars_app::permission::escape_untrusted_text(&path.display().to_string());
                     let status = if session.workspace_rules_trusted() {
                         "Trusted (or not present)".to_owned()
                     } else {
@@ -1355,7 +1355,7 @@ impl App {
                 });
                 let agents_line = report.workspace_agents.agents_dir.as_ref().map(|dir| {
                     let escaped_dir =
-                        tars_core::permission::escape_untrusted_text(&dir.display().to_string());
+                        tars_app::permission::escape_untrusted_text(&dir.display().to_string());
                     let status = if report.workspace_agents.trusted {
                         "Trusted (or not present)".to_owned()
                     } else {
@@ -1363,7 +1363,7 @@ impl App {
                             .workspace_agents
                             .untrusted_agents
                             .iter()
-                            .map(|n| tars_core::permission::escape_untrusted_text(n))
+                            .map(|n| tars_app::permission::escape_untrusted_text(n))
                             .collect();
                         format!(
                             "Not trusted ({} pending: {})",
@@ -1375,11 +1375,11 @@ impl App {
                 });
                 let mcp_line = report.workspace_mcp.file_path.as_ref().map(|path| {
                     let escaped =
-                        tars_core::permission::escape_untrusted_text(&path.display().to_string());
+                        tars_app::permission::escape_untrusted_text(&path.display().to_string());
                     let status = if let Some(reason) = &report.workspace_mcp.malformed_reason {
                         format!(
                             "Not trusted (malformed: {})",
-                            tars_core::permission::escape_untrusted_text(reason)
+                            tars_app::permission::escape_untrusted_text(reason)
                         )
                     } else if session.workspace_mcp_trusted() {
                         "Trusted (or not present)".to_owned()
@@ -1430,11 +1430,11 @@ impl App {
                 Ok(false) => "Not trusted".to_owned(),
                 Err(err) => format!(
                     "Error checking folder trust: {}",
-                    tars_core::permission::escape_untrusted_text(&err.to_string())
+                    tars_app::permission::escape_untrusted_text(&err.to_string())
                 ),
             };
             let escaped_ws =
-                tars_core::permission::escape_untrusted_text(&workspace.display().to_string());
+                tars_app::permission::escape_untrusted_text(&workspace.display().to_string());
             let mut lines = vec![
                 "Workspace path:".to_owned(),
                 format!("  {escaped_ws}"),
@@ -1491,7 +1491,7 @@ impl App {
 
         self.spawn_job(None, super::jobs::JobKind::Doctor, async move {
             let result = super::jobs::blocking(move || {
-                let input = tars_core::doctor::DoctorInput {
+                let input = tars_app::doctor::DoctorInput {
                     version: env!("CARGO_PKG_VERSION"),
                     config: &config,
                     config_path: config_path.as_deref(),
@@ -1506,7 +1506,7 @@ impl App {
                     user_rules_path: user_rules_path.as_deref(),
                     credentials_path: credentials_path.as_deref(),
                 };
-                tars_core::doctor::run_diagnostics(&input).format_lines()
+                tars_app::doctor::run_diagnostics(&input).format_lines()
             })
             .await;
             let lines = match result {
@@ -1544,8 +1544,8 @@ impl App {
         let writable = definition.tools.iter().any(|tool| {
             matches!(
                 tool,
-                tars_core::definition::WorkspaceTool::WriteFile
-                    | tars_core::definition::WorkspaceTool::EditFile
+                tars_app::definition::WorkspaceTool::WriteFile
+                    | tars_app::definition::WorkspaceTool::EditFile
             )
         });
         self.submit_text(init_prompt(writable), false);
@@ -1702,7 +1702,7 @@ impl App {
         } else if let Some(entry) = self.entries.get_mut(self.selected) {
             entry.notice = format!(
                 "Agent {} has no running operation",
-                tars_core::permission::escape_untrusted_text(agent_name)
+                tars_app::permission::escape_untrusted_text(agent_name)
             );
         }
     }
@@ -1793,7 +1793,7 @@ impl App {
             .as_ref()
             .filter(|popup| popup.query == prefix)
             .map_or(0, |popup| popup.selected);
-        let candidates = tars_core::workspace::search_workspace_paths(&ws_root, prefix, 32);
+        let candidates = tars_app::workspace::search_workspace_paths(&ws_root, prefix, 32);
         let selected = if candidates.is_empty() {
             0
         } else {
@@ -1897,7 +1897,7 @@ impl App {
                 .list_prompt_history(
                     ws_for_job,
                     false,
-                    tars_core::application::MAX_PROMPT_HISTORY_ENTRIES,
+                    tars_app::application::MAX_PROMPT_HISTORY_ENTRIES,
                 )
                 .await;
             Message::PromptHistoryLoaded {
@@ -1913,8 +1913,8 @@ impl App {
         seq: u64,
         workspace_root: Option<PathBuf>,
         result: Result<
-            Vec<tars_core::application::PromptHistoryItem>,
-            tars_core::application::ApplicationError,
+            Vec<tars_app::application::PromptHistoryItem>,
+            tars_app::application::ApplicationError,
         >,
     ) {
         if seq != self.history_loading_seq {
@@ -1941,7 +1941,7 @@ impl App {
             }
         }
         merged.extend(items);
-        merged.truncate(tars_core::application::MAX_PROMPT_HISTORY_ENTRIES);
+        merged.truncate(tars_app::application::MAX_PROMPT_HISTORY_ENTRIES);
         self.history_cache = merged;
         self.history_cache_workspace = workspace_root.clone();
 
@@ -1994,7 +1994,7 @@ impl App {
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
             self.history_cache.insert(
                 0,
-                tars_core::application::PromptHistoryItem {
+                tars_app::application::PromptHistoryItem {
                     id: 0,
                     matches_workspace: matches_ws,
                     prompt_text: cleaned,
@@ -2002,7 +2002,7 @@ impl App {
                 },
             );
             self.history_cache
-                .truncate(tars_core::application::MAX_PROMPT_HISTORY_ENTRIES);
+                .truncate(tars_app::application::MAX_PROMPT_HISTORY_ENTRIES);
         }
         if tokio::runtime::Handle::try_current().is_ok() && self.capacity() {
             let host = self.host.clone();
@@ -2075,7 +2075,7 @@ impl App {
     pub(crate) fn matching_history_items(
         &self,
         search: &super::state::HistorySearchState,
-    ) -> Vec<&tars_core::application::PromptHistoryItem> {
+    ) -> Vec<&tars_app::application::PromptHistoryItem> {
         let has_ws = self.active_or_cli_workspace().is_some();
         let ws_only = search.current_workspace_only && has_ws;
         let needle = search.query.to_lowercase();
@@ -2316,7 +2316,7 @@ impl App {
             }
             // A failed Save close must be rejoined via close, not wait_saved on a
             // lifecycle that will disappear after releasing the store lock.
-            if session.status().lifecycle == tars_core::application::Lifecycle::Closing {
+            if session.status().lifecycle == tars_app::application::Lifecycle::Closing {
                 self.close(self.selected, ClosePolicy::Save);
                 return;
             }
@@ -2421,7 +2421,7 @@ impl App {
                 let Some(resolved) = crate::input::image::resolve_local_path(&parsed, None) else {
                     entry.notice = format!(
                         "Invalid Markdown export path: {}",
-                        tars_core::permission::escape_untrusted_text(&parsed)
+                        tars_app::permission::escape_untrusted_text(&parsed)
                     );
                     return;
                 };
@@ -2430,7 +2430,7 @@ impl App {
                 PathBuf::from(parsed)
             }
         };
-        let conversation_id: tars_core::session::ConversationId = entry.id().into();
+        let conversation_id: tars_app::session::ConversationId = entry.id().into();
         let title = entry.title();
         let fallback_model = entry.model().to_owned();
         let host = self.host.clone();
@@ -2456,21 +2456,21 @@ impl App {
                         } else {
                             fallback_model
                         };
-                        let options = tars_core::export::MarkdownExportOptions {
+                        let options = tars_app::export::MarkdownExportOptions {
                             title,
                             model: Some(model),
                             agent_label,
                             exported_at_ms: Some(now_ms),
                             include_prelude: false,
                         };
-                        let markdown = tars_core::export::render_conversation_markdown(
+                        let markdown = tars_app::export::render_conversation_markdown(
                             &conversation_id,
                             &expanded,
                             &options,
                         );
                         let write_path = output_path.clone();
                         match super::jobs::blocking(move || {
-                            tars_core::export::save_markdown_new(&write_path, &markdown)
+                            tars_app::export::save_markdown_new(&write_path, &markdown)
                         })
                         .await
                         {
@@ -2480,9 +2480,9 @@ impl App {
                         }
                     }
                     Err(
-                        tars_core::application::ApplicationError::AgentBusy { .. }
-                        | tars_core::application::ApplicationError::Session(
-                            tars_core::session::SessionError::Busy { .. },
+                        tars_app::application::ApplicationError::AgentBusy { .. }
+                        | tars_app::application::ApplicationError::Session(
+                            tars_app::session::SessionError::Busy { .. },
                         ),
                     ) => Err(
                         "Wait for the current turn to finish before exporting Markdown".to_owned(),
@@ -2677,7 +2677,7 @@ impl App {
         let Some(snap) = session.agent_snapshot(target_agent_id) else {
             entry.notice = format!(
                 "Agent '{}' is no longer available",
-                tars_core::permission::escape_untrusted_text(target_agent_id)
+                tars_app::permission::escape_untrusted_text(target_agent_id)
             );
             return;
         };
@@ -2693,7 +2693,7 @@ impl App {
         entry.clear_history();
         entry.notice = format!(
             "Viewing child agent {} (read-only); run /agents main to return",
-            tars_core::permission::escape_untrusted_text(&snap.name)
+            tars_app::permission::escape_untrusted_text(&snap.name)
         );
         self.dirty = true;
         self.clear_session_overlays();
@@ -2732,7 +2732,7 @@ impl App {
                     [] => {
                         self.notice = format!(
                             "No agent matching '{}'",
-                            tars_core::permission::escape_untrusted_text(selector)
+                            tars_app::permission::escape_untrusted_text(selector)
                         );
                     }
                     [single] => {
@@ -2742,7 +2742,7 @@ impl App {
                     _ => {
                         self.notice = format!(
                             "Multiple agents match prefix '{}'; use full agent_id or /agents panel",
-                            tars_core::permission::escape_untrusted_text(selector)
+                            tars_app::permission::escape_untrusted_text(selector)
                         );
                     }
                 }
@@ -2754,7 +2754,7 @@ impl App {
             _ => {
                 self.notice = format!(
                     "Multiple agents named '{}'; use agent_id or /agents panel",
-                    tars_core::permission::escape_untrusted_text(selector)
+                    tars_app::permission::escape_untrusted_text(selector)
                 );
             }
         }
@@ -2823,7 +2823,7 @@ impl App {
                                             ),
                                         )),
                                         Err(
-                                            tars_core::application::CoordinatorError::AgentBusy {
+                                            tars_app::application::CoordinatorError::AgentBusy {
                                                 ..
                                             },
                                         ) => Err(super::jobs::AgentMaterialsError::Busy),
@@ -3153,7 +3153,7 @@ impl App {
         }
         reports
     }
-    pub(super) fn apply_permission_mode(&mut self, mode: tars_core::permission::PermissionMode) {
+    pub(super) fn apply_permission_mode(&mut self, mode: tars_app::permission::PermissionMode) {
         let Some(entry) = self.entries.get_mut(self.selected) else {
             self.notice = "Open a session first to change its permission mode".into();
             return;
@@ -3185,15 +3185,15 @@ impl App {
         };
         let current_mode = session
             .permission_mode()
-            .map_or(tars_core::permission::PermissionMode::Ask, |(m, _)| m);
+            .map_or(tars_app::permission::PermissionMode::Ask, |(m, _)| m);
         let next_mode = match current_mode {
-            tars_core::permission::PermissionMode::Ask => {
-                tars_core::permission::PermissionMode::WorkspaceAccess
+            tars_app::permission::PermissionMode::Ask => {
+                tars_app::permission::PermissionMode::WorkspaceAccess
             }
-            tars_core::permission::PermissionMode::WorkspaceAccess
-            | tars_core::permission::PermissionMode::ReadOnly
-            | tars_core::permission::PermissionMode::FullAccess => {
-                tars_core::permission::PermissionMode::Ask
+            tars_app::permission::PermissionMode::WorkspaceAccess
+            | tars_app::permission::PermissionMode::ReadOnly
+            | tars_app::permission::PermissionMode::FullAccess => {
+                tars_app::permission::PermissionMode::Ask
             }
         };
         self.apply_permission_mode(next_mode);
@@ -3240,13 +3240,13 @@ impl App {
                 self.dirty = true;
                 continue;
             }
-            if status.lifecycle != tars_core::application::Lifecycle::Open {
+            if status.lifecycle != tars_app::application::Lifecycle::Open {
                 if matches!(
                     status.lifecycle,
-                    tars_core::application::Lifecycle::Closing
-                        | tars_core::application::Lifecycle::Closed
-                        | tars_core::application::Lifecycle::Faulted
-                        | tars_core::application::Lifecycle::Failed
+                    tars_app::application::Lifecycle::Closing
+                        | tars_app::application::Lifecycle::Closed
+                        | tars_app::application::Lifecycle::Faulted
+                        | tars_app::application::Lifecycle::Failed
                 ) {
                     self.entries[index].queue_paused = true;
                     self.dirty = true;
@@ -3288,9 +3288,9 @@ impl App {
                     self.entries[index].queued_prompts.push_front(returned);
                     if !matches!(
                         error,
-                        tars_core::application::ApplicationError::Saving
-                            | tars_core::application::ApplicationError::Session(
-                                tars_core::session::SessionError::Busy { .. }
+                        tars_app::application::ApplicationError::Saving
+                            | tars_app::application::ApplicationError::Session(
+                                tars_app::session::SessionError::Busy { .. }
                             )
                     ) {
                         let entry = &mut self.entries[index];
@@ -3333,7 +3333,7 @@ impl App {
                 .map(|t| {
                     format!(
                         " (current: \"{}\")",
-                        tars_core::permission::escape_untrusted_text(&t)
+                        tars_app::permission::escape_untrusted_text(&t)
                     )
                 })
                 .unwrap_or_default();
@@ -3341,7 +3341,7 @@ impl App {
             return;
         }
         let raw_title = if arg == "--clear" { None } else { Some(arg) };
-        let validated = match tars_core::validate_session_title(raw_title) {
+        let validated = match tars_app::validate_session_title(raw_title) {
             Ok(title) => title,
             Err(err) => {
                 entry.notice = format!("Invalid title: {err}");
@@ -3349,7 +3349,7 @@ impl App {
             }
         };
         let key = entry.key.clone();
-        let id: tars_core::session::ConversationId = entry.id().into();
+        let id: tars_app::session::ConversationId = entry.id().into();
         let host = self.host.clone();
         self.spawn_job(
             Some(key.clone()),
@@ -3400,7 +3400,7 @@ impl App {
             SaveStatus::Saved { .. } => {}
         }
         let raw_title = (!arg.is_empty()).then_some(arg);
-        let validated = match tars_core::validate_session_title(raw_title) {
+        let validated = match tars_app::validate_session_title(raw_title) {
             Ok(title) => title,
             Err(err) => {
                 entry.notice = format!("Invalid fork title: {err}");
@@ -3410,7 +3410,7 @@ impl App {
         entry.set_busy("forking", now);
         entry.notice = "Forking session...".into();
         let key = entry.key.clone();
-        let source_id: tars_core::session::ConversationId = entry.id().into();
+        let source_id: tars_app::session::ConversationId = entry.id().into();
         let host = self.host.clone();
         self.spawn_job(Some(key.clone()), super::jobs::JobKind::Fork, async move {
             let result = host.fork(source_id, validated).await;
@@ -3449,7 +3449,7 @@ impl App {
             None
         };
         let host = self.host.clone();
-        let conv_id: tars_core::session::ConversationId = id.clone().into();
+        let conv_id: tars_app::session::ConversationId = id.clone().into();
         self.spawn_job(key, super::jobs::JobKind::Delete, async move {
             let result = host.delete(conv_id).await;
             Message::Deleted(id, result)
@@ -3588,29 +3588,29 @@ fn resolve_child_agent_name(entry: &mut Entry, agent_id: &str) -> String {
     resolved
 }
 
-fn repair_action_hint(error: &tars_core::application::ApplicationError) -> &'static str {
-    if matches!(error, tars_core::application::ApplicationError::Repair(_)) {
+fn repair_action_hint(error: &tars_app::application::ApplicationError) -> &'static str {
+    if matches!(error, tars_app::application::ApplicationError::Repair(_)) {
         " — press F7 or run /repair"
     } else {
         ""
     }
 }
 
-fn retained_input_notice(error: &tars_core::application::ApplicationError) -> String {
+fn retained_input_notice(error: &tars_app::application::ApplicationError) -> String {
     match error {
-        tars_core::application::ApplicationError::Repair(
-            tars_core::application::RepairError::Materials(diag),
+        tars_app::application::ApplicationError::Repair(
+            tars_app::application::RepairError::Materials(diag),
         ) if diag.unpaired_count > 0 => format!(
             "Input retained: {} interrupted tool call(s) need repair — press F7 or run /repair",
             diag.unpaired_count
         ),
-        tars_core::application::ApplicationError::Repair(
-            tars_core::application::RepairError::Materials(diag),
+        tars_app::application::ApplicationError::Repair(
+            tars_app::application::RepairError::Materials(diag),
         ) => format!(
             "Input retained: {} material issue(s) need repair — press F7 or run /repair",
             diag.issue_count
         ),
-        tars_core::application::ApplicationError::Repair(_) => {
+        tars_app::application::ApplicationError::Repair(_) => {
             format!("Input retained: {error} — press F7 or run /repair")
         }
         _ => format!("Input retained: {error}"),
@@ -3654,8 +3654,8 @@ fn upsert_child_agent_progress(
     }
 }
 
-fn child_progress_label(update: &tars_core::session::ProgressUpdate) -> Option<String> {
-    use tars_core::session::{ProgressUpdate, ToolPhase};
+fn child_progress_label(update: &tars_app::session::ProgressUpdate) -> Option<String> {
+    use tars_app::session::{ProgressUpdate, ToolPhase};
     let raw = match update {
         ProgressUpdate::ModelStarted | ProgressUpdate::Reasoning { .. } => "Thinking".to_owned(),
         ProgressUpdate::Text { .. } => "Generating".to_owned(),
@@ -3699,7 +3699,7 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
     for _ in 0..MAX_SESSION_EVENTS_PER_TICK {
         match rx.try_recv() {
             Ok(ev) => {
-                use tars_core::events::{OperationStatus, SessionEvent};
+                use tars_app::events::{OperationStatus, SessionEvent};
                 match ev.as_ref() {
                     SessionEvent::AgentRegistered { agent_id, name, .. } => {
                         if agent_id != entry.id() {
@@ -3800,7 +3800,7 @@ fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -> bool {
                         } else {
                             entry.notice = format!(
                                 "Agent {} reached auto-wakeup limit ({max_auto_wakeups}); remaining notifications queued",
-                                tars_core::permission::escape_untrusted_text(agent_id)
+                                tars_app::permission::escape_untrusted_text(agent_id)
                             );
                         }
                     }
@@ -3953,7 +3953,7 @@ fn collect_assistant_replies_from_blocks(blocks: &[causa::kernel::ContextBlock])
     let mut replies = Vec::new();
     for block in blocks {
         if let Some(source) = block.meta().source.as_deref()
-            && tars_core::is_synthetic_user_source(source)
+            && tars_app::is_synthetic_user_source(source)
         {
             continue;
         }
@@ -4195,7 +4195,7 @@ fn sanitize_prompt_history_text(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let max_bytes = tars_core::application::MAX_PROMPT_HISTORY_BYTES;
+    let max_bytes = tars_app::application::MAX_PROMPT_HISTORY_BYTES;
     if trimmed.len() <= max_bytes {
         return Some(trimmed.to_owned());
     }
@@ -4207,10 +4207,7 @@ fn sanitize_prompt_history_text(raw: &str) -> Option<String> {
     (!truncated.is_empty()).then(|| truncated.to_owned())
 }
 
-fn seed_entry_input_history(
-    entry: &mut Entry,
-    cache: &[tars_core::application::PromptHistoryItem],
-) {
+fn seed_entry_input_history(entry: &mut Entry, cache: &[tars_app::application::PromptHistoryItem]) {
     let seeded: Vec<String> = cache
         .iter()
         .filter(|item| item.matches_workspace)
@@ -4264,7 +4261,7 @@ mod tests {
                     Role::User,
                     "<system-reminder>\n[permission-mode]\nMode changed.\n</system-reminder>",
                 ),
-                BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+                BlockMeta::from_source(tars_app::SYSTEM_REMINDER_SOURCE),
             ),
             // Even a hypothetical assistant-role block tagged as system-reminder is skipped.
             ContextBlock::new(

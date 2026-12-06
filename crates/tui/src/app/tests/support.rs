@@ -19,7 +19,7 @@ pub(super) fn app(dir: &std::path::Path) -> App {
     let mut app = App::new(Options {
         store: dir.join("store"),
         recovery_dir: dir.to_path_buf(),
-        config: Arc::new(tars_core::config::Config::default()),
+        config: Arc::new(tars_app::config::Config::default()),
         profile: None,
         preset: None,
         config_path: None,
@@ -83,10 +83,10 @@ pub(super) async fn until(app: &mut App, predicate: impl Fn(&App) -> bool) {
 pub(super) fn fixture_definition(
     provider: &str,
     endpoint: &str,
-) -> tars_core::definition::SessionDefinition {
-    use tars_core::config::{Config, DefinitionOverrides};
-    use tars_core::definition::Provider;
-    use tars_core::permission::PermissionMode;
+) -> tars_app::definition::SessionDefinition {
+    use tars_app::config::{Config, DefinitionOverrides};
+    use tars_app::definition::Provider;
+    use tars_app::permission::PermissionMode;
 
     let provider_kind = match provider {
         "openai-chat" => Provider::OpenAiChat,
@@ -120,7 +120,7 @@ pub(super) fn fixture_definition(
 
 pub(super) async fn create_with_definition(
     app: &mut App,
-    mut definition: tars_core::definition::SessionDefinition,
+    mut definition: tars_app::definition::SessionDefinition,
 ) {
     if let Some(ws) = definition.workspace_root.take() {
         definition.workspace_root = Some(std::fs::canonicalize(&ws).unwrap_or(ws));
@@ -318,12 +318,12 @@ pub async fn is_post(socket: &tokio::net::TcpStream) -> bool {
 /// need the session record and the compaction runtime.
 pub(super) fn history_definition(
     context_window: Option<u64>,
-) -> tars_core::definition::SessionDefinition {
-    tars_core::definition::SessionDefinition {
-        provider: tars_core::definition::Provider::OpenAiChat,
+) -> tars_app::definition::SessionDefinition {
+    tars_app::definition::SessionDefinition {
+        provider: tars_app::definition::Provider::OpenAiChat,
         model: "fixture-model".into(),
         endpoint: None,
-        credential: tars_core::definition::CredentialRef::Environment("PATH".into()),
+        credential: tars_app::definition::CredentialRef::Environment("PATH".into()),
         work_timeout_secs: Some(120),
         retained_work_capacity: 8,
         max_model_rounds: Some(1),
@@ -346,7 +346,7 @@ pub(super) fn history_definition(
         auto_compact: true,
         compact_threshold: 70,
         prompt_cache: true,
-        prelude: tars_core::prelude::PreludeDefinition {
+        prelude: tars_app::prelude::PreludeDefinition {
             agents_enabled: false,
             ..Default::default()
         },
@@ -356,7 +356,7 @@ pub(super) fn history_definition(
 
 /// One text Context block with a deterministic estimate.
 pub(super) fn text_context(text: &str) -> causa::kernel::Context {
-    causa::kernel::Context::from_blocks(vec![tars_core::application::text_input(text)]).unwrap()
+    causa::kernel::Context::from_blocks(vec![tars_app::application::text_input(text)]).unwrap()
 }
 
 /// A saved session after one whole-Context compaction per span in `spans`.
@@ -380,7 +380,7 @@ pub(super) fn write_history_session(
                 causa::kernel::Role::User,
                 format!("brief {position}"),
             ),
-            causa::kernel::BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         )
     };
     let mut entries = Vec::new();
@@ -445,7 +445,7 @@ pub(super) fn write_history_session(
             .build()
             .unwrap();
         rt.block_on(async move {
-            let host = tars_core::application::SessionHost::new(Some(store_path));
+            let host = tars_app::application::SessionHost::new(Some(store_path));
             host.import_legacy_record(&record_path).await.unwrap();
         });
     })
@@ -481,12 +481,12 @@ pub(super) async fn open_in_view(app: &mut super::super::App, id: &str) {
 /// Create a session from one definition and show it in a fresh view.
 pub(super) async fn create_in_view(
     app: &mut super::super::App,
-    definition: tars_core::definition::SessionDefinition,
+    definition: tars_app::definition::SessionDefinition,
     context: causa::kernel::Context,
 ) {
     let session = app
         .host
-        .create(tars_core::application::PreparedCreate::persistent(
+        .create(tars_app::application::PreparedCreate::persistent(
             definition, context,
         ))
         .await

@@ -1,7 +1,7 @@
 //! External tool status and consent-gated installation commands.
 //!
 //! These commands only display shared state and collect the user's answer;
-//! every check lives in [`tars_core::external_tools`]. `status` never uses the
+//! every check lives in [`tars_app::external_tools`]. `status` never uses the
 //! network, and `install` downloads only after an explicit yes from the
 //! terminal or `--yes` on the command line.
 
@@ -11,12 +11,12 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::config::{Config, ConfigSource};
-use tars_core::external_tools::{
+use tars_app::config::{Config, ConfigSource};
+use tars_app::external_tools::{
     ExternalTools, InstallError, RIPGREP_VERSION, ToolSource, install_managed_rg,
 };
-use tars_core::permission::escape_untrusted_text;
-use tars_core::sandbox::{Sandbox, SandboxStatus};
+use tars_app::permission::escape_untrusted_text;
+use tars_app::sandbox::{Sandbox, SandboxStatus};
 
 pub(super) const HELP: &str = "External tools used by TARS
 

@@ -14,7 +14,7 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tars_core::media::{MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE};
+use tars_app::media::{MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE};
 
 #[path = "common/sse.rs"]
 mod sse;
@@ -502,7 +502,7 @@ fn mm06_session_run_multi_image_followup_history_and_export_materials() {
     assert!(hist_json_str.contains(&png_ref), "{hist_json_str}");
     assert!(hist_json_str.contains(&jpeg_ref), "{hist_json_str}");
     for line in hist_json_str.lines() {
-        let _: tars_core::compact::ExpandedBlock = serde_json::from_str(line).unwrap();
+        let _: tars_app::compact::ExpandedBlock = serde_json::from_str(line).unwrap();
     }
 
     // `tars session export-materials <id> <out.json>` exports JSON + .media/ sidecar blobs.
@@ -526,13 +526,13 @@ fn mm06_session_run_multi_image_followup_history_and_export_materials() {
         "{export_stdout}"
     );
     assert!(export_stdout.contains("2 media file(s)"), "{export_stdout}");
-    let sidecar_pos = tars_core::material::media_sidecar_dir(&out_pos);
+    let sidecar_pos = tars_app::material::media_sidecar_dir(&out_pos);
     assert!(
         export_stdout.contains(sidecar_pos.to_str().unwrap()),
         "{export_stdout}"
     );
     assert!(sidecar_pos.is_dir());
-    let (loaded_ctx, loaded_blobs) = tars_core::material::load_with_media(&out_pos).unwrap();
+    let (loaded_ctx, loaded_blobs) = tars_app::material::load_with_media(&out_pos).unwrap();
     assert_eq!(loaded_blobs.len(), 2);
     assert_eq!(loaded_blobs.get(&png_ref).unwrap(), &png);
     assert_eq!(loaded_blobs.get(&jpeg_ref).unwrap(), &jpeg);
@@ -561,7 +561,7 @@ fn mm06_session_run_multi_image_followup_history_and_export_materials() {
     assert_eq!(export_json["media_count"], 2);
     assert_eq!(
         export_json["media_dir"],
-        tars_core::material::media_sidecar_dir(&out_flag)
+        tars_app::material::media_sidecar_dir(&out_flag)
             .to_str()
             .unwrap()
     );
@@ -585,7 +585,7 @@ fn mm06_session_run_multi_image_followup_history_and_export_materials() {
         std::str::from_utf8(&export_text.stdout).unwrap(),
         format!("{}\n", text_out.display())
     );
-    assert!(!tars_core::material::media_sidecar_dir(&text_out).exists());
+    assert!(!tars_app::material::media_sidecar_dir(&text_out).exists());
 
     // Refusing overwrite on existing export target leaves target and sidecar untouched.
     let before_bytes = fs::read(&out_pos).unwrap();
@@ -926,6 +926,6 @@ fn mm06_history_sanitizes_media_metadata_and_renders_tool_result_media() {
     let json_stdout = std::str::from_utf8(&hist_json.stdout).unwrap();
     assert!(json_stdout.contains(artifact_ref), "{json_stdout}");
     for line in json_stdout.lines() {
-        let _: tars_core::compact::ExpandedBlock = serde_json::from_str(line).unwrap();
+        let _: tars_app::compact::ExpandedBlock = serde_json::from_str(line).unwrap();
     }
 }

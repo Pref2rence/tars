@@ -6,11 +6,11 @@ use crate::{
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, PreparedCreate, SaveStatus},
     definition::{CredentialRef, Provider, SessionDefinition},
 };
-#[path = "../../../../core/tests/common/workspace_http.rs"]
+#[path = "../../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code)] // This shared fixture also supports tool replies used by core/CLI tests.
 mod wire;
 
@@ -57,7 +57,7 @@ async fn incomplete(app: &mut crate::app::App, provider: Provider, endpoint: &st
         code_execution: None,
     };
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("old input"),
+        tars_app::application::text_input("old input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -260,7 +260,7 @@ async fn repair_ui_waiting_panel_dismissal_does_not_cancel_the_original_work() {
     app.event(key(KeyCode::Esc));
     assert!(matches!(
         session.observe(&work).unwrap().state,
-        tars_core::session::WorkState::Running
+        tars_app::session::WorkState::Running
     ));
     assert_eq!(app.entries[0].editor.lines(), &["next draft"]);
     server.release.add_permits(1);
@@ -355,7 +355,7 @@ async fn repair_ui_shows_write_warning_for_unpaired_write_file() {
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: Some(std::fs::canonicalize(&workspace).unwrap()),
-        tools: vec![tars_core::definition::WorkspaceTool::WriteFile],
+        tools: vec![tars_app::definition::WorkspaceTool::WriteFile],
         tool_limits: Default::default(),
         write_limits: None,
         permission_mode: None,
@@ -369,7 +369,7 @@ async fn repair_ui_shows_write_warning_for_unpaired_write_file() {
         code_execution: None,
     };
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("prior input"),
+        tars_app::application::text_input("prior input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -451,7 +451,7 @@ async fn repair_ui_shows_external_side_effect_warning_for_unpaired_mcp_call() {
         code_execution: None,
     };
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("prior input"),
+        tars_app::application::text_input("prior input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -773,7 +773,7 @@ async fn wm18_repair_second_plan_starts_fresh_window() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
-    use tars_core::application::{
+    use tars_app::application::{
         OriginalBatchPreview, RepairDiagnosis, RepairError, RepairInspection,
     };
 
@@ -814,7 +814,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
         code_execution: None,
     };
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("analyze recall"),
+        tars_app::application::text_input("analyze recall"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -888,7 +888,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
         .unwrap()
         .version;
     let conv_id = app.entries[0].id().to_owned();
-    use tars_core::application::{AutoRepairEligibility, UnpairedDeclarationPreview};
+    use tars_app::application::{AutoRepairEligibility, UnpairedDeclarationPreview};
     app.repair_inspected(
         key_id,
         req_id,
@@ -902,7 +902,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
                     issues: Vec::new(),
                 },
                 original: Some(OriginalBatchPreview {
-                    work: tars_core::session::WorkRef {
+                    work: tars_app::session::WorkRef {
                         conversation_id: conv_id.into(),
                         turn_id: causa::kernel::TurnId::new("w1"),
                     },
@@ -919,7 +919,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
                     call_block_id: causa::runtime::new_block_id(),
                     tool_name: "spawn_agent".into(),
                     argument_summary: r#"{"agent":"explore","prompt":"inspect spill.rs"}"#.into(),
-                    warning_kind: Some(tars_core::application::RepairWarningKind::External),
+                    warning_kind: Some(tars_app::application::RepairWarningKind::External),
                     path: String::new(),
                 }],
                 thinking_block_count: 0,
@@ -958,7 +958,7 @@ async fn repair_wraps_f7_hint_and_guides_removal_for_spawn_agent_batches() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn er02_er03_readonly_auto_repairs_and_side_effect_submit_prompts_and_persists_workspace() {
-    use tars_core::definition::WorkspaceTool;
+    use tars_app::definition::WorkspaceTool;
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
@@ -1028,7 +1028,7 @@ async fn er02_er03_readonly_auto_repairs_and_side_effect_submit_prompts_and_pers
         code_execution: None,
     };
     let ctx1 = Context::from_blocks(vec![
-        tars_core::application::text_input("prior"),
+        tars_app::application::text_input("prior"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(

@@ -164,8 +164,8 @@ fn stdin_save_reload_preserves_materials_and_creates_fresh_work() {
     let first = child.wait_with_output().unwrap();
     assert!(first.status.success(), "{first:?}");
     requests.recv_timeout(Duration::from_secs(5)).unwrap();
-    let original = tars_core::material::load(&path).unwrap();
-    assert!(tars_core::prelude::has_prelude(original.blocks()));
+    let original = tars_app::material::load(&path).unwrap();
+    assert!(tars_app::prelude::has_prelude(original.blocks()));
     assert_eq!(original.blocks().len(), 6);
     let bytes = std::fs::read_to_string(&path).unwrap();
     assert!(!bytes.contains("fixture-secret"));
@@ -188,7 +188,7 @@ fn stdin_save_reload_preserves_materials_and_creates_fresh_work() {
         report(&first)["conversation_id"],
         report(&second)["conversation_id"]
     );
-    let restored = tars_core::material::load(&path).unwrap();
+    let restored = tars_app::material::load(&path).unwrap();
     assert_eq!(&restored.blocks()[..6], original.blocks());
     assert_eq!(restored.blocks().len(), 8);
     let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -235,7 +235,7 @@ fn provider_failure_and_deadline_save_actual_input_with_distinct_exit_codes() {
         assert_eq!(report["status"], state);
         assert_eq!(report["kind"], kind);
         assert_eq!(report["saved"], true);
-        assert_eq!(tars_core::material::load(&path).unwrap().blocks().len(), 5);
+        assert_eq!(tars_app::material::load(&path).unwrap().blocks().len(), 5);
         assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-secret"));
         requests.recv_timeout(Duration::from_secs(5)).unwrap();
     }
@@ -337,7 +337,7 @@ fn ctrl_c_cancels_http_work_and_saves_returned_materials() {
     assert_eq!(report(&output)["status"], "cancelled");
     assert_eq!(report(&output)["kind"], "cancelled");
     assert_eq!(report(&output)["saved"], true);
-    assert_eq!(tars_core::material::load(&path).unwrap().blocks().len(), 5);
+    assert_eq!(tars_app::material::load(&path).unwrap().blocks().len(), 5);
 }
 
 #[test]
@@ -647,7 +647,7 @@ fn assembly_failure_and_context_window_exceeded_report_specific_reasons_and_hint
 
 #[test]
 fn cli_run_uses_sibling_credentials_store_and_refuses_global_env_or_no_config() {
-    use tars_core::config::CredentialsStore;
+    use tars_app::config::CredentialsStore;
 
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");

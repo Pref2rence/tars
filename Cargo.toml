@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kernel", "crates/domain/catalog", "crates/domain/governance", "crates/domain/execution", "crates/domain/context", "crates/infra/sandbox", "crates/infra/config", "crates/infra/tools", "crates/infra/store-sqlite", "crates/infra/extensions", "crates/core", "crates/cli", "crates/tui"]
+members = ["crates/kernel", "crates/domain/catalog", "crates/domain/governance", "crates/domain/execution", "crates/domain/context", "crates/infra/sandbox", "crates/infra/config", "crates/infra/tools", "crates/infra/store-sqlite", "crates/infra/extensions", "crates/application/app", "crates/cli", "crates/tui"]
 default-members = ["crates/cli"]
 
 [workspace.package]
@@ -22,6 +22,7 @@ tars-config = { path = "crates/infra/config" }
 tars-tools = { path = "crates/infra/tools" }
 tars-store-sqlite = { path = "crates/infra/store-sqlite" }
 tars-extensions = { path = "crates/infra/extensions" }
+tars-app = { path = "crates/application/app" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process"] }
 tokio-util = { version = "0.7", features = ["rt"] }

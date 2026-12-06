@@ -6,7 +6,7 @@ mod tools;
 
 /// The scripted CLI round-trip reads files instead of searching: a child CLI
 /// process has no guaranteed resolved sandboxed ripgrep. Search itself is
-/// covered by tars-core's real Seatbelt acceptance tests.
+/// covered by tars-app's real Seatbelt acceptance tests.
 #[test]
 fn actual_cli_process_runs_tools_and_model_continuation_for_three_protocols() {
     for provider in ["openai-chat", "openai-responses", "anthropic"] {
@@ -75,7 +75,7 @@ fn actual_cli_process_runs_tools_and_model_continuation_for_three_protocols() {
         }
         assert!(requests[1].to_string().contains(&marker));
         assert!(requests[2].to_string().contains(&marker));
-        let context = tars_core::material::load(&material).unwrap();
+        let context = tars_app::material::load(&material).unwrap();
         let results: Vec<_> = context
             .blocks()
             .iter()
@@ -232,7 +232,7 @@ fn cancellation_after_actual_tools_preserves_committed_results_and_machine_stdou
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "cancelled");
     assert_eq!(report["saved"], true);
-    let context = tars_core::material::load(saved).unwrap();
+    let context = tars_app::material::load(saved).unwrap();
     assert_eq!(
         context
             .blocks()

@@ -5,7 +5,7 @@ use std::{
     path::Path,
     process::{Command, Output},
 };
-#[path = "../../core/tests/common/workspace_http.rs"]
+#[path = "../../application/app/tests/common/workspace_http.rs"]
 mod wire;
 
 fn command(store: &Path, id: &str) -> Command {
@@ -29,7 +29,7 @@ fn create(dir: &Path, provider: &str, endpoint: &str) -> (String, std::path::Pat
     )
     .unwrap();
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("old input"),
+        tars_app::application::text_input("old input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -41,7 +41,7 @@ fn create(dir: &Path, provider: &str, endpoint: &str) -> (String, std::path::Pat
     ])
     .unwrap();
     let input = dir.join("input.json");
-    tars_core::material::save_new(&input, &context).unwrap();
+    tars_app::material::save_new(&input, &context).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tars"))
         .args([
             "session",
@@ -272,7 +272,7 @@ fn repair_cli_save_failure_exports_the_applied_candidate_without_repeating_work(
     assert!(value["save_error"].is_string());
     assert!(value["recovery_error"].is_null());
     assert!(value["close_error"].is_null());
-    let recovered = tars_core::material::load(value["recovery_file"].as_str().unwrap()).unwrap();
+    let recovered = tars_app::material::load(value["recovery_file"].as_str().unwrap()).unwrap();
     assert!(
         !recovered
             .blocks()
@@ -300,7 +300,7 @@ fn repair_cli_shows_write_warning_for_unpaired_write_file() {
     std::fs::create_dir(&workspace).unwrap();
 
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("prior input"),
+        tars_app::application::text_input("prior input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -312,7 +312,7 @@ fn repair_cli_shows_write_warning_for_unpaired_write_file() {
     ])
     .unwrap();
     let input = dir.path().join("input.json");
-    tars_core::material::save_new(&input, &context).unwrap();
+    tars_app::material::save_new(&input, &context).unwrap();
 
     let fixture = wire::Fixture::new("openai-chat", vec![], None);
     fixture.release();
@@ -390,7 +390,7 @@ fn repair_cli_shows_external_side_effect_warning_for_unpaired_mcp_call() {
     // A reopened record cannot keep the original batch, so the interrupted
     // state is prepared directly: one unpaired MCP declaration in materials.
     let context = Context::from_blocks(vec![
-        tars_core::application::text_input("prior input"),
+        tars_app::application::text_input("prior input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -402,7 +402,7 @@ fn repair_cli_shows_external_side_effect_warning_for_unpaired_mcp_call() {
     ])
     .unwrap();
     let input = dir.path().join("input.json");
-    tars_core::material::save_new(&input, &context).unwrap();
+    tars_app::material::save_new(&input, &context).unwrap();
 
     let fixture = wire::Fixture::new("openai-chat", vec![], None);
     fixture.release();

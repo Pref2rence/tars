@@ -8,8 +8,8 @@ use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tars_core::application::ClosePolicy;
-use tars_core::definition::{McpApproval, McpServerConfig};
+use tars_app::application::ClosePolicy;
+use tars_app::definition::{McpApproval, McpServerConfig};
 
 fn screen(app: &crate::app::App) -> String {
     screen_size(app, 100, 30)
@@ -156,13 +156,13 @@ async fn workspace_mcp_trust_card_guard_size_decline_confirm_diff_and_folder_iso
 
     // 1. FolderTrustWizard must NEVER auto-trust .tars/mcp.json!
     let config = std::sync::Arc::new(
-        tars_core::config::Config::load(tars_core::config::ConfigSource::File(cfg_path)).unwrap(),
+        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_path)).unwrap(),
     );
     let mut app_inst = app_with_folder_trust(dir.path(), Some(ws.clone()));
     app_inst.options.config = config.clone();
     app_inst.options.preset = config.preset(None).unwrap();
     app_inst.options.store = store_dir.clone();
-    app_inst.host = tars_core::application::SessionHost::new(Some(store_dir))
+    app_inst.host = tars_app::application::SessionHost::new(Some(store_dir))
         .with_model_profiles(config.model_profiles());
     app_inst.list();
     until(&mut app_inst, |a| !a.listing && a.folder_trust.is_some()).await;
@@ -420,7 +420,7 @@ async fn mcp_panel_lists_expands_toggles_reconnects_and_adds_servers_safely() {
     )
     .unwrap();
     let config =
-        tars_core::config::Config::load(tars_core::config::ConfigSource::File(cfg_path.clone()))
+        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_path.clone()))
             .unwrap();
 
     let server = Server::new().await;

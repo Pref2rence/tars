@@ -613,7 +613,7 @@ fn append_escaped_multiline(
     truncated: &mut bool,
 ) {
     *truncated |= incoming_truncated;
-    let escaped = tars_core::permission::escape_untrusted_text(delta);
+    let escaped = tars_app::permission::escape_untrusted_text(delta);
     for c in escaped.chars() {
         let content = if c == '\t' {
             "    "
@@ -643,7 +643,7 @@ fn append_escaped_compact(
     max_bytes: usize,
     truncated: &mut bool,
 ) {
-    let escaped = tars_core::permission::escape_untrusted_text(delta);
+    let escaped = tars_app::permission::escape_untrusted_text(delta);
     for c in escaped.chars() {
         let mapped = if c.is_control() { ' ' } else { c };
         if mapped == ' ' && buffer.ends_with(' ') {

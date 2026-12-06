@@ -178,7 +178,7 @@ async fn uxb03_composer_badge_preserves_corners_and_shell_mode_at_30x12() {
         .session
         .as_ref()
         .unwrap()
-        .set_permission_mode(tars_core::permission::PermissionMode::WorkspaceAccess)
+        .set_permission_mode(tars_app::permission::PermissionMode::WorkspaceAccess)
         .unwrap();
     let buf30_accept = render_buf(&app, 30, 12);
     let bottom_y2 = (0..buf30_accept.area.height)
@@ -254,7 +254,7 @@ fn uxb05_uxb06_streaming_markdown_word_wrap_and_tool_position_match_settled() {
         InvocationId, RoundId, ToolCallPayload, ToolOutput, ToolResultPayload, ToolResultStatus,
         TurnId,
     };
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -374,8 +374,8 @@ async fn uxb07_uxb08_notice_lifecycle_status_isolation_and_approval_wait_timer()
     use super::support::advance_past_approval_window;
     use causa::kernel::{InvocationId, RoundId, TurnId};
     use std::time::Duration;
-    use tars_core::permission::{ApprovalSubject, PermissionMode};
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::permission::{ApprovalSubject, PermissionMode};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let server = Server::new().await;
@@ -384,7 +384,7 @@ async fn uxb07_uxb08_notice_lifecycle_status_isolation_and_approval_wait_timer()
 
     // 1. Calling cancel() while idle (after a finished turn left entry.work set)
     // must NOT leave "Cancellation requested" stuck in notice.
-    app.entries[0].work = Some(tars_core::session::WorkRef {
+    app.entries[0].work = Some(tars_app::session::WorkRef {
         conversation_id: app.entries[0].id().to_owned().into(),
         turn_id: TurnId::new("done-turn"),
     });
@@ -451,7 +451,7 @@ async fn uxb07_uxb08_notice_lifecycle_status_isolation_and_approval_wait_timer()
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "notes/todo.md".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+alpha\n".into(),
             },
             move |d| {

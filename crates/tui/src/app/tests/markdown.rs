@@ -22,9 +22,9 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::sync::Arc;
-use tars_core::application::{ClosePolicy, SaveStatus, SpawnAgentOutcome, SpawnAgentRequest};
-use tars_core::definition::ChildNarrowingRequest;
-use tars_core::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
+use tars_app::application::{ClosePolicy, SaveStatus, SpawnAgentOutcome, SpawnAgentRequest};
+use tars_app::definition::ChildNarrowingRequest;
+use tars_app::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
 
 fn render_buffer(app: &crate::app::App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -622,7 +622,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     let (mut entry, sender) = {
         let mut entry = Entry::new("stream-handoff".into(), "fixture-model".into());
         let turn_id = causa::kernel::TurnId::new("t-md09");
-        entry.work = Some(tars_core::session::WorkRef {
+        entry.work = Some(tars_app::session::WorkRef {
             conversation_id: "stream-handoff".into(),
             turn_id: turn_id.clone(),
         });
@@ -649,13 +649,13 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     let md_stream = "# StreamHeading\n\n**stream_bold**\n\n```rust\nlet x = 7;\n```";
     sender
         .0
-        .send(Arc::new(tars_core::session::WorkProgress {
+        .send(Arc::new(tars_app::session::WorkProgress {
             work: app.entries[0].work.clone().unwrap(),
             invocation_id: causa::kernel::InvocationId {
                 turn_id: sender.1.clone(),
                 round_id: causa::kernel::RoundId(0),
             },
-            update: tars_core::session::ProgressUpdate::Text {
+            update: tars_app::session::ProgressUpdate::Text {
                 delta: md_stream.into(),
                 truncated: false,
             },
@@ -688,7 +688,7 @@ async fn md09_streaming_preview_stays_plain_and_hands_off_to_markdown_on_commit(
     assert!(streaming_screen.contains("╭─ rust"), "{streaming_screen}");
 
     // Turn finishes and commits materials -> preview clears and Markdown rich text renders.
-    let result = Arc::new(tars_core::session::WorkResult::Run(
+    let result = Arc::new(tars_app::session::WorkResult::Run(
         causa::runtime::TurnResult::Completed {
             final_output: causa::kernel::ModelOutput::new(
                 causa::kernel::ModelResponse {

@@ -25,7 +25,7 @@ use std::{
     },
     time::Duration,
 };
-use tars_core::{
+use tars_app::{
     config::{Config, ConfigSource},
     external_tools::{ExternalTools, ToolEnvironment},
 };
@@ -79,7 +79,7 @@ fn managed_unavailable(dir: &Path) -> ToolCheck {
     assert!(
         matches!(
             tools.rg().source,
-            tars_core::external_tools::ToolSource::Managed
+            tars_app::external_tools::ToolSource::Managed
         ) && tools.rg().unavailable_reason().is_some()
     );
     ToolCheck {
@@ -95,7 +95,7 @@ fn system_unavailable(dir: &Path) -> ToolCheck {
     let tools = ExternalTools::resolve_with(&config, &ToolEnvironment::default());
     assert_eq!(
         tools.rg().source,
-        tars_core::external_tools::ToolSource::System
+        tars_app::external_tools::ToolSource::System
     );
     assert!(tools.rg().unavailable_reason().is_some());
     ToolCheck {
@@ -133,7 +133,7 @@ fn auto_unavailable(dir: &Path) -> ToolCheck {
     );
     assert_eq!(
         tools.rg().source,
-        tars_core::external_tools::ToolSource::Auto
+        tars_app::external_tools::ToolSource::Auto
     );
     assert!(tools.rg().unavailable_reason().is_some());
     ToolCheck {
@@ -162,7 +162,7 @@ fn auto_ready_from_path(dir: &Path) -> ToolCheck {
     );
     assert_eq!(
         tools.rg().source,
-        tars_core::external_tools::ToolSource::Auto
+        tars_app::external_tools::ToolSource::Auto
     );
     assert!(tools.rg().is_ready(), "{:?}", tools.rg());
     ToolCheck {
@@ -188,7 +188,7 @@ fn auto_corrupted_managed_with_path(dir: &Path) -> Option<ToolCheck> {
     let env = ToolEnvironment::default()
         .with_tars_home(env_home)
         .with_path(bin);
-    let managed_path = tars_core::external_tools::managed_rg_path(&env)?;
+    let managed_path = tars_app::external_tools::managed_rg_path(&env)?;
     std::fs::create_dir_all(managed_path.parent().unwrap()).unwrap();
     std::fs::write(&managed_path, b"corrupted-binary-contents").unwrap();
 
@@ -196,7 +196,7 @@ fn auto_corrupted_managed_with_path(dir: &Path) -> Option<ToolCheck> {
     let tools = ExternalTools::resolve_with(&config, &env);
     assert_eq!(
         tools.rg().source,
-        tars_core::external_tools::ToolSource::Auto
+        tars_app::external_tools::ToolSource::Auto
     );
     assert!(
         !tools.rg().is_ready(),
@@ -529,7 +529,7 @@ async fn auto_with_neither_managed_nor_system_rg_prompts_when_asset_exists() {
     let fake = Fake::new(sandbox_ready(), auto_unavailable(dir.path()));
     let mut app = test_app(dir.path(), &fake);
     app.begin_startup();
-    if tars_core::external_tools::ripgrep_asset().is_some() {
+    if tars_app::external_tools::ripgrep_asset().is_some() {
         until(&mut app, asking).await;
         assert!(
             screen(&app).contains("Download ripgrep 15.2.0"),

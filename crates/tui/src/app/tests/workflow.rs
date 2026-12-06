@@ -11,7 +11,7 @@ use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayl
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, PreparedCreate, SaveStatus},
     definition::{CredentialRef, Provider, SessionDefinition},
     session::WorkResult,
@@ -384,7 +384,7 @@ async fn wf05_cancel_failed_save_blocked_and_repair_pause_queue_without_auto_sub
         let mut app = app(dir.path());
         let server = Server::new().await;
         let context = Context::from_blocks(vec![
-            tars_core::application::text_input("old input"),
+            tars_app::application::text_input("old input"),
             ContextBlock::new(
                 causa::runtime::new_block_id(),
                 BlockContent::ToolCall(ToolCallPayload::new(
@@ -407,7 +407,7 @@ async fn wf05_cancel_failed_save_blocked_and_repair_pause_queue_without_auto_sub
             session.target().conversation_id().as_str().into(),
             "fixture-model".into(),
         );
-        let work = tars_core::session::WorkRef {
+        let work = tars_app::session::WorkRef {
             conversation_id: session.target().conversation_id().clone(),
             turn_id: causa::kernel::TurnId::new("synthetic-work"),
         };
@@ -812,10 +812,10 @@ async fn wf08_external_editor_guards_history_reset_and_failure_preservation() {
         .approval_queue
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
-            tars_core::permission::PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::PermissionMode::Ask,
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "a.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+hi".into(),
             },
             |_| {},

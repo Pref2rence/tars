@@ -10,10 +10,10 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::application::{SessionHost, SessionSelectorError};
-use tars_core::definition::SessionDefinition;
-use tars_core::external_tools::ExternalTools;
-use tars_core::permission::{PermissionMode, escape_untrusted_text};
+use tars_app::application::{SessionHost, SessionSelectorError};
+use tars_app::definition::SessionDefinition;
+use tars_app::external_tools::ExternalTools;
+use tars_app::permission::{PermissionMode, escape_untrusted_text};
 
 pub(super) const HELP: &str = "Run TARS headlessly for scripting and one-shot prompts
 
@@ -151,7 +151,7 @@ pub(super) enum PrintCommand {
 pub(super) struct TransientPrintOptions {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub positional: Option<String>,
@@ -167,7 +167,7 @@ pub(super) struct ResumePrintOptions {
     pub store: PathBuf,
     pub selector: String,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub trust_workspace_rules: bool,
@@ -485,7 +485,7 @@ impl PrintCommand {
                 .or_else(|| config.store_dir().map(PathBuf::from))
                 .or_else(|| {
                     (!no_config)
-                        .then(tars_core::config::default_store_dir)
+                        .then(tars_app::config::default_store_dir)
                         .flatten()
                 });
             let store = match store {
@@ -510,7 +510,7 @@ impl PrintCommand {
                 .transpose()?;
             let reasoning_effort = configuration::string(&values, "--reasoning-effort")?
                 .map(|value| {
-                    tars_core::definition::validate_reasoning_effort(&value)
+                    tars_app::definition::validate_reasoning_effort(&value)
                         .map_err(|err| CliError::argument(err.to_string()))
                 })
                 .transpose()?;

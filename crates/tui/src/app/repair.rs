@@ -6,7 +6,7 @@ use super::{
 use causa::{kernel::BlockId, runtime::new_block_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use std::path::PathBuf;
-use tars_core::{
+use tars_app::{
     application::{
         AutoRepairEligibility, RepairInspection, RepairMode, RepairPlan, RepairWarningKind,
         RepairWriteWarning, SaveStatus, UnpairedDeclarationPreview,

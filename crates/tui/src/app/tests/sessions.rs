@@ -5,7 +5,7 @@ use crate::{
 };
 use causa::kernel::Context;
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::{
+use tars_app::{
     application::PreparedCreate,
     definition::{CredentialRef, Provider, SessionDefinition},
     format_timestamp_utc,

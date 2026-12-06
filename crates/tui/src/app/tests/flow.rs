@@ -2,7 +2,7 @@ use super::support::*;
 use crate::{app::jobs::Message, render};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::application::{ClosePolicy, SaveStatus};
+use tars_app::application::{ClosePolicy, SaveStatus};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_provider_switch_redraw_repeat_and_reopen_preserve_one_submission() {
@@ -150,7 +150,7 @@ async fn save_failure_keeps_result_owner_and_original_retry_then_export_is_indep
         })
         .collect();
     assert_eq!(exports.len(), 1);
-    let recovered = tars_core::material::load(exports[0].path()).unwrap();
+    let recovered = tars_app::material::load(exports[0].path()).unwrap();
     assert!(format!("{recovered:?}").contains("persist me"));
     conn.execute(
         "UPDATE sessions SET policy_json = ?1 WHERE session_id = ?2",
@@ -175,7 +175,7 @@ async fn save_failure_keeps_result_owner_and_original_retry_then_export_is_indep
 #[test]
 fn opened_notice_names_unavailable_mcp_servers_on_one_bounded_line() {
     use crate::app::jobs::opened_notice;
-    use tars_core::{McpServerStatus, McpSkippedTool, McpTransport};
+    use tars_app::{McpServerStatus, McpSkippedTool, McpTransport};
 
     assert_eq!(
         opened_notice(&[], false, None),
@@ -454,8 +454,8 @@ async fn work_outcomes_surface_core_summary_and_compact_hint_without_entry_copy(
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::Arc;
-    use tars_core::application::{AssemblyError, WorkOutcome};
-    use tars_core::session::{WorkRef, WorkResult, WorkerFault};
+    use tars_app::application::{AssemblyError, WorkOutcome};
+    use tars_app::session::{WorkRef, WorkResult, WorkerFault};
 
     struct StopGateway(ModelStopReason);
     impl ModelGateway for StopGateway {
@@ -560,7 +560,7 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
     // 2. Turn failure renders red ERR error lines in conversation without duplicating the full
     //    text in the bottom chrome while scrolled to the bottom; when scrolled up, the chrome
     //    shows a concise single-line red ERR hint (preserving MUTED for informational app notices).
-    let failed_work = tars_core::session::WorkRef {
+    let failed_work = tars_app::session::WorkRef {
         conversation_id: session_id.clone().into(),
         turn_id: causa::kernel::TurnId::new("failed-turn"),
     };

@@ -8,8 +8,8 @@ use crossterm::event::KeyCode;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::json;
 use std::sync::Arc;
-use tars_core::definition::CodeExecutionSettings;
-use tars_core::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress, WorkRef};
+use tars_app::definition::CodeExecutionSettings;
+use tars_app::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress, WorkRef};
 use tokio::sync::broadcast;
 
 fn screen(app: &crate::app::App) -> String {
@@ -127,7 +127,7 @@ max_subcalls = 99
         .config
         .definition(
             app.options.profile.as_deref(),
-            tars_core::config::DefinitionOverrides {
+            tars_app::config::DefinitionOverrides {
                 code_execution_enabled: Some(false),
                 ..Default::default()
             },

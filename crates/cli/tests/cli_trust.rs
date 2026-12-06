@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::path::Path;
 use std::process::{Command, Output};
-use tars_core::application::SessionHost;
+use tars_app::application::SessionHost;
 
 fn tars_bin() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tars"));

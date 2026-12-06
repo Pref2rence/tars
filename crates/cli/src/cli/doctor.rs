@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_core::config::{Config, default_store_dir};
-use tars_core::doctor::{DoctorInput, DoctorStatus, run_diagnostics};
-use tars_core::permission::escape_untrusted_text;
+use tars_app::config::{Config, default_store_dir};
+use tars_app::doctor::{DoctorInput, DoctorStatus, run_diagnostics};
+use tars_app::permission::escape_untrusted_text;
 
 pub(super) const HELP: &str = "Run read-only environment and configuration diagnostics
 

@@ -572,19 +572,19 @@ fn collect_prelude_loaded_items(blocks: &[&ContextBlock]) -> Vec<String> {
             continue;
         }
         match source {
-            tars_core::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE => {
+            tars_app::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE => {
                 push_unique_label(&mut items, "user AGENTS.md");
             }
-            tars_core::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE => {
+            tars_app::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE => {
                 collect_workspace_instruction_labels(&raw, &mut items);
             }
-            tars_core::prelude::PRELUDE_SKILLS_SOURCE => {
+            tars_app::prelude::PRELUDE_SKILLS_SOURCE => {
                 push_unique_label(&mut items, "skills");
             }
-            tars_core::prelude::PRELUDE_AGENTS_SOURCE => {
+            tars_app::prelude::PRELUDE_AGENTS_SOURCE => {
                 push_unique_label(&mut items, "agents");
             }
-            tars_core::prelude::PRELUDE_DYNAMIC_CUSTOM_SOURCE => {
+            tars_app::prelude::PRELUDE_DYNAMIC_CUSTOM_SOURCE => {
                 push_unique_label(&mut items, "custom instructions");
             }
             _ => {}
@@ -597,15 +597,15 @@ impl Transcript {
     /// The current Context, splitting off its fixed prefix and the history run.
     pub fn from_materials(
         context: &Context,
-        index: &[tars_core::compact::HistoryRecordEntry],
+        index: &[tars_app::compact::HistoryRecordEntry],
     ) -> Self {
         let blocks = context.blocks();
-        let fixed_end = tars_core::compact::fixed_prefix_end(blocks);
+        let fixed_end = tars_app::compact::fixed_prefix_end(blocks);
         let fixed_prefix = &blocks[..fixed_end];
 
         let inserted = index
             .iter()
-            .filter(|entry| entry.kind != tars_core::compact::RewriteKind::MicroCompact)
+            .filter(|entry| entry.kind != tars_app::compact::RewriteKind::MicroCompact)
             .flat_map(|entry| entry.inserted_block_ids.iter().copied())
             .collect::<std::collections::HashSet<_>>();
 
@@ -625,7 +625,7 @@ impl Transcript {
                         let mut found = false;
                         for future in &candidates[len + 1..] {
                             if future.meta().source.as_deref()
-                                == Some(tars_core::compact::SUMMARY_SOURCE)
+                                == Some(tars_app::compact::SUMMARY_SOURCE)
                             {
                                 found = true;
                                 break;
@@ -658,7 +658,7 @@ impl Transcript {
 
         // 2. The brief chain in history_run: one folded row per brief, and collect their bodies into summary
         for block in history_run {
-            if block.meta().source.as_deref() == Some(tars_core::compact::SUMMARY_SOURCE) {
+            if block.meta().source.as_deref() == Some(tars_app::compact::SUMMARY_SOURCE) {
                 if let BlockContent::Message { parts, .. } = block.content() {
                     let mut body = String::new();
                     for part in parts {
@@ -785,7 +785,7 @@ impl Transcript {
         next_text.push_str("\n\n");
         next_segments.push(TranscriptSegment::UserTurn(display(&body)));
         Self {
-            text: tars_core::permission::escape_untrusted_text(&next_text).replace('\t', "    "),
+            text: tars_app::permission::escape_untrusted_text(&next_text).replace('\t', "    "),
             segments: next_segments,
             tool_details: self.tool_details.clone(),
             tool_detail_meta: self.tool_detail_meta.clone(),
@@ -840,7 +840,7 @@ impl Transcript {
                     .meta()
                     .source
                     .as_deref()
-                    .is_some_and(tars_core::prelude::is_prelude_prefix_source)
+                    .is_some_and(tars_app::prelude::is_prelude_prefix_source)
             {
                 let mut prelude_blocks = Vec::new();
                 while index < blocks.len() {
@@ -853,7 +853,7 @@ impl Transcript {
                         .meta()
                         .source
                         .as_deref()
-                        .is_some_and(tars_core::prelude::is_prelude_prefix_source)
+                        .is_some_and(tars_app::prelude::is_prelude_prefix_source)
                     {
                         prelude_blocks.push(candidate);
                         index += 1;
@@ -874,10 +874,10 @@ impl Transcript {
             }
             if collapse_prelude
                 && let Some(source) = block.meta().source.as_deref()
-                && tars_core::prelude::is_prelude_update_source(source)
+                && tars_app::prelude::is_prelude_update_source(source)
             {
                 let section = source
-                    .strip_prefix(tars_core::prelude::PRELUDE_UPDATE_PREFIX)
+                    .strip_prefix(tars_app::prelude::PRELUDE_UPDATE_PREFIX)
                     .unwrap_or(source);
                 let raw = raw_block_text(block);
                 let label =
@@ -904,7 +904,7 @@ impl Transcript {
                 continue;
             }
             if collapse_prelude
-                && block.meta().source.as_deref() == Some(tars_core::skills::SKILL_SOURCE)
+                && block.meta().source.as_deref() == Some(tars_app::skills::SKILL_SOURCE)
                 && matches!(
                     block.content(),
                     BlockContent::Message {
@@ -913,7 +913,7 @@ impl Transcript {
                     }
                 )
             {
-                let notice = match tars_core::skills::skill_block_name(block) {
+                let notice = match tars_app::skills::skill_block_name(block) {
                     Some(name) => format!("● Skill loaded: {name}"),
                     None => "● Skill loaded".to_owned(),
                 };
@@ -925,7 +925,7 @@ impl Transcript {
             }
             if collapse_prelude
                 && block.meta().source.as_deref()
-                    == Some(tars_core::events::TASK_NOTIFICATION_SOURCE)
+                    == Some(tars_app::events::TASK_NOTIFICATION_SOURCE)
                 && let BlockContent::Message { parts, .. } = block.content()
             {
                 let mut raw = String::new();
@@ -947,7 +947,7 @@ impl Transcript {
                     .meta()
                     .source
                     .as_deref()
-                    .is_some_and(tars_core::is_system_reminder_source)
+                    .is_some_and(tars_app::is_system_reminder_source)
                 && let BlockContent::Message { parts, .. } = block.content()
             {
                 let mut raw = String::new();
@@ -956,7 +956,7 @@ impl Transcript {
                         raw.push_str(&value.0);
                     }
                 }
-                let kinds = tars_core::reminder::extract_reminder_kinds(&raw);
+                let kinds = tars_app::reminder::extract_reminder_kinds(&raw);
                 let notice = if kinds.is_empty() {
                     "● System reminder · folded".to_owned()
                 } else {
@@ -987,7 +987,7 @@ impl Transcript {
                 continue;
             }
             let is_summary =
-                block.meta().source.as_deref() == Some(tars_core::compact::SUMMARY_SOURCE);
+                block.meta().source.as_deref() == Some(tars_app::compact::SUMMARY_SOURCE);
             if is_summary && let BlockContent::Message { parts, .. } = block.content() {
                 let mut body = String::new();
                 for part in parts {
@@ -1117,9 +1117,9 @@ impl Transcript {
                     // copy/export and blank-line separation only.
                     segments.push(TranscriptSegment::AssistantHeader);
                 }
-                Some(source) if tars_core::prelude::is_prelude_prefix_source(source) => {
+                Some(source) if tars_app::prelude::is_prelude_prefix_source(source) => {
                     let section = source
-                        .strip_prefix(tars_core::prelude::PRELUDE_SOURCE_PREFIX)
+                        .strip_prefix(tars_app::prelude::PRELUDE_SOURCE_PREFIX)
                         .unwrap_or(source);
                     let header =
                         format!("● Host instructions ({})", prelude_section_label(section));
@@ -1127,9 +1127,9 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if tars_core::prelude::is_prelude_update_source(source) => {
+                Some(source) if tars_app::prelude::is_prelude_update_source(source) => {
                     let section = source
-                        .strip_prefix(tars_core::prelude::PRELUDE_UPDATE_PREFIX)
+                        .strip_prefix(tars_app::prelude::PRELUDE_UPDATE_PREFIX)
                         .unwrap_or(source);
                     let header = format!(
                         "● Updated instructions ({})",
@@ -1139,8 +1139,8 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if source == tars_core::skills::SKILL_SOURCE => {
-                    let header = if let Some(name) = tars_core::skills::skill_block_name(block) {
+                Some(source) if source == tars_app::skills::SKILL_SOURCE => {
+                    let header = if let Some(name) = tars_app::skills::skill_block_name(block) {
                         format!("● Skill ({name})")
                     } else {
                         "● Skill".to_owned()
@@ -1149,13 +1149,13 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if source == tars_core::events::TASK_NOTIFICATION_SOURCE => {
+                Some(source) if source == tars_app::events::TASK_NOTIFICATION_SOURCE => {
                     let header = format!("● Task notification · {source}");
                     text.push_str(&header);
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if tars_core::is_system_reminder_source(source) => {
+                Some(source) if tars_app::is_system_reminder_source(source) => {
                     let header = format!("● System reminder · {source}");
                     text.push_str(&header);
                     text.push('\n');
@@ -1271,7 +1271,7 @@ impl Transcript {
         // Provider text is content, never a stream of terminal control commands.
         // The same escaping as confirmation panels keeps bidi controls and line
         // separators visible without changing ordinary text or newlines.
-        let text = tars_core::permission::escape_untrusted_text(&text).replace('\t', "    ");
+        let text = tars_app::permission::escape_untrusted_text(&text).replace('\t', "    ");
         Self {
             text,
             segments,
@@ -1991,7 +1991,7 @@ fn tool_result_summary(content: &serde_json::Value) -> String {
 }
 
 pub(crate) fn display(value: &str) -> String {
-    tars_core::permission::escape_untrusted_text(value).replace('\t', "    ")
+    tars_app::permission::escape_untrusted_text(value).replace('\t', "    ")
 }
 
 /// Escape untrusted text and collapse line breaks into spaces for single-line headers/labels.
@@ -2004,7 +2004,7 @@ fn short_media_reference(raw: &str) -> String {
     if clean.starts_with("data:") {
         return "data:<redacted>".to_owned();
     }
-    if let Some(hex) = raw.strip_prefix(tars_core::media::MEDIA_REF_PREFIX) {
+    if let Some(hex) = raw.strip_prefix(tars_app::media::MEDIA_REF_PREFIX) {
         let clean_hex = display_single_line(hex);
         return format!("media:sha256:{}", truncate_chars(&clean_hex, 12));
     }
@@ -3576,7 +3576,7 @@ mod tests {
     #[test]
     fn tool_change_without_following_brief_is_not_part_of_history_run() {
         use causa::kernel::{BlockMeta, ContentPart, TextPayload, ToolChange, ToolDefinition};
-        use tars_core::compact::{HistoryRecordEntry, HistoryTrigger, RewriteKind};
+        use tars_app::compact::{HistoryRecordEntry, HistoryTrigger, RewriteKind};
 
         let brief = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -3584,7 +3584,7 @@ mod tests {
                 role: Role::Assistant,
                 parts: vec![ContentPart::Text(TextPayload::new("brief text"))],
             },
-            BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
 
         let uninserted_tool_change = ContextBlock::new(
@@ -3658,7 +3658,7 @@ mod tests {
     #[test]
     fn from_materials_folds_prelude_prefix_updates_and_preserved_skills() {
         use causa::kernel::{BlockMeta, ToolChange, ToolDefinition};
-        use tars_core::prelude::{
+        use tars_app::prelude::{
             PRELUDE_BASE_SOURCE, PRELUDE_ENV_SOURCE, PRELUDE_STATIC_CUSTOM_SOURCE,
             PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
         };
@@ -3717,7 +3717,7 @@ mod tests {
                 Role::User,
                 "<skill_content name=\"my-skill\" sha256=\"deadbeef\">\nSKILL_BODY_HIDDEN\n</skill_content>",
             ),
-            BlockMeta::from_source(tars_core::skills::SKILL_SOURCE),
+            BlockMeta::from_source(tars_app::skills::SKILL_SOURCE),
         );
         let assistant_msg = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -3805,7 +3805,7 @@ mod tests {
     #[test]
     fn from_history_blocks_keeps_prelude_updates_and_skills_expanded() {
         use causa::kernel::BlockMeta;
-        use tars_core::prelude::PRELUDE_BASE_SOURCE;
+        use tars_app::prelude::PRELUDE_BASE_SOURCE;
 
         let base = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -3826,7 +3826,7 @@ mod tests {
                 Role::User,
                 "<skill_content name=\"hist-skill\" sha256=\"abc\">\nHISTORY_SKILL_BODY\n</skill_content>",
             ),
-            BlockMeta::from_source(tars_core::skills::SKILL_SOURCE),
+            BlockMeta::from_source(tars_app::skills::SKILL_SOURCE),
         );
 
         let transcript = Transcript::from_history_blocks(&[base, update, skill]);
@@ -3866,7 +3866,7 @@ mod tests {
         let block = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, &xml),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         let context = Context::from_blocks(vec![block]).unwrap();
         let compact = Transcript::from_materials(&context, &[]);
@@ -3901,7 +3901,7 @@ mod tests {
         let block = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, xml),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         let expanded = Transcript::from_history_blocks(&[block]);
         assert!(
@@ -3930,7 +3930,7 @@ mod tests {
         let malformed = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "plain fallback\nbody\x1b[31m"),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         let multiline_attr = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -3938,7 +3938,7 @@ mod tests {
                 Role::User,
                 "<task-notification agent_name=\"alpha\nbeta\" status=\"done\nnow\" operation_id=\"op\n1\">\n<summary>ok</summary>\n</task-notification>",
             ),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         let context = Context::from_blocks(vec![malformed, multiline_attr]).unwrap();
         let transcript = Transcript::from_materials(&context, &[]);
@@ -3971,7 +3971,7 @@ mod tests {
         let block = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, &xml),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         let context = Context::from_blocks(vec![block]).unwrap();
         let transcript = Transcript::from_materials(&context, &[]);
@@ -4273,7 +4273,7 @@ mod tests {
         let prelude = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::System, "# RawPrelude\n**not_bold_prelude**"),
-            BlockMeta::from_source(tars_core::prelude::PRELUDE_BASE_SOURCE),
+            BlockMeta::from_source(tars_app::prelude::PRELUDE_BASE_SOURCE),
         );
         let skill = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -4281,7 +4281,7 @@ mod tests {
                 Role::User,
                 "<skill_content name=\"s1\" sha256=\"abc\"># RawSkill\n**not_bold_skill**</skill_content>",
             ),
-            BlockMeta::from_source(tars_core::skills::SKILL_SOURCE),
+            BlockMeta::from_source(tars_app::skills::SKILL_SOURCE),
         );
         let task_notif = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -4289,14 +4289,14 @@ mod tests {
                 Role::User,
                 "<task-notification agent_name=\"a1\" status=\"completed\"># RawTask\n**not_bold_task**</task-notification>",
             ),
-            BlockMeta::from_source(tars_core::events::TASK_NOTIFICATION_SOURCE),
+            BlockMeta::from_source(tars_app::events::TASK_NOTIFICATION_SOURCE),
         );
         // Real compaction summary blocks use Role::User + SUMMARY_SOURCE, yet are
         // assistant-written Markdown briefs and must render as Markdown when expanded.
         let summary_block = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "## Expanded Brief\n\n- **Goal**: ship"),
-            BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
 
         let transcript = Arc::new(Transcript::from_history_blocks(&[
@@ -4428,12 +4428,12 @@ mod tests {
         };
         use std::collections::HashSet;
         use std::sync::Arc;
-        use tars_core::compact::{
+        use tars_app::compact::{
             HistoryRecord, HistoryRecordEntry, HistoryTrigger, RangeReplacement, RewriteKind,
         };
 
         let valid_sha = "a".repeat(64);
-        let valid_ref = format!("{}{valid_sha}", tars_core::media::MEDIA_REF_PREFIX);
+        let valid_ref = format!("{}{valid_sha}", tars_app::media::MEDIA_REF_PREFIX);
 
         let user_text_and_img = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -4535,7 +4535,7 @@ mod tests {
         let brief = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "summary brief"),
-            BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
         let rec_id = "0190a000-0000-7000-8000-000000000099".to_owned();
         let record = HistoryRecord {
@@ -5475,7 +5475,7 @@ mod tests {
                 Role::User,
                 "<system-reminder>\n[permission-mode]\nMode switched to workspace-access\x1b[31m.\n</system-reminder>",
             ),
-            BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+            BlockMeta::from_source(tars_app::SYSTEM_REMINDER_SOURCE),
         );
         let multi_kind = ContextBlock::new(
             causa::runtime::new_block_id(),
@@ -5483,7 +5483,7 @@ mod tests {
                 Role::User,
                 "<system-reminder>\n[permission-mode]\nRevoked.\n\n[budget-limit]\nFinal round.\n</system-reminder>",
             ),
-            BlockMeta::from_source(tars_core::SYSTEM_REMINDER_SOURCE),
+            BlockMeta::from_source(tars_app::SYSTEM_REMINDER_SOURCE),
         );
         let kindless_scoped = ContextBlock::new(
             causa::runtime::new_block_id(),

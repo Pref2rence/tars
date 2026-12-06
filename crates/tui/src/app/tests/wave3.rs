@@ -10,7 +10,7 @@ use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SaveStatus},
     definition::Provider,
 };

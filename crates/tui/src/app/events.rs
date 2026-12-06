@@ -4,7 +4,7 @@ use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt;
 use ratatui::DefaultTerminal;
 use std::{io, time::Duration};
-use tars_core::application::ClosePolicy;
+use tars_app::application::ClosePolicy;
 
 impl App {
     pub async fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
@@ -373,7 +373,7 @@ impl App {
                             Some(trimmed.to_string())
                         };
                         if let Some(req) = entry.approval_queue.pop_front() {
-                            req.respond(tars_core::permission::ApprovalDecision::Deny {
+                            req.respond(tars_app::permission::ApprovalDecision::Deny {
                                 reason: reason_opt,
                             });
                             entry.approval_scroll = 0;
@@ -406,7 +406,7 @@ impl App {
 
             let (is_command, has_command_rules, can_save_workspace_rule) =
                 match entry.approval_queue.front().map(|req| &req.subject) {
-                    Some(tars_core::permission::ApprovalSubject::Command {
+                    Some(tars_app::permission::ApprovalSubject::Command {
                         suggested_prefixes,
                         can_save_workspace_rule,
                         ..
@@ -424,7 +424,7 @@ impl App {
             match key.code {
                 KeyCode::Enter | KeyCode::Char('y' | 'Y') if no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::Allow);
+                        req.respond(tars_app::permission::ApprovalDecision::Allow);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -432,7 +432,7 @@ impl App {
                 }
                 KeyCode::Char('1') if is_command && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::Allow);
+                        req.respond(tars_app::permission::ApprovalDecision::Allow);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -440,7 +440,7 @@ impl App {
                 }
                 KeyCode::Char('s' | 'S' | '2') if has_command_rules && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::AllowForSession);
+                        req.respond(tars_app::permission::ApprovalDecision::AllowForSession);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -448,7 +448,7 @@ impl App {
                 }
                 KeyCode::Char('w' | 'W' | '3') if can_save_workspace_rule && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::AllowInWorkspace);
+                        req.respond(tars_app::permission::ApprovalDecision::AllowInWorkspace);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -456,7 +456,7 @@ impl App {
                 }
                 KeyCode::Char('n') if no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_core::permission::ApprovalDecision::Deny { reason: None });
+                        req.respond(tars_app::permission::ApprovalDecision::Deny { reason: None });
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -707,7 +707,7 @@ impl App {
                 entry.session.as_ref().is_some_and(|s| {
                     matches!(
                         s.status().save,
-                        tars_core::application::SaveStatus::SaveBlocked { .. }
+                        tars_app::application::SaveStatus::SaveBlocked { .. }
                     )
                 }) || (entry.prepared.is_some() && entry.session.is_none())
             });
@@ -1721,14 +1721,14 @@ fn advance_or_submit_clarification(entry: &mut super::Entry) {
     }
     if let Some(clar) = entry.clarification_queue.pop_front() {
         let answers = clar.build_answers();
-        clar.respond(tars_core::permission::ClarificationDecision::Answered { answers });
+        clar.respond(tars_app::permission::ClarificationDecision::Answered { answers });
         entry.notice.clear();
     }
 }
 
 fn cancel_front_clarification(entry: &mut super::Entry) {
     if let Some(clar) = entry.clarification_queue.pop_front() {
-        clar.respond(tars_core::permission::ClarificationDecision::Cancelled {
+        clar.respond(tars_app::permission::ClarificationDecision::Cancelled {
             reason: Some("cancelled by user".into()),
         });
         entry.notice = "Clarification cancelled".into();
@@ -1808,7 +1808,7 @@ impl App {
                     all_images = false;
                     break;
                 };
-                match tars_core::media::prepare_image_from_path(&resolved) {
+                match tars_app::media::prepare_image_from_path(&resolved) {
                     Ok(image) => prepared.push(image),
                     Err(_) => {
                         all_images = false;
@@ -1822,7 +1822,7 @@ impl App {
                         "Wait for the current session operation before attaching images".into();
                     return;
                 }
-                let max = tars_core::media::MAX_IMAGES_PER_MESSAGE;
+                let max = tars_app::media::MAX_IMAGES_PER_MESSAGE;
                 if entry.pending_images.len() + prepared.len() > max {
                     entry.notice = format!(
                         "Cannot attach {} image(s): exceeds max {max} per message ({} pending)",
@@ -1835,7 +1835,7 @@ impl App {
                 let summary = if added == 1 {
                     let img = &prepared[0];
                     let name = img.name.as_deref().unwrap_or("image");
-                    let escaped_name = tars_core::permission::escape_untrusted_text(name);
+                    let escaped_name = tars_app::permission::escape_untrusted_text(name);
                     let size = crate::input::image::format_human_size(img.size_bytes);
                     format!("{escaped_name} ({}, {size})", img.media_type)
                 } else {
@@ -1898,16 +1898,16 @@ fn approval_max_scroll(entry: &super::Entry) -> usize {
         return 0;
     };
     let lines = match &request.subject {
-        tars_core::permission::ApprovalSubject::FileWrite { diff, .. } => {
-            tars_core::permission::escape_untrusted_text(diff)
+        tars_app::permission::ApprovalSubject::FileWrite { diff, .. } => {
+            tars_app::permission::escape_untrusted_text(diff)
                 .lines()
                 .count()
         }
-        tars_core::permission::ApprovalSubject::Command { .. } => {
-            tars_core::permission::command_body(&request.subject).map_or(0, |lines| lines.len())
+        tars_app::permission::ApprovalSubject::Command { .. } => {
+            tars_app::permission::command_body(&request.subject).map_or(0, |lines| lines.len())
         }
-        tars_core::permission::ApprovalSubject::McpCall { arguments, .. } => {
-            tars_core::permission::escape_untrusted_text(arguments)
+        tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
+            tars_app::permission::escape_untrusted_text(arguments)
                 .lines()
                 .count()
         }

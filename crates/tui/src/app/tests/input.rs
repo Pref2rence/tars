@@ -107,7 +107,7 @@ async fn shared_toml_populates_tui_session_and_explicit_store_wins() {
     assert_eq!(definition.retained_work_capacity, 7);
     assert_eq!(
         definition.provider,
-        tars_core::definition::Provider::Anthropic
+        tars_app::definition::Provider::Anthropic
     );
     app.event(key(KeyCode::F(2)));
     until(&mut app, |a| {
@@ -158,8 +158,8 @@ async fn workspace_session_uses_shared_resolver_and_preserves_profile_limits() {
         config
             .definition(
                 None,
-                tars_core::config::DefinitionOverrides {
-                    tools: Some(tars_core::config::parse_tools("").unwrap()),
+                tars_app::config::DefinitionOverrides {
+                    tools: Some(tars_app::config::parse_tools("").unwrap()),
                     ..Default::default()
                 },
             )
@@ -167,7 +167,7 @@ async fn workspace_session_uses_shared_resolver_and_preserves_profile_limits() {
             .tools
             .is_empty()
     );
-    assert!(tars_core::config::parse_tools("shell").is_err());
+    assert!(tars_app::config::parse_tools("shell").is_err());
 }
 
 #[test]
@@ -274,8 +274,8 @@ mcp = ['git']
     let selected = config
         .definition(
             profile.as_deref(),
-            tars_core::config::DefinitionOverrides {
-                mcp: Some(tars_core::config::parse_mcp("git,docs").unwrap()),
+            tars_app::config::DefinitionOverrides {
+                mcp: Some(tars_app::config::parse_mcp("git,docs").unwrap()),
                 ..Default::default()
             },
         )
@@ -286,8 +286,8 @@ mcp = ['git']
     let cleared = config
         .definition(
             profile.as_deref(),
-            tars_core::config::DefinitionOverrides {
-                mcp: Some(tars_core::config::parse_mcp("").unwrap()),
+            tars_app::config::DefinitionOverrides {
+                mcp: Some(tars_app::config::parse_mcp("").unwrap()),
                 ..Default::default()
             },
         )
@@ -297,22 +297,22 @@ mcp = ['git']
     let absent_err = config
         .definition(
             profile.as_deref(),
-            tars_core::config::DefinitionOverrides {
-                mcp: Some(tars_core::config::parse_mcp("absent").unwrap()),
+            tars_app::config::DefinitionOverrides {
+                mcp: Some(tars_app::config::parse_mcp("absent").unwrap()),
                 ..Default::default()
             },
         )
         .unwrap_err()
         .to_string();
     assert!(absent_err.contains("absent"));
-    assert!(tars_core::config::parse_mcp("Git").is_err());
+    assert!(tars_app::config::parse_mcp("Git").is_err());
 
     let fresh = config
         .definition(
             None,
-            tars_core::config::DefinitionOverrides {
+            tars_app::config::DefinitionOverrides {
                 model: Some("fixture-model".into()),
-                mcp: Some(tars_core::config::parse_mcp("git").unwrap()),
+                mcp: Some(tars_app::config::parse_mcp("git").unwrap()),
                 ..Default::default()
             },
         )

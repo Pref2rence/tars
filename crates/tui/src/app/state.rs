@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tars_core::application::{ManagedSession, MaterialVersion, PreparedCreate, SessionHost};
-use tars_core::permission::{
+use tars_app::application::{ManagedSession, MaterialVersion, PreparedCreate, SessionHost};
+use tars_app::permission::{
     ApprovalDecision, ApprovalOrigin, ApprovalReceiver, ApprovalRequest, ApprovalSubject,
     ClarificationAnswer, ClarificationDecision, ClarificationQuestion, ClarificationReceiver,
     ClarificationRequest, PermissionMode,
 };
-use tars_core::session::WorkRef;
+use tars_app::session::WorkRef;
 use tokio::task::JoinSet;
 
 // Limits UI-owned in-flight work/results; core separately limits active instances.
@@ -372,7 +372,7 @@ pub(crate) struct WorkspaceRulesTrustPrompt {
 
 impl WorkspaceRulesTrustPrompt {
     pub(crate) fn from_report(
-        report: &tars_core::application::WorkspaceRulesReport,
+        report: &tars_app::application::WorkspaceRulesReport,
     ) -> Option<Self> {
         if report.allow_rules.is_empty() || !report.can_trust {
             return None;
@@ -384,7 +384,7 @@ impl WorkspaceRulesTrustPrompt {
         let mut has_outside_sandbox = false;
         let mut body_lines = Vec::new();
         for rule in &report.allow_rules {
-            let prefix = tars_core::permission::escape_untrusted_text(&rule.prefix.join(" "));
+            let prefix = tars_app::permission::escape_untrusted_text(&rule.prefix.join(" "));
             if rule.outside_sandbox {
                 has_outside_sandbox = true;
                 body_lines.push(WorkspaceTrustLine {
@@ -408,7 +408,7 @@ impl WorkspaceRulesTrustPrompt {
                 text: "Changes since last trusted version:".into(),
             });
             for line in diff.lines() {
-                let escaped = tars_core::permission::escape_untrusted_text(line);
+                let escaped = tars_app::permission::escape_untrusted_text(line);
                 let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
                     WorkspaceTrustLineKind::DiffAdd
                 } else if escaped.starts_with('-') && !escaped.starts_with("---") {
@@ -442,7 +442,7 @@ pub(crate) struct WorkspaceAgentsTrustPrompt {
 }
 
 impl WorkspaceAgentsTrustPrompt {
-    pub(crate) fn from_report(report: &tars_core::agents::WorkspaceAgentsReport) -> Option<Self> {
+    pub(crate) fn from_report(report: &tars_app::agents::WorkspaceAgentsReport) -> Option<Self> {
         if report.trusted || report.untrusted_agents.is_empty() || !report.can_trust {
             return None;
         }
@@ -452,7 +452,7 @@ impl WorkspaceAgentsTrustPrompt {
             .unwrap_or_else(|| std::path::PathBuf::from(".tars/agents"));
         let mut body_lines = Vec::with_capacity(report.untrusted_agents.len());
         for name in &report.untrusted_agents {
-            let escaped = tars_core::permission::escape_untrusted_text(name);
+            let escaped = tars_app::permission::escape_untrusted_text(name);
             body_lines.push(WorkspaceTrustLine {
                 kind: WorkspaceTrustLineKind::Rule,
                 text: format!("  agent: {escaped}"),
@@ -469,8 +469,8 @@ impl WorkspaceAgentsTrustPrompt {
             });
             for diag in &report.diagnostics {
                 let path =
-                    tars_core::permission::escape_untrusted_text(&diag.path.display().to_string());
-                let msg = tars_core::permission::escape_untrusted_text(&diag.message);
+                    tars_app::permission::escape_untrusted_text(&diag.path.display().to_string());
+                let msg = tars_app::permission::escape_untrusted_text(&diag.message);
                 body_lines.push(WorkspaceTrustLine {
                     kind: WorkspaceTrustLineKind::Plain,
                     text: format!("  {path}: {msg}"),
@@ -496,8 +496,8 @@ pub(crate) struct WorkspaceMcpTrustPrompt {
 
 impl WorkspaceMcpTrustPrompt {
     pub(crate) fn from_open(
-        report: &tars_core::WorkspaceMcpReport,
-        prompt: Option<&tars_core::WorkspaceMcpTrustPrompt>,
+        report: &tars_app::WorkspaceMcpReport,
+        prompt: Option<&tars_app::WorkspaceMcpTrustPrompt>,
     ) -> Option<Self> {
         let prompt = prompt?;
         if report.trusted {
@@ -516,7 +516,7 @@ impl WorkspaceMcpTrustPrompt {
                 kind: WorkspaceTrustLineKind::RuleOutsideSandbox,
                 text: format!(
                     "  error: {}",
-                    tars_core::permission::escape_untrusted_text(reason)
+                    tars_app::permission::escape_untrusted_text(reason)
                 ),
             });
             body_lines.push(WorkspaceTrustLine {
@@ -525,22 +525,22 @@ impl WorkspaceMcpTrustPrompt {
             });
         }
         for server in &prompt.servers {
-            let id = tars_core::permission::escape_untrusted_text(&server.id);
+            let id = tars_app::permission::escape_untrusted_text(&server.id);
             let (transport, target) = if let Some(cmd) = &server.command {
-                let cmd_esc = tars_core::permission::escape_untrusted_text(cmd);
+                let cmd_esc = tars_app::permission::escape_untrusted_text(cmd);
                 let target = if server.args.is_empty() {
                     cmd_esc
                 } else {
                     let args: Vec<String> = server
                         .args
                         .iter()
-                        .map(|a| tars_core::permission::escape_untrusted_text(a))
+                        .map(|a| tars_app::permission::escape_untrusted_text(a))
                         .collect();
                     format!("{cmd_esc} {}", args.join(" "))
                 };
                 ("stdio", target)
             } else if let Some(url) = &server.url {
-                ("http", tars_core::permission::escape_untrusted_text(url))
+                ("http", tars_app::permission::escape_untrusted_text(url))
             } else {
                 ("unknown", String::new())
             };
@@ -549,16 +549,16 @@ impl WorkspaceMcpTrustPrompt {
                 text: format!("  server: {id} ({transport}) -> {target}"),
             });
             let approval = match server.approval {
-                tars_core::definition::McpApproval::Prompt => "prompt",
-                tars_core::definition::McpApproval::Writes => "writes",
-                tars_core::definition::McpApproval::Approve => "approve",
+                tars_app::definition::McpApproval::Prompt => "prompt",
+                tars_app::definition::McpApproval::Writes => "writes",
+                tars_app::definition::McpApproval::Approve => "approve",
             };
             let mut details = vec![format!("approval={approval}")];
             if !server.env.is_empty() {
                 let keys: Vec<String> = server
                     .env
                     .keys()
-                    .map(|k| tars_core::permission::escape_untrusted_text(k))
+                    .map(|k| tars_app::permission::escape_untrusted_text(k))
                     .collect();
                 details.push(format!("env=[{}]", keys.join(", ")));
             }
@@ -566,7 +566,7 @@ impl WorkspaceMcpTrustPrompt {
                 let keys: Vec<String> = server
                     .headers
                     .keys()
-                    .map(|k| tars_core::permission::escape_untrusted_text(k))
+                    .map(|k| tars_app::permission::escape_untrusted_text(k))
                     .collect();
                 details.push(format!("headers=[{}]", keys.join(", ")));
             }
@@ -588,7 +588,7 @@ impl WorkspaceMcpTrustPrompt {
                 text: "Changes since last trusted version:".into(),
             });
             for line in diff.lines() {
-                let escaped = tars_core::permission::escape_untrusted_text(line);
+                let escaped = tars_app::permission::escape_untrusted_text(line);
                 let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
                     WorkspaceTrustLineKind::DiffAdd
                 } else if escaped.starts_with('-') && !escaped.starts_with("---") {
@@ -662,7 +662,7 @@ pub(crate) struct UserShellCard {
 
 impl UserShellCard {
     pub(crate) fn from_result(
-        result: &tars_core::application::UserShellResult,
+        result: &tars_app::application::UserShellResult,
         silent: bool,
         view_width: u16,
         theme: &crate::render::theme::Theme,
@@ -670,7 +670,7 @@ impl UserShellCard {
         let escaped_lines = result
             .output
             .lines()
-            .map(tars_core::permission::escape_untrusted_text)
+            .map(tars_app::permission::escape_untrusted_text)
             .collect();
         let mut card = Self {
             command: result.command.clone(),
@@ -700,7 +700,7 @@ impl UserShellCard {
     ) -> Self {
         let escaped_lines = error
             .lines()
-            .map(tars_core::permission::escape_untrusted_text)
+            .map(tars_app::permission::escape_untrusted_text)
             .collect();
         let mut card = Self {
             command,
@@ -731,7 +731,7 @@ impl UserShellCard {
         let target_width = usize::from(view_width.max(24));
         let cmd = crate::transcript::display_single_line(&self.command);
         let (glyph, tone_color, status_text) = if let Some(bg_id) = &self.background_command_id {
-            let escaped_id = tars_core::permission::escape_untrusted_text(bg_id);
+            let escaped_id = tars_app::permission::escape_untrusted_text(bg_id);
             (
                 ui_theme::TOOL_OK_GLYPH,
                 theme.warn,
@@ -885,14 +885,14 @@ pub(crate) struct QueuedPrompt {
     /// Text body of the prompt (may be empty for image-only prompts).
     pub text: String,
     /// Verified raster images attached to this prompt.
-    pub images: Vec<tars_core::media::PreparedImage>,
+    pub images: Vec<tars_app::media::PreparedImage>,
 }
 
 impl QueuedPrompt {
     /// Create a queued prompt with text and/or attached images.
     pub(crate) fn new(
         text: impl Into<String>,
-        images: Vec<tars_core::media::PreparedImage>,
+        images: Vec<tars_app::media::PreparedImage>,
     ) -> Self {
         Self {
             text: text.into(),
@@ -954,7 +954,7 @@ pub(crate) struct Entry {
     pub profile: Option<String>,
     pub updated_at_ms: u64,
     pub prompt_cache: bool,
-    pub code_execution: Option<tars_core::definition::CodeExecutionSettings>,
+    pub code_execution: Option<tars_app::definition::CodeExecutionSettings>,
     pub workspace_root: Option<std::path::PathBuf>,
     pub session: Option<ManagedSession>,
     pub(super) prepared: Option<PreparedCreate>,
@@ -965,7 +965,7 @@ pub(crate) struct Entry {
     pub(crate) turn_started_at: Option<Instant>,
     pub(crate) queued_prompts: VecDeque<QueuedPrompt>,
     pub(crate) queue_paused: bool,
-    pub(crate) pending_images: Vec<tars_core::media::PreparedImage>,
+    pub(crate) pending_images: Vec<tars_app::media::PreparedImage>,
     pub(crate) next_clipboard_image_seq: usize,
     pub execution: String,
     pub status: String,
@@ -1030,9 +1030,9 @@ pub(crate) struct Entry {
     pub(crate) workspace_rules_trust: Option<WorkspaceRulesTrustPrompt>,
     pub(crate) workspace_agents_trust: Option<WorkspaceAgentsTrustPrompt>,
     pub(crate) workspace_mcp_trust: Option<WorkspaceMcpTrustPrompt>,
-    pub(crate) mcp_servers: Vec<tars_core::McpServerStatus>,
+    pub(crate) mcp_servers: Vec<tars_app::McpServerStatus>,
     pub(super) session_events_rx:
-        Option<tokio::sync::broadcast::Receiver<Arc<tars_core::events::SessionEvent>>>,
+        Option<tokio::sync::broadcast::Receiver<Arc<tars_app::events::SessionEvent>>>,
     pub(crate) active_bg_count: usize,
     pub(crate) child_progress: Vec<ChildAgentLiveState>,
     pub(crate) known_agent_names: HashMap<String, String>,
@@ -1050,7 +1050,7 @@ pub(crate) struct Entry {
 }
 impl Entry {
     pub(super) fn new(id: String, model: String) -> Self {
-        let updated_at_ms = tars_core::created_at_from_id(&id).unwrap_or(0);
+        let updated_at_ms = tars_app::created_at_from_id(&id).unwrap_or(0);
         Self {
             key: Key { id, generation: 0 },
             title: None,
@@ -1314,7 +1314,7 @@ impl Entry {
             })
             .unwrap_or(self.prompt_cache)
     }
-    pub fn code_execution(&self) -> Option<tars_core::definition::CodeExecutionSettings> {
+    pub fn code_execution(&self) -> Option<tars_app::definition::CodeExecutionSettings> {
         self.session
             .as_ref()
             .and_then(|s| {
@@ -1381,7 +1381,7 @@ impl Entry {
             return;
         };
         let target_width = view_width.max(24);
-        let escaped = tars_core::permission::escape_untrusted_text(error);
+        let escaped = tars_app::permission::escape_untrusted_text(error);
         let indent = [ratatui::text::Span::raw("  ")];
         let mut lines = Vec::new();
         for raw_line in escaped.split('\n') {
@@ -1588,7 +1588,7 @@ pub(crate) enum Confirmation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtPopupState {
     pub(crate) query: String,
-    pub(crate) candidates: Vec<tars_core::workspace::WorkspacePathCandidate>,
+    pub(crate) candidates: Vec<tars_app::workspace::WorkspacePathCandidate>,
     pub(crate) selected: usize,
     pub(crate) line_idx: usize,
     pub(crate) token_start: usize,
@@ -1701,9 +1701,9 @@ pub(crate) struct App {
     /// The probed sandbox, kept for `/status`.
     pub(crate) sandbox: Option<super::startup::SandboxCheck>,
     /// Raw 5-dimension sandbox status reused by `/doctor` without re-probing.
-    pub(crate) sandbox_status: Option<tars_core::sandbox::SandboxStatus>,
+    pub(crate) sandbox_status: Option<tars_app::sandbox::SandboxStatus>,
     /// The resolved external tools bound to every session host this TUI opens.
-    pub(crate) external_tools: Option<tars_core::external_tools::ExternalTools>,
+    pub(crate) external_tools: Option<tars_app::external_tools::ExternalTools>,
     /// Why search cannot work, when the startup check found a reason.
     pub(crate) search_reason: Option<String>,
     /// User-level permissions file path (`~/.tars/permissions.toml`), or `None` when `--no-config`.
@@ -1747,7 +1747,7 @@ pub(crate) struct App {
     /// In-conversation search bar state (`/find` / `Ctrl+F`).
     pub(crate) find: Option<FindState>,
     /// Cached cross-session persistent prompt history (newest-first).
-    pub(crate) history_cache: Vec<tars_core::application::PromptHistoryItem>,
+    pub(crate) history_cache: Vec<tars_app::application::PromptHistoryItem>,
     /// Workspace root used when loading `history_cache`.
     pub(crate) history_cache_workspace: Option<PathBuf>,
     /// Monotonic sequence guarding out-of-order `PromptHistoryLoaded` replies.
@@ -1765,7 +1765,7 @@ pub(crate) struct App {
     /// Tracks trust cards that already emitted an activation notification.
     pub(super) notified_workspace_trust: HashSet<(String, u64, VisibleWorkspaceTrustKind)>,
     /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
-    pub(crate) custom_commands: tars_core::commands::CommandDiscovery,
+    pub(crate) custom_commands: tars_app::commands::CommandDiscovery,
     /// Remembered interactive `reasoning_effort` preferences keyed by model identifier.
     pub(crate) model_reasoning_preferences: std::collections::BTreeMap<String, String>,
     /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
@@ -1882,7 +1882,7 @@ impl App {
             notification_mode: crate::terminal::NotificationMode::from_env(),
             notification_sink: None,
             notified_workspace_trust: HashSet::new(),
-            custom_commands: tars_core::commands::CommandDiscovery::default(),
+            custom_commands: tars_app::commands::CommandDiscovery::default(),
             model_reasoning_preferences: std::collections::BTreeMap::new(),
             provider_config_generation: 0,
             theme_mode,

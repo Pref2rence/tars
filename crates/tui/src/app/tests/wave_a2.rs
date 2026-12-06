@@ -8,7 +8,7 @@ use crate::{
 use causa::kernel::{InvocationId, RoundId, TurnId};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
-use tars_core::{
+use tars_app::{
     application::{PreparedCreate, SaveStatus, SpawnAgentOutcome, SpawnAgentRequest},
     definition::ChildNarrowingRequest,
     events::{
@@ -220,7 +220,7 @@ async fn persistent_prompt_history_seeding_ctrl_r_search_and_retry_conflict_guar
     std::fs::create_dir_all(&ws_b).unwrap();
 
     // Pre-populate SQLite prompt history across two workspaces.
-    let pre_host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    let pre_host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     pre_host
         .record_prompt_history(Some(ws_a.clone()), "oldest in alpha".into())
         .await

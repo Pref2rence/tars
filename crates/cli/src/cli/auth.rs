@@ -6,9 +6,9 @@ use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tars_core::config::{CredentialsStore, credentials_path_for_config};
-use tars_core::definition::valid_credential_name;
-use tars_core::permission::escape_untrusted_text;
+use tars_app::config::{CredentialsStore, credentials_path_for_config};
+use tars_app::definition::valid_credential_name;
+use tars_app::permission::escape_untrusted_text;
 
 const MAX_STDIN_SECRET_BYTES: usize = 16 * 1024;
 

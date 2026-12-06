@@ -3,10 +3,10 @@ use crate::cli::output_format::{OutputFormat, OutputFormatBuilder};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use tars_core::application::RewindMode;
-use tars_core::definition::SessionDefinition;
-use tars_core::external_tools::ExternalTools;
-use tars_core::permission::escape_untrusted_text;
+use tars_app::application::RewindMode;
+use tars_app::definition::SessionDefinition;
+use tars_app::external_tools::ExternalTools;
+use tars_app::permission::escape_untrusted_text;
 
 pub(crate) enum ExportMaterialsTarget {
     Record(PathBuf),
@@ -38,7 +38,7 @@ pub(crate) enum SessionCommand {
         definition: Box<SessionDefinition>,
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
-        model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+        model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,
@@ -53,7 +53,7 @@ pub(crate) enum SessionCommand {
         id: String,
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
-        model_profiles: std::collections::BTreeMap<String, tars_core::agents::ModelProfile>,
+        model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,
@@ -62,7 +62,7 @@ pub(crate) enum SessionCommand {
         input: Option<String>,
         stdin: bool,
         images: Vec<PathBuf>,
-        permission_mode: Option<tars_core::permission::PermissionMode>,
+        permission_mode: Option<tars_app::permission::PermissionMode>,
         recovery_dir: PathBuf,
         output_format: OutputFormat,
     },
@@ -664,7 +664,7 @@ impl SessionCommand {
                 let permission_mode = string("--permission-mode")?
                     .map(|value| {
                         value
-                            .parse::<tars_core::permission::PermissionMode>()
+                            .parse::<tars_app::permission::PermissionMode>()
                             .map_err(|_| "--permission-mode must be read-only, ask, workspace-access, or full-access".to_owned())
                     })
                     .transpose()?;

@@ -321,13 +321,13 @@ fn us10_cli_session_show_text_contains_session_usage_lines() {
     assert!(text_out.status.success(), "{text_out:?}");
     let stdout_text = String::from_utf8_lossy(&text_out.stdout);
 
-    // Open session using tars_core directly to get SessionUsage and call session_usage_lines
+    // Open session using tars_app directly to get SessionUsage and call session_usage_lines
     let rt = tokio::runtime::Runtime::new().unwrap();
     let expected_lines = rt.block_on(async {
-        let host = tars_core::application::SessionHost::new(Some(store.clone()));
+        let host = tars_app::application::SessionHost::new(Some(store.clone()));
         let session = host.open(id.into()).await.unwrap();
         let usage = session.session_usage().unwrap();
-        tars_core::usage::session_usage_lines(&usage)
+        tars_app::usage::session_usage_lines(&usage)
     });
 
     for line in expected_lines {

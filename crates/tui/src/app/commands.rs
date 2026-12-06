@@ -1,14 +1,14 @@
 use super::{App, Confirmation};
 use crate::input;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use tars_core::application::ClosePolicy;
+use tars_app::application::ClosePolicy;
 
 /// One flattened `(profile, model)` option shown in [`Panel::Models`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModelChoice {
     pub(crate) profile_name: String,
     pub(crate) model_id: String,
-    pub(crate) provider: tars_core::definition::Provider,
+    pub(crate) provider: tars_app::definition::Provider,
     pub(crate) is_default_in_profile: bool,
 }
 
@@ -54,7 +54,7 @@ pub(crate) enum Panel {
 
 /// The `/status` line for the probed command sandbox, with its own vocabulary
 /// and no UI reinterpretation.
-pub(super) fn command_status_line(status: &tars_core::sandbox::SandboxStatus) -> String {
+pub(super) fn command_status_line(status: &tars_app::sandbox::SandboxStatus) -> String {
     format!("Commands: {status}")
 }
 
@@ -174,7 +174,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 pub(crate) enum SlashCommandKind {
     Builtin(usize),
     Custom {
-        scope: tars_core::commands::CommandScope,
+        scope: tars_app::commands::CommandScope,
         body: String,
     },
     Skill {
@@ -381,7 +381,7 @@ impl App {
         let workspace_trusted = workspace_root
             .as_deref()
             .is_some_and(|ws| self.is_workspace_trusted_cached(ws));
-        self.custom_commands = tars_core::commands::CommandDiscovery::discover(
+        self.custom_commands = tars_app::commands::CommandDiscovery::discover(
             config_dir.as_deref(),
             workspace_root.as_deref(),
             workspace_trusted,
@@ -587,12 +587,12 @@ impl App {
                         if let Some(session) = &entry.session {
                             let current_mode = session
                                 .permission_mode()
-                                .map_or(tars_core::permission::PermissionMode::Ask, |(m, _)| m);
+                                .map_or(tars_app::permission::PermissionMode::Ask, |(m, _)| m);
                             let selected_idx = match current_mode {
-                                tars_core::permission::PermissionMode::ReadOnly => 0,
-                                tars_core::permission::PermissionMode::Ask => 1,
-                                tars_core::permission::PermissionMode::WorkspaceAccess => 2,
-                                tars_core::permission::PermissionMode::FullAccess => 3,
+                                tars_app::permission::PermissionMode::ReadOnly => 0,
+                                tars_app::permission::PermissionMode::Ask => 1,
+                                tars_app::permission::PermissionMode::WorkspaceAccess => 2,
+                                tars_app::permission::PermissionMode::FullAccess => 3,
                             };
                             self.panel = Some(Panel::ModeSelect {
                                 selected: selected_idx,
@@ -605,7 +605,7 @@ impl App {
                         self.notice = "Open a session first to change its permission mode".into();
                     }
                 } else {
-                    match arg.parse::<tars_core::permission::PermissionMode>() {
+                    match arg.parse::<tars_app::permission::PermissionMode>() {
                         Ok(mode) => {
                             self.apply_permission_mode(mode);
                         }
@@ -732,12 +732,12 @@ impl App {
                         .as_ref()
                         .and_then(|session| session.session_usage())
                     {
-                        lines.extend(tars_core::usage::session_usage_lines(&usage));
+                        lines.extend(tars_app::usage::session_usage_lines(&usage));
                     }
                     if let Some(session) = entry.session.as_ref() {
                         let effort_label = session
                             .reasoning_effort()
-                            .map(|effort| tars_core::permission::escape_untrusted_text(&effort))
+                            .map(|effort| tars_app::permission::escape_untrusted_text(&effort))
                             .unwrap_or_else(|| "Default".to_owned());
                         lines.push(format!("Reasoning effort: {effort_label}"));
                         let agents = session.list_agents();
@@ -761,8 +761,8 @@ impl App {
                                 .unwrap_or(viewed_id.as_str());
                             lines.push(format!(
                                 "Viewing agent: {} ({})",
-                                tars_core::permission::escape_untrusted_text(label),
-                                tars_core::permission::escape_untrusted_text(viewed_id),
+                                tars_app::permission::escape_untrusted_text(label),
+                                tars_app::permission::escape_untrusted_text(viewed_id),
                             ));
                         }
                     }
@@ -936,12 +936,12 @@ impl App {
             }
             if let Some(next) = entry.queued_prompts.pop_front() {
                 if entry.pending_images.len() + next.images.len()
-                    > tars_core::media::MAX_IMAGES_PER_MESSAGE
+                    > tars_app::media::MAX_IMAGES_PER_MESSAGE
                 {
                     entry.queued_prompts.push_front(next);
                     entry.notice = format!(
                         "Cannot pop queued prompt: exceeds max {} images per message",
-                        tars_core::media::MAX_IMAGES_PER_MESSAGE
+                        tars_app::media::MAX_IMAGES_PER_MESSAGE
                     );
                     self.dirty = true;
                     return;
@@ -1003,7 +1003,7 @@ impl App {
             } else {
                 for (idx, img) in entry.pending_images.iter().enumerate() {
                     let name = img.name.as_deref().unwrap_or("image");
-                    let escaped_name = tars_core::permission::escape_untrusted_text(name);
+                    let escaped_name = tars_app::permission::escape_untrusted_text(name);
                     let size = crate::input::image::format_human_size(img.size_bytes);
                     lines.push(format!(
                         "{}. {escaped_name} ({}, {size})",
@@ -1065,7 +1065,7 @@ impl App {
                         let label = img.name.as_deref().unwrap_or("image");
                         entry.notice = format!(
                             "Removed pending image #{n} ({}) ({} remaining)",
-                            tars_core::permission::escape_untrusted_text(label),
+                            tars_app::permission::escape_untrusted_text(label),
                             entry.pending_images.len()
                         );
                         self.refresh_viewport_height();
@@ -1087,10 +1087,10 @@ impl App {
             return removed;
         }
 
-        if entry.pending_images.len() >= tars_core::media::MAX_IMAGES_PER_MESSAGE {
+        if entry.pending_images.len() >= tars_app::media::MAX_IMAGES_PER_MESSAGE {
             entry.notice = format!(
                 "Cannot attach image: max {} images per message",
-                tars_core::media::MAX_IMAGES_PER_MESSAGE
+                tars_app::media::MAX_IMAGES_PER_MESSAGE
             );
             self.dirty = true;
             return false;
@@ -1112,16 +1112,16 @@ impl App {
         else {
             entry.notice = format!(
                 "Invalid image path: {}",
-                tars_core::permission::escape_untrusted_text(&parsed)
+                tars_app::permission::escape_untrusted_text(&parsed)
             );
             self.dirty = true;
             return false;
         };
 
-        match tars_core::media::prepare_image_from_path(&resolved) {
+        match tars_app::media::prepare_image_from_path(&resolved) {
             Ok(prepared) => {
                 let name = prepared.name.as_deref().unwrap_or("image");
-                let escaped_name = tars_core::permission::escape_untrusted_text(name);
+                let escaped_name = tars_app::permission::escape_untrusted_text(name);
                 let size = crate::input::image::format_human_size(prepared.size_bytes);
                 let media_type = prepared.media_type;
                 entry.pending_images.push(prepared);
@@ -1136,7 +1136,7 @@ impl App {
             Err(error) => {
                 entry.notice = format!(
                     "Failed to attach image: {}",
-                    tars_core::permission::escape_untrusted_text(&error.to_string())
+                    tars_app::permission::escape_untrusted_text(&error.to_string())
                 );
                 self.dirty = true;
                 false
@@ -1162,7 +1162,7 @@ impl App {
             let mut lines = Vec::new();
             let user_path_label = match &self.user_rules_path {
                 Some(path) => {
-                    tars_core::permission::escape_untrusted_text(&path.display().to_string())
+                    tars_app::permission::escape_untrusted_text(&path.display().to_string())
                 }
                 None => "(disabled via --no-config)".into(),
             };
@@ -1178,7 +1178,7 @@ impl App {
             lines.push(String::new());
             let ws_path_label = match &report.workspace_rules.file_path {
                 Some(path) => {
-                    tars_core::permission::escape_untrusted_text(&path.display().to_string())
+                    tars_app::permission::escape_untrusted_text(&path.display().to_string())
                 }
                 None => "(no workspace)".into(),
             };
@@ -1298,7 +1298,7 @@ impl App {
                 .reasoning_effort;
             let current_label = effective
                 .as_deref()
-                .map(tars_core::permission::escape_untrusted_text)
+                .map(tars_app::permission::escape_untrusted_text)
                 .unwrap_or_else(|| "unset".to_owned());
             let source_note = if effective == default_effort {
                 "default"
@@ -1465,7 +1465,7 @@ impl App {
                 self.command(*idx, clean);
             }
             SlashCommandKind::Custom { body, .. } => {
-                let expanded = tars_core::commands::expand_command_template(body, raw_args);
+                let expanded = tars_app::commands::expand_command_template(body, raw_args);
                 if expanded.trim().is_empty() {
                     if clear_editor_on_submit {
                         *self.active_editor_mut() = input::editor();
@@ -1476,7 +1476,7 @@ impl App {
                     }
                     self.set_active_notice(format!(
                         "Custom command '/{}' expanded to an empty prompt.",
-                        tars_core::permission::escape_untrusted_text(&item.name)
+                        tars_app::permission::escape_untrusted_text(&item.name)
                     ));
                     return;
                 }
@@ -1508,7 +1508,7 @@ impl App {
         if !skills.iter().any(|skill| skill.name == skill_name) {
             self.set_active_notice(format!(
                 "Unknown skill '{}'.",
-                tars_core::permission::escape_untrusted_text(skill_name)
+                tars_app::permission::escape_untrusted_text(skill_name)
             ));
             return None;
         }
@@ -1606,7 +1606,7 @@ impl App {
         };
         let lines = summary
             .lines()
-            .map(|line| tars_core::permission::escape_untrusted_text(line).replace('\t', "    "))
+            .map(|line| tars_app::permission::escape_untrusted_text(line).replace('\t', "    "))
             .collect();
         self.panel = Some(Panel::Info {
             title: "Context summary · full text".into(),
@@ -1634,8 +1634,8 @@ impl App {
                     scroll: 0,
                 });
             }
-            Err(tars_core::application::ApplicationError::Session(
-                tars_core::session::SessionError::Busy { .. },
+            Err(tars_app::application::ApplicationError::Session(
+                tars_app::session::SessionError::Busy { .. },
             )) => {
                 self.notice = "Context breakdown is unavailable while a turn is running.".into();
             }
@@ -1859,11 +1859,11 @@ impl App {
                 unreachable!("repair, provider, rewind, and mcp keys handled separately")
             }
             Panel::ModeSelect { selected } => {
-                const MODES: [tars_core::permission::PermissionMode; 4] = [
-                    tars_core::permission::PermissionMode::ReadOnly,
-                    tars_core::permission::PermissionMode::Ask,
-                    tars_core::permission::PermissionMode::WorkspaceAccess,
-                    tars_core::permission::PermissionMode::FullAccess,
+                const MODES: [tars_app::permission::PermissionMode; 4] = [
+                    tars_app::permission::PermissionMode::ReadOnly,
+                    tars_app::permission::PermissionMode::Ask,
+                    tars_app::permission::PermissionMode::WorkspaceAccess,
+                    tars_app::permission::PermissionMode::FullAccess,
                 ];
                 match key.code {
                     KeyCode::Up => *selected = selected.saturating_sub(1),
@@ -1937,7 +1937,7 @@ impl App {
                             } else if let Some(entry) = self.entries.get_mut(self.selected) {
                                 entry.notice = format!(
                                     "Agent {} has no running operation",
-                                    tars_core::permission::escape_untrusted_text(&agent.name)
+                                    tars_app::permission::escape_untrusted_text(&agent.name)
                                 );
                             }
                         }
@@ -2170,7 +2170,7 @@ impl App {
                     } else {
                         format!(
                             "Unknown command '/{}' · edit query or Esc to dismiss",
-                            tars_core::permission::escape_untrusted_text(token)
+                            tars_app::permission::escape_untrusted_text(token)
                         )
                     };
                     self.set_active_notice(msg);
@@ -2254,11 +2254,11 @@ impl App {
         let label = match entry.title() {
             Some(title) => format!(
                 "{} ({short})",
-                tars_core::permission::escape_untrusted_text(&title)
+                tars_app::permission::escape_untrusted_text(&title)
             ),
             None => format!(
                 "{} ({short})",
-                tars_core::permission::escape_untrusted_text(entry.model())
+                tars_app::permission::escape_untrusted_text(entry.model())
             ),
         };
         let id = entry.id().to_owned();
@@ -2296,13 +2296,13 @@ fn build_spilled_tool_item(
     builder.finish()
 }
 
-fn format_rule_entry(rule: &tars_core::permission::CommandRule) -> String {
+fn format_rule_entry(rule: &tars_app::permission::CommandRule) -> String {
     let decision = match rule.decision {
-        tars_core::permission::RuleDecision::Allow => "allow",
-        tars_core::permission::RuleDecision::Ask => "ask",
-        tars_core::permission::RuleDecision::Deny => "deny",
+        tars_app::permission::RuleDecision::Allow => "allow",
+        tars_app::permission::RuleDecision::Ask => "ask",
+        tars_app::permission::RuleDecision::Deny => "deny",
     };
-    let prefix = tars_core::permission::escape_untrusted_text(&rule.prefix.join(" "));
+    let prefix = tars_app::permission::escape_untrusted_text(&rule.prefix.join(" "));
     if rule.outside_sandbox {
         format!("{decision}: {prefix} [outside_sandbox]")
     } else {
@@ -2335,7 +2335,7 @@ fn format_status_label(raw: &str) -> String {
     }
 }
 
-fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> Vec<String> {
+fn context_breakdown_lines(breakdown: &tars_app::compact::ContextBreakdown) -> Vec<String> {
     const BAR_WIDTH: u64 = 24;
     let total = breakdown.total_estimated_tokens;
     let mut lines = Vec::new();
@@ -2401,8 +2401,8 @@ fn context_breakdown_lines(breakdown: &tars_core::compact::ContextBreakdown) -> 
 }
 
 fn auto_compact_lines(
-    settings: &tars_core::application::CompactionSettings,
-    usage: Option<tars_core::application::ContextUsage>,
+    settings: &tars_app::application::CompactionSettings,
+    usage: Option<tars_app::application::ContextUsage>,
 ) -> Vec<String> {
     let mut lines = vec![
         format!(

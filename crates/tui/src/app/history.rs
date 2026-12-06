@@ -12,7 +12,7 @@ use crate::transcript::{Rows, Transcript, TranscriptSegment};
 use causa::kernel::{BlockId, ContextBlock};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tars_core::compact::{
+use tars_app::compact::{
     BlockStatus, ExpansionCursor, ExpansionStep, HistoryRecord, HistoryRecordEntry, HistoryTrigger,
 };
 
@@ -502,7 +502,7 @@ impl super::Entry {
 mod tests {
     use super::*;
     use causa::kernel::Role;
-    use tars_core::compact::{RangeReplacement, RewriteKind};
+    use tars_app::compact::{RangeReplacement, RewriteKind};
 
     const OLDER: &str = "0190a000-0000-7000-8000-000000000001";
     const NEWER: &str = "0190a000-0000-7000-8000-000000000002";
@@ -1147,7 +1147,7 @@ mod tests {
         let brief_a = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "brief A"),
-            causa::kernel::BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
         let sum_record = HistoryRecord {
             format: "tars-history-v1.2".into(),
@@ -1196,7 +1196,7 @@ mod tests {
         let brief_b = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "brief B"),
-            causa::kernel::BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
         let later_sum = HistoryRecord {
             format: "tars-history-v1.2".into(),
@@ -1344,7 +1344,7 @@ mod tests {
         let brief_b = ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::text(Role::User, "brief B"),
-            causa::kernel::BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+            causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
         );
         let sum_record = HistoryRecord {
             format: "tars-history-v1.2".into(),

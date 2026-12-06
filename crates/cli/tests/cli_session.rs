@@ -704,7 +704,7 @@ fn completed_work_save_failure_exports_actual_recovery_and_reports_export_failur
             assert!(result["recovery_error"].is_null());
             let path = Path::new(result["recovery_file"].as_str().unwrap());
             assert_eq!(path.parent().unwrap(), recovery);
-            let material = tars_core::material::load(path).unwrap();
+            let material = tars_app::material::load(path).unwrap();
             assert_eq!(material.blocks().len(), 6);
             let serialized = serde_json::to_string(&material).unwrap();
             assert!(serialized.contains("unsaved actual input"));
@@ -826,7 +826,7 @@ fn second_sigint_abandons_a_blocked_save_and_exports_importable_recovery() {
     assert_eq!(result["recovery_importable"], true);
     let path = Path::new(result["recovery_file"].as_str().unwrap());
     assert_eq!(path.parent().unwrap(), recovery);
-    let materials = tars_core::material::load(path).unwrap();
+    let materials = tars_app::material::load(path).unwrap();
     assert_eq!(materials.blocks().len(), 6);
 
     let imported_store = folder.path().join("imported");
@@ -940,7 +940,7 @@ fn create_initial_save_failure_exports_recovery_to_the_selected_directory() {
         causa::runtime::new_block_id(),
         BlockContent::text(
             Role::User,
-            "x".repeat(tars_core::material::MAX_IMPORT_BYTES - 64 * 1024),
+            "x".repeat(tars_app::material::MAX_IMPORT_BYTES - 64 * 1024),
         ),
         Default::default(),
     )])
@@ -950,7 +950,7 @@ fn create_initial_save_failure_exports_recovery_to_the_selected_directory() {
     drop(file);
     drop(context);
     assert!(
-        std::fs::metadata(&material).unwrap().len() <= tars_core::material::MAX_IMPORT_BYTES as u64
+        std::fs::metadata(&material).unwrap().len() <= tars_app::material::MAX_IMPORT_BYTES as u64
     );
 
     let recovery = folder.path().join("initial-recovery");
@@ -991,7 +991,7 @@ fn create_initial_save_failure_exports_recovery_to_the_selected_directory() {
     assert_eq!(value["recovery_importable"], true, "{value}");
     let path = Path::new(value["recovery_file"].as_str().unwrap());
     assert_eq!(path.parent().unwrap(), recovery);
-    let restored = tars_core::material::load(path).unwrap();
+    let restored = tars_app::material::load(path).unwrap();
     assert_eq!(restored.blocks().len(), 4);
 }
 
@@ -1092,7 +1092,7 @@ fn cli_import_legacy_imports_v2_4_history_artifacts_and_rejects_duplicates_or_mi
     let brief_block = causa::kernel::ContextBlock::new(
         causa::runtime::new_block_id(),
         causa::kernel::BlockContent::text(causa::kernel::Role::User, "imported brief"),
-        causa::kernel::BlockMeta::from_source(tars_core::compact::SUMMARY_SOURCE),
+        causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
     );
     let user_block = causa::kernel::ContextBlock::new(
         causa::runtime::new_block_id(),

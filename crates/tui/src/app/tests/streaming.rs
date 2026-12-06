@@ -10,7 +10,7 @@ use causa::kernel::{InvocationId, RoundId, TurnId};
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use tars_core::session::{ProgressUpdate, WorkProgress, WorkRef};
+use tars_app::session::{ProgressUpdate, WorkProgress, WorkRef};
 use tokio::sync::broadcast;
 
 type Sender = broadcast::Sender<Arc<WorkProgress>>;
@@ -832,7 +832,7 @@ fn ep01_ep02_ep03_ep04_multi_round_episode_merges_thinking_folds_reads_and_close
         BlockContent, BlockMeta, ContentPart, Role, SealedPart, TextPayload, ToolCallPayload,
         ToolOutput, ToolResultPayload, ToolResultStatus,
     };
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -1035,7 +1035,7 @@ fn long_multibyte_chinese_stream_without_blank_lines_never_panics() {
 #[test]
 fn preview_lost_without_text_does_not_show_streaming_banner_or_blank_gap_before_child() {
     use causa::kernel::ToolResultStatus;
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -1135,7 +1135,7 @@ fn preview_lost_without_text_does_not_show_streaming_banner_or_blank_gap_before_
 #[test]
 fn live_intermediate_commentary_separates_episodes_without_waiting_for_turn_finish() {
     use causa::kernel::{InvocationId, RoundId, ToolResultStatus};
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());
@@ -1308,7 +1308,7 @@ fn live_intermediate_commentary_separates_episodes_without_waiting_for_turn_fini
 #[test]
 fn running_bash_shows_only_in_activity_bar_then_folds_into_commands_without_row_churn() {
     use causa::kernel::{InvocationId, RoundId, ToolResultStatus};
-    use tars_core::session::{ToolPhase, ToolProgress};
+    use tars_app::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());

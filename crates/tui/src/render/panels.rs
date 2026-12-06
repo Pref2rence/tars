@@ -21,7 +21,7 @@ fn list_highlight_style(theme: &Theme) -> Style {
 }
 
 pub(super) fn approval_hint_text(
-    subject: &tars_core::permission::ApprovalSubject,
+    subject: &tars_app::permission::ApprovalSubject,
     reason_open: bool,
     width: u16,
 ) -> &'static str {
@@ -34,7 +34,7 @@ pub(super) fn approval_hint_text(
         };
     }
     match subject {
-        tars_core::permission::ApprovalSubject::Command {
+        tars_app::permission::ApprovalSubject::Command {
             suggested_prefixes,
             can_save_workspace_rule,
             ..
@@ -45,7 +45,7 @@ pub(super) fn approval_hint_text(
                 "1/y/Enter allow once · 2/s allow for session · 3/w always in workspace · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
             }
         }
-        tars_core::permission::ApprovalSubject::Command {
+        tars_app::permission::ApprovalSubject::Command {
             suggested_prefixes, ..
         } if !suggested_prefixes.is_empty() => {
             if compact {
@@ -65,7 +65,7 @@ pub(super) fn approval_hint_text(
 }
 
 pub(super) fn approval_hint_rows(
-    subject: &tars_core::permission::ApprovalSubject,
+    subject: &tars_app::permission::ApprovalSubject,
     reason_open: bool,
     width: u16,
 ) -> u16 {
@@ -150,16 +150,16 @@ pub(super) fn commands_popup(
         match &item.kind {
             SlashCommandKind::Builtin(_) => format!("/{}", item.name),
             SlashCommandKind::Custom { .. } => {
-                let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                let escaped_name = tars_app::permission::escape_untrusted_text(&item.name);
                 let hint = item
                     .argument_hint
                     .as_deref()
-                    .map(|h| format!(" {}", tars_core::permission::escape_untrusted_text(h)))
+                    .map(|h| format!(" {}", tars_app::permission::escape_untrusted_text(h)))
                     .unwrap_or_default();
                 format!("/{escaped_name}{hint}")
             }
             SlashCommandKind::Skill { .. } => {
-                let escaped_name = tars_core::permission::escape_untrusted_text(&item.name);
+                let escaped_name = tars_app::permission::escape_untrusted_text(&item.name);
                 format!("/{escaped_name}")
             }
         }
@@ -182,13 +182,13 @@ pub(super) fn commands_popup(
                 SlashCommandKind::Builtin(_) => item.description.clone().unwrap_or_default(),
                 SlashCommandKind::Custom { scope, .. } => {
                     let scope_tag = match scope {
-                        tars_core::commands::CommandScope::User => "[user]",
-                        tars_core::commands::CommandScope::Workspace => "[workspace]",
+                        tars_app::commands::CommandScope::User => "[user]",
+                        tars_app::commands::CommandScope::Workspace => "[workspace]",
                     };
                     let desc = item
                         .description
                         .as_deref()
-                        .map(tars_core::permission::escape_untrusted_text)
+                        .map(tars_app::permission::escape_untrusted_text)
                         .unwrap_or_default();
                     if desc.is_empty() {
                         scope_tag.to_owned()
@@ -200,7 +200,7 @@ pub(super) fn commands_popup(
                     let desc = item
                         .description
                         .as_deref()
-                        .map(tars_core::permission::escape_untrusted_text)
+                        .map(tars_app::permission::escape_untrusted_text)
                         .unwrap_or_default();
                     if desc.is_empty() {
                         "[skill]".to_owned()
@@ -433,8 +433,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                             None => agent.agent_id == e.id(),
                             Some(id) => *id == agent.agent_id,
                         });
-                        let escaped_name =
-                            tars_core::permission::escape_untrusted_text(&agent.name);
+                        let escaped_name = tars_app::permission::escape_untrusted_text(&agent.name);
                         let name_label = if is_entry && agent.name == "main" {
                             "main (entry)".to_owned()
                         } else if is_entry {
@@ -448,7 +447,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                             .map(|preset| {
                                 format!(
                                     " · preset {}",
-                                    tars_core::permission::escape_untrusted_text(preset)
+                                    tars_app::permission::escape_untrusted_text(preset)
                                 )
                             })
                             .unwrap_or_default();
@@ -676,7 +675,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             };
             let short_id = entry.id().get(..8).unwrap_or(entry.id());
             let model = crate::transcript::display_single_line(entry.model());
-            let time_str = tars_core::format_timestamp_utc(entry.updated_at_ms());
+            let time_str = tars_app::format_timestamp_utc(entry.updated_at_ms());
             let ws_label = entry.effective_workspace_root().map_or_else(
                 || "(no workspace)".to_owned(),
                 |ws| super::surface::format_workspace_label(&ws, 36),
@@ -685,7 +684,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Some(title) => (
                     format!(
                         "{}  ·  {short_id}  ·  {time_str}",
-                        tars_core::permission::escape_untrusted_text(&title)
+                        tars_app::permission::escape_untrusted_text(&title)
                     ),
                     format!("{model}  ·  {ws_label}{waiting}"),
                 ),
@@ -776,7 +775,7 @@ fn repair_panel(
             .skip(panel.scroll)
             .take(usize::from(regions[1].height))
             .map(|line| {
-                Line::from(tars_core::permission::escape_untrusted_text(line).replace('\t', "    "))
+                Line::from(tars_app::permission::escape_untrusted_text(line).replace('\t', "    "))
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), regions[1]);
@@ -784,7 +783,7 @@ fn repair_panel(
         let mut summary_lines: Vec<Line<'static>> = Vec::new();
         if !panel.summary_headline.is_empty() {
             summary_lines.push(Line::styled(
-                tars_core::permission::escape_untrusted_text(&panel.summary_headline),
+                tars_app::permission::escape_untrusted_text(&panel.summary_headline),
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
@@ -798,13 +797,13 @@ fn repair_panel(
         }
         if let Some(reason) = &panel.adoption_reason {
             summary_lines.push(Line::styled(
-                tars_core::permission::escape_untrusted_text(reason),
+                tars_app::permission::escape_untrusted_text(reason),
                 Style::default().fg(theme.warn),
             ));
         }
         if let Some(err) = &panel.save_error_note {
             summary_lines.push(Line::styled(
-                tars_core::permission::escape_untrusted_text(err),
+                tars_app::permission::escape_untrusted_text(err),
                 Style::default().fg(theme.err),
             ));
         }
@@ -813,7 +812,7 @@ fn repair_panel(
         for row in panel.call_rows.iter().take(MAX_CALL_ROWS) {
             let mut spans = vec![
                 Span::styled("  • ", Style::default().fg(theme.muted)),
-                Span::raw(tars_core::permission::escape_untrusted_text(&row.label)),
+                Span::raw(tars_app::permission::escape_untrusted_text(&row.label)),
             ];
             if let Some((badge, tone)) = row.risk_badge {
                 let badge_color = match tone {
@@ -835,13 +834,13 @@ fn repair_panel(
 
         for note in panel.warning_notes.iter().take(4) {
             summary_lines.push(Line::styled(
-                format!("  {}", tars_core::permission::escape_untrusted_text(note)),
+                format!("  {}", tars_app::permission::escape_untrusted_text(note)),
                 Style::default().fg(theme.warn),
             ));
         }
         if let Some(preview) = &panel.plan_summary_line {
             summary_lines.push(Line::styled(
-                tars_core::permission::escape_untrusted_text(preview),
+                tars_app::permission::escape_untrusted_text(preview),
                 Style::default().fg(theme.accent),
             ));
         }
@@ -862,7 +861,7 @@ fn repair_panel(
             .iter()
             .map(|opt| {
                 let title = super::surface::truncate_spans_display_width(
-                    vec![Span::raw(tars_core::permission::escape_untrusted_text(
+                    vec![Span::raw(tars_app::permission::escape_untrusted_text(
                         &opt.label,
                     ))],
                     max_item_width,
@@ -872,7 +871,7 @@ fn repair_panel(
                     vec![Span::styled(
                         format!(
                             "  {}",
-                            tars_core::permission::escape_untrusted_text(&opt.detail)
+                            tars_app::permission::escape_untrusted_text(&opt.detail)
                         ),
                         Style::default().fg(theme.muted),
                     )],
@@ -1054,14 +1053,14 @@ fn rewind_panel(frame: &mut Frame<'_>, panel: &RewindPanelState, area: Rect, the
                 summary_lines.push(Line::styled(
                     format!(
                         "Note: {}",
-                        tars_core::permission::escape_untrusted_text(reason)
+                        tars_app::permission::escape_untrusted_text(reason)
                     ),
                     Style::default().fg(theme.warn),
                 ));
             }
             if let Some(err) = &panel.error {
                 summary_lines.push(Line::styled(
-                    tars_core::permission::escape_untrusted_text(err),
+                    tars_app::permission::escape_untrusted_text(err),
                     Style::default().fg(theme.err),
                 ));
             }
@@ -1200,7 +1199,7 @@ pub(super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rect, theme: 
     let compact = area.height < 16 || area.width < 46;
     let short_path = super::surface::format_workspace_label(&wizard.workspace_root, usize::MAX);
     let full_path =
-        tars_core::permission::escape_untrusted_text(&wizard.workspace_root.display().to_string());
+        tars_app::permission::escape_untrusted_text(&wizard.workspace_root.display().to_string());
 
     let mut lines = Vec::new();
     lines.push(Line::styled(
@@ -1261,7 +1260,7 @@ pub(super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rect, theme: 
             lines.push(Line::default());
         }
         lines.push(Line::styled(
-            tars_core::permission::escape_untrusted_text(&wizard.error),
+            tars_app::permission::escape_untrusted_text(&wizard.error),
             Style::default().fg(theme.warn),
         ));
     }
@@ -1402,10 +1401,10 @@ fn wrapped_hint_rows(hint: &str, width: u16) -> u16 {
 
 pub(super) fn file_write_diff_lines(
     escaped_diff: &str,
-    action: tars_core::permission::WriteAction,
+    action: tars_app::permission::WriteAction,
 ) -> Vec<&str> {
     let lines: Vec<&str> = escaped_diff.lines().collect();
-    if action == tars_core::permission::WriteAction::Created {
+    if action == tars_app::permission::WriteAction::Created {
         let filtered: Vec<&str> = lines
             .iter()
             .copied()
@@ -1435,8 +1434,8 @@ pub(super) fn approval(
     };
     let is_outside_sandbox = matches!(
         &req.subject,
-        tars_core::permission::ApprovalSubject::Command {
-            target: tars_core::permission::CommandTarget::Outside { .. },
+        tars_app::permission::ApprovalSubject::Command {
+            target: tars_app::permission::CommandTarget::Outside { .. },
             ..
         }
     );
@@ -1453,33 +1452,33 @@ pub(super) fn approval(
     }
 
     let title_line = match &req.subject {
-        tars_core::permission::ApprovalSubject::FileWrite { path, action, .. } => {
+        tars_app::permission::ApprovalSubject::FileWrite { path, action, .. } => {
             let verb = match (action, req.tool_name.as_str()) {
-                (tars_core::permission::WriteAction::Created, _) => "Create file",
-                (tars_core::permission::WriteAction::Updated, "edit_file") => "Edit file",
-                (tars_core::permission::WriteAction::Updated, "write_file") => "Overwrite file",
-                (tars_core::permission::WriteAction::Updated, _) => "Update file",
+                (tars_app::permission::WriteAction::Created, _) => "Create file",
+                (tars_app::permission::WriteAction::Updated, "edit_file") => "Edit file",
+                (tars_app::permission::WriteAction::Updated, "write_file") => "Overwrite file",
+                (tars_app::permission::WriteAction::Updated, _) => "Update file",
             };
             format!(
                 "{verb} {} (mode: {})",
-                tars_core::permission::escape_untrusted_text(path),
+                tars_app::permission::escape_untrusted_text(path),
                 req.mode,
             )
         }
-        tars_core::permission::ApprovalSubject::Command {
-            target: tars_core::permission::CommandTarget::Outside { .. },
+        tars_app::permission::ApprovalSubject::Command {
+            target: tars_app::permission::CommandTarget::Outside { .. },
             ..
         } => {
             format!("Run command outside the sandbox (mode: {})", req.mode)
         }
-        tars_core::permission::ApprovalSubject::Command { .. } => {
+        tars_app::permission::ApprovalSubject::Command { .. } => {
             format!("Run command (mode: {})", req.mode)
         }
-        tars_core::permission::ApprovalSubject::McpCall { server, tool, .. } => {
+        tars_app::permission::ApprovalSubject::McpCall { server, tool, .. } => {
             format!(
                 "Call MCP tool {}/{} (mode: {})",
-                tars_core::permission::escape_untrusted_text(server),
-                tars_core::permission::escape_untrusted_text(tool),
+                tars_app::permission::escape_untrusted_text(server),
+                tars_app::permission::escape_untrusted_text(tool),
                 req.mode,
             )
         }
@@ -1513,14 +1512,14 @@ pub(super) fn approval(
     }
     if entry.approval_queue.len() > 1 && entry.clarification_queue.is_empty() {
         let msg = match &req.subject {
-            tars_core::permission::ApprovalSubject::FileWrite { .. } => {
+            tars_app::permission::ApprovalSubject::FileWrite { .. } => {
                 format!(
                     "({} more pending write confirmation(s) in queue)",
                     entry.approval_queue.len() - 1
                 )
             }
-            tars_core::permission::ApprovalSubject::Command { .. }
-            | tars_core::permission::ApprovalSubject::McpCall { .. } => {
+            tars_app::permission::ApprovalSubject::Command { .. }
+            | tars_app::permission::ApprovalSubject::McpCall { .. } => {
                 format!(
                     "({} more pending confirmation(s) in queue)",
                     entry.approval_queue.len() - 1
@@ -1563,8 +1562,8 @@ pub(super) fn approval(
 
     let body_height = usize::from(regions[1].height);
     match &req.subject {
-        tars_core::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
-            let escaped_diff = tars_core::permission::escape_untrusted_text(diff);
+        tars_app::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
+            let escaped_diff = tars_app::permission::escape_untrusted_text(diff);
             let diff_lines = file_write_diff_lines(&escaped_diff, *action);
             let scroll = entry
                 .approval_scroll
@@ -1588,9 +1587,9 @@ pub(super) fn approval(
                 .collect();
             frame.render_widget(Paragraph::new(visible_diff), regions[1]);
         }
-        tars_core::permission::ApprovalSubject::Command { .. } => {
+        tars_app::permission::ApprovalSubject::Command { .. } => {
             let body =
-                tars_core::permission::command_body(&req.subject).expect("command approval body");
+                tars_app::permission::command_body(&req.subject).expect("command approval body");
             let scroll = entry
                 .approval_scroll
                 .min(body.len().saturating_sub(body_height));
@@ -1617,8 +1616,8 @@ pub(super) fn approval(
                 .collect();
             frame.render_widget(Paragraph::new(visible), regions[1]);
         }
-        tars_core::permission::ApprovalSubject::McpCall { arguments, .. } => {
-            let escaped_args = tars_core::permission::escape_untrusted_text(arguments);
+        tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
+            let escaped_args = tars_app::permission::escape_untrusted_text(arguments);
             let arg_lines: Vec<&str> = escaped_args.lines().collect();
             let scroll = entry
                 .approval_scroll
@@ -1712,7 +1711,7 @@ fn wrap_text_to_width(text: &str, max_width: usize) -> Vec<String> {
 
 fn clarification_hint(
     req: &crate::app::PendingClarification,
-    question: &tars_core::permission::ClarificationQuestion,
+    question: &tars_app::permission::ClarificationQuestion,
     compact: bool,
 ) -> &'static str {
     if req.custom_editing {
@@ -1794,7 +1793,7 @@ fn build_clarification_layout<'a>(
         theme,
     ))];
 
-    let escaped_question = tars_core::permission::escape_untrusted_text(&question.question);
+    let escaped_question = tars_app::permission::escape_untrusted_text(&question.question);
     for q_line in wrap_text_to_width(&escaped_question, width) {
         header_lines.push(Line::styled(
             q_line,
@@ -1833,7 +1832,7 @@ fn build_clarification_layout<'a>(
         let text_w = width.saturating_sub(prefix_w).max(6);
         let indent = " ".repeat(prefix_w);
 
-        let escaped_label = tars_core::permission::escape_untrusted_text(&opt.label);
+        let escaped_label = tars_app::permission::escape_untrusted_text(&opt.label);
         let label_style = if is_focused {
             Style::default()
                 .fg(theme.accent)
@@ -1874,7 +1873,7 @@ fn build_clarification_layout<'a>(
             }
         }
         if let Some(desc) = &opt.description {
-            let escaped_desc = tars_core::permission::escape_untrusted_text(desc);
+            let escaped_desc = tars_app::permission::escape_untrusted_text(desc);
             for chunk in wrap_text_to_width(&escaped_desc, text_w) {
                 body_lines.push(Line::from(vec![
                     Span::raw(indent.clone()),
@@ -2097,7 +2096,7 @@ pub(super) fn workspace_rules_trust(
         Line::styled(
             format!(
                 "File: {}",
-                tars_core::permission::escape_untrusted_text(
+                tars_app::permission::escape_untrusted_text(
                     &prompt.file_path.display().to_string()
                 )
             ),
@@ -2156,7 +2155,7 @@ pub(super) fn workspace_agents_trust(
         Line::styled(
             format!(
                 "Directory: {}",
-                tars_core::permission::escape_untrusted_text(
+                tars_app::permission::escape_untrusted_text(
                     &prompt.agents_dir.display().to_string()
                 )
             ),
@@ -2219,7 +2218,7 @@ pub(super) fn workspace_mcp_trust(
         Line::styled(
             format!(
                 "File: {}",
-                tars_core::permission::escape_untrusted_text(
+                tars_app::permission::escape_untrusted_text(
                     &prompt.file_path.display().to_string()
                 )
             ),
@@ -2415,7 +2414,7 @@ fn provider_wizard(
                             primary
                         };
                         let cred_label = match &profile.credential {
-                            tars_core::definition::CredentialRef::Store(cred_name) => {
+                            tars_app::definition::CredentialRef::Store(cred_name) => {
                                 match &app.credential_store_cache {
                                     crate::app::provider::CredentialStoreCache::Unknown => {
                                         "stored".to_owned()
@@ -2431,7 +2430,7 @@ fn provider_wizard(
                                     ),
                                 }
                             }
-                            tars_core::definition::CredentialRef::Environment(var) => {
+                            tars_app::definition::CredentialRef::Environment(var) => {
                                 format!("env:{}", crate::transcript::display_single_line(var))
                             }
                         };
@@ -2498,7 +2497,7 @@ fn provider_wizard(
                 rows[0],
             );
             let profiles = app.options.config.model_profiles();
-            let mut items: Vec<ListItem<'_>> = tars_core::config::PROVIDER_PRESETS
+            let mut items: Vec<ListItem<'_>> = tars_app::config::PROVIDER_PRESETS
                 .iter()
                 .map(|preset| {
                     let configured = profiles.contains_key(preset.id)
@@ -2637,7 +2636,7 @@ fn provider_wizard(
                             " [local default · replace if your server requires auth]".to_owned()
                         } else if wizard.api_key.is_empty() {
                             match &existing_cred {
-                                Some(tars_core::definition::CredentialRef::Store(name))
+                                Some(tars_app::definition::CredentialRef::Store(name))
                                     if matches!(
                                         app.credential_store_cache,
                                         crate::app::provider::CredentialStoreCache::Unknown
@@ -2645,13 +2644,13 @@ fn provider_wizard(
                                 {
                                     " [stored · leave blank to keep]".to_owned()
                                 }
-                                Some(tars_core::definition::CredentialRef::Store(name)) => {
+                                Some(tars_app::definition::CredentialRef::Store(name)) => {
                                     format!(
                                         " [missing stored credential '{}']",
                                         crate::transcript::display_single_line(name)
                                     )
                                 }
-                                Some(tars_core::definition::CredentialRef::Environment(var)) => {
+                                Some(tars_app::definition::CredentialRef::Environment(var)) => {
                                     format!(
                                         " [env:{} · enter key to migrate]",
                                         crate::transcript::display_single_line(var)
@@ -2946,7 +2945,7 @@ fn provider_wizard(
                 let active_model_idx = cursor / slots_per_model;
                 let active_slot = cursor % slots_per_model;
                 let effort_cursor = wizard.effort_cursor.min(4);
-                let is_anthropic = wizard.provider == tars_core::definition::Provider::Anthropic;
+                let is_anthropic = wizard.provider == tars_app::definition::Provider::Anthropic;
 
                 let active_card_lines = if body_area.height >= 5 {
                     5usize
@@ -3176,7 +3175,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
                 true,
                 format!(
                     "Workspace .tars/mcp.json: malformed ({})",
-                    tars_core::permission::escape_untrusted_text(reason)
+                    tars_app::permission::escape_untrusted_text(reason)
                 ),
             ))
         } else if !report.trusted {
@@ -3276,7 +3275,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
         let items: Vec<ListItem<'_>> = rows
             .iter()
             .map(|row| {
-                let id_esc = tars_core::permission::escape_untrusted_text(&row.id);
+                let id_esc = tars_app::permission::escape_untrusted_text(&row.id);
                 let badge_style = match row.status_badge {
                     "connected" => Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
                     "failed" => Style::default().fg(theme.err).add_modifier(Modifier::BOLD),
@@ -3307,7 +3306,7 @@ fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect, theme: &T
                     spans.push(Span::styled(
                         format!(
                             "  · {}",
-                            tars_core::permission::escape_untrusted_text(reason)
+                            tars_app::permission::escape_untrusted_text(reason)
                         ),
                         Style::default().fg(if row.enabled { theme.err } else { theme.muted }),
                     ));

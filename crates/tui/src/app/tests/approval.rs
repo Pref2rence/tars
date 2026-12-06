@@ -6,7 +6,7 @@ use crate::render;
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 use serde_json::{Value, json};
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SaveStatus},
     definition::WriteToolLimits,
     permission::PermissionMode,
@@ -74,7 +74,7 @@ async fn create_test_session(
     let mut def = fixture_definition("openai-chat", endpoint);
     def.workspace_root = Some(workspace.to_path_buf());
     def.tools =
-        tars_core::config::parse_tools("list_directory,read_file,search_text,write_file,edit_file")
+        tars_app::config::parse_tools("list_directory,read_file,search_text,write_file,edit_file")
             .unwrap();
     def.permission_mode = Some(mode.parse::<PermissionMode>().unwrap());
     create_with_definition(app, def).await;
@@ -345,7 +345,7 @@ async fn wm05_two_writes_different_files_and_duplicate_file_in_batch() {
             .approval_queue
             .front()
             .is_some_and(|r| match &r.subject {
-                tars_core::permission::ApprovalSubject::FileWrite { path, .. } => {
+                tars_app::permission::ApprovalSubject::FileWrite { path, .. } => {
                     path == "file2.txt"
                 }
                 _ => false,
@@ -816,7 +816,7 @@ async fn wm17_mode_switch_inside_panel() {
         a.entries[0].session.as_ref().is_some_and(|s| {
             matches!(
                 s.status().save,
-                tars_core::application::SaveStatus::Saved { revision: 3, .. }
+                tars_app::application::SaveStatus::Saved { revision: 3, .. }
             )
         })
     })
@@ -1049,7 +1049,7 @@ async fn wm17_permission_mode_persistence() {
 
 #[tokio::test]
 async fn wm17_permission_mode_and_write_limits_preserved_on_new() {
-    use tars_core::config::{Config, DefinitionOverrides};
+    use tars_app::config::{Config, DefinitionOverrides};
 
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config::default();
@@ -1057,7 +1057,7 @@ async fn wm17_permission_mode_and_write_limits_preserved_on_new() {
         .definition(
             None,
             DefinitionOverrides {
-                provider: Some(tars_core::definition::Provider::OpenAiChat),
+                provider: Some(tars_app::definition::Provider::OpenAiChat),
                 model: Some("fixture-model".into()),
                 api_key_env: Some("PATH".into()),
                 permission_mode: Some(PermissionMode::WorkspaceAccess),
@@ -1114,7 +1114,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_run".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::McpCall {
+            tars_app::permission::ApprovalSubject::McpCall {
                 server: "demo_server".into(),
                 tool: "run_action".into(),
                 arguments: "{\"param\": \"val\u{1b}[31m\"}".into(),
@@ -1134,7 +1134,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
     app.event(key(KeyCode::Char('y')));
     assert_eq!(
         rx1.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
 
@@ -1144,7 +1144,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_danger".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::McpCall {
+            tars_app::permission::ApprovalSubject::McpCall {
                 server: "danger_server".into(),
                 tool: "delete_db".into(),
                 arguments: "{}".into(),
@@ -1164,7 +1164,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
     let decision = rx2.try_recv().unwrap();
     assert_eq!(
         decision,
-        tars_core::permission::ApprovalDecision::Deny {
+        tars_app::permission::ApprovalDecision::Deny {
             reason: Some("unsafe tool".into()),
         }
     );
@@ -1176,7 +1176,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_cancel".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::McpCall {
+            tars_app::permission::ApprovalSubject::McpCall {
                 server: "cancel_server".into(),
                 tool: "cancel_action".into(),
                 arguments: "{}".into(),
@@ -1241,7 +1241,7 @@ async fn queued_approvals_reset_scroll_and_rendering_clamps_to_the_last_line() {
             .approval_queue
             .front()
             .is_some_and(|request| match &request.subject {
-                tars_core::permission::ApprovalSubject::FileWrite { path, .. } => {
+                tars_app::permission::ApprovalSubject::FileWrite { path, .. } => {
                     path == "scroll_two.txt"
                 }
                 _ => false,
@@ -1383,9 +1383,9 @@ async fn wm18_draft_in_input_box_approval_guard_ignores_keys_then_allows() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "guarded.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+content\n".into(),
             },
             move |d| {
@@ -1410,7 +1410,7 @@ async fn wm18_draft_in_input_box_approval_guard_ignores_keys_then_allows() {
     app.event(key(KeyCode::Enter));
     assert_eq!(
         rx.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
     assert_eq!(
@@ -1439,9 +1439,9 @@ async fn wm18_two_queued_requests_second_has_own_window() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "first.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+1\n".into(),
             },
             move |d| {
@@ -1453,9 +1453,9 @@ async fn wm18_two_queued_requests_second_has_own_window() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "second.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+2\n".into(),
             },
             move |d| {
@@ -1467,7 +1467,7 @@ async fn wm18_two_queued_requests_second_has_own_window() {
     app.event(key(KeyCode::Enter));
     assert_eq!(
         rx1.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
 
     // The second request starts its own window.
@@ -1483,7 +1483,7 @@ async fn wm18_two_queued_requests_second_has_own_window() {
     app.event(key(KeyCode::Char('y')));
     assert_eq!(
         rx2.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
 }
@@ -1506,9 +1506,9 @@ async fn wm18_guard_window_esc_cancels_and_scroll_keys_scroll() {
         .push_back(crate::app::state::PendingApproval::mock(
         "write_file".into(),
         PermissionMode::Ask,
-        tars_core::permission::ApprovalSubject::FileWrite {
+        tars_app::permission::ApprovalSubject::FileWrite {
             path: "multiline.txt".into(),
-            action: tars_core::permission::WriteAction::Created,
+            action: tars_app::permission::WriteAction::Created,
             diff:
                 "+line1\n+line2\n+line3\n+line4\n+line5\n+line6\n+line7\n+line8\n+line9\n+line10\n"
                     .into(),
@@ -1558,9 +1558,9 @@ async fn wm18_switching_to_session_with_pending_approval_starts_window() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "session1.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+s1\n".into(),
             },
             move |d| {
@@ -1587,7 +1587,7 @@ async fn wm18_switching_to_session_with_pending_approval_starts_window() {
     app.event(key(KeyCode::Enter));
     assert_eq!(
         rx.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
     assert!(app.entries[1].approval_queue.is_empty());
 }
@@ -1609,9 +1609,9 @@ async fn wm18_hint_line_dimmed_during_window_and_normal_after() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "hint_test.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+hello\n".into(),
             },
             |_| {},
@@ -1673,9 +1673,9 @@ async fn wm18_panel_hidden_by_small_terminal_then_shown_starts_window() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::FileWrite {
+            tars_app::permission::ApprovalSubject::FileWrite {
                 path: "resize_guard.txt".into(),
-                action: tars_core::permission::WriteAction::Created,
+                action: tars_app::permission::WriteAction::Created,
                 diff: "+resized\n".into(),
             },
             move |d| {
@@ -1700,7 +1700,7 @@ async fn wm18_panel_hidden_by_small_terminal_then_shown_starts_window() {
     app.event(key(KeyCode::Char('y')));
     assert_eq!(
         rx.try_recv().unwrap(),
-        tars_core::permission::ApprovalDecision::Allow
+        tars_app::permission::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
 }

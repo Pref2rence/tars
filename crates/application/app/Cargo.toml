@@ -1,0 +1,53 @@
+[package]
+name = "tars-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Application orchestration and composition root for TARS"
+
+[dependencies]
+tars-kernel.workspace = true
+tars-catalog.workspace = true
+tars-governance.workspace = true
+tars-execution.workspace = true
+tars-context.workspace = true
+tars-sandbox.workspace = true
+tars-config.workspace = true
+tars-tools.workspace = true
+tars-store-sqlite.workspace = true
+tars-extensions.workspace = true
+causa = { workspace = true, features = ["runtime", "providers"] }
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+tempfile.workspace = true
+futures-util.workspace = true
+async-trait.workspace = true
+similar.workspace = true
+sha2.workspace = true
+base64.workspace = true
+regex.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[dev-dependencies]
+# Test seams (backend injection) live behind this feature; normal builds of
+# tars-core do not enable it.
+tars-sandbox = { workspace = true, features = ["test-support"] }
+tars-governance = { workspace = true, features = ["test-support"] }
+tars-execution = { workspace = true, features = ["test-support"] }
+tars-context = { workspace = true, features = ["test-support"] }
+tars-tools = { workspace = true, features = ["test-support"] }
+tars-store-sqlite = { workspace = true, features = ["test-support"] }
+tars-extensions = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
+# Test-only MCP server fixture; normal code uses Causa's client adapter.
+rmcp = { version = "3.11", features = ["server", "transport-async-rw"] }
+rusqlite.workspace = true

@@ -165,7 +165,7 @@ fn test_be23_cli_session_list_ordering_and_fields() {
     assert!(lines[0].starts_with(&id1));
     assert!(lines[0].contains("Fix the login bug"));
     assert!(
-        lines[0].contains(&tars_core::format_timestamp_utc(u1)),
+        lines[0].contains(&tars_app::format_timestamp_utc(u1)),
         "{}",
         lines[0]
     );
@@ -194,11 +194,11 @@ fn test_be23_cli_session_list_ordering_and_fields() {
     );
     assert!(show_text.contains(&format!(
         "Created: {}",
-        tars_core::format_timestamp_utc(created)
+        tars_app::format_timestamp_utc(created)
     )));
     assert!(show_text.contains(&format!(
         "Last activity: {}",
-        tars_core::format_timestamp_utc(u1)
+        tars_app::format_timestamp_utc(u1)
     )));
     assert!(show_text.contains("Prompt cache: on"));
 

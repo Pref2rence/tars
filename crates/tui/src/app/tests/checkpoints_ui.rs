@@ -6,13 +6,13 @@ use crate::{
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::path::PathBuf;
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SaveStatus},
     definition::WorkspaceTool,
     permission::PermissionMode,
 };
 
-#[path = "../../../../core/tests/common/workspace_http.rs"]
+#[path = "../../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code, clippy::duplicate_mod)]
 mod wire;
 
@@ -36,7 +36,7 @@ fn command(app: &mut crate::app::App, raw: &str) {
 fn write_def(
     endpoint: &str,
     workspace: Option<PathBuf>,
-) -> tars_core::definition::SessionDefinition {
+) -> tars_app::definition::SessionDefinition {
     let mut def = fixture_definition("openai-chat", endpoint);
     def.tools = if workspace.is_some() {
         vec![

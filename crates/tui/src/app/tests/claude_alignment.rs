@@ -7,7 +7,7 @@ use crate::{
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::path::{Path, PathBuf};
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, PreparedCreate},
     config::default_tools_for_sandbox,
 };
@@ -76,7 +76,7 @@ fn app_from_args(args: &[&str]) -> App {
 }
 
 async fn seed_session(
-    host: &tars_core::application::SessionHost,
+    host: &tars_app::application::SessionHost,
     model: &str,
     workspace_root: Option<PathBuf>,
     title: Option<&str>,
@@ -404,7 +404,7 @@ async fn cc02_continue_resume_and_picker_startup_actions_and_counterexamples() {
     assert!(empty_continue.entries.is_empty());
 
     // Seed two sessions with distinct timestamps / prefixes.
-    let host = tars_core::application::SessionHost::new(Some(store.clone()));
+    let host = tars_app::application::SessionHost::new(Some(store.clone()));
     let id1 = seed_session(&host, "model-one", Some(ws.clone()), Some("first")).await;
     tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let id2 = seed_session(&host, "model-two", Some(ws.clone()), Some("latest-one")).await;
@@ -645,7 +645,7 @@ async fn cc03_resume_command_refreshes_store_and_switches_or_opens_without_stale
     app.pending_resume_selector = Some("never-leak".into());
     app.complete(crate::app::jobs::Message::Listed(
         0,
-        Err(tars_core::application::ApplicationError::StoreUnavailable),
+        Err(tars_app::application::ApplicationError::StoreUnavailable),
     ));
     assert!(app.pending_resume_selector.is_none());
     app.event(key(KeyCode::F(5)));
@@ -987,10 +987,10 @@ fn cc05_live_tool_view_spinner_clock_elapsed_freeze_and_colors() {
     use crate::render::theme;
     use causa::kernel::{InvocationId, RoundId, ToolResultStatus, TurnId};
     use std::time::{Duration, Instant};
-    use tars_core::permission::{
+    use tars_app::permission::{
         PermissionDecision, PermissionDecisionKind, PermissionMode, RuleScope, RuleSource,
     };
-    use tars_core::session::{ToolPhase, ToolProgress, ToolProgressSnapshot};
+    use tars_app::session::{ToolPhase, ToolProgress, ToolProgressSnapshot};
 
     let t0 = Instant::now();
     let inv = InvocationId {
@@ -1114,7 +1114,7 @@ async fn cc06_tick_animation_idle_zero_redraw_and_activity_strip_variants() {
     use causa::kernel::{InvocationId, RoundId, TurnId};
     use std::sync::Arc;
     use std::time::Duration;
-    use tars_core::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress, WorkRef};
+    use tars_app::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress, WorkRef};
     use tokio::sync::broadcast;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1272,7 +1272,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
     use super::support::{Server, create, ctrl};
     use crate::render::theme;
     use ratatui::style::Modifier;
-    use tars_core::permission::{ApprovalSubject, PermissionMode};
+    use tars_app::permission::{ApprovalSubject, PermissionMode};
 
     // 1. `format_workspace_label_with_home`: `~` substitution, tail-preserving ellipsis, sanitization.
     let home = Path::new("/Users/alice");
@@ -1448,7 +1448,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
         ],
     )
     .unwrap();
-    let prepared_img = tars_core::media::prepare_image_from_path(&img_path).unwrap();
+    let prepared_img = tars_app::media::prepare_image_from_path(&img_path).unwrap();
     app.entries[0].pending_images.push(prepared_img);
     app.entries[0].editor.insert_str("l1\nl2\nl3\nl4\nl5\nl6");
     app.event(Event::Resize(30, 12));
@@ -1465,7 +1465,7 @@ async fn cc06_minimal_chrome_workspace_shortening_status_colors_and_minimum_size
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "src/lib.rs".into(),
-                action: tars_core::permission::WriteAction::Updated,
+                action: tars_app::permission::WriteAction::Updated,
                 diff: "@@ -1 +1 @@\n-old\n+new\n".into(),
             },
             move |d| {
@@ -1489,7 +1489,7 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
     use causa::kernel::{InvocationId, RoundId, TurnId};
     use crossterm::event::{KeyEvent, KeyModifiers};
     use std::sync::Arc;
-    use tars_core::session::{ProgressUpdate, WorkProgress, WorkRef};
+    use tars_app::session::{ProgressUpdate, WorkProgress, WorkRef};
     use tokio::sync::broadcast;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1618,8 +1618,8 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
     // Switching to a child agent clears `has_unread_output`.
     server.release.add_permits(2);
     let root_id = app.entries[0].id().to_owned();
-    let tars_core::application::SpawnAgentOutcome::Background(spawn) = session
-        .spawn_agent(tars_core::application::SpawnAgentRequest {
+    let tars_app::application::SpawnAgentOutcome::Background(spawn) = session
+        .spawn_agent(tars_app::application::SpawnAgentRequest {
             caller_agent_id: root_id,
             caller_operation_id: None,
             source_block_id: None,
@@ -1627,10 +1627,10 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
             preset_name: Some("explore".into()),
             role_prompt: None,
             prompt: "check".into(),
-            narrowing: tars_core::definition::ChildNarrowingRequest::default(),
-            interaction: tars_core::events::AgentInteraction::Reusable,
-            execution_mode: tars_core::events::OperationExecutionMode::Background,
-            on_parent_complete: tars_core::events::OnParentComplete::Continue,
+            narrowing: tars_app::definition::ChildNarrowingRequest::default(),
+            interaction: tars_app::events::AgentInteraction::Reusable,
+            execution_mode: tars_app::events::OperationExecutionMode::Background,
+            on_parent_complete: tars_app::events::OnParentComplete::Continue,
             timeout_secs: None,
             max_rounds: None,
             coalesce_key: None,
@@ -1796,7 +1796,7 @@ async fn cc06_cc08_stale_listed_after_delete_never_resurrects_session() {
     app.recently_deleted.insert(keep_id.clone());
     app.complete(crate::app::jobs::Message::Deleted(
         keep_id.clone(),
-        Err(tars_core::application::ApplicationError::StoreUnavailable),
+        Err(tars_app::application::ApplicationError::StoreUnavailable),
     ));
     assert!(!app.recently_deleted.contains(&keep_id));
 
@@ -1818,9 +1818,9 @@ async fn cc09_copy_command_modes_child_agent_fallback_errors_and_tab_completion(
     use crate::transcript::{Transcript, TranscriptSegment};
     use causa::kernel::{BlockContent, BlockMeta, ContentPart, ContextBlock, Role, SealedPart};
     use std::sync::{Arc, Mutex};
-    use tars_core::application::SpawnAgentRequest;
-    use tars_core::definition::ChildNarrowingRequest;
-    use tars_core::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
+    use tars_app::application::SpawnAgentRequest;
+    use tars_app::definition::ChildNarrowingRequest;
+    use tars_app::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
 
     assert!(COMMANDS.iter().any(|(name, _)| *name == "copy"));
     assert!(slash_command_takes_args("copy"));
@@ -1995,7 +1995,7 @@ async fn cc09_copy_command_modes_child_agent_fallback_errors_and_tab_completion(
 
     // 6. Read-only child-agent view copies child agent's assistant reply, not root's.
     server.release.add_permits(2);
-    let tars_core::application::SpawnAgentOutcome::Background(spawn) = session
+    let tars_app::application::SpawnAgentOutcome::Background(spawn) = session
         .spawn_agent(SpawnAgentRequest {
             caller_agent_id: conv_id.clone(),
             caller_operation_id: None,
@@ -2597,7 +2597,7 @@ api_key_env = "PATH"
     assert_eq!(orig_def.model, "gpt-5.4");
     assert_eq!(
         orig_def.permission_mode,
-        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
+        Some(tars_app::permission::PermissionMode::WorkspaceAccess)
     );
     assert!(!orig_def.prompt_cache);
     assert_eq!(orig_def.code_execution.unwrap().timeout_secs, 42);
@@ -2725,7 +2725,7 @@ api_key_env = "PATH"
     assert_eq!(switched_def.model, "shared-model");
     assert_eq!(
         switched_def.permission_mode,
-        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
+        Some(tars_app::permission::PermissionMode::WorkspaceAccess)
     );
     assert!(!switched_def.prompt_cache);
     assert_eq!(switched_def.code_execution.unwrap().timeout_secs, 42);
@@ -2785,7 +2785,7 @@ async fn d4_inline_approval_and_tars_trust_cards_layout_guards_and_colors() {
     };
     use ratatui::style::{Color, Modifier};
     use std::sync::Arc;
-    use tars_core::permission::{
+    use tars_app::permission::{
         ApprovalDecision, ApprovalSubject, CommandTarget, PermissionMode, WriteAction,
     };
 
@@ -3376,11 +3376,11 @@ async fn w2_01_02_theme_switching_cache_invalidation_tab_completion_ctrl_p_and_c
 
     // 1. ThemeMode::from_config & Theme::for_mode mapping.
     assert_eq!(
-        ThemeMode::from_config(tars_core::config::TuiTheme::Auto),
+        ThemeMode::from_config(tars_app::config::TuiTheme::Auto),
         ThemeMode::Auto
     );
     assert_eq!(
-        ThemeMode::from_config(tars_core::config::TuiTheme::Light),
+        ThemeMode::from_config(tars_app::config::TuiTheme::Light),
         ThemeMode::Light
     );
     assert_eq!(Theme::for_mode(ThemeMode::Auto, true), Theme::dark());

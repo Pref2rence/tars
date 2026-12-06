@@ -6,15 +6,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tars_core::McpServerStatus;
-use tars_core::application::{
+use tars_app::McpServerStatus;
+use tars_app::application::{
     ApplicationError, HostOptions, ManagedSession, SaveStatus, SessionHost, text_input,
 };
-use tars_core::media::{
-    MAX_IMAGES_PER_MESSAGE, MediaError, PreparedImage, prepare_image_from_path,
-};
-use tars_core::permission::escape_untrusted_text;
-use tars_core::session::{
+use tars_app::media::{MAX_IMAGES_PER_MESSAGE, MediaError, PreparedImage, prepare_image_from_path};
+use tars_app::permission::escape_untrusted_text;
+use tars_app::session::{
     ProgressUpdate, SubmitRequest, ToolPhase, ToolProgress, WorkProgress, WorkRef, WorkResult,
     WorkState,
 };
@@ -24,7 +22,7 @@ pub(super) struct WorkReport {
     pub result: Arc<WorkResult>,
     pub save: SaveWait,
     pub signal_failed: bool,
-    pub usage: Option<tars_core::usage::WorkUsage>,
+    pub usage: Option<tars_app::usage::WorkUsage>,
     pub streamed_text: bool,
     pub streamed_ends_with_newline: bool,
     pub stream_write_failed: bool,
@@ -184,7 +182,7 @@ pub(super) fn report_mcp_status(session: &ManagedSession) {
 
 /// Writes non-fatal prelude and skill discovery warnings to `stderr` only,
 /// keeping `--json` output on `stdout` valid.
-pub(super) fn report_prelude_diagnostics(diagnostics: &[tars_core::prelude::PreludeDiagnostic]) {
+pub(super) fn report_prelude_diagnostics(diagnostics: &[tars_app::prelude::PreludeDiagnostic]) {
     if diagnostics.is_empty() {
         return;
     }
@@ -572,7 +570,7 @@ pub(super) async fn work(
         }
     }
     if cancelled_during_settle
-        && tars_core::application::WorkOutcome::of(&final_result).kind != "cancelled"
+        && tars_app::application::WorkOutcome::of(&final_result).kind != "cancelled"
     {
         final_result = Arc::new(WorkResult::StoppedBeforeRun(
             causa::kernel::ControlError::Cancelled,
@@ -646,7 +644,7 @@ impl StreamEmitter {
         self.on_progress(event, &mut out, &mut err);
     }
 
-    fn on_session_event_stdio(&mut self, event: &tars_core::events::SessionEvent) {
+    fn on_session_event_stdio(&mut self, event: &tars_app::events::SessionEvent) {
         let mut out = io::stdout().lock();
         let mut err = io::stderr().lock();
         self.on_session_event(event, &mut out, &mut err);
@@ -849,11 +847,11 @@ impl StreamEmitter {
 
     fn on_session_event(
         &mut self,
-        event: &tars_core::events::SessionEvent,
+        event: &tars_app::events::SessionEvent,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) {
-        use tars_core::events::{OperationStatus, SessionEvent};
+        use tars_app::events::{OperationStatus, SessionEvent};
         match event {
             SessionEvent::AgentRegistered { agent_id, name, .. } => {
                 self.agent_names.insert(agent_id.clone(), name.clone());
@@ -965,10 +963,8 @@ fn format_tool_status_label(phase: ToolPhase, status: Option<&'static str>) -> S
     }
 }
 
-fn compaction_progress_json(
-    progress: &tars_core::compact::CompactionProgress,
-) -> serde_json::Value {
-    use tars_core::compact::CompactionProgress;
+fn compaction_progress_json(progress: &tars_app::compact::CompactionProgress) -> serde_json::Value {
+    use tars_app::compact::CompactionProgress;
     match progress {
         CompactionProgress::Started {
             trigger,
@@ -1048,11 +1044,11 @@ fn report_tool_rule_provenance(
 }
 
 fn report_compaction_progress(
-    progress: &tars_core::compact::CompactionProgress,
+    progress: &tars_app::compact::CompactionProgress,
     err: &mut dyn Write,
     verbose: bool,
 ) {
-    use tars_core::compact::{CompactionAbandon, CompactionProgress};
+    use tars_app::compact::{CompactionAbandon, CompactionProgress};
     match progress {
         CompactionProgress::Trimmed {
             before_tokens,
@@ -1153,7 +1149,7 @@ pub(super) fn recovery(
         .map_err(|_| "returned materials are unavailable for recovery")?;
     let path = directory.join(format!("tars-recovery-{}.json", new_block_id().0));
     let context = snapshot.detached_context();
-    let saved = tars_core::material::save_new(&path, &context)
+    let saved = tars_app::material::save_new(&path, &context)
         .map_err(|_| "recovery material export failed")?;
     Ok(RecoveryFile {
         path,
@@ -1164,7 +1160,7 @@ pub(super) fn recovery(
 #[cfg(test)]
 mod tests {
     use super::mcp_notices;
-    use tars_core::{McpServerStatus, McpSkippedTool, McpTransport};
+    use tars_app::{McpServerStatus, McpSkippedTool, McpTransport};
 
     #[test]
     fn notices_name_unavailable_servers_and_skipped_tools() {
@@ -1361,8 +1357,8 @@ mod tests {
     fn stream_json_emitter_writes_valid_ndjson_lines() {
         use super::{OutputFormat, ProgressUpdate, StreamEmitter, ToolPhase, ToolProgress};
         use causa::kernel::ToolResultStatus;
-        use tars_core::compact::{CompactionProgress, HistoryTrigger};
-        use tars_core::events::{AgentInteraction, OperationStatus, SessionEvent};
+        use tars_app::compact::{CompactionProgress, HistoryTrigger};
+        use tars_app::events::{AgentInteraction, OperationStatus, SessionEvent};
 
         let mut emitter = StreamEmitter::new(OutputFormat::StreamJson, "conv-1");
         let mut out = Vec::new();

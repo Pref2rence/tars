@@ -1,12 +1,12 @@
 use super::state::{App, Entry, Key};
 use crate::transcript::{Rows, Transcript};
 use std::sync::Arc;
-use tars_core::application::{
+use tars_app::application::{
     ApplicationError, CloseOutcome, ManagedSession, MaterialVersion, SaveStatus, SessionListing,
     WorkOutcome,
 };
-use tars_core::compact::{CompactionOutcome, HistoryRecord, HistoryRecordEntry};
-use tars_core::session::{WorkRef, WorkResult};
+use tars_app::compact::{CompactionOutcome, HistoryRecord, HistoryRecordEntry};
+use tars_app::session::{WorkRef, WorkResult};
 
 /// One material read: the current Context's rows and its record index.
 pub(super) struct MaterialView {
@@ -82,7 +82,7 @@ pub(super) enum Message {
         causa::kernel::BlockId,
         Result<
             (
-                tars_core::application::RepairInspection,
+                tars_app::application::RepairInspection,
                 Option<String>,
                 bool,
             ),
@@ -97,7 +97,7 @@ pub(super) enum Message {
     RepairPlanned(
         Key,
         causa::kernel::BlockId,
-        Result<tars_core::application::RepairPlan, String>,
+        Result<tars_app::application::RepairPlan, String>,
     ),
     RepairApplied(
         Key,
@@ -119,8 +119,8 @@ pub(super) enum Message {
         Key,
         Result<
             (
-                Vec<tars_core::McpServerStatus>,
-                Vec<tars_core::McpServerStatus>,
+                Vec<tars_app::McpServerStatus>,
+                Vec<tars_app::McpServerStatus>,
             ),
             ApplicationError,
         >,
@@ -131,7 +131,7 @@ pub(super) enum Message {
         Result<
             (
                 Arc<WorkResult>,
-                Arc<tars_core::session::ToolProgressSnapshot>,
+                Arc<tars_app::session::ToolProgressSnapshot>,
             ),
             String,
         >,
@@ -158,7 +158,7 @@ pub(super) enum Message {
     Renamed(Key, Result<Option<String>, ApplicationError>),
     Forked(
         Key,
-        Result<tars_core::session::ConversationId, ApplicationError>,
+        Result<tars_app::session::ConversationId, ApplicationError>,
         Option<Box<SessionListing>>,
     ),
     Deleted(String, Result<(), ApplicationError>),
@@ -166,7 +166,7 @@ pub(super) enum Message {
     /// The startup sandbox check finished.
     StartupSandbox(
         super::startup::SandboxCheck,
-        Option<tars_core::sandbox::SandboxStatus>,
+        Option<tars_app::sandbox::SandboxStatus>,
     ),
     /// The startup tool check (or its re-resolve after an installation) finished.
     StartupTools(super::startup::ToolCheck),
@@ -187,7 +187,7 @@ pub(super) enum Message {
     /// Endpoint `/models` discovery finished for `/provider` Step 3.
     ProviderModelsFetched {
         generation: u64,
-        result: Result<Vec<tars_core::config::DiscoveredModel>, String>,
+        result: Result<Vec<tars_app::config::DiscoveredModel>, String>,
     },
     /// Persisting provider preset & API key from `/provider` finished.
     ProviderSaved(Result<super::provider::ProviderSavedState, String>),
@@ -200,7 +200,7 @@ pub(super) enum Message {
     PromptHistoryLoaded {
         seq: u64,
         workspace_root: Option<std::path::PathBuf>,
-        result: Result<Vec<tars_core::application::PromptHistoryItem>, ApplicationError>,
+        result: Result<Vec<tars_app::application::PromptHistoryItem>, ApplicationError>,
     },
     /// Persisting a submitted prompt in SQLite prompt history finished.
     PromptHistoryRecorded,
@@ -211,17 +211,17 @@ pub(super) enum Message {
         Key,
         String,
         bool,
-        Result<tars_core::application::UserShellResult, ApplicationError>,
+        Result<tars_app::application::UserShellResult, ApplicationError>,
     ),
     /// `/diff` report finished loading.
     WorkspaceDiffLoaded(
         Key,
-        Result<tars_core::application::WorkspaceDiffReport, ApplicationError>,
+        Result<tars_app::application::WorkspaceDiffReport, ApplicationError>,
     ),
     /// `/rewind` operation finished.
     Rewound(
         Key,
-        tars_core::application::RewindMode,
+        tars_app::application::RewindMode,
         Result<super::rewind::RewindReload, ApplicationError>,
     ),
     /// `session.reconnect_mcp` finished from `/mcp`.
@@ -229,7 +229,7 @@ pub(super) enum Message {
         key: Key,
         server_id: String,
         result:
-            Result<(tars_core::McpServerStatus, Vec<tars_core::McpServerStatus>), ApplicationError>,
+            Result<(tars_app::McpServerStatus, Vec<tars_app::McpServerStatus>), ApplicationError>,
     },
     /// `session.set_mcp_enabled` finished from `/mcp`.
     McpToggled {
@@ -237,12 +237,12 @@ pub(super) enum Message {
         server_id: String,
         enabled: bool,
         result:
-            Result<(tars_core::McpServerStatus, Vec<tars_core::McpServerStatus>), ApplicationError>,
+            Result<(tars_app::McpServerStatus, Vec<tars_app::McpServerStatus>), ApplicationError>,
     },
     /// Saving an MCP server via `upsert_mcp_server` finished from `/mcp`.
     McpServerSaved {
         server_id: String,
-        result: Result<Vec<tars_core::config::ConfiguredMcpServerEntry>, String>,
+        result: Result<Vec<tars_app::config::ConfiguredMcpServerEntry>, String>,
     },
     JobPanicked(Option<Key>, JobKind, String),
 }
@@ -342,7 +342,7 @@ pub(super) fn command_sandbox_notice(available: bool) -> Option<&'static str> {
 /// free-form MCP reason so truncation cannot hide it. Status text is escaped
 /// upstream.
 pub(super) fn opened_notice(
-    status: &[tars_core::McpServerStatus],
+    status: &[tars_app::McpServerStatus],
     downgraded: bool,
     command_notice: Option<&str>,
 ) -> String {
@@ -397,7 +397,7 @@ fn outcome_notice(outcome: &WorkOutcome) -> Option<String> {
         return Some(format!("{base}; run /compact"));
     }
     if let Some(failure) = &outcome.model_failure {
-        let detail = tars_core::permission::escape_untrusted_text(&failure.detail);
+        let detail = tars_app::permission::escape_untrusted_text(&failure.detail);
         return Some(match &outcome.hint {
             Some(hint) => format!("Model error: {detail} ({hint})"),
             None => format!("Model error: {detail}"),
@@ -405,16 +405,16 @@ fn outcome_notice(outcome: &WorkOutcome) -> Option<String> {
     }
     match (&outcome.hint, &outcome.detail) {
         (Some(hint), Some(detail)) => {
-            let detail = tars_core::permission::escape_untrusted_text(detail);
+            let detail = tars_app::permission::escape_untrusted_text(detail);
             Some(format!("{hint}: {detail}"))
         }
         (Some(hint), None) => Some(hint.clone()),
-        (None, Some(detail)) => Some(tars_core::permission::escape_untrusted_text(detail)),
+        (None, Some(detail)) => Some(tars_app::permission::escape_untrusted_text(detail)),
         (None, None) => None,
     }
 }
 pub(super) fn close_label(outcome: &CloseOutcome) -> String {
-    use tars_core::application::CommitDisposition;
+    use tars_app::application::CommitDisposition;
     let confirmation = match &outcome.pending_commit {
         None => "no pending commit".to_owned(),
         Some(CommitDisposition::Applied { .. }) => "pending commit applied".into(),
@@ -553,7 +553,7 @@ impl App {
                         if !can_route_list {
                             // Never open sessions or install panels behind an active modal or shutdown.
                         } else if let Some(selector) = pending_resume {
-                            match tars_core::application::resolve_session_selector_from_listings(
+                            match tars_app::application::resolve_session_selector_from_listings(
                                 &selector, &listed,
                             ) {
                                 Ok(id) => {
@@ -576,7 +576,7 @@ impl App {
                         } else if is_startup {
                             match self.options.startup_action.clone() {
                                 crate::options::StartupAction::ContinueLatest => {
-                                    match tars_core::application::resolve_session_selector_from_listings(
+                                    match tars_app::application::resolve_session_selector_from_listings(
                                         "latest", &listed,
                                     ) {
                                         Ok(id) => {
@@ -589,7 +589,7 @@ impl App {
                                             }
                                         }
                                         Err(
-                                            tars_core::application::SessionSelectorError::NotFound {
+                                            tars_app::application::SessionSelectorError::NotFound {
                                                 ..
                                             },
                                         ) => {
@@ -606,7 +606,7 @@ impl App {
                                     }
                                 }
                                 crate::options::StartupAction::Resume(selector) => {
-                                    match tars_core::application::resolve_session_selector_from_listings(
+                                    match tars_app::application::resolve_session_selector_from_listings(
                                         &selector, &listed,
                                     ) {
                                         Ok(id) => {
@@ -1037,13 +1037,13 @@ impl App {
                                 .unwrap_or(agent_id.as_str());
                             entry.notice = format!(
                                 "Child agent {} is running; materials will load when idle",
-                                tars_core::permission::escape_untrusted_text(label)
+                                tars_app::permission::escape_untrusted_text(label)
                             );
                         }
                         Err(AgentMaterialsError::Failed(error)) => {
                             entry.notice = format!(
                                 "Agent materials unavailable: {}",
-                                tars_core::permission::escape_untrusted_text(&error)
+                                tars_app::permission::escape_untrusted_text(&error)
                             );
                         }
                     }
@@ -1213,18 +1213,18 @@ impl App {
                     entry.notice = match result {
                         Ok((path, 0)) => format!(
                             "Exported Markdown: {}",
-                            tars_core::permission::escape_untrusted_text(
+                            tars_app::permission::escape_untrusted_text(
                                 &path.display().to_string()
                             )
                         ),
                         Ok((path, unreadable)) => format!(
                             "Exported Markdown: {} ({unreadable} unreadable history record(s))",
-                            tars_core::permission::escape_untrusted_text(
+                            tars_app::permission::escape_untrusted_text(
                                 &path.display().to_string()
                             )
                         ),
                         Err(error) => {
-                            let escaped = tars_core::permission::escape_untrusted_text(&error);
+                            let escaped = tars_app::permission::escape_untrusted_text(&error);
                             if error
                                 == "Wait for the current turn to finish before exporting Markdown"
                             {
@@ -1271,7 +1271,7 @@ impl App {
                         let mut wizard =
                             crate::input::FolderTrustWizard::new(workspace, self.clock.now());
                         if let Some(err) = read_error {
-                            wizard.error = tars_core::permission::escape_untrusted_text(&err);
+                            wizard.error = tars_app::permission::escape_untrusted_text(&err);
                         }
                         self.folder_trust = Some(wizard);
                         self.refresh_size_flags();
@@ -1311,11 +1311,11 @@ impl App {
                 Err(error) => {
                     if let Some(wizard) = self.folder_trust.as_mut() {
                         wizard.saving = false;
-                        wizard.error = tars_core::permission::escape_untrusted_text(&error);
+                        wizard.error = tars_app::permission::escape_untrusted_text(&error);
                     } else {
                         self.notice = format!(
                             "Failed to trust workspace folder: {}",
-                            tars_core::permission::escape_untrusted_text(&error)
+                            tars_app::permission::escape_untrusted_text(&error)
                         );
                     }
                 }
@@ -1483,7 +1483,7 @@ impl App {
                                                 .into();
                                         return;
                                     }
-                                    let max = tars_core::media::MAX_IMAGES_PER_MESSAGE;
+                                    let max = tars_app::media::MAX_IMAGES_PER_MESSAGE;
                                     if entry.pending_images.len() >= max {
                                         entry.notice = format!(
                                             "Cannot attach image: max {max} images per message ({} pending)",
@@ -1493,7 +1493,7 @@ impl App {
                                     }
                                     let seq = entry.next_clipboard_image_seq;
                                     let name = format!("clipboard-{seq}.png");
-                                    match tars_core::media::prepare_image_from_bytes(
+                                    match tars_app::media::prepare_image_from_bytes(
                                         bytes,
                                         Some(&name),
                                     ) {
@@ -1548,7 +1548,7 @@ impl App {
             }
             Message::AgentOperationCancelled(key, agent_name, result) => {
                 if let Some(entry) = self.entry_mut(&key) {
-                    let escaped = tars_core::permission::escape_untrusted_text(&agent_name);
+                    let escaped = tars_app::permission::escape_untrusted_text(&agent_name);
                     entry.notice = match result {
                         Ok(true) => format!("Cancelled running operation for agent {escaped}"),
                         Ok(false) => format!("Agent {escaped} has no running operation"),
@@ -1567,7 +1567,7 @@ impl App {
                             entry.notice = match updated {
                                 Some(title) => format!(
                                     "Renamed session to \"{}\"",
-                                    tars_core::permission::escape_untrusted_text(&title)
+                                    tars_app::permission::escape_untrusted_text(&title)
                                 ),
                                 None => "Cleared session title".into(),
                             };
@@ -1788,7 +1788,7 @@ impl App {
             } => {
                 let (notice_text, next_statuses, err_text) = match result {
                     Ok((status, all_statuses)) => {
-                        let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                        let escaped = tars_app::permission::escape_untrusted_text(&server_id);
                         let msg = if status.ready {
                             format!(
                                 "Reconnected MCP server '{escaped}' ({} tool(s))",
@@ -1798,7 +1798,7 @@ impl App {
                             let reason = status.reason.as_deref().unwrap_or("unknown reason");
                             format!(
                                 "MCP server '{escaped}' failed: {}",
-                                tars_core::permission::escape_untrusted_text(reason)
+                                tars_app::permission::escape_untrusted_text(reason)
                             )
                         };
                         (Some(msg), Some(all_statuses), None)
@@ -1806,7 +1806,7 @@ impl App {
                     Err(err) => {
                         let msg = format!(
                             "Failed to reconnect MCP server '{}': {err}",
-                            tars_core::permission::escape_untrusted_text(&server_id)
+                            tars_app::permission::escape_untrusted_text(&server_id)
                         );
                         (Some(msg.clone()), None, Some(msg))
                     }
@@ -1843,7 +1843,7 @@ impl App {
             } => {
                 let (notice_text, next_statuses, err_text) = match result {
                     Ok((status, all_statuses)) => {
-                        let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                        let escaped = tars_app::permission::escape_untrusted_text(&server_id);
                         let msg = if !enabled {
                             format!("Disabled MCP server '{escaped}' in session")
                         } else if status.ready {
@@ -1855,7 +1855,7 @@ impl App {
                             let reason = status.reason.as_deref().unwrap_or("unknown reason");
                             format!(
                                 "Enabled MCP server '{escaped}', but connection failed: {}",
-                                tars_core::permission::escape_untrusted_text(reason)
+                                tars_app::permission::escape_untrusted_text(reason)
                             )
                         };
                         (Some(msg), Some(all_statuses), None)
@@ -1863,7 +1863,7 @@ impl App {
                     Err(err) => {
                         let msg = format!(
                             "Failed to update MCP server '{}': {err}",
-                            tars_core::permission::escape_untrusted_text(&server_id)
+                            tars_app::permission::escape_untrusted_text(&server_id)
                         );
                         (Some(msg.clone()), None, Some(msg))
                     }
@@ -1894,7 +1894,7 @@ impl App {
             }
             Message::McpServerSaved { server_id, result } => match result {
                 Ok(entries) => {
-                    let escaped = tars_core::permission::escape_untrusted_text(&server_id);
+                    let escaped = tars_app::permission::escape_untrusted_text(&server_id);
                     let notice = format!(
                         "Saved MCP server '{escaped}' to mcp.json (applies to new sessions; saved sessions unchanged)"
                     );
@@ -1928,7 +1928,7 @@ impl App {
                 }
             },
             Message::JobPanicked(key, kind, detail) => {
-                let detail = tars_core::permission::escape_untrusted_text(&detail);
+                let detail = tars_app::permission::escape_untrusted_text(&detail);
                 let message = format!("Background task failed: {detail}");
                 if kind == JobKind::List {
                     self.listing = false;
@@ -2306,7 +2306,7 @@ impl<F: std::future::Future> std::future::Future for SuppressRestore<F> {
     }
 }
 
-fn format_pending_shell_context(res: &tars_core::application::UserShellResult) -> String {
+fn format_pending_shell_context(res: &tars_app::application::UserShellResult) -> String {
     let status = if res.cancelled {
         "cancelled".to_owned()
     } else if res.timed_out {

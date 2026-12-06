@@ -178,7 +178,7 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
     )
     .unwrap();
     let loaded_config = Arc::new(
-        tars_core::config::Config::load(tars_core::config::ConfigSource::File(cfg_file)).unwrap(),
+        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_file)).unwrap(),
     );
 
     let mut app = crate::app::App::new(crate::options::Options {
@@ -216,7 +216,7 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
     assert!(!app.custom_commands.commands.contains_key("deploy"));
     assert_eq!(
         app.custom_commands.commands["review"].scope,
-        tars_core::commands::CommandScope::User
+        tars_app::commands::CommandScope::User
     );
 
     // `/new` built-in MUST NOT be hijacked by `new.md`!
@@ -238,7 +238,7 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
     assert!(app.custom_commands.commands.contains_key("deploy"));
     assert_eq!(
         app.custom_commands.commands["review"].scope,
-        tars_core::commands::CommandScope::Workspace
+        tars_app::commands::CommandScope::Workspace
     );
 
     // `/` popup lists custom commands ([workspace], [user]) + [skill].
@@ -345,7 +345,7 @@ async fn du05_du06_tui_custom_commands_trust_gating_no_builtin_hijack_and_skill_
 
     // 5. Reopen via `-r <id>` (`StartupAction::Resume`) on a trusted workspace refreshes
     //    `trusted_workspace` silently (never triggers `FolderTrustWizard`) and loads `.tars/commands`.
-    let trust_host = tars_core::application::SessionHost::new(Some(store_dir.clone()));
+    let trust_host = tars_app::application::SessionHost::new(Some(store_dir.clone()));
     trust_host
         .trust_workspace_folder(&ws)
         .await
@@ -493,7 +493,7 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;
@@ -525,7 +525,7 @@ async fn du08_tui_effort_command_badge_status_and_thinking_toggle() {
     until(&mut app, |a| {
         matches!(
             a.entries[0].session.as_ref().unwrap().status().save,
-            tars_core::application::SaveStatus::Saved { .. }
+            tars_app::application::SaveStatus::Saved { .. }
         )
     })
     .await;
@@ -834,7 +834,7 @@ async fn du10_tui_clipboard_image_paste_ctrl_v_alt_v_validation_and_limits() {
     );
 
     app.clipboard_image_reader =
-        Arc::new(|| Ok(Some(vec![0x89; tars_core::media::MAX_IMAGE_BYTES + 1])));
+        Arc::new(|| Ok(Some(vec![0x89; tars_app::media::MAX_IMAGE_BYTES + 1])));
     app.event(ctrl('v'));
     until(&mut app, |a| a.jobs.is_empty()).await;
     assert_eq!(app.entries[0].pending_images.len(), 2);
@@ -858,19 +858,19 @@ async fn du10_tui_clipboard_image_paste_ctrl_v_alt_v_validation_and_limits() {
 
     // 5. Reach MAX_IMAGES_PER_MESSAGE (8) and verify 9th is rejected.
     app.clipboard_image_reader = Arc::new(|| Ok(Some(minimal_png())));
-    while app.entries[0].pending_images.len() < tars_core::media::MAX_IMAGES_PER_MESSAGE {
+    while app.entries[0].pending_images.len() < tars_app::media::MAX_IMAGES_PER_MESSAGE {
         app.event(ctrl('v'));
         until(&mut app, |a| a.jobs.is_empty()).await;
     }
     assert_eq!(
         app.entries[0].pending_images.len(),
-        tars_core::media::MAX_IMAGES_PER_MESSAGE
+        tars_app::media::MAX_IMAGES_PER_MESSAGE
     );
     app.event(ctrl('v'));
     until(&mut app, |a| a.jobs.is_empty()).await;
     assert_eq!(
         app.entries[0].pending_images.len(),
-        tars_core::media::MAX_IMAGES_PER_MESSAGE
+        tars_app::media::MAX_IMAGES_PER_MESSAGE
     );
     assert!(
         app.entries[0].notice.contains("max 8 images per message"),
@@ -950,13 +950,13 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
         .approval_queue
         .push_back(crate::app::state::PendingApproval::mock(
             "bash".into(),
-            tars_core::permission::PermissionMode::Ask,
-            tars_core::permission::ApprovalSubject::Command {
+            tars_app::permission::PermissionMode::Ask,
+            tars_app::permission::ApprovalSubject::Command {
                 command: "echo hi".into(),
                 workdir: ".".into(),
                 timeout_secs: 30,
-                target: tars_core::permission::CommandTarget::Sandboxed {
-                    network: tars_core::definition::CommandNetwork::None,
+                target: tars_app::permission::CommandTarget::Sandboxed {
+                    network: tars_app::definition::CommandNetwork::None,
                 },
                 suggested_prefixes: vec![],
                 can_save_workspace_rule: false,
@@ -1075,10 +1075,10 @@ async fn du11_tui_notifications_approval_trust_duration_cancel_wakeup_and_slash_
         entry_key,
         work,
         Ok((
-            Arc::new(tars_core::session::WorkResult::StoppedBeforeRun(
+            Arc::new(tars_app::session::WorkResult::StoppedBeforeRun(
                 causa::kernel::ControlError::TimedOut,
             )),
-            Arc::new(tars_core::session::ToolProgressSnapshot::default()),
+            Arc::new(tars_app::session::ToolProgressSnapshot::default()),
         )),
     ));
     {
@@ -1131,7 +1131,7 @@ async fn phase2_polish_switch_or_open_entry_refreshes_custom_commands() {
     )
     .unwrap();
     let loaded_config = Arc::new(
-        tars_core::config::Config::load(tars_core::config::ConfigSource::File(cfg_file)).unwrap(),
+        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_file)).unwrap(),
     );
     let mut app = crate::app::App::new(crate::options::Options {
         store: dir.path().join("store"),

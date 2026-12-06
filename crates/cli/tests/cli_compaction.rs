@@ -346,7 +346,7 @@ fn write_snapshot_json(store: &Path, id: &str, dest: &Path) {
     fs::write(dest, serde_json::to_vec(&rec).unwrap()).unwrap();
 }
 
-fn history_blocks(output: &Output) -> Vec<tars_core::compact::ExpandedBlock> {
+fn history_blocks(output: &Output) -> Vec<tars_app::compact::ExpandedBlock> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -629,23 +629,23 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
         .as_str()
         .or_else(|| history[0]["record_id"].as_str())
         .unwrap();
-    assert_eq!(blocks[0].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(blocks[1].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(blocks[2].status, tars_core::compact::BlockStatus::Original);
+    assert_eq!(blocks[0].status, tars_app::compact::BlockStatus::Original);
+    assert_eq!(blocks[1].status, tars_app::compact::BlockStatus::Original);
+    assert_eq!(blocks[2].status, tars_app::compact::BlockStatus::Original);
     assert_eq!(
         blocks[3].status,
-        tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
+        tars_app::compact::BlockStatus::Summarized(record_id.to_owned())
     );
     assert_eq!(
         blocks[4].status,
-        tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
+        tars_app::compact::BlockStatus::Summarized(record_id.to_owned())
     );
     assert_eq!(
         blocks[5].status,
-        tars_core::compact::BlockStatus::Summarized(record_id.to_owned())
+        tars_app::compact::BlockStatus::Summarized(record_id.to_owned())
     );
-    assert_eq!(blocks[6].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(blocks[7].status, tars_core::compact::BlockStatus::Original);
+    assert_eq!(blocks[6].status, tars_app::compact::BlockStatus::Original);
+    assert_eq!(blocks[7].status, tars_app::compact::BlockStatus::Original);
 
     let last = cli()
         .args([
@@ -666,7 +666,7 @@ fn small_context_window_compacts_automatically_and_keeps_a_history_record() {
     assert_eq!(last_blocks.len(), 1);
     assert_eq!(
         last_blocks[0].status,
-        tars_core::compact::BlockStatus::Original
+        tars_app::compact::BlockStatus::Original
     );
 
     let human = cli()
@@ -740,7 +740,7 @@ fn export_and_import_carry_only_the_current_context_after_compaction() {
         .output()
         .unwrap();
     assert!(export.status.success(), "{export:?}");
-    let material = tars_core::material::load(&exported).unwrap();
+    let material = tars_app::material::load(&exported).unwrap();
     // Prelude (3: base, agents, env), declaration, brief, the kept request and its answer.
     assert_eq!(material.blocks().len(), 7);
     let serialized = serde_json::to_string(&material).unwrap();
@@ -864,28 +864,28 @@ fn manual_compaction_reports_trigger_estimates_and_record_and_last_limits_histor
     assert!(full.status.success(), "{full:?}");
     let blocks = history_blocks(&full);
     assert_eq!(blocks.len(), 8);
-    assert_eq!(blocks[0].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(blocks[1].status, tars_core::compact::BlockStatus::Original);
-    assert_eq!(blocks[2].status, tars_core::compact::BlockStatus::Original);
+    assert_eq!(blocks[0].status, tars_app::compact::BlockStatus::Original);
+    assert_eq!(blocks[1].status, tars_app::compact::BlockStatus::Original);
+    assert_eq!(blocks[2].status, tars_app::compact::BlockStatus::Original);
     assert_eq!(
         blocks[3].status,
-        tars_core::compact::BlockStatus::Summarized(first_record.clone())
+        tars_app::compact::BlockStatus::Summarized(first_record.clone())
     );
     assert_eq!(
         blocks[4].status,
-        tars_core::compact::BlockStatus::Summarized(first_record.clone())
+        tars_app::compact::BlockStatus::Summarized(first_record.clone())
     );
     assert_eq!(
         blocks[5].status,
-        tars_core::compact::BlockStatus::Summarized(first_record.clone())
+        tars_app::compact::BlockStatus::Summarized(first_record.clone())
     );
     assert_eq!(
         blocks[6].status,
-        tars_core::compact::BlockStatus::Summarized(second_record.clone())
+        tars_app::compact::BlockStatus::Summarized(second_record.clone())
     );
     assert_eq!(
         blocks[7].status,
-        tars_core::compact::BlockStatus::Summarized(second_record.clone())
+        tars_app::compact::BlockStatus::Summarized(second_record.clone())
     );
 
     let last = cli()
@@ -906,7 +906,7 @@ fn manual_compaction_reports_trigger_estimates_and_record_and_last_limits_histor
     assert_eq!(last_blocks.len(), 1);
     assert_eq!(
         last_blocks[0].status,
-        tars_core::compact::BlockStatus::Summarized(second_record.clone())
+        tars_app::compact::BlockStatus::Summarized(second_record.clone())
     );
     let human_last = cli()
         .args([
@@ -965,7 +965,7 @@ fn manual_compaction_reports_trigger_estimates_and_record_and_last_limits_histor
     let documents = history_blocks(&broken_json);
     assert!(
         documents.iter().any(|block| block.status
-            == tars_core::compact::BlockStatus::Unreadable(first_record.clone()))
+            == tars_app::compact::BlockStatus::Unreadable(first_record.clone()))
     );
     let broken_human = cli()
         .args(["session", "history", &id, "--no-config", "--store"])
@@ -1004,7 +1004,7 @@ fn a_busy_session_is_refused_and_unpaired_materials_need_repair() {
     let repair_folder = tempfile::tempdir().unwrap();
     let repair_store = repair_folder.path().join("store");
     let material = Context::from_blocks(vec![
-        tars_core::application::text_input("old unpaired input"),
+        tars_app::application::text_input("old unpaired input"),
         ContextBlock::new(
             causa::runtime::new_block_id(),
             BlockContent::ToolCall(ToolCallPayload::new(
@@ -1016,7 +1016,7 @@ fn a_busy_session_is_refused_and_unpaired_materials_need_repair() {
     ])
     .unwrap();
     let input = repair_folder.path().join("input.json");
-    tars_core::material::save_new(&input, &material).unwrap();
+    tars_app::material::save_new(&input, &material).unwrap();
     let unpaired = create(
         &repair_store,
         "http://127.0.0.1:1/unused",
@@ -1309,7 +1309,7 @@ fn test_be09_cli_export_materials_drops_own_reference_and_create_accepts() {
         .unwrap();
     assert!(export.status.success(), "{export:?}");
 
-    let material = tars_core::material::load(&exported).unwrap();
+    let material = tars_app::material::load(&exported).unwrap();
     let exported_res = material
         .blocks()
         .iter()
@@ -1326,7 +1326,7 @@ fn test_be09_cli_export_materials_drops_own_reference_and_create_accepts() {
         exported_res
             .notes
             .iter()
-            .any(|n| n.0 == tars_core::material::DETACHED_HISTORY_NOTE)
+            .any(|n| n.0 == tars_app::material::DETACHED_HISTORY_NOTE)
     );
 
     let imported_store = folder.path().join("imported");
@@ -1434,7 +1434,7 @@ fn test_be09_cli_recovery_export_drops_own_reference_and_is_importable() {
     assert!(val["recovery_file"].is_string());
     let recovery_path = PathBuf::from(val["recovery_file"].as_str().unwrap());
 
-    let recovered_context = tars_core::material::load(&recovery_path).unwrap();
+    let recovered_context = tars_app::material::load(&recovery_path).unwrap();
     let res = recovered_context
         .blocks()
         .iter()
@@ -1447,7 +1447,7 @@ fn test_be09_cli_recovery_export_drops_own_reference_and_is_importable() {
     assert!(
         res.notes
             .iter()
-            .any(|n| n.0 == tars_core::material::DETACHED_HISTORY_NOTE)
+            .any(|n| n.0 == tars_app::material::DETACHED_HISTORY_NOTE)
     );
 
     let import_store = folder.path().join("imported_from_recovery");
@@ -1616,7 +1616,7 @@ fn test_be16_cli_export_materials_drops_spilled_artifact_and_imports() {
         .unwrap();
     assert!(export.status.success(), "{export:?}");
 
-    let material = tars_core::material::load(&exported).unwrap();
+    let material = tars_app::material::load(&exported).unwrap();
     let exported_res = material
         .blocks()
         .iter()
@@ -1630,7 +1630,7 @@ fn test_be16_cli_export_materials_drops_spilled_artifact_and_imports() {
         exported_res
             .notes
             .iter()
-            .any(|n| n.0 == tars_core::material::DETACHED_HISTORY_NOTE)
+            .any(|n| n.0 == tars_app::material::DETACHED_HISTORY_NOTE)
     );
 
     let imported_store = folder.path().join("imported_spilled");
@@ -1670,7 +1670,7 @@ fn test_be19_cli_transient_run_with_window_trims_over_window_request_and_reports
         ),
     ])
     .unwrap();
-    tars_core::material::save(&material_path, &material_context).unwrap();
+    tars_app::material::save(&material_path, &material_context).unwrap();
 
     let output = cli()
         .args([
@@ -1830,7 +1830,7 @@ fn test_mc08_cli_session_history_and_show_with_micro_compact_and_missing_record(
         expanded
             .iter()
             .any(|b| b.status
-                == tars_core::compact::BlockStatus::MicroCompacted(mc_record_id.clone())),
+                == tars_app::compact::BlockStatus::MicroCompacted(mc_record_id.clone())),
         "{expanded:?}"
     );
     let json_lines: Vec<Value> = String::from_utf8(hist_json.stdout)
@@ -1896,7 +1896,7 @@ fn test_mc08_cli_session_history_and_show_with_micro_compact_and_missing_record(
     assert!(
         broken_blocks
             .iter()
-            .any(|b| b.status == tars_core::compact::BlockStatus::Unreadable(mc_record_id.clone())),
+            .any(|b| b.status == tars_app::compact::BlockStatus::Unreadable(mc_record_id.clone())),
         "{broken_blocks:?}"
     );
 }

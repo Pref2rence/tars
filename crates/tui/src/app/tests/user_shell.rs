@@ -11,7 +11,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::time::Duration;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use tars_core::{
+use tars_app::{
     definition::WorkspaceTool,
     permission::PermissionMode,
     session::{ToolPhase, ToolProgress, WorkRef},

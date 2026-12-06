@@ -9,8 +9,8 @@ use std::{
     path::PathBuf,
     process::ExitCode,
 };
-use tars_core::application::{ApplicationError, ClosePolicy, RewindMode, RewindPoint};
-use tars_core::permission::escape_untrusted_text;
+use tars_app::application::{ApplicationError, ClosePolicy, RewindMode, RewindPoint};
+use tars_app::permission::escape_untrusted_text;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
@@ -236,7 +236,7 @@ fn emit_list(conversation_id: &str, points: &[RewindPoint], json_output: bool) -
 
 fn format_human_outcome(
     conversation_id: &str,
-    outcome: &tars_core::application::RewindOutcome,
+    outcome: &tars_app::application::RewindOutcome,
 ) -> String {
     let mut out = format!(
         "Rewound session {} to before checkpoint {} (mode: {})\n",

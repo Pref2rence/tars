@@ -1,8 +1,8 @@
 use super::support::{Server, app, create_with_definition, ctrl, fixture_definition, key, until};
 use crate::render;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use tars_core::application::ClosePolicy;
-use tars_core::permission::PermissionMode;
+use tars_app::application::ClosePolicy;
+use tars_app::permission::PermissionMode;
 
 async fn create_session(
     app: &mut crate::app::App,
@@ -39,7 +39,7 @@ async fn prompt_history_navigates_preserves_draft_dedups_and_respects_multiline_
                     s.status().active_work.is_none()
                         && matches!(
                             s.status().save,
-                            tars_core::application::SaveStatus::Saved { .. }
+                            tars_app::application::SaveStatus::Saved { .. }
                         )
                 })
         })
@@ -114,7 +114,7 @@ async fn mouse_wheel_scrolls_transcript_without_recalling_prompt_history() {
                     s.status().active_work.is_none()
                         && matches!(
                             s.status().save,
-                            tars_core::application::SaveStatus::Saved { .. }
+                            tars_app::application::SaveStatus::Saved { .. }
                         )
                 })
         })

@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tars_core::permission::{
+use tars_app::permission::{
     ApprovalDecision, ApprovalRequest, ApprovalSubject, ClarificationAnswer, ClarificationDecision,
     ClarificationQuestion, ClarificationRequest, CommandTarget, PermissionMode, WriteAction,
     command_body, escape_untrusted_text,
@@ -524,7 +524,7 @@ impl ApproverHandle {
     }
 }
 
-pub(crate) fn spawn_approver(session: &tars_core::application::ManagedSession) -> ApproverHandle {
+pub(crate) fn spawn_approver(session: &tars_app::application::ManagedSession) -> ApproverHandle {
     let mut approvals_rx = session.connect_approvals();
     let mut clarifications_rx = session.connect_clarifications();
     let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::channel::<PromptRequest>(32);
@@ -647,8 +647,8 @@ pub(crate) fn spawn_approver(session: &tars_core::application::ManagedSession) -
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use tars_core::definition::CommandNetwork;
-    use tars_core::permission::{ApprovalDecision, PermissionMode, WriteAction};
+    use tars_app::definition::CommandNetwork;
+    use tars_app::permission::{ApprovalDecision, PermissionMode, WriteAction};
 
     #[test]
     fn allow_responses() {
@@ -1123,12 +1123,12 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cli_approver_workspace_choice_persists_rules_and_gitignore_end_to_end() {
-        use tars_core::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
-        use tars_core::definition::{
+        use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
+        use tars_app::definition::{
             CommandSettings, CredentialRef, Provider, SessionDefinition, WorkspaceTool,
             WorkspaceToolLimits,
         };
-        use tars_core::session::{SubmitRequest, WorkResult, WorkState};
+        use tars_app::session::{SubmitRequest, WorkResult, WorkState};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -1404,7 +1404,7 @@ mod tests {
     }
 
     fn sample_clarification_questions() -> Vec<ClarificationQuestion> {
-        use tars_core::permission::ClarificationOption;
+        use tars_app::permission::ClarificationOption;
         vec![
             ClarificationQuestion {
                 id: "q_db".into(),
@@ -1542,10 +1542,10 @@ mod tests {
     #[tokio::test]
     async fn clarification_session_fails_closed_when_not_connected() {
         use std::sync::Mutex;
-        use tars_core::application::{PreparedCreate, SessionHost, text_input};
-        use tars_core::config::{Config, DefinitionOverrides};
-        use tars_core::definition::Provider;
-        use tars_core::session::{SubmitRequest, WorkState};
+        use tars_app::application::{PreparedCreate, SessionHost, text_input};
+        use tars_app::config::{Config, DefinitionOverrides};
+        use tars_app::definition::Provider;
+        use tars_app::session::{SubmitRequest, WorkState};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 

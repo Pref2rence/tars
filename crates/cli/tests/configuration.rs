@@ -364,11 +364,11 @@ fn legacy_record_has_an_offline_non_overwriting_material_export_path() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     let material = dir.path().join("initial.json");
-    let context = causa::kernel::Context::from_blocks(vec![tars_core::application::text_input(
+    let context = causa::kernel::Context::from_blocks(vec![tars_app::application::text_input(
         "legacy material retained",
     )])
     .unwrap();
-    tars_core::material::save_new(&material, &context).unwrap();
+    tars_app::material::save_new(&material, &context).unwrap();
     let created = json(
         cli(dir.path())
             .args(["session", "create", "--no-config", "--store"])
@@ -418,8 +418,8 @@ fn legacy_record_has_an_offline_non_overwriting_material_export_path() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    let exported_context = tars_core::material::load(&exported).unwrap();
-    assert!(tars_core::prelude::has_prelude(exported_context.blocks()));
+    let exported_context = tars_app::material::load(&exported).unwrap();
+    assert!(tars_app::prelude::has_prelude(exported_context.blocks()));
     assert_eq!(
         &exported_context.blocks()[exported_context.blocks().len() - context.blocks().len()..],
         context.blocks()
@@ -442,11 +442,11 @@ fn v2_record_is_refused_with_the_export_path_and_left_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     let material = dir.path().join("initial.json");
-    let context = causa::kernel::Context::from_blocks(vec![tars_core::application::text_input(
+    let context = causa::kernel::Context::from_blocks(vec![tars_app::application::text_input(
         "v2 material retained",
     )])
     .unwrap();
-    tars_core::material::save_new(&material, &context).unwrap();
+    tars_app::material::save_new(&material, &context).unwrap();
     let created = json(
         cli(dir.path())
             .args(["session", "create", "--no-config", "--store"])
@@ -501,8 +501,8 @@ fn v2_record_is_refused_with_the_export_path_and_left_unchanged() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    let exported_context = tars_core::material::load(&exported).unwrap();
-    assert!(tars_core::prelude::has_prelude(exported_context.blocks()));
+    let exported_context = tars_app::material::load(&exported).unwrap();
+    assert!(tars_app::prelude::has_prelude(exported_context.blocks()));
     assert_eq!(
         &exported_context.blocks()[exported_context.blocks().len() - context.blocks().len()..],
         context.blocks()
@@ -629,25 +629,25 @@ max_edit_segments = 16
     assert_eq!(repair_val["conversation_id"], id);
     assert_eq!(repair_val["status"], "not_needed");
 
-    let host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    let host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let host_list = host.list().await.unwrap();
     assert_eq!(host_list.len(), 1);
     let record_summary = host_list[0].record.as_ref().unwrap();
     assert_eq!(
         record_summary.definition.tools,
         vec![
-            tars_core::definition::WorkspaceTool::ReadFile,
-            tars_core::definition::WorkspaceTool::WriteFile,
-            tars_core::definition::WorkspaceTool::EditFile,
+            tars_app::definition::WorkspaceTool::ReadFile,
+            tars_app::definition::WorkspaceTool::WriteFile,
+            tars_app::definition::WorkspaceTool::EditFile,
         ]
     );
     assert_eq!(
         record_summary.definition.permission_mode,
-        Some(tars_core::permission::PermissionMode::WorkspaceAccess)
+        Some(tars_app::permission::PermissionMode::WorkspaceAccess)
     );
     assert_eq!(
         record_summary.definition.write_limits,
-        Some(tars_core::definition::WriteToolLimits {
+        Some(tars_app::definition::WriteToolLimits {
             max_write_bytes: 524288,
             max_edit_file_bytes: 1048576,
             max_edit_segments: 16,
@@ -828,7 +828,7 @@ async fn wm10_and_wm11_mcp_snapshot_selection_and_credential_reference_survive_s
     assert_eq!(repair_json["status"], "not_needed");
     assert!(!String::from_utf8_lossy(&repair.stdout).contains(secret));
 
-    let host = tars_core::application::SessionHost::new(Some(dir.path().join("store")));
+    let host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let entries = host.list().await.unwrap();
     let reopened = entries
         .iter()
@@ -942,7 +942,7 @@ async fn wm10_record_without_mcp_servers_reads_as_empty_and_ask() {
     assert_eq!(opened["status"], "not_needed");
     assert_eq!(std::fs::read(&record_path).unwrap(), original);
 
-    let entries = tars_core::application::SessionHost::new(Some(store))
+    let entries = tars_app::application::SessionHost::new(Some(store))
         .list()
         .await
         .unwrap();
@@ -951,7 +951,7 @@ async fn wm10_record_without_mcp_servers_reads_as_empty_and_ask() {
     assert!(definition.mcp_servers.is_empty());
     assert_eq!(
         definition.initial_permission_mode(),
-        tars_core::permission::PermissionMode::Ask
+        tars_app::permission::PermissionMode::Ask
     );
 }
 
@@ -1096,22 +1096,22 @@ async fn wm10_stage_g_snapshot_conversion_to_current_format() {
         .unwrap();
     assert!(import_out.status.success(), "{import_out:?}");
 
-    let host = tars_core::application::SessionHost::new(Some(store));
+    let host = tars_app::application::SessionHost::new(Some(store));
     let entries = host.list().await.unwrap();
     assert_eq!(entries.len(), 1);
     let def = &entries[0].record.as_ref().unwrap().definition;
     assert_eq!(def.mcp_servers.len(), 2);
     let git = &def.mcp_servers[0];
     assert_eq!(git.env["GIT_AUTHOR_NAME"], "${GIT_AUTHOR_NAME}");
-    assert_eq!(git.approval, tars_core::definition::McpApproval::Approve);
+    assert_eq!(git.approval, tars_app::definition::McpApproval::Approve);
     assert_eq!(
         git.tools["git_status"].approval,
-        tars_core::definition::McpApproval::Approve
+        tars_app::definition::McpApproval::Approve
     );
 
     let docs = &def.mcp_servers[1];
     assert_eq!(docs.headers["Authorization"], "Bearer ${DOCS_MCP_TOKEN}");
-    assert_eq!(docs.approval, tars_core::definition::McpApproval::Prompt);
+    assert_eq!(docs.approval, tars_app::definition::McpApproval::Prompt);
 
     let serialized = serde_json::to_value(def).unwrap();
     let s_git = &serialized["mcp_servers"][0];
@@ -1349,7 +1349,7 @@ fn exit_codes_separate_configuration_errors_from_argument_errors() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    for tool in tars_core::definition::WorkspaceTool::ALL {
+    for tool in tars_app::definition::WorkspaceTool::ALL {
         assert!(error.contains(tool.name()), "{tool:?} missing: {error}");
     }
 }

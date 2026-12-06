@@ -1,7 +1,7 @@
 //! Adaptive color theme tokens and geometric glyph constants for `tars-tui`.
 
 use ratatui::style::Color;
-use tars_core::config::TuiTheme;
+use tars_app::config::TuiTheme;
 
 /// User-selectable or config-driven color theme mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

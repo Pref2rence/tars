@@ -4,7 +4,7 @@ use crate::{
     input::slash_command_takes_args,
 };
 use crossterm::event::{Event, KeyCode};
-use tars_core::{
+use tars_app::{
     application::{ClosePolicy, SaveStatus, SpawnAgentOutcome, SpawnAgentRequest},
     definition::ChildNarrowingRequest,
     events::{AgentInteraction, OnParentComplete, OperationExecutionMode},

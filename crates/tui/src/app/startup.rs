@@ -22,7 +22,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tars_core::{
+use tars_app::{
     config::Config,
     external_tools::{
         ExternalTools, RIPGREP_VERSION, ToolSource, ToolStatus, install_managed_rg, ripgrep_asset,
@@ -540,7 +540,7 @@ impl App {
                 .config
                 .config_dir()
                 .map(|dir| dir.join("permissions.toml"));
-            self.host = tars_core::application::SessionHost::new(Some(self.options.store.clone()))
+            self.host = tars_app::application::SessionHost::new(Some(self.options.store.clone()))
                 .with_external_tools(tools.clone())
                 .with_user_rules_path(user_rules_path)
                 .with_credentials_path(self.credentials_path.clone())

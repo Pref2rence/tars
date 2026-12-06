@@ -5,7 +5,7 @@ use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use tars_core::application::{ClosePolicy, SaveStatus};
+use tars_app::application::{ClosePolicy, SaveStatus};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -295,8 +295,8 @@ async fn visible_partial_text_is_cleared_after_error_eof_or_cancellation_and_nev
         })
         .await;
         if mode == "cancel" {
-            let expected = tars_core::application::WorkOutcome::of(
-                &tars_core::session::WorkResult::StoppedBeforeRun(
+            let expected = tars_app::application::WorkOutcome::of(
+                &tars_app::session::WorkResult::StoppedBeforeRun(
                     causa::kernel::ControlError::Cancelled,
                 ),
             );
@@ -354,8 +354,8 @@ async fn visible_partial_text_is_cleared_after_error_eof_or_cancellation_and_nev
                     causa::kernel::CallControl::new(Default::default(), None),
                 )
                 .await;
-            let expected = tars_core::application::WorkOutcome::of(
-                &tars_core::session::WorkResult::Run(turn.result),
+            let expected = tars_app::application::WorkOutcome::of(
+                &tars_app::session::WorkResult::Run(turn.result),
             );
             assert_eq!(app.entries[0].execution, expected.summary);
             assert!(
@@ -495,7 +495,7 @@ async fn final_snapshot_survives_save_blocked_and_export_without_retaining_previ
         })
         .collect();
     assert_eq!(exports.len(), 1);
-    let exported = tars_core::material::load(exports[0].path()).unwrap();
+    let exported = tars_app::material::load(exports[0].path()).unwrap();
     let material = serde_json::to_string(&exported).unwrap();
     assert!(material.contains("input survives"));
     assert!(material.contains("final export material"));

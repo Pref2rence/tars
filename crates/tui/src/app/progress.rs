@@ -3,8 +3,8 @@ use super::state::{App, Entry, Key};
 use crate::preview::Preview;
 use std::sync::Arc;
 use std::time::Instant;
-use tars_core::compact::{CompactionAbandon, CompactionProgress};
-use tars_core::session::{ProgressUpdate, WorkProgress};
+use tars_app::compact::{CompactionAbandon, CompactionProgress};
+use tars_app::session::{ProgressUpdate, WorkProgress};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 
 const MAX_TICK_UPDATES: usize = 128;

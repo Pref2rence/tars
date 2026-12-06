@@ -114,7 +114,7 @@ impl Fixture {
     pub fn new(provider: &str, paused: bool) -> Self {
         // A CLI process cannot rely on a resolved sandboxed ripgrep, so the
         // scripted round-trip uses file reads. The search tool itself is
-        // covered by tars-core's sandboxed search acceptance tests.
+        // covered by tars-app's sandboxed search acceptance tests.
         let responses = vec![
             tool(
                 provider,
