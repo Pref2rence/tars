@@ -1,13 +1,14 @@
 use super::super::{
     App, Panel,
     jobs::{self, Message},
-    state::{CONFIRM_GUARD_WINDOW, GuardWindow, Key},
+    state::Key,
 };
 use super::{
     AutoRepairCheckOutcome, PendingRepairSubmit, RepairOptionKind, RepairPanel, build_detail_lines,
     build_options, build_plan_detail_lines, build_plan_summary_line, format_call_row,
     warning_total_lines,
 };
+use crate::text::{CONFIRM_GUARD_WINDOW, GuardWindow};
 use causa::{kernel::BlockId, runtime::new_block_id};
 use tars_app::application::{AutoRepairEligibility, RepairInspection, RepairMode, RepairPlan};
 

@@ -1,4 +1,5 @@
-use super::state::{GuardWindow, Key};
+use super::state::Key;
+use crate::text::GuardWindow;
 use causa::kernel::BlockId;
 #[cfg(test)]
 use causa::runtime::new_block_id;

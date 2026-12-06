@@ -14,9 +14,11 @@
 use super::{
     App,
     jobs::{JobKind, Message, blocking},
-    state::{CONFIRM_GUARD_WINDOW, GuardWindow},
 };
-use crate::input;
+use crate::{
+    input,
+    text::{CONFIRM_GUARD_WINDOW, GuardWindow},
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::future::Future;
 use std::pin::Pin;
