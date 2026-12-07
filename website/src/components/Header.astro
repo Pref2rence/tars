@@ -11,9 +11,9 @@ const isDesignSystem = activePath === '/design-system';
 
 <header class="site-header">
   <div class="header-inner">
-    <div class="flex items-center gap-9">
+    <div class="flex items-center gap-7">
       <a
-        class="inline-flex items-center gap-2.5 text-[var(--color-text-primary)] no-underline"
+        class="inline-flex shrink-0 items-center gap-2.5 text-[var(--color-text-primary)] no-underline"
         href={isDesignSystem ? '/' : '#overview'}
       >
         <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
@@ -32,12 +32,12 @@ const isDesignSystem = activePath === '/design-system';
       </a>
 
       <nav aria-label="Primary" class="hidden lg:block">
-        <ul class="flex list-none items-center gap-6">
+        <ul class="flex list-none items-center gap-5">
           <li>
             <a
               href={isDesignSystem ? '/#overview' : '#overview'}
               class:list={[
-                'text-[13.5px] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
+                'text-[13.5px] whitespace-nowrap no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
                 !isDesignSystem
                   ? 'text-[var(--color-text-primary)]'
                   : 'text-[var(--color-text-secondary)]',
@@ -49,24 +49,48 @@ const isDesignSystem = activePath === '/design-system';
           <li>
             <a
               href={isDesignSystem ? '/#ambition' : '#ambition'}
-              class="text-[13.5px] text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
             >
-              Ambition
+              Footprint
             </a>
           </li>
           <li>
             <a
-              href={isDesignSystem ? '/#footer' : '#footer'}
-              class="text-[13.5px] text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+              href={isDesignSystem ? '/#security' : '#security'}
+              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
             >
-              Release
+              Security
+            </a>
+          </li>
+          <li>
+            <a
+              href={isDesignSystem ? '/#durability' : '#durability'}
+              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            >
+              Durability
+            </a>
+          </li>
+          <li>
+            <a
+              href={isDesignSystem ? '/#surfaces' : '#surfaces'}
+              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            >
+              Workflow
+            </a>
+          </li>
+          <li>
+            <a
+              href={isDesignSystem ? '/#quickstart' : '#quickstart'}
+              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            >
+              Quick Start
             </a>
           </li>
           <li>
             <a
               href="/design-system"
               class:list={[
-                'text-[13.5px] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
+                'text-[13.5px] whitespace-nowrap no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
                 isDesignSystem
                   ? 'text-[var(--color-text-primary)]'
                   : 'text-[var(--color-text-secondary)]',

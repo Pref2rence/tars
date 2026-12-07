@@ -1,0 +1,162 @@
+---
+---
+
+<section class="page-section" id="durability">
+  <div class="section-rule">
+    <span>◇ &nbsp; PERSISTENCE &amp; LONG HORIZON</span>
+    <span class="section-rule-dots" aria-hidden="true"></span>
+    <span>SQLITE WAL · REWIND · COMPACTION</span>
+  </div>
+
+  <div class="mb-9 flex flex-wrap items-end justify-between gap-6">
+    <h2 class="section-title">
+      Built to survive <span class="serif-accent text-[1.14em]">long</span> horizons.
+    </h2>
+    <span class="font-mono text-[11px] tracking-[0.06em] text-[var(--color-text-muted)]">
+      CRASH REPAIR · CHECKPOINTS · QUICKJS RUN_CODE
+    </span>
+  </div>
+
+  <!-- Top: 4-Stage Turn Lifecycle Strip -->
+  <article class="bench-panel mb-5">
+    <span class="bench-corner bench-corner--tl" aria-hidden="true"></span>
+    <span class="bench-corner bench-corner--tr" aria-hidden="true"></span>
+    <span class="bench-corner bench-corner--bl" aria-hidden="true"></span>
+    <span class="bench-corner bench-corner--br" aria-hidden="true"></span>
+
+    <div
+      class="flex flex-wrap items-end justify-between gap-4 border-b border-dashed border-[var(--color-border-inset)] pb-4"
+    >
+      <div>
+        <div class="font-mono text-[10px] tracking-[0.1em] text-[var(--color-text-muted)] uppercase">
+          FIG 04 · Session State &amp; Recovery Lifecycle
+        </div>
+        <p class="mt-1.5 text-[14.5px] text-[var(--color-text-secondary)]">
+          Persistent SQLite WAL storage with turn-level checkpoints replaces fragile flat-file transcript logs.
+        </p>
+      </div>
+      <span class="font-mono text-[11px] text-[var(--color-accent-signal)]">
+        ZERO LOST TURNS · TURN-LEVEL ROLLBACK
+      </span>
+    </div>
+
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+      <div
+        class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+      >
+        <div class="flex items-center justify-between font-mono text-[10.5px]">
+          <span class="font-semibold text-[var(--color-accent-signal)]">01 · SQLITE WAL</span>
+          <span class="text-[var(--color-text-muted)]">LOCKED</span>
+        </div>
+        <h3 class="mt-2 text-[17px] font-semibold tracking-[-0.02em]">
+          Advisory file-locked sessions
+        </h3>
+        <p class="mt-1.5 text-[13px] leading-[1.58] text-[var(--color-text-secondary)]">
+          Embedded SQLite WAL mode with advisory file locks prevents concurrent session corruption
+          where flat JSON/JSONL logs silently race.
+        </p>
+      </div>
+
+      <div
+        class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+      >
+        <div class="flex items-center justify-between font-mono text-[10.5px]">
+          <span class="font-semibold text-[var(--color-accent-signal)]">02 · CHECKPOINTS</span>
+          <span class="text-[var(--color-text-muted)]">/DIFF</span>
+        </div>
+        <h3 class="mt-2 text-[17px] font-semibold tracking-[-0.02em]">
+          Turn-level file visibility
+        </h3>
+        <p class="mt-1.5 text-[13px] leading-[1.58] text-[var(--color-text-secondary)]">
+          Inspect workspace changes produced during any turn with <code>/diff</code> before committing to
+          the next step.
+        </p>
+      </div>
+
+      <div
+        class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+      >
+        <div class="flex items-center justify-between font-mono text-[10.5px]">
+          <span class="font-semibold text-[var(--color-accent-signal)]">03 · REWIND &amp; REPAIR</span>
+          <span class="text-[var(--color-text-muted)]">/REWIND</span>
+        </div>
+        <h3 class="mt-2 text-[17px] font-semibold tracking-[-0.02em]">
+          Clean rollback &amp; crash recovery
+        </h3>
+        <p class="mt-1.5 text-[13px] leading-[1.58] text-[var(--color-text-secondary)]">
+          Revert to earlier turn checkpoints with <code>/rewind</code>, or fix interrupted unpaired tool
+          calls via <code>/repair</code>, <code>F7</code>, or <code>tars session repair</code>.
+        </p>
+      </div>
+
+      <div
+        class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+      >
+        <div class="flex items-center justify-between font-mono text-[10.5px]">
+          <span class="font-semibold text-[var(--color-accent-signal)]">04 · REOPENING</span>
+          <span class="text-[var(--color-text-muted)]">DETERMINISTIC</span>
+        </div>
+        <h3 class="mt-2 text-[17px] font-semibold tracking-[-0.02em]">
+          Frozen SessionDefinition
+        </h3>
+        <p class="mt-1.5 text-[13px] leading-[1.58] text-[var(--color-text-secondary)]">
+          <code>config.toml</code> supplies defaults only for new sessions; continuing with
+          <code>tars -c</code> or <code>tars -r</code> restores the saved definition verbatim.
+        </p>
+      </div>
+    </div>
+  </article>
+
+  <!-- Bottom: 2-Column Context & Batching Capability Cards -->
+  <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+    <article class="inset-card flex flex-col justify-between gap-4 p-7">
+      <div>
+        <div class="flex items-center justify-between font-mono text-[11px]">
+          <span class="font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
+            LONG-HORIZON CONTEXT HYGIENE
+          </span>
+          <span class="text-[var(--color-text-muted)]">ZERO-LLM COMPACTION</span>
+        </div>
+        <h3 class="mt-2.5 text-[22px] font-semibold tracking-[-0.024em]">
+          Keep context lean across dozens of turns
+        </h3>
+        <p class="mt-2 text-[14px] leading-[1.62] text-[var(--color-text-secondary)]">
+          Large tool outputs automatically spill out of the prompt window rather than flooding token
+          budgets. Zero-LLM micro-compaction prunes stale noise before falling back to structured summary
+          chains—while preserving prompt-cache prefixes.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap gap-2 border-t border-[var(--color-border-inset)] pt-4 font-mono text-[11px] text-[var(--color-text-muted)]">
+        <span class="rounded-[6px] bg-[var(--color-bg-canvas)] px-2.5 py-1">Output Spilling</span>
+        <span class="rounded-[6px] bg-[var(--color-bg-canvas)] px-2.5 py-1">Micro-Compaction</span>
+        <span class="rounded-[6px] bg-[var(--color-bg-canvas)] px-2.5 py-1">Summary Chains</span>
+        <span class="rounded-[6px] bg-[var(--color-bg-canvas)] px-2.5 py-1">Prompt Caching</span>
+      </div>
+    </article>
+
+    <article class="inset-card flex flex-col justify-between gap-4 p-7">
+      <div>
+        <div class="flex items-center justify-between font-mono text-[11px]">
+          <span class="font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
+            OPT-IN QUICKJS SANDBOX
+          </span>
+          <span class="text-[var(--color-text-muted)]">RUN_CODE</span>
+        </div>
+        <h3 class="mt-2.5 text-[22px] font-semibold tracking-[-0.024em]">
+          Batch read-only tool calls in a single turn
+        </h3>
+        <p class="mt-2 text-[14px] leading-[1.62] text-[var(--color-text-secondary)]">
+          Instead of spending one full model round-trip per search or file inspection, opt-in QuickJS
+          <code>run_code</code> lets the model script multiple read-only workspace tools inside an
+          embedded JS sandbox and return only the distilled result.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-inset)] pt-4 font-mono text-[11px] text-[var(--color-text-muted)]">
+        <span>READ-ONLY MULTI-TOOL ORCHESTRATION</span>
+        <span class="text-[var(--color-text-primary)]">FEWER ROUND-TRIPS</span>
+      </div>
+    </article>
+  </div>
+</section>

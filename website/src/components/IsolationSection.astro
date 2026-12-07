@@ -1,0 +1,206 @@
+---
+---
+
+<section class="page-section" id="security">
+  <div class="section-rule">
+    <span>◇ &nbsp; FAIL-CLOSED ISOLATION</span>
+    <span class="section-rule-dots" aria-hidden="true"></span>
+    <span>SEATBELT · BWRAP · 0600 VAULT</span>
+  </div>
+
+  <div class="mb-9 flex flex-wrap items-end justify-between gap-6">
+    <h2 class="section-title">
+      Sandboxed by default. <span class="serif-accent text-[1.14em]">Secrets</span> stay offline.
+    </h2>
+    <span class="font-mono text-[11px] tracking-[0.06em] text-[var(--color-text-muted)]">
+      #![DENY(UNSAFE_CODE)] · TRUST BOUNDARIES
+    </span>
+  </div>
+
+  <div class="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_0.85fr]">
+    <!-- Left: Architectural Boundary Diagram Panel -->
+    <article class="bench-panel justify-between">
+      <span class="bench-corner bench-corner--tl" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--tr" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--bl" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--br" aria-hidden="true"></span>
+
+      <div
+        class="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-[var(--color-border-inset)] pb-4"
+      >
+        <div>
+          <div class="font-mono text-[10px] tracking-[0.1em] text-[var(--color-text-muted)] uppercase">
+            FIG 03 · Trust &amp; Sandbox Boundary Topology
+          </div>
+          <p class="mt-1.5 text-[14.5px] text-[var(--color-text-secondary)]">
+            Every workspace command executes inside an OS-enforced perimeter with credentials sealed on the host.
+          </p>
+        </div>
+        <span
+          class="rounded-full bg-[var(--color-bg-pill)] px-3 py-1 font-mono text-[10.5px] font-medium text-[var(--color-text-primary)]"
+        >
+          FAIL-CLOSED
+        </span>
+      </div>
+
+      <!-- Layered Architecture Diagram -->
+      <div class="flex flex-col gap-3">
+        <!-- Layer 1: Host Process -->
+        <div
+          class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-text-primary)] uppercase">
+              01 · Host Control Plane (<code>tars</code>)
+            </span>
+            <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+              Workspace Trust Prompt · Permission Modes
+            </span>
+          </div>
+          <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div
+              class="rounded-[10px] bg-[var(--color-bg-surface)] px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+            >
+              <div class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-accent-signal)] uppercase">
+                Memory Safety
+              </div>
+              <div class="mt-0.5 font-mono text-[12px] font-medium text-[var(--color-text-primary)]">
+                #![deny(unsafe_code)]
+              </div>
+              <div class="mt-0.5 text-[12px] text-[var(--color-text-secondary)]">
+                Pure safe Rust crates across CLI, TUI, and session core.
+              </div>
+            </div>
+
+            <div
+              class="rounded-[10px] bg-[var(--color-bg-surface)] px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+            >
+              <div class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-accent-signal)] uppercase">
+                0600 Credential Vault
+              </div>
+              <div class="mt-0.5 font-mono text-[12px] font-medium text-[var(--color-text-primary)]">
+                credentials.toml (sandbox-blocked)
+              </div>
+              <div class="mt-0.5 text-[12px] text-[var(--color-text-secondary)]">
+                Never implicitly reads ambient shell env vars; CI uses explicit <code>--api-key-env</code>.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Boundary Connector -->
+        <div class="flex items-center justify-between px-3 font-mono text-[10px] tracking-[0.08em] text-[var(--color-text-muted)]">
+          <span>── OS SANDBOX BARRIER ──────────────────────────</span>
+          <span class="text-[var(--color-accent-signal)]">DENY BY DEFAULT</span>
+        </div>
+
+        <!-- Layer 2: OS Sandbox Perimeter -->
+        <div
+          class="rounded-[14px] bg-[var(--color-bg-stage)] p-4 text-[#efeae0] shadow-[inset_0_0_0_1px_var(--color-border-stage)]"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[#efeae0] uppercase">
+              02 · OS Sandbox Perimeter (<code>run_command</code> &amp; <code>search_text</code>)
+            </span>
+            <span class="font-mono text-[10.5px] text-[#f06428]">
+              CREDENTIAL PATHS INVISIBLE
+            </span>
+          </div>
+
+          <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
+              <div class="font-mono text-[10px] text-[#a6a094] uppercase">macOS</div>
+              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
+                Seatbelt
+              </div>
+              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
+                Profile-enforced FS &amp; exec rules
+              </div>
+            </div>
+
+            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
+              <div class="font-mono text-[10px] text-[#a6a094] uppercase">Linux</div>
+              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
+                bwrap + seccomp-BPF
+              </div>
+              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
+                Userns namespace &amp; syscall filter
+              </div>
+            </div>
+
+            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
+              <div class="font-mono text-[10px] text-[#a6a094] uppercase">File Guards</div>
+              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
+                read-before-write
+              </div>
+              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
+                Workspace-scoped edits &amp; checks
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div
+        class="flex flex-wrap justify-between gap-3 border-t border-[var(--color-border-inset)] pt-3 font-mono text-[10px] tracking-[0.04em] text-[var(--color-text-muted)]"
+      >
+        <span>UNSUPPORTED BACKENDS FAIL CLOSED</span>
+        <span>VERIFIED IN CI ON MACOS &amp; LINUX</span>
+      </div>
+    </article>
+
+    <!-- Right: 3 Stacked Spec Cards -->
+    <div class="flex flex-col gap-5">
+      <article class="inset-card flex-1 p-6">
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
+            01 · NATIVE OS SANDBOXING
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">ZERO DOCKER TAX</span>
+        </div>
+        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
+          Kernel-level containment without containers
+        </h3>
+        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
+          Enforces macOS Seatbelt and Linux Bubblewrap (<code>bwrap</code> + <code>seccomp-BPF</code>)
+          directly around tool execution. When no OS backend is available, TARS fails closed instead of
+          silently running on the host shell.
+        </p>
+      </article>
+
+      <article class="inset-card flex-1 p-6">
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
+            02 · ISOLATED 0600 CREDENTIALS
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">EXPLICIT AUTH</span>
+        </div>
+        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
+          API keys stay out of agent reach
+        </h3>
+        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
+          Secrets live in a <code>0600</code> <code>credentials.toml</code> store blocked inside the
+          sandbox—never in SQLite or <code>config.toml</code>. TARS ignores ambient
+          <code>OPENAI_API_KEY</code> and <code>ANTHROPIC_API_KEY</code> shell variables unless you opt in
+          with <code>--api-key-env</code>.
+        </p>
+      </article>
+
+      <article class="inset-card flex-1 p-6">
+        <div class="flex items-center justify-between">
+          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
+            03 · WORKSPACE &amp; MEMORY GUARDS
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">PREDICTABLE EDITS</span>
+        </div>
+        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
+          Trust prompts, modes, and read-before-write
+        </h3>
+        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
+          Interactive sessions confirm folder trust before running tools, enforce permission modes and
+          command rules, and require read-before-write checks so blind overwrites are rejected early.
+        </p>
+      </article>
+    </div>
+  </div>
+</section>
