@@ -1,0 +1,147 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import TokenShowcase from '@/components/TokenShowcase';
+---
+
+<BaseLayout
+  title="TARS Design System — Warm Parchment & Warm Charcoal"
+  description="TARS Design System semantic tokens, typography scale, corner radius scale, and shadcn/ui component primitives."
+  activePath="/design-system"
+>
+  <main class="mx-auto flex max-w-[1360px] flex-col gap-14 px-5 py-14 pb-24 lg:px-12">
+    <div
+      class="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--color-border-default)] pb-6"
+    >
+      <div>
+        <div
+          class="mb-[18px] font-mono text-[11px] tracking-[0.08em] text-[var(--color-text-muted)] uppercase"
+        >
+          TARS DESIGN SYSTEM · v1.0 (HERO, AMBITION &amp; FOOTER)
+        </div>
+        <h1 class="section-title">
+          Warm Parchment &amp; <span class="serif-accent text-[1.14em]">Warm Charcoal</span> Tokens
+        </h1>
+      </div>
+      <a class="header-btn" href="/">← Back to 3-Section Preview</a>
+    </div>
+
+    <!-- 01 Semantic Color Tokens + 04 shadcn/ui Primitives (Interactive Island) -->
+    <TokenShowcase client:load />
+
+    <!-- 02 Typography Scale -->
+    <div>
+      <div
+        class="mb-[18px] font-mono text-[11px] tracking-[0.08em] text-[var(--color-text-muted)] uppercase"
+      >
+        02 / Typography Scale (Geist + Instrument Serif + JetBrains Mono)
+      </div>
+      <div
+        class="flex flex-col overflow-hidden rounded-[var(--radius-lg)] bg-[var(--color-bg-surface)] shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
+      >
+        <div
+          class="grid grid-cols-1 items-center gap-5 border-b border-[var(--color-border-inset)] px-6 py-5 lg:grid-cols-[220px_minmax(0,1fr)_220px]"
+        >
+          <span class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+            type/display-hero
+          </span>
+          <span class="text-[40px] leading-tight font-medium tracking-[-0.035em]">
+            Lighter agent for{' '}
+            <span class="font-serif text-[46px] italic text-[var(--color-accent-signal)]">
+              {'{heavier}'}
+            </span>
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+            Geist 500 · 64/68 · -3.5%
+          </span>
+        </div>
+
+        <div
+          class="grid grid-cols-1 items-center gap-5 border-b border-[var(--color-border-inset)] px-6 py-5 lg:grid-cols-[220px_minmax(0,1fr)_220px]"
+        >
+          <span class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+            type/heading-section
+          </span>
+          <span class="text-[32px] leading-tight font-semibold tracking-[-0.03em]">
+            Lighter agent shapes your heavier ambition
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+            Geist 600 · 36/42 · -2.5%
+          </span>
+        </div>
+
+        <div
+          class="grid grid-cols-1 items-center gap-5 border-b border-[var(--color-border-inset)] px-6 py-5 lg:grid-cols-[220px_minmax(0,1fr)_220px]"
+        >
+          <span class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+            type/heading-card
+          </span>
+          <span class="text-[22px] font-semibold tracking-[-0.02em]">
+            Low Footprint · Instant Start · Deploy Anywhere
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+            Geist 600 · 22/28 · -1.8%
+          </span>
+        </div>
+
+        <div
+          class="grid grid-cols-1 items-center gap-5 border-b border-[var(--color-border-inset)] px-6 py-5 lg:grid-cols-[220px_minmax(0,1fr)_220px]"
+        >
+          <span class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+            type/mono-telemetry
+          </span>
+          <span class="font-mono text-[12px] tracking-[0.06em] text-[var(--color-text-muted)]">
+            ◇ BM02 TELEMETRY · 13.7 MiB RSS · 55.6 ms P50
+          </span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+            JetBrains Mono 500 · 11–12
+          </span>
+        </div>
+
+        <div
+          class="grid grid-cols-1 items-center gap-5 px-6 py-5 lg:grid-cols-[220px_minmax(0,1fr)_220px]"
+        >
+          <span class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+            type/brand-wordmark
+          </span>
+          <span class="font-serif text-[64px] leading-[0.9]">TARS</span>
+          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+            Instrument Serif 400 · Footer
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 03 Corner Radius Scale -->
+    <div>
+      <div
+        class="mb-[18px] font-mono text-[11px] tracking-[0.08em] text-[var(--color-text-muted)] uppercase"
+      >
+        03 / Corner Radius Scale
+      </div>
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-3.5">
+        {
+          [
+            { token: '--radius-sm', px: '8px', usage: 'Header buttons' },
+            { token: '--radius-md', px: '10px', usage: 'Command pill' },
+            { token: '--radius-lg', px: '16px', usage: 'Feature & TUI cards' },
+            { token: '--radius-xl', px: '18px', usage: 'Footer ticket' },
+            { token: '--radius-2xl', px: '24px', usage: 'Hero workbench' },
+          ].map((item) => (
+            <div class="flex flex-col items-start gap-3 rounded-[12px] bg-[var(--color-bg-surface)] p-[18px] shadow-[inset_0_0_0_1px_var(--color-border-inset)]">
+              <div
+                class="size-14 border-[1.5px] border-[var(--color-accent-signal)] bg-[rgba(240,100,40,0.08)]"
+                style={`border-radius: ${item.px};`}
+              />
+              <div class="font-mono text-[11.5px] font-semibold text-[var(--color-text-primary)]">
+                {item.token}
+              </div>
+              <div class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
+                {item.px} · {item.usage}
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  </main>
+</BaseLayout>

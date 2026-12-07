@@ -1,0 +1,100 @@
+---
+import ThemeToggle from './ThemeToggle';
+
+interface Props {
+  activePath?: '/' | '/design-system';
+}
+
+const { activePath = '/' } = Astro.props;
+const isDesignSystem = activePath === '/design-system';
+---
+
+<header class="site-header">
+  <div class="header-inner">
+    <div class="flex items-center gap-9">
+      <a
+        class="inline-flex items-center gap-2.5 text-[var(--color-text-primary)] no-underline"
+        href={isDesignSystem ? '/' : '#overview'}
+      >
+        <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="15" fill="#1C1C1A" stroke="#34332E" stroke-width="1"></circle>
+          <path
+            d="M20.5 7.2A9.8 9.8 0 1 0 20.5 24.8A7.6 7.6 0 1 1 20.5 7.2Z"
+            fill="#F06428"
+          ></path>
+        </svg>
+        <span class="font-sans text-[15px] font-semibold tracking-[-0.02em]">TARS</span>
+        <span
+          class="rounded-[4px] border border-[var(--color-border-default)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-text-muted)]"
+        >
+          v0.3.0
+        </span>
+      </a>
+
+      <nav aria-label="Primary" class="hidden lg:block">
+        <ul class="flex list-none items-center gap-6">
+          <li>
+            <a
+              href={isDesignSystem ? '/#overview' : '#overview'}
+              class:list={[
+                'text-[13.5px] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
+                !isDesignSystem
+                  ? 'text-[var(--color-text-primary)]'
+                  : 'text-[var(--color-text-secondary)]',
+              ]}
+            >
+              Overview
+            </a>
+          </li>
+          <li>
+            <a
+              href={isDesignSystem ? '/#ambition' : '#ambition'}
+              class="text-[13.5px] text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            >
+              Ambition
+            </a>
+          </li>
+          <li>
+            <a
+              href={isDesignSystem ? '/#footer' : '#footer'}
+              class="text-[13.5px] text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            >
+              Release
+            </a>
+          </li>
+          <li>
+            <a
+              href="/design-system"
+              class:list={[
+                'text-[13.5px] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
+                isDesignSystem
+                  ? 'text-[var(--color-text-primary)]'
+                  : 'text-[var(--color-text-secondary)]',
+              ]}
+            >
+              Design System
+            </a>
+          </li>
+        </ul>
+      </nav>
+    </div>
+
+    <div class="flex items-center gap-2.5">
+      <ThemeToggle client:load />
+
+      <a
+        class="header-btn"
+        href="https://github.com/Pref2rence/tars"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path
+            d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+          ></path>
+        </svg>
+        <span>GitHub</span>
+      </a>
+    </div>
+  </div>
+</header>

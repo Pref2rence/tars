@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+
+# Build & Astro output
+dist/
+.astro/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# OS & logs
+.DS_Store
+*.log

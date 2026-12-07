@@ -1,0 +1,43 @@
+---
+import CopyCommandButton from './CopyCommandButton';
+import HeroDialogue from './HeroDialogue';
+---
+
+<section class="hero-section" id="overview">
+  <div class="flex flex-col justify-between pt-4 pr-2 pb-2">
+    <div aria-hidden="true"></div>
+
+    <div class="mx-auto my-auto flex max-w-[560px] flex-col items-center gap-[22px] py-6 text-center">
+      <p class="font-serif text-[23px] tracking-[0.01em] italic text-[var(--color-text-secondary)]">
+        TARS · Local-First Rust Agent
+      </p>
+
+      <h1 class="hero-title">
+        Lighter agent for<br />
+        <span class="serif-accent px-0.5 text-[1.16em] tracking-[-0.01em]">{'{heavier}'}</span>
+        ambition
+      </h1>
+
+      <p class="max-w-[470px] text-[16px] leading-[1.6] text-[var(--color-text-secondary)]">
+        A single 25.7 MiB native Rust binary with 13.7 MiB peak RAM, 55.6 ms cold start,
+        fail-closed OS sandboxing, and durable SQLite WAL sessions.
+      </p>
+
+      <CopyCommandButton client:load />
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-4 pt-3">
+      <span class="font-mono text-[11px] tracking-[0.04em] text-[var(--color-text-muted)]">
+        RUST 1.96+ · #![DENY(UNSAFE_CODE)] · MIT
+      </span>
+      <a
+        class="inline-flex items-center gap-1.5 text-[14.5px] font-medium text-[var(--color-text-primary)] no-underline transition-transform duration-180 hover:translate-y-0.5"
+        href="#ambition"
+      >
+        Explore ↘
+      </a>
+    </div>
+  </div>
+
+  <HeroDialogue client:load />
+</section>

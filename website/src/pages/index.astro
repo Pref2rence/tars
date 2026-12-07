@@ -1,0 +1,14 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Hero from '@/components/Hero.astro';
+import AmbitionSection from '@/components/AmbitionSection';
+import Footer from '@/components/Footer.astro';
+---
+
+<BaseLayout activePath="/">
+  <main>
+    <Hero />
+    <AmbitionSection client:visible />
+    <Footer />
+  </main>
+</BaseLayout>
