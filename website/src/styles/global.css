@@ -104,10 +104,10 @@
 }
 
 /* =========================================================================
-   SECTION 1: FULL-VIEWPORT 50/50 HERO & DIALOGUE STAGE
+   SECTION 1: PROPORTIONED 50/50 HERO & DIALOGUE STAGE
    ========================================================================= */
 .hero-section {
-  min-height: calc(100vh - 64px);
+  min-height: clamp(580px, calc(100svh - 64px), 780px);
   max-width: 1480px;
   margin: 0 auto;
   padding: 32px 48px 40px;
@@ -578,8 +578,12 @@
     padding: 0 20px;
   }
   .hero-section {
+    min-height: auto;
     grid-template-columns: 1fr;
     padding: 24px 20px;
+  }
+  .hero-stage {
+    min-height: 440px;
   }
   .ambition-section {
     padding: 56px 20px;
