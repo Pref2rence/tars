@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 const INSTALL_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.0/install.sh | sh';
+  'curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.1/install.sh | sh';
 
 export default function CopyCommandButton() {
   const [copied, setCopied] = React.useState(false);
@@ -29,7 +29,7 @@ export default function CopyCommandButton() {
         title={INSTALL_CMD}
         aria-label="Copy TARS install command"
       >
-        <span>$ curl -fsSL .../tars/v0.3.0/install.sh | sh</span>
+        <span>$ curl -fsSL .../tars/v0.3.1/install.sh | sh</span>
         <span className="font-bold text-[var(--color-cmd-arrow)]" aria-hidden="true">
           {copied ? '✓' : '→'}
         </span>

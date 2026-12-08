@@ -7,7 +7,7 @@
 
 **A fast and lightweight AI Agent written in Rust.**
 
-TARS ships as a single native `tars` binary built on [`causa`](https://crates.io/crates/causa) (`0.3`), combining a responsive terminal UI with a scriptable headless CLI (`-p`, `run`, `session`, `auth`, `mcp`, `trust`, `tools`, `doctor`, `completions`). Currently in early-stage development (`v0.3.0`).
+TARS ships as a single native `tars` binary built on [`causa`](https://crates.io/crates/causa) (`0.3`), combining a responsive terminal UI with a scriptable headless CLI (`-p`, `run`, `session`, `auth`, `mcp`, `trust`, `tools`, `doctor`, `completions`, `update`). Currently in early-stage development (`v0.3.1`).
 
 ## Why TARS?
 
@@ -34,7 +34,7 @@ TARS ships as a single native `tars` binary built on [`causa`](https://crates.io
 **Prebuilt binary (macOS & Linux):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.1/install.sh | sh
 ```
 
 Upgrade an existing installation in place with `tars update` (add `--yes` to skip the interactive confirmation prompt).
@@ -45,7 +45,7 @@ Upgrade an existing installation in place with `tars update` (add `--yes` to ski
 Pass flags after `sh -s --` (installs into `~/.local/bin` by default without editing shell rc files, verifying `SHA256SUMS.txt` automatically):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.0/install.sh | sh -s -- --version v0.3.0 --install-dir ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.1/install.sh | sh -s -- --version v0.3.1 --install-dir ~/.local/bin
 ```
 
 Supported targets:
@@ -56,7 +56,7 @@ Manual verification:
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # macOS (use sha256sum on Linux)
-gh attestation verify tars-v0.3.0-<target>.tar.gz --repo Pref2rence/tars
+gh attestation verify tars-v0.3.1-<target>.tar.gz --repo Pref2rence/tars
 ```
 
 </details>

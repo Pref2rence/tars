@@ -139,7 +139,7 @@ export default function TokenShowcase() {
               Badges &amp; Telemetry Pills · Borderless / Inset Rule
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <Badge variant="outline">v0.3.0</Badge>
+              <Badge variant="outline">v0.3.1</Badge>
               <Badge variant="default">RUST 1.96+</Badge>
               <Badge variant="signal">rejected by sandbox</Badge>
               <Badge variant="solidSignal">14× LOWER RAM</Badge>

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+### Added
+
+- **Self-upgrade CLI (`tars update`)**: Added `tars update [--yes]` (with `bash`/`zsh`/`fish` shell completions) to resolve the latest release redirect from `Pref2rence/tars`, verify `SHA256SUMS.txt` and archive SHA-256 over allowlisted HTTPS hosts, safely extract the platform binary with `--version` preflight and live TTY download progress, atomically replace the executable via `rename(2)`, and prompt to restart active sessions (`5e4d45f`).
+- **Website & design system**: Added the static documentation and benchmark site in `website/` with automated Cloudflare Workers deployment (`541c57c`, `d38e34a`, `123760f`).
+
+### Changed
+
+- **Pure DDD 5-ring 13-crate workspace topology**: Split `tars-core` into `tars-kernel`, domain crates (`tars-catalog`, `tars-governance`, `tars-execution`, `tars-context`), infrastructure adapters (`tars-sandbox`, `tars-config`, `tars-tools`, `tars-store-sqlite`, `tars-extensions`), `tars-app`, and interface crates (`tars-tui`, `tars-cli`), enforced by `.github/scripts/check-workspace.py` and `.github/scripts/scoped-test.py` (`2acfdf1`–`b7c8d7d`, `8f8109f`, `abf8257`).
+- **Dependencies**: Updated `serde_json` to `1.0.157` (`7fc89d3`) to resolve `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`.
+
+### Fixed
+
+- **Calibrated prompt usage anchor persistence (`#2`)**: Persisted paired `{ prompt_tokens, prepared_bytes }` in `WireSessionUsage.prompt_anchor` across session save, reopen, and offline `inspect`, resetting stale anchors on rewind and cross-model switches (`51bc01d`).
+- **MCP test stability**: Widened startup timeout in slow and relist tests under parallel load (`5da7de0`).
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
