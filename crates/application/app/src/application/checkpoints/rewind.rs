@@ -431,6 +431,9 @@ impl ManagedSession {
                     .replace(0..len, prefix_blocks)
                     .commit()
                     .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+                if let Some(owner) = state.owner.as_ref() {
+                    owner.reset_prompt_usage();
+                }
                 self.commit_materials(&mut state, candidate)?;
             }
 

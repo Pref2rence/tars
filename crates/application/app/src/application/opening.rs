@@ -189,6 +189,7 @@ pub(super) async fn initialize(
         reasoning_effort,
         model_override,
         usage,
+        prompt_anchor,
         saved,
     ) = match &prepared {
         Some(prepared) => {
@@ -223,6 +224,7 @@ pub(super) async fn initialize(
                 None,
                 None,
                 None,
+                None,
                 crate::store::RecordMetadata::unsaved(entry.target.conversation_id.as_str()),
             )
         }
@@ -237,6 +239,7 @@ pub(super) async fn initialize(
                 mode = crate::permission::PermissionMode::Ask;
             }
             let usage = record.session_usage();
+            let prompt_anchor = record.prompt_anchor();
             let saved = crate::store::RecordMetadata::of(&record);
             (
                 record.definition,
@@ -253,6 +256,7 @@ pub(super) async fn initialize(
                 record.reasoning_effort,
                 record.model_override,
                 Some(usage),
+                prompt_anchor,
                 saved,
             )
         }
@@ -383,6 +387,7 @@ pub(super) async fn initialize(
             reasoning_effort.clone(),
             model_override.clone(),
             usage,
+            prompt_anchor,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
             workspace_rules_backend.clone(),
@@ -417,6 +422,7 @@ pub(super) async fn initialize(
             reasoning_effort.clone(),
             model_override.clone(),
             usage,
+            prompt_anchor,
             prepared.as_ref().and_then(|p| p.skill_registry.clone()),
             command_rules,
             workspace_rules_backend,

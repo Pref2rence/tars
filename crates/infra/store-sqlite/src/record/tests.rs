@@ -229,3 +229,23 @@ fn an_out_of_range_last_call_time_never_panics() {
         Err(error) => assert!(matches!(error, StoreError::InvalidUsage(_)), "{error:?}"),
     }
 }
+
+#[test]
+fn wire_session_usage_persists_prompt_anchor_and_defaults_missing_field_for_legacy_json() {
+    let anchor = tars_context::compact::estimate::PromptUsageAnchor {
+        prompt_tokens: 180_765,
+        prepared_bytes: 1_460_000,
+    };
+    let wire =
+        WireSessionUsage::from_session_usage_with_anchor(&SessionUsage::default(), Some(anchor));
+    assert!(!wire.is_empty());
+    let json = serde_json::to_string(&wire).unwrap();
+    assert!(json.contains(r#""prompt_anchor""#));
+    let decoded: WireSessionUsage = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.prompt_anchor(), Some(anchor));
+
+    // Legacy usage_json without `prompt_anchor` decodes cleanly to None.
+    let legacy_json = r#"{"conversation":{"calls":{"succeeded":1,"failed":0,"unreported":0},"tokens":{"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_read_unreported":1,"cache_read_reported_prompt_tokens":0,"cache_write_tokens":0,"cache_write_unreported":1,"reasoning_tokens":0,"reasoning_unreported":1}},"compaction":{"calls":{"succeeded":0,"failed":0,"unreported":0},"tokens":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_read_unreported":0,"cache_read_reported_prompt_tokens":0,"cache_write_tokens":0,"cache_write_unreported":0,"reasoning_tokens":0,"reasoning_unreported":0}},"input_rounds":1}"#;
+    let legacy: WireSessionUsage = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(legacy.prompt_anchor(), None);
+}

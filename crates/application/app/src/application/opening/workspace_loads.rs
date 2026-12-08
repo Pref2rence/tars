@@ -499,6 +499,7 @@ pub(super) async fn assembled(
     reasoning_effort: Option<String>,
     model_override: Option<crate::definition::SessionModelOverride>,
     usage: Option<crate::usage::SessionUsage>,
+    prompt_anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
     initial_skills: Option<crate::skills::SkillRegistry>,
     command_rules: crate::permission::CommandRuleSet,
     workspace_rules_backend: Option<crate::permission::WorkspaceRulesBackend>,
@@ -528,6 +529,7 @@ pub(super) async fn assembled(
         .with_credentials_path(host.credentials_path())
         .with_compaction(history, auto_compact, compact_threshold)
         .with_usage(usage)
+        .with_prompt_anchor(prompt_anchor)
         .with_skills(Arc::new(std::sync::RwLock::new(registry)))
         .with_command_rules(command_rules)
         .with_workspace_rules_backend(workspace_rules_backend)

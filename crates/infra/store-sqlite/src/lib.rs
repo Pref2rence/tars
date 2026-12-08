@@ -39,7 +39,7 @@ pub use crate::legacy::{LegacyImportSummary, read_legacy_v2_4};
 pub use crate::media::SqliteMediaBlobRepository;
 pub use crate::record::{
     MAX_SESSION_TITLE_CHARS, PreparedCommit, RECORD_FORMAT, RecordMetadata, SavedSessionRecord,
-    WireSessionUsage, validate_session_title,
+    WirePromptAnchor, WireSessionUsage, validate_session_title,
 };
 pub use crate::trust::{
     TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP, sha256_hex,
