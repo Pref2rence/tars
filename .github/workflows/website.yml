@@ -5,10 +5,12 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "install.sh"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
+      - "install.sh"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 

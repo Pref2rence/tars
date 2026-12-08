@@ -34,7 +34,7 @@ TARS ships as a single native `tars` binary built on [`causa`](https://crates.io
 **Prebuilt binary (macOS & Linux):**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.1/install.sh | sh
+curl -fsSL https://tars.inceptae.com/install.sh | sh
 ```
 
 Upgrade an existing installation in place with `tars update` (add `--yes` to skip the interactive confirmation prompt).
@@ -45,7 +45,7 @@ Upgrade an existing installation in place with `tars update` (add `--yes` to ski
 Pass flags after `sh -s --` (installs into `~/.local/bin` by default without editing shell rc files, verifying `SHA256SUMS.txt` automatically):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.1/install.sh | sh -s -- --version v0.3.1 --install-dir ~/.local/bin
+curl -fsSL https://tars.inceptae.com/install.sh | sh -s -- --version v0.3.1 --install-dir ~/.local/bin
 ```
 
 Supported targets:
