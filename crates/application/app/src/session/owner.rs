@@ -171,6 +171,16 @@ impl Session {
         self
     }
 
+    pub(crate) fn prompt_usage_anchor(
+        &self,
+    ) -> Option<crate::compact::estimate::PromptUsageAnchor> {
+        if let Some(tracker) = &self.usage_tracker {
+            tracker.snapshot_anchor()
+        } else {
+            self.compaction()?.usage().snapshot_anchor()
+        }
+    }
+
     pub(crate) fn reset_prompt_usage(&self) {
         if let Some(tracker) = &self.usage_tracker {
             tracker.reset();

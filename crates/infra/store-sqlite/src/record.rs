@@ -8,6 +8,7 @@ use causa::kernel::Context;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+use tars_context::compact::estimate::PromptUsageAnchor;
 use tars_context::material::{decode_stored, validate_managed_references};
 use tars_execution::usage::{
     CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsagePurpose, UsageTotals,
@@ -112,6 +113,34 @@ impl SavedSessionRecord {
             .as_ref()
             .map(WireSessionUsage::to_session_usage)
             .unwrap_or_default()
+    }
+
+    /// Return the persisted prompt-size anchor recorded with usage, if any.
+    pub fn prompt_anchor(&self) -> Option<PromptUsageAnchor> {
+        self.usage
+            .as_ref()
+            .and_then(WireSessionUsage::prompt_anchor)
+    }
+
+    /// Attach or clear the persisted prompt-size anchor on this saved record.
+    pub fn with_prompt_anchor(mut self, anchor: Option<PromptUsageAnchor>) -> Self {
+        let wire_anchor = anchor.map(WirePromptAnchor::from_anchor);
+        match (&mut self.usage, wire_anchor) {
+            (Some(usage), anchor) => {
+                usage.prompt_anchor = anchor;
+                if usage.is_empty() {
+                    self.usage = None;
+                }
+            }
+            (None, Some(anchor)) => {
+                self.usage = Some(WireSessionUsage {
+                    prompt_anchor: Some(anchor),
+                    ..WireSessionUsage::default()
+                });
+            }
+            (None, None) => {}
+        }
+        self
     }
 
     /// Construct a validated session record without compaction history or usage.
@@ -685,10 +714,40 @@ impl WirePurposeUsage {
     }
 }
 
+/// Wire representation of a persisted prompt-size anchor for accurate context
+/// estimation across session reopen and inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WirePromptAnchor {
+    /// Upstream-reported prompt tokens for the anchored round.
+    pub prompt_tokens: u64,
+    /// Serialized Context byte size prepared for the anchored round.
+    pub prepared_bytes: u64,
+}
+
+impl WirePromptAnchor {
+    /// Convert from domain [`PromptUsageAnchor`].
+    pub fn from_anchor(anchor: PromptUsageAnchor) -> Self {
+        Self {
+            prompt_tokens: anchor.prompt_tokens,
+            prepared_bytes: anchor.prepared_bytes,
+        }
+    }
+
+    /// Convert to domain [`PromptUsageAnchor`].
+    pub fn to_anchor(self) -> PromptUsageAnchor {
+        PromptUsageAnchor {
+            prompt_tokens: self.prompt_tokens,
+            prepared_bytes: self.prepared_bytes,
+        }
+    }
+}
+
 /// Persistent wire format for cumulative session-wide model usage.
 ///
-/// Serialized only when at least one usage metric is non-zero or `last_call` is
-/// present. Omitted on new sessions and when no calls have occurred.
+/// Serialized only when at least one usage metric is non-zero, `last_call` is
+/// present, or `prompt_anchor` is present. Omitted on new sessions and when no
+/// calls have occurred.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireSessionUsage {
@@ -704,15 +763,19 @@ pub struct WireSessionUsage {
     /// Facts about the most recent successful model call, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_call: Option<WireLastCall>,
+    /// Paired upstream prompt size and serialized context byte size for reopen calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_anchor: Option<WirePromptAnchor>,
 }
 
 impl WireSessionUsage {
-    /// Returns `true` when all counters, rounds, and `last_call` are unset.
+    /// Returns `true` when all counters, rounds, `last_call`, and `prompt_anchor` are unset.
     pub fn is_empty(&self) -> bool {
         self.conversation.is_empty()
             && self.compaction.is_empty()
             && self.input_rounds == 0
             && self.last_call.is_none()
+            && self.prompt_anchor.is_none()
     }
 
     /// Reject a last-call time this platform cannot represent.
@@ -728,14 +791,28 @@ impl WireSessionUsage {
         }
     }
 
-    /// Convert from kernel [`SessionUsage`].
+    /// Convert from kernel [`SessionUsage`] without a prompt-size anchor.
     pub fn from_session_usage(usage: &SessionUsage) -> Self {
+        Self::from_session_usage_with_anchor(usage, None)
+    }
+
+    /// Convert from kernel [`SessionUsage`] with an optional calibrated prompt-size anchor.
+    pub fn from_session_usage_with_anchor(
+        usage: &SessionUsage,
+        anchor: Option<PromptUsageAnchor>,
+    ) -> Self {
         Self {
             conversation: WirePurposeUsage::from_purpose_usage(&usage.conversation),
             compaction: WirePurposeUsage::from_purpose_usage(&usage.compaction),
             input_rounds: usage.input_rounds,
             last_call: usage.last_call.as_ref().map(WireLastCall::from_last_call),
+            prompt_anchor: anchor.map(WirePromptAnchor::from_anchor),
         }
+    }
+
+    /// Return the decoded calibrated prompt-size anchor, if present.
+    pub fn prompt_anchor(&self) -> Option<PromptUsageAnchor> {
+        self.prompt_anchor.map(WirePromptAnchor::to_anchor)
     }
 
     /// Convert to kernel [`SessionUsage`].

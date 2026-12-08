@@ -43,6 +43,7 @@ pub(crate) fn assemble(
         persistent,
         external_tools,
         initial_usage,
+        initial_prompt_anchor,
         skill_registry,
         command_rules,
         workspace_rules_backend,
@@ -100,6 +101,13 @@ pub(crate) fn assemble(
     // counting layers still wrap the fixture.
     // Compaction summary gateway deliberately omits the MediaResolver so
     // images remain deterministic text placeholders and are never re-uploaded.
+    let initial_context_bytes = crate::compact::estimate::context_bytes(&context);
+    let restored_anchor = crate::compact::resolve_persisted_anchor(
+        initial_context_bytes,
+        initial_prompt_anchor,
+        initial_usage.as_ref(),
+        !history.is_empty(),
+    );
     let usage_hub = Arc::new(match initial_usage {
         Some(usage) => crate::usage::UsageHub::from_session_usage(usage),
         None => crate::usage::UsageHub::new(),
@@ -117,6 +125,9 @@ pub(crate) fn assemble(
         }
     });
     let usage = Arc::new(UsageTracker::default());
+    if let Some(anchor) = restored_anchor {
+        usage.seed_anchor(anchor);
+    }
     let gateways = build_protocol_gateways(
         &effective_definition,
         credentials_path.as_deref(),

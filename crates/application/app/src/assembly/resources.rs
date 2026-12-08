@@ -38,6 +38,8 @@ pub(crate) struct SessionResources {
     pub(crate) external_tools: Option<ExternalTools>,
     /// Initial session-wide usage statistics restored from a saved record.
     pub(crate) initial_usage: Option<crate::usage::SessionUsage>,
+    /// Initial persisted prompt-size anchor restored when reopening a saved session.
+    pub(crate) initial_prompt_anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
     /// Shared session skill registry bound to `load_skill`.
     pub(crate) skill_registry: Option<Arc<std::sync::RwLock<crate::skills::SkillRegistry>>>,
     /// Initial layered command approval rules loaded for this session.
@@ -91,6 +93,7 @@ impl SessionResources {
             persistent: false,
             external_tools: None,
             initial_usage: None,
+            initial_prompt_anchor: None,
             skill_registry: None,
             command_rules: crate::permission::CommandRuleSet::new(),
             workspace_rules_backend: None,
@@ -126,6 +129,15 @@ impl SessionResources {
     /// Restore the reopened session's cumulative usage statistics.
     pub(crate) fn with_usage(mut self, usage: Option<crate::usage::SessionUsage>) -> Self {
         self.initial_usage = usage;
+        self
+    }
+
+    /// Restore the reopened session's calibrated prompt-size anchor.
+    pub(crate) fn with_prompt_anchor(
+        mut self,
+        anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
+    ) -> Self {
+        self.initial_prompt_anchor = anchor;
         self
     }
 

@@ -68,6 +68,16 @@ pub fn estimate_bytes(bytes: u64) -> u64 {
     bytes.div_ceil(3)
 }
 
+/// Persisted prompt-size anchor pairing an upstream-reported prompt token count
+/// with the serialized Context byte size prepared for that round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptUsageAnchor {
+    /// Upstream-reported prompt tokens for the anchored round.
+    pub prompt_tokens: u64,
+    /// Serialized Context byte size prepared for the anchored round.
+    pub prepared_bytes: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct UsageState {
     last_prompt_tokens: Option<u64>,
@@ -127,14 +137,31 @@ impl UsageTracker {
         let state = *self.state.lock().expect("usage tracker has no callbacks");
         match state.last_prompt_tokens {
             Some(tokens) => {
-                let base = state
-                    .last_prepare_bytes
-                    .unwrap_or(current_bytes)
-                    .min(current_bytes);
-                tokens.saturating_add(estimate_bytes(current_bytes - base))
+                let anchor = PromptUsageAnchor {
+                    prompt_tokens: tokens,
+                    prepared_bytes: state.last_prepare_bytes.unwrap_or(current_bytes),
+                };
+                estimate_with_anchor(current_bytes, Some(anchor))
             }
             None => estimate_bytes(current_bytes),
         }
+    }
+
+    /// Capture the current upstream prompt anchor for persistence across reopen.
+    pub fn snapshot_anchor(&self) -> Option<PromptUsageAnchor> {
+        let state = *self.state.lock().expect("usage tracker has no callbacks");
+        Some(PromptUsageAnchor {
+            prompt_tokens: state.last_prompt_tokens?,
+            prepared_bytes: state.last_prepare_bytes?,
+        })
+    }
+
+    /// Seed the tracker from a persisted anchor when reopening a saved session.
+    pub fn seed_anchor(&self, anchor: PromptUsageAnchor) {
+        let mut state = self.state.lock().expect("usage tracker has no callbacks");
+        state.last_prompt_tokens = Some(anchor.prompt_tokens);
+        state.last_prepare_bytes = Some(anchor.prepared_bytes);
+        state.pending_prepare_bytes = None;
     }
 
     /// Forget both facts; the next estimate is purely byte-based.
@@ -157,6 +184,22 @@ impl UsageTracker {
             .lock()
             .expect("usage tracker has no callbacks")
             .last_prompt_tokens
+    }
+}
+
+/// Estimate prompt size from `current_bytes` and an optional calibrated anchor.
+///
+/// When `current_bytes` grew since the anchor was recorded, only the newly added
+/// bytes are estimated at one token per three bytes. If `current_bytes` shrank
+/// below `prepared_bytes` (for example after external repair or truncation), the
+/// byte-based upper bound caps the anchor so estimates never stay inflated.
+pub fn estimate_with_anchor(current_bytes: u64, anchor: Option<PromptUsageAnchor>) -> u64 {
+    match anchor {
+        Some(anchor) if current_bytes >= anchor.prepared_bytes => anchor
+            .prompt_tokens
+            .saturating_add(estimate_bytes(current_bytes - anchor.prepared_bytes)),
+        Some(anchor) => anchor.prompt_tokens.min(estimate_bytes(current_bytes)),
+        None => estimate_bytes(current_bytes),
     }
 }
 
