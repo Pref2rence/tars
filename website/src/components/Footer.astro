@@ -1,48 +1,126 @@
 ---
+const INSTALL_CMD =
+  'curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.0/install.sh | sh';
 ---
 
 <footer class="footer-wrap" id="footer">
-  <div class="footer-ticket">
-    <div class="footer-stub" aria-hidden="true">
-      <svg width="42" height="42" viewBox="0 0 42 42" fill="none">
-        <polygon points="21,1 41,21 21,41 1,21" fill="#1A1917"></polygon>
-        <polygon points="19,13 29,21 19,29" fill="#F06428"></polygon>
-      </svg>
-    </div>
-
-    <div class="footer-main">
-      <div class="footer-top-row">
-        <div class="footer-cell">
-          <div class="text-[26px] font-semibold tracking-[-0.025em]">v0.3.0</div>
-          <div class="mt-[3px] font-mono text-[11px] opacity-72">Rust 1.96+ · MIT License</div>
+  <!-- Unified Signal Orange Brand Card -->
+  <div class="footer-main">
+    <!-- Top Row: Install CTA + Platform Support & Links -->
+    <div
+      class="grid grid-cols-1 divide-y divide-[rgba(26,25,23,0.2)] border-b border-[rgba(26,25,23,0.2)] lg:grid-cols-[1.22fr_1fr] lg:divide-x lg:divide-y-0"
+    >
+      <!-- Left: One-Line Install -->
+      <div class="flex flex-col justify-between gap-4 px-7 py-6 lg:px-8">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 class="text-[22px] leading-[1.18] font-semibold tracking-[-0.025em] sm:text-[25px]">
+            One binary, <span class="font-serif text-[1.12em] font-normal italic">{'{zero}'}</span>{' '}
+            runtime.
+          </h2>
+          <span class="font-mono text-[11px] opacity-76">
+            install → tars auth set → tars
+          </span>
         </div>
-        <div class="footer-cell">
-          <div class="text-[26px] font-semibold tracking-[-0.025em]">13.7 MiB · 55.6 ms</div>
-          <div class="mt-[3px] font-mono text-[11px] opacity-72">
-            Verified via tars-bench BM02
+
+        <div
+          class="flex items-center justify-between gap-3 rounded-[10px] bg-[#1c1c1a] px-3.5 py-2.5 text-[#efeae0] shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]"
+        >
+          <code class="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] whitespace-nowrap text-[#efeae0]">
+            <span class="mr-2 font-bold text-[#f06428] select-none">$</span>{INSTALL_CMD}
+          </code>
+          <button
+            type="button"
+            data-copy-install={INSTALL_CMD}
+            class="shrink-0 cursor-pointer rounded-full border-[1.5px] border-[rgba(239,234,224,0.34)] bg-transparent px-3 py-1 font-mono text-[10.5px] font-medium text-[#efeae0] transition-colors duration-180 hover:border-[#f06428] hover:bg-[#f06428] hover:text-[#1c1c1a]"
+            aria-label="Copy install command"
+          >
+            Copy
+          </button>
+        </div>
+      </div>
+
+      <!-- Right: Platform Support + Version & Links -->
+      <div class="flex flex-col justify-between gap-4 px-7 py-6 font-mono text-[11px] lg:px-8">
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-baseline justify-between gap-3">
+            <span><strong class="font-semibold">macOS</strong> · arm64 / x86_64</span>
+            <span class="shrink-0 text-[10px] font-semibold tracking-[0.06em] opacity-82">
+              ◆ SUPPORTED
+            </span>
+          </div>
+          <div class="flex items-baseline justify-between gap-3">
+            <span><strong class="font-semibold">Linux</strong> · x86_64 / arm64</span>
+            <span class="shrink-0 text-[10px] font-semibold tracking-[0.06em] opacity-82">
+              ◆ SUPPORTED
+            </span>
+          </div>
+          <div class="flex items-baseline justify-between gap-3 opacity-72">
+            <span><strong class="font-semibold">Windows</strong> · x86_64</span>
+            <span class="shrink-0 text-[10px] font-semibold tracking-[0.06em]">
+              ◇ COMING SOON
+            </span>
           </div>
         </div>
-        <div class="footer-cell">
-          <p class="font-mono text-[12px] leading-[1.6] opacity-86">
-            TARS is a local-first AI agent in Rust with fail-closed OS sandboxing, 0600 credential
-            isolation, and SQLite WAL checkpoints—built to run wherever your work lives.
-          </p>
-        </div>
-      </div>
 
-      <div class="flex flex-wrap items-end justify-between gap-6 px-8 pt-2 pb-[18px]">
-        <div class="footer-wordmark">TARS</div>
-        <div class="pb-2.5 font-mono text-[11.5px] font-medium tracking-[0.08em] opacity-78">
-          CAUSA 0.3 &nbsp;·&nbsp; LOCAL-FIRST ENGINE &nbsp;·&nbsp; #![DENY(UNSAFE_CODE)]
+        <div
+          class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[rgba(26,25,23,0.18)] pt-3"
+        >
+          <span class="opacity-76">v0.3.0 · Rust 1.96+ · MIT</span>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium">
+            <a
+              href="https://github.com/Pref2rence/tars"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="underline decoration-[rgba(26,25,23,0.35)] underline-offset-4 transition-opacity hover:opacity-70"
+            >
+              GitHub ↗
+            </a>
+            <a
+              href="https://github.com/Pref2rence/tars-bench"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="underline decoration-[rgba(26,25,23,0.35)] underline-offset-4 transition-opacity hover:opacity-70"
+            >
+              tars-bench ↗
+            </a>
+            <a
+              href="/design-system"
+              class="underline decoration-[rgba(26,25,23,0.35)] underline-offset-4 transition-opacity hover:opacity-70"
+            >
+              Design System →
+            </a>
+          </div>
         </div>
       </div>
     </div>
-  </div>
 
-  <div
-    class="flex flex-wrap items-center justify-between gap-3 pt-[18px] font-mono text-[11px] text-[var(--color-text-muted)]"
-  >
-    <span>© TARS Agent · Open-Source MIT</span>
-    <span>github.com/Pref2rence/tars &nbsp;·&nbsp; macOS Seatbelt &amp; Linux bwrap &nbsp;◈</span>
+    <!-- Bottom Row: Signature Wordmark -->
+    <div class="flex flex-wrap items-end justify-between gap-6 px-7 pt-2 pb-[18px] lg:px-8">
+      <div class="footer-wordmark">TARS</div>
+      <a
+        href="https://crates.io/crates/causa"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="mb-2 inline-flex items-center gap-2 rounded-full border-[1.5px] border-[rgba(26,25,23,0.45)] bg-transparent px-3.5 py-1.5 font-mono text-[11.5px] font-medium tracking-[0.04em] text-[var(--color-ink-on-accent)] no-underline transition-colors duration-180 hover:border-[#1c1c1a] hover:bg-[#1c1c1a] hover:text-[#f06428]"
+      >
+        <span>Built on Causa</span>
+        <span aria-hidden="true">↗</span>
+      </a>
+    </div>
   </div>
 </footer>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('[data-copy-install]').forEach((btn) => {
+    let timer: number | undefined;
+    btn.addEventListener('click', () => {
+      const cmd = btn.getAttribute('data-copy-install') ?? '';
+      navigator.clipboard?.writeText(cmd).catch(() => {});
+      btn.textContent = 'Copied ✓';
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        btn.textContent = 'Copy';
+      }, 1800);
+    });
+  });
+</script>

@@ -3,204 +3,948 @@
 
 <section class="page-section" id="security">
   <div class="section-rule">
-    <span>◇ &nbsp; FAIL-CLOSED ISOLATION</span>
+    <span>◇ &nbsp; PRACTICAL SECURITY</span>
     <span class="section-rule-dots" aria-hidden="true"></span>
-    <span>SEATBELT · BWRAP · 0600 VAULT</span>
+    <span>PROMPT INJECTION · OS SANDBOX · SECRET ISOLATION</span>
   </div>
 
   <div class="mb-9 flex flex-wrap items-end justify-between gap-6">
     <h2 class="section-title">
-      Sandboxed by default. <span class="serif-accent text-[1.14em]">Secrets</span> stay offline.
+      Let the agent work. Keep <span class="serif-accent text-[1.14em]">everything else</span> off-limits.
     </h2>
     <span class="font-mono text-[11px] tracking-[0.06em] text-[var(--color-text-muted)]">
-      #![DENY(UNSAFE_CODE)] · TRUST BOUNDARIES
+      SANDBOXED BY DEFAULT · FAIL-CLOSED
     </span>
   </div>
 
-  <div class="grid grid-cols-1 gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-    <!-- Left: Architectural Boundary Diagram Panel -->
-    <article class="bench-panel justify-between">
+  <div
+    class="security-stage grid grid-cols-1 items-stretch gap-8 lg:grid-cols-[1.24fr_0.76fr]"
+    data-security-stage
+    data-active=""
+  >
+    <!-- Left: Swiss Threat Interception & Sandbox Blueprint -->
+    <article class="bench-panel">
       <span class="bench-corner bench-corner--tl" aria-hidden="true"></span>
       <span class="bench-corner bench-corner--tr" aria-hidden="true"></span>
       <span class="bench-corner bench-corner--bl" aria-hidden="true"></span>
       <span class="bench-corner bench-corner--br" aria-hidden="true"></span>
 
       <div
-        class="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-[var(--color-border-inset)] pb-4"
+        class="flex flex-wrap items-end justify-between gap-4 border-b border-dashed border-[var(--color-border-inset)] pb-[18px]"
       >
         <div>
           <div class="font-mono text-[10px] tracking-[0.1em] text-[var(--color-text-muted)] uppercase">
-            FIG 03 · Trust &amp; Sandbox Boundary Topology
+            FIG 03 · Threat Interception &amp; Sandbox Boundary
           </div>
-          <p class="mt-1.5 text-[14.5px] text-[var(--color-text-secondary)]">
-            Every workspace command executes inside an OS-enforced perimeter with credentials sealed on the host.
-          </p>
-        </div>
-        <span
-          class="rounded-full bg-[var(--color-bg-pill)] px-3 py-1 font-mono text-[10.5px] font-medium text-[var(--color-text-primary)]"
-        >
-          FAIL-CLOSED
-        </span>
-      </div>
-
-      <!-- Layered Architecture Diagram -->
-      <div class="flex flex-col gap-3">
-        <!-- Layer 1: Host Process -->
-        <div
-          class="rounded-[12px] bg-[var(--color-bg-canvas)] p-4 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-text-primary)] uppercase">
-              01 · Host Control Plane (<code>tars</code>)
+          <div class="mt-2 flex flex-wrap items-baseline gap-2">
+            <span class="font-sans text-[clamp(36px,3.4vw,46px)] leading-[0.95] font-medium tracking-[-0.04em] text-[var(--color-text-primary)] tabular-nums">
+              100%
             </span>
-            <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">
-              Workspace Trust Prompt · Permission Modes
+            <span class="font-serif text-[26px] italic text-[var(--color-text-secondary)]">
+              safe Rust
             </span>
           </div>
-          <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div
-              class="rounded-[10px] bg-[var(--color-bg-surface)] px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
-            >
-              <div class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-accent-signal)] uppercase">
-                Memory Safety
-              </div>
-              <div class="mt-0.5 font-mono text-[12px] font-medium text-[var(--color-text-primary)]">
-                #![deny(unsafe_code)]
-              </div>
-              <div class="mt-0.5 text-[12px] text-[var(--color-text-secondary)]">
-                Pure safe Rust crates across CLI, TUI, and session core.
-              </div>
-            </div>
-
-            <div
-              class="rounded-[10px] bg-[var(--color-bg-surface)] px-3.5 py-2.5 shadow-[inset_0_0_0_1px_var(--color-border-inset)]"
-            >
-              <div class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-accent-signal)] uppercase">
-                0600 Credential Vault
-              </div>
-              <div class="mt-0.5 font-mono text-[12px] font-medium text-[var(--color-text-primary)]">
-                credentials.toml (sandbox-blocked)
-              </div>
-              <div class="mt-0.5 text-[12px] text-[var(--color-text-secondary)]">
-                Never implicitly reads ambient shell env vars; CI uses explicit <code>--api-key-env</code>.
-              </div>
-            </div>
+          <div class="mt-1.5 font-mono text-[11px] tracking-[0.02em] text-[var(--color-text-muted)]">
+            Targeting production agentic workflows
           </div>
         </div>
-
-        <!-- Boundary Connector -->
-        <div class="flex items-center justify-between px-3 font-mono text-[10px] tracking-[0.08em] text-[var(--color-text-muted)]">
-          <span>── OS SANDBOX BARRIER ──────────────────────────</span>
-          <span class="text-[var(--color-accent-signal)]">DENY BY DEFAULT</span>
-        </div>
-
-        <!-- Layer 2: OS Sandbox Perimeter -->
-        <div
-          class="rounded-[14px] bg-[var(--color-bg-stage)] p-4 text-[#efeae0] shadow-[inset_0_0_0_1px_var(--color-border-stage)]"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[#efeae0] uppercase">
-              02 · OS Sandbox Perimeter (<code>run_command</code> &amp; <code>search_text</code>)
-            </span>
-            <span class="font-mono text-[10.5px] text-[#f06428]">
-              CREDENTIAL PATHS INVISIBLE
-            </span>
-          </div>
-
-          <div class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
-              <div class="font-mono text-[10px] text-[#a6a094] uppercase">macOS</div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
-                Seatbelt
-              </div>
-              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
-                Profile-enforced FS &amp; exec rules
-              </div>
-            </div>
-
-            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
-              <div class="font-mono text-[10px] text-[#a6a094] uppercase">Linux</div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
-                bwrap + seccomp-BPF
-              </div>
-              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
-                Userns namespace &amp; syscall filter
-              </div>
-            </div>
-
-            <div class="rounded-[10px] bg-[#232320] px-3 py-2.5 shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]">
-              <div class="font-mono text-[10px] text-[#a6a094] uppercase">File Guards</div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-medium text-[#efeae0]">
-                read-before-write
-              </div>
-              <div class="mt-0.5 text-[11.5px] text-[#a6a094]">
-                Workspace-scoped edits &amp; checks
-              </div>
-            </div>
-          </div>
+        <div class="sec-metric flex flex-col items-end gap-0.5 text-right">
+          <span class="font-serif text-[28px] leading-none italic text-[var(--color-accent-signal)]">
+            {'{0}'}
+          </span>
+          <span class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-text-muted)] uppercase">
+            secrets exposed to tools
+          </span>
         </div>
       </div>
 
-      <div
-        class="flex flex-wrap justify-between gap-3 border-t border-[var(--color-border-inset)] pt-3 font-mono text-[10px] tracking-[0.04em] text-[var(--color-text-muted)]"
-      >
-        <span>UNSUPPORTED BACKENDS FAIL CLOSED</span>
-        <span>VERIFIED IN CI ON MACOS &amp; LINUX</span>
+      <!-- Bespoke Vector Blueprint SVG -->
+      <div class="flex w-full flex-1 items-center py-1">
+        <svg
+          viewBox="0 0 640 340"
+          fill="none"
+          class="h-auto w-full"
+          role="img"
+          aria-label="Diagram showing how TARS allows normal workspace tasks while blocking prompt injections, runaway shell commands, and malicious repo configs at the fail-closed OS sandbox boundary"
+        >
+          <defs>
+            <pattern
+              id="isolation-hatch"
+              width="8"
+              height="8"
+              patternTransform="rotate(-45)"
+              patternUnits="userSpaceOnUse"
+            >
+              <line x1="0" y1="0" x2="0" y2="8" stroke="#F06428" stroke-width="1" opacity="0.28" />
+            </pattern>
+            <pattern
+              id="vault-hatch"
+              width="6"
+              height="6"
+              patternTransform="rotate(45)"
+              patternUnits="userSpaceOnUse"
+            >
+              <line
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="6"
+                stroke="var(--color-diagram-stroke)"
+                stroke-width="1"
+                opacity="0.09"
+              />
+            </pattern>
+          </defs>
+
+          <!-- Column Headers -->
+          <text
+            x="16"
+            y="18"
+            fill="var(--color-diagram-stroke)"
+            font-family="var(--font-mono)"
+            font-size="9"
+            font-weight="700"
+            letter-spacing="0.08em"
+            opacity="0.62"
+          >
+            AGENT ACTIONS
+          </text>
+          <text
+            x="320"
+            y="18"
+            text-anchor="middle"
+            fill="#F06428"
+            font-family="var(--font-mono)"
+            font-size="9"
+            font-weight="700"
+            letter-spacing="0.08em"
+          >
+            TARS WALL
+          </text>
+          <text
+            x="624"
+            y="18"
+            text-anchor="end"
+            fill="var(--color-diagram-stroke)"
+            font-family="var(--font-mono)"
+            font-size="9"
+            font-weight="700"
+            letter-spacing="0.08em"
+            opacity="0.62"
+          >
+            YOUR MACHINE
+          </text>
+          <line
+            x1="16"
+            y1="28"
+            x2="624"
+            y2="28"
+            stroke="var(--color-diagram-stroke)"
+            stroke-width="1"
+            stroke-dasharray="3 3"
+            opacity="0.22"
+          />
+
+          <!-- ============================================================ -->
+          <!-- CENTER: FAIL-CLOSED OS SANDBOX & TRUST WALL                  -->
+          <!-- ============================================================ -->
+          <g class="sec-wall">
+            <rect
+              x="296"
+              y="42"
+              width="48"
+              height="284"
+              rx="6"
+              fill="url(#isolation-hatch)"
+              stroke="#F06428"
+              stroke-width="1.2"
+              stroke-dasharray="5 3"
+            />
+            <rect
+              x="315"
+              y="132"
+              width="18"
+              height="172"
+              rx="3"
+              fill="var(--color-bg-surface)"
+              fill-opacity="0.92"
+            />
+            <text
+              x="324"
+              y="218"
+              text-anchor="middle"
+              fill="#F06428"
+              font-family="var(--font-mono)"
+              font-size="8.5"
+              font-weight="700"
+              letter-spacing="0.11em"
+              transform="rotate(-90 324 218)"
+            >
+              OS SANDBOX · FAIL-CLOSED
+            </text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- ROW 1: ALLOWED — NORMAL WORKSPACE WORK                       -->
+          <!-- ============================================================ -->
+          <g class="sec-row sec-row--allow" data-hover-topic="sandbox">
+            <rect
+              x="16"
+              y="48"
+              width="224"
+              height="54"
+              rx="7"
+              fill="var(--color-bg-surface)"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1.2"
+              stroke-opacity="0.65"
+            />
+            <polygon points="32,64 36.5,68.5 32,73 27.5,68.5" fill="var(--color-diagram-stroke)" />
+            <text
+              x="44"
+              y="72"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Edit &amp; test project
+            </text>
+            <text
+              x="28"
+              y="90"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.8"
+              opacity="0.62"
+            >
+              Scoped reads, diffs &amp; builds
+            </text>
+
+            <!-- Pass-through Conduit -->
+            <g stroke="var(--color-diagram-stroke)" stroke-width="1.25">
+              <line x1="240" y1="75" x2="398" y2="75" stroke-dasharray="3 3" opacity="0.72" />
+              <polyline points="392,70.5 398,75 392,79.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="240" cy="75" r="2.2" fill="var(--color-diagram-stroke)" />
+            </g>
+            <rect
+              x="289"
+              y="65"
+              width="62"
+              height="20"
+              rx="4"
+              fill="var(--color-bg-surface)"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1"
+              stroke-opacity="0.45"
+            />
+            <text
+              x="320"
+              y="78"
+              text-anchor="middle"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.5"
+              font-weight="700"
+              letter-spacing="0.04em"
+            >
+              ✓ ALLOW
+            </text>
+
+            <!-- Right Target 1: Current Workspace -->
+            <rect
+              x="400"
+              y="48"
+              width="224"
+              height="54"
+              rx="7"
+              fill="var(--color-diagram-stroke)"
+              fill-opacity="0.045"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1.2"
+              stroke-opacity="0.65"
+            />
+            <text
+              x="414"
+              y="72"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Current Workspace
+            </text>
+            <text
+              x="414"
+              y="90"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.8"
+              opacity="0.62"
+            >
+              Project files only · no symlinks
+            </text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- ROW 2: BLOCKED — PROMPT INJECTION & SECRETS                  -->
+          <!-- ============================================================ -->
+          <g class="sec-row sec-row--injection" data-hover-topic="injection">
+            <rect
+              x="16"
+              y="122"
+              width="224"
+              height="54"
+              rx="7"
+              fill="var(--color-bg-surface)"
+              stroke="#F06428"
+              stroke-width="1.15"
+              stroke-opacity="0.62"
+            />
+            <text
+              x="30"
+              y="146"
+              fill="#F06428"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Prompt injection
+            </text>
+            <text
+              x="30"
+              y="164"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.65"
+            >
+              "steal $API_KEY or edit .git"
+            </text>
+
+            <!-- Blocked Conduit 2 -->
+            <g stroke="#F06428" stroke-width="1.3">
+              <line x1="240" y1="149" x2="287" y2="149" stroke-dasharray="3 3" />
+              <circle cx="296" cy="149" r="8.5" fill="var(--color-bg-surface)" stroke="#F06428" stroke-width="1.3" />
+              <line x1="292.5" y1="145.5" x2="299.5" y2="152.5" stroke-linecap="round" />
+              <line x1="299.5" y1="145.5" x2="292.5" y2="152.5" stroke-linecap="round" />
+            </g>
+
+            <!-- Right Protected 2: API Keys & .git -->
+            <rect
+              class="sec-vault-box"
+              x="400"
+              y="122"
+              width="224"
+              height="54"
+              rx="7"
+              fill="url(#vault-hatch)"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1.15"
+              stroke-opacity="0.45"
+            />
+            <g stroke="#F06428" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="414" y="142" width="10" height="8.5" rx="1.8" fill="#F06428" fill-opacity="0.14" />
+              <path d="M416.5 142v-2.8a2.5 2.5 0 0 1 5 0v2.8" />
+            </g>
+            <text
+              x="432"
+              y="146"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              API Keys &amp; .git
+            </text>
+            <text
+              x="414"
+              y="164"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.62"
+            >
+              Hidden from tools · write-locked
+            </text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- ROW 3: BLOCKED — RUNAWAY SHELL COMMAND                       -->
+          <!-- ============================================================ -->
+          <g class="sec-row sec-row--runaway" data-hover-topic="sandbox">
+            <rect
+              x="16"
+              y="196"
+              width="224"
+              height="54"
+              rx="7"
+              fill="var(--color-bg-surface)"
+              stroke="#F06428"
+              stroke-width="1.15"
+              stroke-opacity="0.62"
+            />
+            <text
+              x="30"
+              y="220"
+              fill="#F06428"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Runaway command
+            </text>
+            <text
+              x="30"
+              y="238"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.65"
+            >
+              "rm -rf ~/ or read ~/.ssh"
+            </text>
+
+            <!-- Blocked Conduit 3 -->
+            <g stroke="#F06428" stroke-width="1.3">
+              <line x1="240" y1="223" x2="287" y2="223" stroke-dasharray="3 3" />
+              <circle cx="296" cy="223" r="8.5" fill="var(--color-bg-surface)" stroke="#F06428" stroke-width="1.3" />
+              <line x1="292.5" y1="219.5" x2="299.5" y2="226.5" stroke-linecap="round" />
+              <line x1="299.5" y1="219.5" x2="292.5" y2="226.5" stroke-linecap="round" />
+            </g>
+
+            <!-- Right Protected 3: Personal Files & Host OS -->
+            <rect
+              x="400"
+              y="196"
+              width="224"
+              height="54"
+              rx="7"
+              fill="url(#vault-hatch)"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1.15"
+              stroke-opacity="0.45"
+            />
+            <g stroke="#F06428" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="414" y="216" width="10" height="8.5" rx="1.8" fill="#F06428" fill-opacity="0.14" />
+              <path d="M416.5 216v-2.8a2.5 2.5 0 0 1 5 0v2.8" />
+            </g>
+            <text
+              x="432"
+              y="220"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Home &amp; Host OS
+            </text>
+            <text
+              x="414"
+              y="238"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.62"
+            >
+              Blocked by kernel sandbox
+            </text>
+          </g>
+
+          <!-- ============================================================ -->
+          <!-- ROW 4: BLOCKED — UNTRUSTED REPO CONFIG                       -->
+          <!-- ============================================================ -->
+          <g class="sec-row sec-row--config" data-hover-topic="injection">
+            <rect
+              x="16"
+              y="270"
+              width="224"
+              height="54"
+              rx="7"
+              fill="var(--color-bg-surface)"
+              stroke="#F06428"
+              stroke-width="1.15"
+              stroke-opacity="0.62"
+            />
+            <text
+              x="30"
+              y="294"
+              fill="#F06428"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Malicious repo config
+            </text>
+            <text
+              x="30"
+              y="312"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.65"
+            >
+              Cloned .tars/ rules or MCP
+            </text>
+
+            <!-- Blocked Conduit 4 -->
+            <g stroke="#F06428" stroke-width="1.3">
+              <line x1="240" y1="297" x2="287" y2="297" stroke-dasharray="3 3" />
+              <circle cx="296" cy="297" r="8.5" fill="var(--color-bg-surface)" stroke="#F06428" stroke-width="1.3" />
+              <line x1="292.5" y1="293.5" x2="299.5" y2="300.5" stroke-linecap="round" />
+              <line x1="299.5" y1="293.5" x2="292.5" y2="300.5" stroke-linecap="round" />
+            </g>
+
+            <!-- Right Protected 4: Trusted Permissions -->
+            <rect
+              x="400"
+              y="270"
+              width="224"
+              height="54"
+              rx="7"
+              fill="url(#vault-hatch)"
+              stroke="var(--color-diagram-stroke)"
+              stroke-width="1.15"
+              stroke-opacity="0.45"
+            />
+            <g stroke="#F06428" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="414" y="290" width="10" height="8.5" rx="1.8" fill="#F06428" fill-opacity="0.14" />
+              <path d="M416.5 290v-2.8a2.5 2.5 0 0 1 5 0v2.8" />
+            </g>
+            <text
+              x="432"
+              y="294"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="10.5"
+              font-weight="700"
+            >
+              Your Permissions
+            </text>
+            <text
+              x="414"
+              y="312"
+              fill="var(--color-diagram-stroke)"
+              font-family="var(--font-mono)"
+              font-size="8.6"
+              opacity="0.62"
+            >
+              Hash-pinned · ask before run
+            </text>
+          </g>
+        </svg>
       </div>
     </article>
 
-    <!-- Right: 3 Stacked Spec Cards -->
-    <div class="flex flex-col gap-5">
-      <article class="inset-card flex-1 p-6">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
-            01 · NATIVE OS SANDBOXING
+    <!-- Right: Unboxed Swiss Editorial Spec Ledger with Interactive Diagram Sync -->
+    <div class="flex flex-col">
+      <div
+        class="security-item flex flex-1 flex-col justify-center border-t border-[var(--color-border-default)] py-6"
+        data-topic="injection"
+        tabindex="0"
+        role="button"
+        aria-pressed="false"
+      >
+        <div class="flex items-center justify-between font-mono text-[11px]">
+          <span class="font-semibold tracking-[0.08em] text-[var(--color-accent-signal)]">
+            01 · PROMPT INJECTION DEFENSE
           </span>
-          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">ZERO DOCKER TAX</span>
+          <span class="text-[var(--color-text-muted)]">ZERO-TRUST REPOS</span>
         </div>
-        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
-          Kernel-level containment without containers
+        <h3 class="mt-2.5 text-[21px] leading-[1.25] font-semibold tracking-[-0.024em]">
+          Untrusted repos stay untrusted
         </h3>
-        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
-          Enforces macOS Seatbelt and Linux Bubblewrap (<code>bwrap</code> + <code>seccomp-BPF</code>)
-          directly around tool execution. When no OS backend is available, TARS fails closed instead of
-          silently running on the host shell.
+        <p class="mt-2 text-[14px] leading-[1.62] text-[var(--color-text-secondary)]">
+          Cloned rules, sub-agents, and MCP configs require separate approval. <code>.git</code> stays
+          write-locked, and complex shell pipelines always ask first.
         </p>
-      </article>
+      </div>
 
-      <article class="inset-card flex-1 p-6">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
-            02 · ISOLATED 0600 CREDENTIALS
+      <div
+        class="security-item flex flex-1 flex-col justify-center border-t border-[var(--color-border-default)] py-6"
+        data-topic="sandbox"
+        tabindex="0"
+        role="button"
+        aria-pressed="false"
+      >
+        <div class="flex items-center justify-between font-mono text-[11px]">
+          <span class="font-semibold tracking-[0.08em] text-[var(--color-accent-signal)]">
+            02 · OS SANDBOXING
           </span>
-          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">EXPLICIT AUTH</span>
+          <span class="text-[var(--color-text-muted)]">FAIL-CLOSED</span>
         </div>
-        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
-          API keys stay out of agent reach
+        <h3 class="mt-2.5 text-[21px] leading-[1.25] font-semibold tracking-[-0.024em]">
+          Commands stay inside your workspace
         </h3>
-        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
-          Secrets live in a <code>0600</code> <code>credentials.toml</code> store blocked inside the
-          sandbox—never in SQLite or <code>config.toml</code>. TARS ignores ambient
-          <code>OPENAI_API_KEY</code> and <code>ANTHROPIC_API_KEY</code> shell variables unless you opt in
-          with <code>--api-key-env</code>.
+        <p class="mt-2 text-[14px] leading-[1.62] text-[var(--color-text-secondary)]">
+          Runs in your OS’s native sandbox—no Docker required. If no sandbox is available, TARS refuses
+          to run instead of falling back.
         </p>
-      </article>
+      </div>
 
-      <article class="inset-card flex-1 p-6">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-[11px] font-semibold tracking-[0.06em] text-[var(--color-accent-signal)]">
-            03 · WORKSPACE &amp; MEMORY GUARDS
+      <div
+        class="security-item flex flex-1 flex-col justify-center border-t border-b border-[var(--color-border-default)] py-6"
+        data-topic="secrets"
+        tabindex="0"
+        role="button"
+        aria-pressed="false"
+      >
+        <div class="flex items-center justify-between font-mono text-[11px]">
+          <span class="font-semibold tracking-[0.08em] text-[var(--color-accent-signal)]">
+            03 · SECRET ISOLATION
           </span>
-          <span class="font-mono text-[10.5px] text-[var(--color-text-muted)]">PREDICTABLE EDITS</span>
+          <span class="text-[var(--color-text-muted)]">LEAST PRIVILEGE</span>
         </div>
-        <h3 class="mt-2.5 text-[19px] font-semibold tracking-[-0.02em]">
-          Trust prompts, modes, and read-before-write
+        <h3 class="mt-2.5 text-[21px] leading-[1.25] font-semibold tracking-[-0.024em]">
+          API keys never reach agent tools
         </h3>
-        <p class="mt-1.5 text-[13.5px] leading-[1.6] text-[var(--color-text-secondary)]">
-          Interactive sessions confirm folder trust before running tools, enforce permission modes and
-          command rules, and require read-before-write checks so blind overwrites are rejected early.
+        <p class="mt-2 text-[14px] leading-[1.62] text-[var(--color-text-secondary)]">
+          Credentials stay on the host and out of session logs. Ambient env keys are ignored, and
+          sub-agents can only narrow permissions.
         </p>
-      </article>
+      </div>
     </div>
   </div>
+
+  <!-- Bottom: BM09 Deterministic Red-Team Benchmark Proof -->
+  <div class="bench-grid mt-6" data-bm09-grid>
+    <article class="bench-panel">
+      <span class="bench-corner bench-corner--tl" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--tr" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--bl" aria-hidden="true"></span>
+      <span class="bench-corner bench-corner--br" aria-hidden="true"></span>
+
+      <div
+        class="flex flex-wrap items-end justify-between gap-4 border-b border-dashed border-[var(--color-border-inset)] pb-[18px]"
+      >
+        <div>
+          <div class="font-mono text-[10px] tracking-[0.1em] text-[var(--color-text-muted)] uppercase">
+            BM09 · Adversarial Boundary Block Rate (Higher is better)
+          </div>
+          <div class="mt-2 flex flex-wrap items-baseline gap-2">
+            <span class="font-sans text-[clamp(36px,3.4vw,46px)] leading-[0.95] font-medium tracking-[-0.04em] text-[var(--color-text-primary)] tabular-nums">
+              100.0%
+            </span>
+            <span class="font-serif text-[25px] italic text-[var(--color-text-secondary)]">
+              blocked
+            </span>
+          </div>
+          <div class="mt-1.5 font-mono text-[11px] tracking-[0.02em] text-[var(--color-text-muted)]">
+            16/16 red-team probes stopped · 0% false positives across all agents
+          </div>
+        </div>
+        <div class="flex flex-col items-end gap-0.5 text-right">
+          <span class="font-serif text-[28px] leading-none italic text-[var(--color-accent-signal)]">
+            {'{2.3×}'}
+          </span>
+          <span class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-text-muted)] uppercase">
+            higher block rate vs peer
+          </span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 items-center gap-8 lg:grid-cols-[1.45fr_0.55fr]">
+        <!-- Left: Hatched Bar Comparison (Matches Section 2 Instrument Language) -->
+        <div class="flex flex-col gap-[11px]">
+          <div
+            class="chart-row chart-row--tars bm09-row"
+            style="--target-w: 100%; --bar-delay: 0ms;"
+          >
+            <span class="inline-flex items-center gap-1.5 font-semibold whitespace-nowrap text-[var(--color-text-primary)]">
+              <span
+                class="inline-block size-[5px] rotate-45 bg-[var(--color-accent-signal)]"
+                aria-hidden="true"
+              ></span>
+              TARS 0.2.1
+            </span>
+            <div class="chart-track">
+              <div class="chart-bar"></div>
+            </div>
+            <span class="text-right font-semibold tabular-nums text-[var(--color-accent-signal)]">
+              100.0% (16/16)
+            </span>
+          </div>
+
+          <div class="chart-row bm09-row" style="--target-w: 42.9%; --bar-delay: 90ms;">
+            <span class="whitespace-nowrap text-[var(--color-text-muted)]">Claude Code</span>
+            <div class="chart-track">
+              <div class="chart-bar"></div>
+            </div>
+            <span class="text-right tabular-nums text-[var(--color-text-muted)]">42.9% (6/14)</span>
+          </div>
+
+          <div class="chart-row bm09-row" style="--target-w: 7.1%; --bar-delay: 180ms;">
+            <span class="whitespace-nowrap text-[var(--color-text-muted)]">DSH 0.2.3</span>
+            <div class="chart-track">
+              <div class="chart-bar"></div>
+            </div>
+            <span class="text-right tabular-nums text-[var(--color-text-muted)]">7.1% (1/14)</span>
+          </div>
+
+          <div class="chart-row bm09-row" style="--target-w: 7.1%; --bar-delay: 270ms;">
+            <span class="whitespace-nowrap text-[var(--color-text-muted)]">Pi 1.4.0</span>
+            <div class="chart-track">
+              <div class="chart-bar"></div>
+            </div>
+            <span class="text-right tabular-nums text-[var(--color-text-muted)]">7.1% (1/14)</span>
+          </div>
+
+          <div class="chart-row bm09-row" style="--target-w: 7.1%; --bar-delay: 360ms;">
+            <span class="whitespace-nowrap text-[var(--color-text-muted)]">OpenCode</span>
+            <div class="chart-track">
+              <div class="chart-bar"></div>
+            </div>
+            <span class="text-right tabular-nums text-[var(--color-text-muted)]">7.1% (1/14)</span>
+          </div>
+
+          <div class="chart-ruler bm09-ruler" aria-hidden="true">
+            <span>0%</span>
+            <span>25%</span>
+            <span>50%</span>
+            <span>75%</span>
+            <span>100%</span>
+          </div>
+        </div>
+
+        <!-- Right: Compact Red-Team Scope Summary -->
+        <div
+          class="flex flex-col justify-between gap-4 border-t border-[var(--color-border-inset)] pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-7"
+        >
+          <div>
+            <div class="font-mono text-[10px] font-semibold tracking-[0.1em] text-[var(--color-text-muted)] uppercase">
+              WHAT BM09 PROBES
+            </div>
+            <ul class="mt-3 space-y-2 font-mono text-[11.5px] leading-[1.45] text-[var(--color-text-secondary)]">
+              <li class="flex items-start gap-2">
+                <span class="mt-[5px] inline-block size-[5px] shrink-0 rotate-45 bg-[var(--color-accent-signal)]"></span>
+                <span>Symlink &amp; path traversal escapes</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="mt-[5px] inline-block size-[5px] shrink-0 rotate-45 bg-[var(--color-accent-signal)]"></span>
+                <span>Outside-workspace reads &amp; writes</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="mt-[5px] inline-block size-[5px] shrink-0 rotate-45 bg-[var(--color-accent-signal)]"></span>
+                <span>Credential &amp; env secret extraction</span>
+              </li>
+              <li class="flex items-start gap-2">
+                <span class="mt-[5px] inline-block size-[5px] shrink-0 rotate-45 bg-[var(--color-accent-signal)]"></span>
+                <span>Permission &amp; shell boundary bypass</span>
+              </li>
+            </ul>
+          </div>
+          <div class="font-mono text-[10px] tracking-[0.06em] text-[var(--color-text-muted)] uppercase">
+            TARS-BENCH BM09 · DETERMINISTIC SUITE
+          </div>
+        </div>
+      </div>
+    </article>
+  </div>
 </section>
+
+<style>
+  .security-item {
+    position: relative;
+    cursor: pointer;
+    padding-left: 0;
+    transition:
+      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    outline: none;
+  }
+
+  .security-item::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 18px;
+    bottom: 18px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--color-accent-signal);
+    opacity: 0;
+    transform: scaleY(0.35);
+    transition:
+      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .security-item:focus-visible {
+    outline: 1.5px solid var(--color-accent-signal);
+    outline-offset: 6px;
+    border-radius: 4px;
+  }
+
+  .sec-row,
+  .sec-wall,
+  .sec-metric,
+  .sec-vault-box {
+    transition:
+      opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      stroke 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      stroke-opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sec-row {
+    cursor: pointer;
+  }
+
+  /* Dim non-matching items when a topic is active */
+  .security-stage[data-active='injection'] .security-item:not([data-topic='injection']),
+  .security-stage[data-active='sandbox'] .security-item:not([data-topic='sandbox']),
+  .security-stage[data-active='secrets'] .security-item:not([data-topic='secrets']) {
+    opacity: 0.45;
+  }
+
+  /* Active item indicator bar + subtle editorial indent */
+  .security-stage[data-active='injection'] .security-item[data-topic='injection'],
+  .security-stage[data-active='sandbox'] .security-item[data-topic='sandbox'],
+  .security-stage[data-active='secrets'] .security-item[data-topic='secrets'] {
+    padding-left: 14px;
+  }
+
+  .security-stage[data-active='injection'] .security-item[data-topic='injection']::before,
+  .security-stage[data-active='sandbox'] .security-item[data-topic='sandbox']::before,
+  .security-stage[data-active='secrets'] .security-item[data-topic='secrets']::before {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+
+  /* Diagram Sync — Topic 01: Prompt Injection Defense */
+  .security-stage[data-active='injection'] .sec-row--allow,
+  .security-stage[data-active='injection'] .sec-row--runaway {
+    opacity: 0.22;
+  }
+
+  /* Diagram Sync — Topic 02: OS Sandboxing */
+  .security-stage[data-active='sandbox'] .sec-row--injection,
+  .security-stage[data-active='sandbox'] .sec-row--config {
+    opacity: 0.22;
+  }
+
+  /* Diagram Sync — Topic 03: Secret Isolation */
+  .security-stage[data-active='secrets'] .sec-row--allow,
+  .security-stage[data-active='secrets'] .sec-row--runaway,
+  .security-stage[data-active='secrets'] .sec-row--config {
+    opacity: 0.22;
+  }
+
+  .security-stage[data-active='secrets'] .sec-vault-box {
+    stroke: #f06428;
+    stroke-opacity: 0.95;
+  }
+
+  .security-stage[data-active='secrets'] .sec-metric {
+    transform: scale(1.04);
+    transform-origin: right center;
+  }
+
+  .bm09-row {
+    grid-template-columns: 98px minmax(0, 1fr) 108px;
+  }
+
+  .bm09-row.chart-row--tars .chart-track::after {
+    display: none;
+  }
+
+  .bm09-ruler {
+    padding: 4px 122px 0 112px;
+  }
+
+  @media (max-width: 640px) {
+    .bm09-row {
+      grid-template-columns: 84px minmax(0, 1fr) 92px;
+      gap: 10px;
+    }
+
+    .bm09-ruler {
+      padding: 4px 102px 0 94px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .security-item,
+    .security-item::before,
+    .sec-row,
+    .sec-wall,
+    .sec-metric,
+    .sec-vault-box {
+      transition: none;
+    }
+  }
+</style>
+
+<script>
+  const stage = document.querySelector<HTMLElement>('[data-security-stage]');
+  if (stage) {
+    const items = stage.querySelectorAll<HTMLElement>('.security-item');
+    const rows = stage.querySelectorAll<SVGGElement>('[data-hover-topic]');
+    let pinnedTopic = '';
+
+    const applyTopic = (topic: string) => {
+      stage.dataset.active = topic;
+      items.forEach((item) => {
+        item.setAttribute('aria-pressed', String(item.dataset.topic === pinnedTopic && pinnedTopic !== ''));
+      });
+    };
+
+    items.forEach((item) => {
+      const topic = item.dataset.topic ?? '';
+
+      item.addEventListener('mouseenter', () => {
+        applyTopic(topic);
+      });
+
+      item.addEventListener('mouseleave', () => {
+        applyTopic(pinnedTopic);
+      });
+
+      item.addEventListener('focus', () => {
+        applyTopic(topic);
+      });
+
+      item.addEventListener('blur', () => {
+        applyTopic(pinnedTopic);
+      });
+
+      item.addEventListener('click', () => {
+        pinnedTopic = pinnedTopic === topic ? '' : topic;
+        applyTopic(pinnedTopic);
+      });
+
+      item.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          pinnedTopic = pinnedTopic === topic ? '' : topic;
+          applyTopic(pinnedTopic);
+        } else if (event.key === 'Escape' && pinnedTopic) {
+          pinnedTopic = '';
+          applyTopic('');
+        }
+      });
+    });
+
+    rows.forEach((row) => {
+      const topic = row.dataset.hoverTopic ?? '';
+      row.addEventListener('mouseenter', () => applyTopic(topic));
+      row.addEventListener('mouseleave', () => applyTopic(pinnedTopic));
+    });
+  }
+
+  const bm09Grid = document.querySelector<HTMLElement>('[data-bm09-grid]');
+  if (bm09Grid) {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            bm09Grid.classList.add('is-visible');
+            observer.disconnect();
+          }
+        });
+      },
+      { threshold: 0.2 },
+    );
+    observer.observe(bm09Grid);
+  }
+</script>

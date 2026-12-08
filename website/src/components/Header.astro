@@ -14,7 +14,8 @@ const isDesignSystem = activePath === '/design-system';
     <div class="flex items-center gap-7">
       <a
         class="inline-flex shrink-0 items-center gap-2.5 text-[var(--color-text-primary)] no-underline"
-        href={isDesignSystem ? '/' : '#overview'}
+        href={isDesignSystem ? '/' : '#'}
+        data-scroll-top={!isDesignSystem ? '' : undefined}
       >
         <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <circle cx="16" cy="16" r="15" fill="#1C1C1A" stroke="#34332E" stroke-width="1"></circle>
@@ -31,11 +32,12 @@ const isDesignSystem = activePath === '/design-system';
         </span>
       </a>
 
-      <nav aria-label="Primary" class="hidden lg:block">
-        <ul class="flex list-none items-center gap-5">
+      <nav aria-label="Primary" class="hidden md:block">
+        <ul class="flex list-none items-center gap-6">
           <li>
             <a
-              href={isDesignSystem ? '/#overview' : '#overview'}
+              href={isDesignSystem ? '/' : '#'}
+              data-scroll-top={!isDesignSystem ? '' : undefined}
               class:list={[
                 'text-[13.5px] whitespace-nowrap no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
                 !isDesignSystem
@@ -47,56 +49,28 @@ const isDesignSystem = activePath === '/design-system';
             </a>
           </li>
           <li>
-            <a
-              href={isDesignSystem ? '/#ambition' : '#ambition'}
-              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+            <span
+              aria-disabled="true"
+              title="Documentation coming soon"
+              class="inline-flex cursor-default items-center gap-1.5 text-[13.5px] whitespace-nowrap text-[var(--color-text-muted)] select-none"
             >
-              Footprint
-            </a>
+              <span>Docs</span>
+              <span
+                class="rounded-[4px] border border-[var(--color-border-inset)] px-1 py-px font-mono text-[9px] tracking-[0.06em] uppercase opacity-75"
+              >
+                Soon
+              </span>
+            </span>
           </li>
           <li>
             <a
-              href={isDesignSystem ? '/#security' : '#security'}
-              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
+              href="https://github.com/Pref2rence/tars-bench"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-1 text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
             >
-              Security
-            </a>
-          </li>
-          <li>
-            <a
-              href={isDesignSystem ? '/#durability' : '#durability'}
-              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
-            >
-              Durability
-            </a>
-          </li>
-          <li>
-            <a
-              href={isDesignSystem ? '/#surfaces' : '#surfaces'}
-              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
-            >
-              Workflow
-            </a>
-          </li>
-          <li>
-            <a
-              href={isDesignSystem ? '/#quickstart' : '#quickstart'}
-              class="text-[13.5px] whitespace-nowrap text-[var(--color-text-secondary)] no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]"
-            >
-              Quick Start
-            </a>
-          </li>
-          <li>
-            <a
-              href="/design-system"
-              class:list={[
-                'text-[13.5px] whitespace-nowrap no-underline transition-colors duration-180 hover:text-[var(--color-text-primary)]',
-                isDesignSystem
-                  ? 'text-[var(--color-text-primary)]'
-                  : 'text-[var(--color-text-secondary)]',
-              ]}
-            >
-              Design System
+              <span>Benchmarks</span>
+              <span class="font-mono text-[11px] opacity-65" aria-hidden="true">↗</span>
             </a>
           </li>
         </ul>
@@ -122,3 +96,16 @@ const isDesignSystem = activePath === '/design-system';
     </div>
   </div>
 </header>
+
+<script>
+  document.querySelectorAll<HTMLAnchorElement>('[data-scroll-top]').forEach((link) => {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    });
+  });
+</script>

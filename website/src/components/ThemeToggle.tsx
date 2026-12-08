@@ -31,19 +31,32 @@ export default function ThemeToggle() {
     window.dispatchEvent(new CustomEvent('tars-theme-change', { detail: next }));
   };
 
+  const isLight = theme === 'light';
+
   return (
     <button
       type="button"
       onClick={toggle}
-      className="header-btn"
-      aria-label="Toggle Light and Dark theme"
+      className="header-btn h-[34px] w-[34px] justify-center !px-0"
+      aria-label={isLight ? 'Switch to dark theme' : 'Switch to light theme'}
+      title={isLight ? 'Switch to dark theme' : 'Switch to light theme'}
     >
-      {theme === 'light' ? (
-        <Sun className="size-[15px] shrink-0" strokeWidth={1.8} aria-hidden="true" />
-      ) : (
-        <Moon className="size-[15px] shrink-0" strokeWidth={1.8} aria-hidden="true" />
-      )}
-      <span>{theme === 'light' ? 'Parchment' : 'Charcoal'}</span>
+      <span className="relative flex size-[16px] items-center justify-center">
+        <Sun
+          className={`absolute size-[15px] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            isLight ? 'scale-100 rotate-0 opacity-100' : 'scale-50 rotate-90 opacity-0'
+          }`}
+          strokeWidth={1.8}
+          aria-hidden="true"
+        />
+        <Moon
+          className={`absolute size-[15px] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+            isLight ? 'scale-50 -rotate-90 opacity-0' : 'scale-100 rotate-0 opacity-100'
+          }`}
+          strokeWidth={1.8}
+          aria-hidden="true"
+        />
+      </span>
     </button>
   );
 }
