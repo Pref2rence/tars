@@ -14,6 +14,7 @@ pub mod background_shell;
 pub mod command;
 pub mod control;
 pub mod diff;
+mod download_support;
 pub mod execute;
 pub mod external_tools;
 pub mod find;
@@ -23,6 +24,7 @@ pub mod parameters;
 pub mod protected;
 pub mod resources;
 pub mod search;
+pub mod self_update;
 pub mod workspace;
 
 pub use ask_user::AskUserTool;

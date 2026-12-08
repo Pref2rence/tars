@@ -6,14 +6,14 @@
 //! installation, which is covered by the manual evidence instead.
 
 use super::*;
+use crate::download_support::test_fixture::{
+    self as fixture, Entry, Handler, Reply, start, tar_gz,
+};
 use crate::external_tools::manifest::{RIPGREP_VERSION, RipgrepAsset};
-use fixture::{Entry, Handler, Reply, start, tar_gz};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tars_config::{Config, ConfigSource};
-
-mod fixture;
 
 const TEST_TARGET: &str = "test-target";
 

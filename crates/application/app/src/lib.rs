@@ -27,6 +27,7 @@ pub use tars_context::prelude;
 pub use tars_kernel::policy;
 pub mod reminder;
 pub use tars_sandbox as sandbox;
+pub mod self_update;
 pub mod session;
 pub use tars_catalog::skills;
 mod store;

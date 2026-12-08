@@ -18,6 +18,7 @@ Inspect full flags and options at any level with `tars --help` or `tars <subcomm
 | `tars tools <subcommand>` | Check external `rg` (`status`) or install SHA-256-verified binary (`install rg`) |
 | `tars doctor [options]` | Read-only, zero-network environment and config diagnostics |
 | `tars completions <shell>` | Generate static shell completions (`bash`, `zsh`, `fish`) |
+| `tars update [--yes]` | Upgrade `tars` in place from the latest verified GitHub release |
 
 ## Credentials (`tars auth`)
 

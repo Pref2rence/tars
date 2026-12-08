@@ -4,10 +4,6 @@
 //! server it is downloading from which checksum to trust. Upgrading the tool
 //! means editing this table.
 
-use sha2::{Digest, Sha256};
-use std::io::Read;
-use std::path::Path;
-
 /// The pinned ripgrep release that TARS checks and installs.
 pub const RIPGREP_VERSION: &str = "15.2.0";
 
@@ -87,30 +83,6 @@ pub fn ripgrep_target() -> Option<&'static str> {
 /// `ripgrep-15.2.0-aarch64-apple-darwin`.
 pub fn managed_dir_name(asset: &RipgrepAsset) -> String {
     format!("ripgrep-{RIPGREP_VERSION}-{}", asset.target)
-}
-
-/// Render raw digest bytes as lowercase hexadecimal.
-pub(crate) fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut output, byte| {
-        let _ = write!(output, "{byte:02x}");
-        output
-    })
-}
-
-/// Hash a file for the managed SHA-256 verification check.
-pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex_digest(&hasher.finalize()))
 }
 
 #[cfg(test)]

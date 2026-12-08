@@ -15,6 +15,7 @@ Usage: tars [interactive options]
        tars tools <status | install> [options]
        tars doctor [options]
        tars completions <bash | zsh | fish>
+       tars update [--yes]
 
 Interactive mode (default when stdin and stdout are terminals):
   --config FILE       Shared TOML configuration file
@@ -53,6 +54,7 @@ Commands:
   tools          Check or install the external search tool; see tars tools --help
   doctor         Run read-only environment and configuration diagnostics; see tars doctor --help
   completions    Generate static shell completion scripts; see tars completions --help
+  update         Download and install the latest verified tars release; see tars update --help
 
 Run options:
   --provider     openai-chat | openai-responses | anthropic (or configured profile)
@@ -302,6 +304,21 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 }
             }
         }
+        [one, help] if one == "update" && (help == "--help" || help == "-h") => {
+            output(super::update::HELP)
+        }
+        [one, rest @ ..] if one == "update" => match super::update::UpdateCommand::parse(rest) {
+            Ok(command) => super::update::run(command),
+            Err(error) => {
+                let hint = if error.is_argument() {
+                    ". Use tars update --help."
+                } else {
+                    ""
+                };
+                let _ = writeln!(io::stderr().lock(), "TARS: {}{hint}", error.message());
+                error.exit_code()
+            }
+        },
         _ if super::print::is_print_invocation(&args) => {
             match super::print::PrintCommand::parse(&args) {
                 Ok(command) => super::print::run(command),

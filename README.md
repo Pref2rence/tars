@@ -37,6 +37,8 @@ TARS ships as a single native `tars` binary built on [`causa`](https://crates.io
 curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.3.0/install.sh | sh
 ```
 
+Upgrade an existing installation in place with `tars update` (add `--yes` to skip the interactive confirmation prompt).
+
 <details>
 <summary>Custom install directory, supported targets &amp; verification</summary>
 

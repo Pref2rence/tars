@@ -160,7 +160,7 @@ mod unix {
     }
 
     fn hash(path: &Path) -> String {
-        crate::external_tools::manifest::sha256_file(path).unwrap()
+        crate::download_support::sha256_file(path).unwrap()
     }
 
     #[test]

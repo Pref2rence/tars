@@ -1,10 +1,9 @@
-//! Local HTTPS fixture for the download tests.
+//! Local HTTPS fixture for download and self-update tests.
 //!
 //! The fixture generates a certificate authority and a server certificate at
 //! test time, serves HTTP/1.1 over TLS on a loopback port and hands its CA
-//! certificate to the test so it can be trusted through the injected
-//! `DownloadSource`. No committed key material and no live network are
-//! involved.
+//! certificate to the test so it can be trusted through injected client roots.
+//! No committed key material and no live network are involved.
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -19,15 +18,15 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
 /// One HTTP/1.1 response; the body is written exactly as given.
-pub(super) struct Reply {
-    pub(super) status: &'static str,
-    pub(super) headers: Vec<(String, String)>,
-    pub(super) content_length: Option<u64>,
-    pub(super) body: Vec<u8>,
+pub(crate) struct Reply {
+    pub(crate) status: &'static str,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) content_length: Option<u64>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Reply {
-    pub(super) fn ok(body: Vec<u8>) -> Self {
+    pub(crate) fn ok(body: Vec<u8>) -> Self {
         Self {
             status: "200 OK",
             headers: Vec::new(),
@@ -36,7 +35,7 @@ impl Reply {
         }
     }
 
-    pub(super) fn redirect(location: String) -> Self {
+    pub(crate) fn redirect(location: String) -> Self {
         Self {
             status: "302 Found",
             headers: vec![("Location".to_owned(), location)],
@@ -44,27 +43,36 @@ impl Reply {
             body: Vec::new(),
         }
     }
+
+    pub(crate) fn not_found() -> Self {
+        Self {
+            status: "404 Not Found",
+            headers: Vec::new(),
+            content_length: Some(0),
+            body: Vec::new(),
+        }
+    }
 }
 
 /// Request handler: the raw request head and the fixture's address.
-pub(super) type Handler = Arc<dyn Fn(&str, SocketAddr) -> Reply + Send + Sync>;
+pub(crate) type Handler = Arc<dyn Fn(&str, SocketAddr) -> Reply + Send + Sync>;
 
 /// A running HTTPS fixture.
-pub(super) struct Fixture {
-    pub(super) address: SocketAddr,
-    pub(super) ca_pem: Vec<u8>,
-    pub(super) requests: Arc<AtomicUsize>,
+pub(crate) struct Fixture {
+    pub(crate) address: SocketAddr,
+    pub(crate) ca_pem: Vec<u8>,
+    pub(crate) requests: Arc<AtomicUsize>,
 }
 
 impl Fixture {
     /// Number of HTTP requests the fixture received so far.
-    pub(super) fn requests(&self) -> usize {
+    pub(crate) fn requests(&self) -> usize {
         self.requests.load(Ordering::SeqCst)
     }
 }
 
 /// Start the fixture with a TLS server certificate for `127.0.0.1`.
-pub(super) async fn start(handler: Handler) -> Fixture {
+pub(crate) async fn start(handler: Handler) -> Fixture {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let address = listener.local_addr().unwrap();
     let (config, ca_pem) = server_config();
@@ -117,7 +125,9 @@ async fn serve(
         }
     }
     counter.fetch_add(1, Ordering::SeqCst);
-    let reply = handler(&String::from_utf8_lossy(&request), fixture_address);
+    let request_head = String::from_utf8_lossy(&request);
+    let is_head = request_head.starts_with("HEAD ");
+    let reply = handler(&request_head, fixture_address);
     let mut head = format!("HTTP/1.1 {}\r\n", reply.status);
     for (name, value) in &reply.headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -127,7 +137,9 @@ async fn serve(
     }
     head.push_str("Connection: close\r\n\r\n");
     stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&reply.body).await?;
+    if !is_head {
+        stream.write_all(&reply.body).await?;
+    }
     stream.flush().await?;
     stream.shutdown().await.ok();
     Ok(())
@@ -140,23 +152,20 @@ fn server_config() -> (Arc<ServerConfig>, Vec<u8>) {
         BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
     };
 
-    // The dependency graph enables both rustls providers (rmcp's HTTP client
-    // pulls aws-lc-rs), so the fixture selects the ring provider explicitly
-    // instead of relying on crate-feature inference.
     let _ = tokio_rustls::rustls::crypto::ring::default_provider().install_default();
 
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
         .distinguished_name
-        .push(DnType::CommonName, "tars external tool test CA");
+        .push(DnType::CommonName, "tars download test CA");
     let ca_key = KeyPair::generate().unwrap();
     let ca_cert = ca_params.self_signed(&ca_key).unwrap();
 
     let mut server_params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
     server_params
         .distinguished_name
-        .push(DnType::CommonName, "tars external tool fixture");
+        .push(DnType::CommonName, "tars download fixture");
     server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     let server_key = KeyPair::generate().unwrap();
     let server_cert = server_params
@@ -174,7 +183,7 @@ fn server_config() -> (Arc<ServerConfig>, Vec<u8>) {
 
 /// One entry of a fixture archive, written as raw tar bytes so invalid names
 /// and link entries can be produced exactly.
-pub(super) enum Entry<'a> {
+pub(crate) enum Entry<'a> {
     File(&'a str, &'a [u8]),
     #[cfg_attr(not(unix), allow(dead_code))]
     Dir(&'a str),
@@ -183,7 +192,7 @@ pub(super) enum Entry<'a> {
 }
 
 /// Build a gzip-compressed tar archive from explicit entries.
-pub(super) fn tar_gz(entries: &[Entry<'_>]) -> Vec<u8> {
+pub(crate) fn tar_gz(entries: &[Entry<'_>]) -> Vec<u8> {
     let mut tar = Vec::new();
     for entry in entries {
         let (name, kind, body, link): (&str, u8, &[u8], &[u8]) = match entry {

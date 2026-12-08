@@ -5,7 +5,10 @@
 //! resolved absolute path from [`ToolStatus::ready_path`]. Resolution never
 //! downloads anything and never executes a file that failed its check.
 
-use super::manifest::{RIPGREP_VERSION, ripgrep_asset, sha256_file};
+use super::manifest::{RIPGREP_VERSION, ripgrep_asset};
+#[cfg(test)]
+use crate::download_support::ETXTBSY_RETRY_DELAYS;
+use crate::download_support::{ProxyConfig, run_with_etxtbsy_retry, sha256_file};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -52,20 +55,13 @@ impl ToolEnvironment {
         fn variable(name: &str) -> Option<OsString> {
             std::env::var_os(name)
         }
-        let proxy = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok())
-            .filter(|value| !value.is_empty());
-        let no_proxy = ["NO_PROXY", "no_proxy"]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok())
-            .filter(|value| !value.is_empty());
+        let proxy_config = ProxyConfig::from_process();
         Self {
             tars_home: variable("TARS_HOME").map(PathBuf::from),
             home: tars_config::process_home_dir(),
             path: variable("PATH"),
-            proxy,
-            no_proxy,
+            proxy: proxy_config.proxy,
+            no_proxy: proxy_config.no_proxy,
         }
     }
 
@@ -436,35 +432,6 @@ fn resolve_configured(path: &Path) -> ToolStatus {
 }
 
 /// Backoff schedule for transient `ETXTBSY` (`ExecutableFileBusy`) retries.
-const ETXTBSY_RETRY_DELAYS: [std::time::Duration; 5] = [
-    std::time::Duration::from_millis(5),
-    std::time::Duration::from_millis(10),
-    std::time::Duration::from_millis(20),
-    std::time::Duration::from_millis(40),
-    std::time::Duration::from_millis(80),
-];
-
-/// Retry transient `ETXTBSY` (`ExecutableFileBusy`) errors when executing a
-/// freshly written binary in a multi-threaded process.
-///
-/// On Linux, another thread concurrently `fork()`ing can briefly hold a
-/// writable descriptor open until `execve()` closes `O_CLOEXEC` descriptors,
-/// causing `execve()` to fail transiently with `ETXTBSY`.
-fn run_with_etxtbsy_retry<T, F>(mut op: F) -> std::io::Result<T>
-where
-    F: FnMut() -> std::io::Result<T>,
-{
-    for delay in ETXTBSY_RETRY_DELAYS {
-        match op() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(delay);
-            }
-            result => return result,
-        }
-    }
-    op()
-}
-
 /// Run `rg --version` once and return the reported version.
 ///
 /// The environment is cleared and nothing from the tool's output is echoed in

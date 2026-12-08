@@ -16,6 +16,7 @@ mod print;
 mod session;
 mod tools;
 mod trust;
+mod update;
 pub(crate) mod usage_json;
 
 pub(crate) use command::run;

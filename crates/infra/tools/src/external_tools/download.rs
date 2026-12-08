@@ -8,15 +8,16 @@
 //! against the embedded value, extraction of only the single `rg` entry,
 //! mode 0755 and an atomic rename into place.
 
-use super::manifest::{RipgrepAsset, hex_digest, sha256_file};
+use super::manifest::RipgrepAsset;
 use super::status::{ToolEnvironment, ToolSource, ToolStatus, probe_version};
-use flate2::read::GzDecoder;
-use sha2::{Digest, Sha256};
+use crate::download_support::{
+    self, ClientConfig, ExtractError, ProxyConfig, TransferError, allowed_github_hosts,
+    build_client, parse_allowed_https_url, sha256_file, stream_verified_archive,
+};
+#[cfg(test)]
+use crate::download_support::{hex_digest, host_allowed};
 use std::ffi::OsStr;
-use std::io::Read;
-use std::path::{Component, Path};
-use std::time::Duration;
-use tar::Archive;
+use std::path::Path;
 use tars_config::Config;
 
 /// Largest archive accepted from the release server.
@@ -26,22 +27,6 @@ const MAX_ARCHIVE_BYTES: u64 = 10 * 1024 * 1024;
 /// pinned `rg` executable is a few MiB; the bound keeps a decompression bomb
 /// from filling the disk even if the pinned archive were ever replaced.
 const MAX_EXTRACTED_BYTES: u64 = 32 * 1024 * 1024;
-
-/// Overall deadline for one download and installation.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// Deadline for establishing the TLS connection.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Maximum redirect hops accepted for one download.
-const MAX_REDIRECTS: usize = 8;
-
-/// Hosts a managed download may contact.
-///
-/// Entries are exact host names unless they start with a dot, which matches
-/// that suffix and every subdomain: release downloads redirect from
-/// `github.com` to a `*.githubusercontent.com` asset host.
-const ALLOWED_HOST_PATTERNS: &[&str] = &["github.com", ".githubusercontent.com"];
 
 /// Why a managed download or installation did not complete.
 #[derive(Debug, thiserror::Error)]
@@ -141,10 +126,7 @@ impl DownloadSource {
             url: asset.url.to_owned(),
             sha256: asset.sha256.to_owned(),
             binary_sha256: asset.binary_sha256.to_owned(),
-            allowed_hosts: ALLOWED_HOST_PATTERNS
-                .iter()
-                .map(|pattern| (*pattern).to_owned())
-                .collect(),
+            allowed_hosts: allowed_github_hosts(),
             extra_roots: Vec::new(),
             proxy: environment.proxy.clone(),
             no_proxy: environment.no_proxy.clone(),
@@ -212,53 +194,41 @@ async fn install_managed_rg_with_source(
 /// This is the whole consent-gated operation and is only reachable from the
 /// public installation functions and from tests.
 async fn install(source: &DownloadSource, destination: &Path) -> Result<String, DownloadError> {
-    let url = reqwest::Url::parse(&source.url).map_err(|_| DownloadError::Url)?;
-    let Some(host) = url.host_str() else {
-        return Err(DownloadError::Url);
-    };
-    if url.scheme() != "https" || !host_allowed(host, &source.allowed_hosts) {
-        return Err(DownloadError::Url);
-    }
+    let url =
+        parse_allowed_https_url(&source.url, &source.allowed_hosts).map_err(map_transfer_error)?;
     let directory = destination.parent().ok_or(DownloadError::Destination)?;
     std::fs::create_dir_all(directory).map_err(DownloadError::Io)?;
-    let client = build_client(source)?;
+    let client = build_client(&ClientConfig {
+        allowed_hosts: source.allowed_hosts.clone(),
+        extra_roots: source.extra_roots.clone(),
+        proxy: ProxyConfig {
+            proxy: source.proxy.clone(),
+            no_proxy: source.no_proxy.clone(),
+        },
+        follow_redirects: true,
+    })
+    .map_err(map_transfer_error)?;
 
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(DownloadError::Network)?;
-    if !response.status().is_success() {
-        return Err(DownloadError::Status(response.status().as_u16()));
-    }
-    if let Some(length) = response.content_length()
-        && length > MAX_ARCHIVE_BYTES
-    {
-        return Err(DownloadError::TooLarge);
-    }
+    let archive = stream_verified_archive(
+        &client,
+        url,
+        directory,
+        ".rg-download-",
+        MAX_ARCHIVE_BYTES,
+        &source.sha256,
+        |_, _| {},
+    )
+    .await
+    .map_err(map_transfer_error)?;
 
-    let mut archive = tempfile::Builder::new()
-        .prefix(".rg-download-")
-        .tempfile_in(directory)
-        .map_err(DownloadError::Io)?;
-    let mut hasher = Sha256::new();
-    let mut written: u64 = 0;
-    while let Some(chunk) = response.chunk().await.map_err(DownloadError::Network)? {
-        written = written.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-        if written > MAX_ARCHIVE_BYTES {
-            return Err(DownloadError::TooLarge);
-        }
-        hasher.update(&chunk);
-        std::io::Write::write_all(&mut archive, &chunk).map_err(DownloadError::Io)?;
-    }
-    std::io::Write::flush(&mut archive).map_err(DownloadError::Io)?;
-    archive.as_file().sync_all().map_err(DownloadError::Io)?;
-    let actual = hex_digest(&hasher.finalize());
-    if actual != source.sha256 {
-        return Err(DownloadError::HashMismatch);
-    }
-
-    let binary = extract_rg(archive.path(), directory)?;
+    let binary = download_support::extract_single_binary(
+        archive.path(),
+        directory,
+        ".rg-install-",
+        MAX_EXTRACTED_BYTES,
+        |path| path.file_name() == Some(OsStr::new(super::status::RG_BINARY)),
+    )
+    .map_err(map_extract_error)?;
     let extracted = sha256_file(binary.path()).map_err(DownloadError::Io)?;
     if extracted != source.binary_sha256 {
         return Err(DownloadError::BinaryHashMismatch);
@@ -283,107 +253,30 @@ async fn install(source: &DownloadSource, destination: &Path) -> Result<String, 
     }
 }
 
-fn build_client(source: &DownloadSource) -> Result<reqwest::Client, DownloadError> {
-    let mut builder = reqwest::Client::builder()
-        .https_only(true)
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(DOWNLOAD_TIMEOUT)
-        .redirect(redirect_policy(source.allowed_hosts.clone()))
-        .user_agent(concat!("tars/", env!("CARGO_PKG_VERSION")));
-    if let Some(proxy) = &source.proxy {
-        let mut proxy = reqwest::Proxy::all(proxy).map_err(DownloadError::Proxy)?;
-        if let Some(no_proxy) = &source.no_proxy {
-            proxy = proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy));
-        }
-        builder = builder.proxy(proxy);
+fn map_transfer_error(error: TransferError) -> DownloadError {
+    match error {
+        TransferError::Url => DownloadError::Url,
+        TransferError::Client(error) => DownloadError::Client(error),
+        TransferError::Proxy(error) => DownloadError::Proxy(error),
+        TransferError::Network(error) => DownloadError::Network(error),
+        TransferError::Status(status) => DownloadError::Status(status),
+        TransferError::TooLarge => DownloadError::TooLarge,
+        TransferError::HashMismatch => DownloadError::HashMismatch,
+        TransferError::Io(error) => DownloadError::Io(error),
     }
-    for root in &source.extra_roots {
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(root).map_err(DownloadError::Client)?,
-        );
-    }
-    builder.build().map_err(DownloadError::Client)
 }
 
-fn redirect_policy(allowed_hosts: Vec<String>) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_REDIRECTS {
-            return attempt.error("too many redirects");
-        }
-        match attempt.url().host_str() {
-            Some(host) if host_allowed(host, &allowed_hosts) => attempt.follow(),
-            _ => attempt.error("redirect target is not an allowed GitHub release host"),
-        }
-    })
-}
-
-/// Check a host against exact or `.suffix` allowlist entries.
-fn host_allowed(host: &str, allowed_hosts: &[String]) -> bool {
-    allowed_hosts
-        .iter()
-        .any(|pattern| match pattern.strip_prefix('.') {
-            Some(suffix) => host == suffix || host.ends_with(pattern.as_str()),
-            None => host == pattern,
-        })
-}
-
-/// Extract the single `rg` entry from a verified archive into a temporary file
-/// next to the final destination.
-fn extract_rg(
-    archive_path: &Path,
-    directory: &Path,
-) -> Result<tempfile::NamedTempFile, DownloadError> {
-    let file = std::fs::File::open(archive_path).map_err(DownloadError::Io)?;
-    let mut archive = Archive::new(GzDecoder::new(file));
-    let mut binary: Option<tempfile::NamedTempFile> = None;
-    for entry in archive.entries().map_err(DownloadError::Archive)? {
-        let mut entry = entry.map_err(DownloadError::Archive)?;
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err(DownloadError::ArchiveLink);
-        }
-        if !entry_type.is_file() && !entry_type.is_dir() {
-            return Err(DownloadError::ArchiveType);
-        }
-        let path = entry.path().map_err(DownloadError::Archive)?;
-        validate_entry_path(&path)?;
-        if entry_type.is_dir() || path.file_name() != Some(OsStr::new(super::status::RG_BINARY)) {
-            continue;
-        }
-        if binary.is_some() {
-            return Err(DownloadError::ArchiveDuplicate);
-        }
-        let size = entry.header().size().map_err(DownloadError::Archive)?;
-        if size > MAX_EXTRACTED_BYTES {
-            return Err(DownloadError::TooLarge);
-        }
-        let mut file = tempfile::Builder::new()
-            .prefix(".rg-install-")
-            .tempfile_in(directory)
-            .map_err(DownloadError::Io)?;
-        let mut limited = (&mut entry).take(MAX_EXTRACTED_BYTES + 1);
-        let copied = std::io::copy(&mut limited, &mut file).map_err(DownloadError::Io)?;
-        if copied > MAX_EXTRACTED_BYTES {
-            return Err(DownloadError::TooLarge);
-        }
-        binary = Some(file);
+fn map_extract_error(error: ExtractError) -> DownloadError {
+    match error {
+        ExtractError::Io(error) => DownloadError::Io(error),
+        ExtractError::Archive(error) => DownloadError::Archive(error),
+        ExtractError::Path => DownloadError::ArchivePath,
+        ExtractError::Link => DownloadError::ArchiveLink,
+        ExtractError::EntryType => DownloadError::ArchiveType,
+        ExtractError::MissingBinary => DownloadError::ArchiveMissingRg,
+        ExtractError::DuplicateBinary => DownloadError::ArchiveDuplicate,
+        ExtractError::TooLarge => DownloadError::TooLarge,
     }
-    binary.ok_or(DownloadError::ArchiveMissingRg)
-}
-
-fn validate_entry_path(path: &Path) -> Result<(), DownloadError> {
-    if path.as_os_str().is_empty() {
-        return Err(DownloadError::ArchivePath);
-    }
-    for component in path.components() {
-        match component {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(DownloadError::ArchivePath);
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
