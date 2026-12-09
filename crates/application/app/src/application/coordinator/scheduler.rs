@@ -21,17 +21,19 @@ impl SessionCoordinator {
 
     pub(super) async fn run_scheduler(self: Arc<Self>) {
         loop {
-            let notified = self.wakeup_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.shutdown.load(Ordering::SeqCst) {
-                return;
-            }
-
-            let candidate = self.find_wakeup_candidate().await;
-            let Some(target_agent_id) = candidate else {
+            // Drop the candidate-search `notified` future before entering sibling debounce
+            // so its FIFO waiter slot cannot swallow the final sibling's wakeup signal.
+            let target_agent_id = loop {
+                let notified = self.wakeup_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(candidate) = self.find_wakeup_candidate().await {
+                    break candidate;
+                }
                 notified.await;
-                continue;
             };
 
             // Sibling debounce: 0 ms if no active finite sibling tasks exist; otherwise up to sibling_debounce (50 ms).

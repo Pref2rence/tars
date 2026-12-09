@@ -957,6 +957,89 @@ async fn idle_wakeup_debounce_coalesce_and_max_auto_wakeups_limit() {
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn last_active_sibling_breaks_out_of_debounce_immediately_without_zombie_waiter() {
+    let host = SessionHost::new(None);
+    let main_gw = ScriptedGateway::simple("parent woke");
+    let sib2_entered = Arc::new(Notify::new());
+    let sib2_release = Arc::new(Notify::new());
+
+    let sib1_gw = ScriptedGateway::simple("sib1-done");
+    let sib2_gw = ScriptedGateway::new(
+        vec![ScriptedStep {
+            entered: Some(sib2_entered.clone()),
+            release: Some(sib2_release.clone()),
+            response_text: Some("sib2-done".into()),
+            tool_calls: Vec::new(),
+            capture_blocks: None,
+            wait_for_cancel: false,
+        }],
+        "sib2-done",
+    );
+
+    host.set_test_gateway(Some(main_gw.clone()));
+    host.set_test_agent_gateway(Some(Arc::new(move |name, _| match name {
+        "sib1" => Some(sib1_gw.clone()),
+        "sib2" => Some(sib2_gw.clone()),
+        _ => None,
+    })));
+
+    let session = host
+        .create(PreparedCreate::transient(definition(), Context::new()))
+        .await
+        .unwrap();
+    session.set_coordinator_config(CoordinatorConfig {
+        max_auto_wakeups: 4,
+        sibling_debounce: Duration::from_secs(4),
+        ..CoordinatorConfig::default()
+    });
+    let root_id = entry_id(&session);
+
+    session
+        .spawn_agent(spawn_req(&root_id, "sib2", "p2"))
+        .await
+        .unwrap();
+    sib2_entered.notified().await;
+    session
+        .spawn_agent(spawn_req(&root_id, "sib1", "p1"))
+        .await
+        .unwrap();
+
+    // Wait for `sib1` to finish and let the scheduler park in the 4s `sibling_debounce`.
+    until(|| session.active_finite_background_tasks() == 1).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(main_gw.calls.load(Ordering::SeqCst), 0);
+
+    sib2_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        until(|| main_gw.calls.load(Ordering::SeqCst) == 1).await;
+    })
+    .await
+    .expect("final sibling completion must break out of 4s sibling_debounce immediately");
+
+    session.wait_background_tasks_settled().await;
+    until(|| session.status().active_work.is_none()).await;
+
+    let last_req = main_gw
+        .captured_requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let last_text: String = last_req
+        .iter()
+        .map(extract_block_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(last_text.contains("sib1-done"));
+    assert!(last_text.contains("sib2-done"));
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // 6. Reopen Safety, Stale Op Reconciliation, Missing Credentials, UTF-8 Pagination
 // ---------------------------------------------------------------------------
