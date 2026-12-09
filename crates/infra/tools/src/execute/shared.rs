@@ -630,23 +630,26 @@ impl WorkspaceTools {
             if let Some(gate) = shared.gate.lock().expect("gate lock").clone() {
                 gate.pause(true);
             }
-            if let Some((ref r, ref c)) = reporter_owned {
-                r.returned(c, status.clone());
-            }
+            // Report `Returned` only after `worker.await` resolves on the caller's
+            // async task so observers cannot race ahead of Causa's `tasks.next()`.
             (status, content, media)
         };
         let worker = match reporter {
             Some((r, _)) => r.spawn_blocking(run_blocking),
             None => tokio::task::spawn_blocking(run_blocking),
         };
-        match worker.await {
+        let outcome = match worker.await {
             Ok(outcome) => outcome,
             Err(_) => (
                 ToolResultStatus::Failed,
                 serde_json::json!({ "error": "filesystem worker failed" }),
                 Vec::new(),
             ),
+        };
+        if let Some((r, c)) = reporter {
+            r.returned(c, outcome.0.clone());
         }
+        outcome
     }
 }
 

@@ -550,16 +550,19 @@ impl Tool for WorkspaceToolImpl {
             if let Some(gate) = shared.gate.lock().expect("gate lock").clone() {
                 gate.pause(true);
             }
-            reporter.returned(&call_owned, output.status.clone());
             output
         });
-        match worker.await {
+        // Report `Returned` only after `worker.await` resolves on the caller's
+        // async task so observers cannot race ahead of Causa's `tasks.next()`.
+        let output = match worker.await {
             Ok(output) => output,
             Err(_) => result(
                 call,
                 ToolResultStatus::Failed,
                 serde_json::json!({"error":"filesystem worker failed"}),
             ),
-        }
+        };
+        self.reporter.returned(call, output.status.clone());
+        output
     }
 }

@@ -101,7 +101,17 @@ async fn repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_cont
             let inspection = session.inspect_repair(Some(&original)).unwrap();
             let batch = inspection.original.unwrap();
             assert_eq!(batch.completed_count, 1);
-            assert_eq!(batch.results[0].status, ToolResultStatus::UnknownOutcome);
+            // Depending on whether Causa's `wait_for_stop` or the tool wrapper's
+            // slot-acquisition `select!` polls the cancellation token first, the
+            // unstarted call settles as either `UnknownOutcome` or `Cancelled`.
+            assert!(
+                matches!(
+                    batch.results[0].status,
+                    ToolResultStatus::UnknownOutcome | ToolResultStatus::Cancelled
+                ),
+                "unexpected status: {:?}",
+                batch.results[0].status
+            );
             assert!(batch.adoption_error.is_none());
             if !adopt {
                 let target = session.target();

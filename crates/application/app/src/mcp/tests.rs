@@ -2487,6 +2487,13 @@ async fn cancel_after_hang_reaches_the_server(
         std::fs::read_to_string(&log_file).is_ok_and(|log| log.contains("hang"))
     })
     .await;
+    if has_builtin {
+        // `ToolPhase::Returned` is broadcast right before `Tool::execute` returns
+        // to Causa's `BoundTools::dispatch` loop. On a multi-thread runtime, give
+        // the dispatch task a brief beat to record the resolved `read_file`
+        // result in `ToolBatch` before cancelling the work.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     session.cancel(&work).expect("cancel");
     let observation = session
         .wait(&work, Duration::from_secs(10))
