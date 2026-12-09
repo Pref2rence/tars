@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" width="960" height="240" fill="none" role="img" aria-label="TARS — Minimal mass. Maximum reach. Fast. Sandboxed. Native.">
+  <!-- Surface -->
+  <rect width="960" height="240" rx="16" fill="#141412" />
+  <rect x="0.75" y="0.75" width="958.5" height="238.5" rx="15.25" stroke="#2B2A26" stroke-width="1.5" />
+
+  <!-- Subtle Aerospace Horizon Hairline & Fiducials -->
+  <line x1="36" y1="120" x2="112" y2="120" stroke="#2A2925" stroke-width="1" />
+  <line x1="848" y1="120" x2="924" y2="120" stroke="#2A2925" stroke-width="1" />
+  <circle cx="36" cy="120" r="2" fill="#3A3832" />
+  <circle cx="924" cy="120" r="2" fill="#3A3832" />
+
+  <!-- Centered Lockup (Icon + Custom Vector TARS Wordmark) -->
+  <g transform="translate(234, 48)">
+    <!-- 3B Abstract Horizon Mark (scaled 3.15x) -->
+    <g transform="translate(0, 6) scale(3.15)">
+      <path fill="#EFEAE0" d="M 3 16 A 10.5 10.5 0 0 1 24 16 Z" />
+      <path fill="#F06428" d="M 12 18 H 29 A 8.5 8.5 0 0 1 12 18 Z" />
+    </g>
+
+    <!-- Custom Futuristic Extended T A R S Wordmark (scaled 2.25x -> 360x54) -->
+    <g transform="translate(132, 30) scale(2.25)" fill="#EFEAE0">
+      <!-- T -->
+      <path d="M 0 0 H 28 V 3.6 H 15.8 V 24 H 12.2 V 3.6 H 0 Z" />
+      <!-- A (open chevron) -->
+      <path d="M 54.1 0 H 57.9 L 72 24 H 67.8 L 56 4.4 L 44.2 24 H 40 Z" />
+      <!-- R (seamless single-path open top-left bowl, rounded right, diagonal leg) -->
+      <path d="M 84 0 H 109.2 A 6.8 6.8 0 0 1 109.2 13.6 H 105.6 L 116 24 H 110.9 L 100.5 13.6 H 87.6 V 24 H 84 V 10.0 H 109.2 A 3.2 3.2 0 0 0 109.2 3.6 H 84 Z" />
+      <!-- S (wide geometric pill) -->
+      <path d="M 160 0 H 134.9 A 6.9 6.9 0 0 0 134.9 13.8 H 153.1 A 3.3 3.3 0 0 1 153.1 20.4 H 128 V 24 H 153.1 A 6.9 6.9 0 0 0 153.1 10.2 H 134.9 A 3.3 3.3 0 0 1 134.9 3.6 H 160 Z" />
+    </g>
+
+    <!-- Tagline + Micro Spec -->
+    <text
+      x="133"
+      y="112"
+      fill="#C8C2B6"
+      font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+      font-size="14"
+      font-weight="500"
+      letter-spacing="2.4"
+    >MINIMAL MASS. MAXIMUM REACH.</text>
+
+    <text
+      x="133"
+      y="134"
+      fill="#827D73"
+      font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace"
+      font-size="11"
+      font-weight="500"
+      letter-spacing="2.2"
+    >FAST  ·  SANDBOXED  ·  NATIVE</text>
+  </g>
+</svg>

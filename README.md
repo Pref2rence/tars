@@ -1,9 +1,17 @@
-# TARS
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tars-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/tars-banner-light.svg">
+    <img alt="TARS — Minimal mass. Maximum reach. Fast. Sandboxed. Native." src="docs/assets/tars-banner-light.svg" width="100%">
+  </picture>
+</p>
 
-[![Release](https://img.shields.io/github/v/release/Pref2rence/tars)](https://github.com/Pref2rence/tars/releases)
-[![CI](https://github.com/Pref2rence/tars/actions/workflows/ci.yml/badge.svg)](https://github.com/Pref2rence/tars/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-orange.svg)](rust-toolchain.toml)
+<p align="center">
+  <a href="https://github.com/Pref2rence/tars/releases"><img alt="Release" src="https://img.shields.io/github/v/release/Pref2rence/tars"></a>
+  <a href="https://github.com/Pref2rence/tars/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Pref2rence/tars/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg"></a>
+  <a href="rust-toolchain.toml"><img alt="Rust 1.96+" src="https://img.shields.io/badge/rust-1.96%2B-orange.svg"></a>
+</p>
 
 **A fast and lightweight AI Agent written in Rust.**
 
