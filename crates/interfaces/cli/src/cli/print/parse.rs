@@ -415,7 +415,7 @@ impl PrintCommand {
         }
 
         let config = configuration::load(&values, no_config)?;
-        let external_tools = ExternalTools::resolve(&config);
+        let external_tools = ExternalTools::deferred(&config);
         let model_profiles = config.model_profiles();
         let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
         let credentials_path = configuration::credentials_path_for(&config, no_config);

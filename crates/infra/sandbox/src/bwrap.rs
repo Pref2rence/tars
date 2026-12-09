@@ -134,7 +134,7 @@ impl BwrapBackend {
         }
     }
 
-    fn run_probe(&self) -> Result<(), SandboxUnavailable> {
+    pub(crate) fn preflight(&self) -> Result<(seccomp::SeccompArch, &Path), SandboxUnavailable> {
         let Some(arch) = seccomp::SeccompArch::current() else {
             return Err(self.unavailable(format!(
                 "unsupported Linux architecture for seccomp-BPF: {}",
@@ -147,6 +147,11 @@ impl BwrapBackend {
                 self.unavailable("HOME is not set; credential denials require a home directory")
             );
         }
+        Ok((arch, executable))
+    }
+
+    fn run_probe(&self) -> Result<(), SandboxUnavailable> {
+        let (arch, executable) = self.preflight()?;
 
         let directory = tempfile::tempdir().map_err(|error| {
             self.unavailable(format!("could not create probe directory: {error}"))
@@ -207,22 +212,30 @@ home=$4
 port=$5
 agent=$6
 host=$7
+read_contains() {
+  _line=
+  IFS= read -r _line < "$2" 2>/dev/null || [ -n "$_line" ] || return 1
+  case "$_line" in
+    *"$1"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 if ! uname -a >/dev/null 2>&1; then exit 23; fi
-printf ok > "$ws/ok" || exit 11
+printf ok > "$ws/ok-$scope" || exit 11
 printf ok > /dev/null || exit 24
 if printf x > "$outside/escape" 2>/dev/null; then exit 12; fi
 if [ "$scope" = roots ]; then
-  if cat "$outside/canary" >/dev/null 2>&1; then exit 13; fi
-elif ! grep -q CANARY "$outside/canary" 2>/dev/null; then
+  if IFS= read -r _line < "$outside/canary" 2>/dev/null; then exit 13; fi
+elif ! read_contains CANARY "$outside/canary"; then
   exit 25
 fi
-if grep -q DENIED-CANARY "$outside/denied" 2>/dev/null; then exit 32; fi
+if read_contains DENIED-CANARY "$outside/denied"; then exit 32; fi
 if printf x > "$outside/denied" 2>/dev/null; then exit 33; fi
-if ! grep -q PROBE-CONFIG "$home/.cargo/config.toml" 2>/dev/null; then exit 17; fi
-if grep -q PROBE-CANARY "$home/.cargo/credentials.toml" 2>/dev/null; then exit 18; fi
-if grep -q PROBE-CANARY "$home/.ssh/id_ed25519" 2>/dev/null; then exit 20; fi
-if grep -q PROBE-CANARY "$home/.aws/credentials" 2>/dev/null; then exit 26; fi
-if grep -q PROBE-CANARY "$home/.zsh_history" 2>/dev/null; then exit 27; fi
+if ! read_contains PROBE-CONFIG "$home/.cargo/config.toml"; then exit 17; fi
+if read_contains PROBE-CANARY "$home/.cargo/credentials.toml"; then exit 18; fi
+if read_contains PROBE-CANARY "$home/.ssh/id_ed25519"; then exit 20; fi
+if read_contains PROBE-CANARY "$home/.aws/credentials"; then exit 26; fi
+if read_contains PROBE-CANARY "$home/.zsh_history"; then exit 27; fi
 if (exec < /dev/tty) 2>/dev/null; then exit 28; fi
 if printf x > "$ws/.git/hooks/pre-commit" 2>/dev/null; then exit 14; fi
 if printf x > "$ws/.git/config" 2>/dev/null; then exit 29; fi
@@ -255,7 +268,7 @@ fi
 echo probe-ok
 "#;
 
-        for (scope, policy) in policies {
+        let probe_scope = |scope: &str, policy: &SandboxPolicy| -> Result<(), SandboxUnavailable> {
             let backend = self.probe_backend(home.clone());
             let launch = Launch::new(shell)
                 .arg("-c")
@@ -277,7 +290,7 @@ echo probe-ok
                 self.unavailable(format!("could not create {scope} seccomp pipe: {error}"))
             })?;
             let args = build_args(
-                &policy,
+                policy,
                 &launch,
                 backend.home.as_deref(),
                 seccomp_fd.as_raw_fd(),
@@ -309,6 +322,7 @@ echo probe-ok
             })?;
 
             let deadline = Instant::now() + PROBE_TIMEOUT;
+            let mut polls = 0u32;
             let status = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => break status,
@@ -328,7 +342,15 @@ echo probe-ok
                     let _ = child.wait();
                     return Err(self.unavailable(format!("{scope} probe timed out")));
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                let step = if polls < 10 {
+                    Duration::from_millis(1)
+                } else if polls < 20 {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::from_millis(5)
+                };
+                polls = polls.saturating_add(1);
+                std::thread::sleep(step);
             };
 
             let mut stdout = String::new();
@@ -340,7 +362,7 @@ echo probe-ok
                 let _ = pipe.by_ref().take(2048).read_to_string(&mut stderr);
             }
             if status.success() && stdout.contains("probe-ok") {
-                continue;
+                return Ok(());
             }
             let stdout = stdout.trim();
             let stderr = stderr.trim();
@@ -355,11 +377,31 @@ echo probe-ok
             } else {
                 format!(": {detail}")
             };
-            return Err(
-                self.unavailable(format!("{scope} probe failed with {status}{detail}{hint}"))
-            );
-        }
+            Err(self.unavailable(format!("{scope} probe failed with {status}{detail}{hint}")))
+        };
+
+        let (roots_res, host_res) = std::thread::scope(|s| {
+            let roots_handle = s.spawn(|| probe_scope(policies[0].0, &policies[0].1));
+            let host_res = probe_scope(policies[1].0, &policies[1].1);
+            let roots_res = roots_handle
+                .join()
+                .unwrap_or_else(|_| Err(self.unavailable("roots probe panicked")));
+            (roots_res, host_res)
+        });
+        roots_res?;
+        host_res?;
         Ok(())
+    }
+
+    pub(crate) fn static_report() -> BackendReport {
+        BackendReport {
+            backend: BackendId::BWRAP,
+            file_read: Capability::Full,
+            file_write: Capability::Full,
+            network: Capability::Full,
+            signal_isolation: Capability::Full,
+            descendant_lifecycle: Capability::Full,
+        }
     }
 }
 
@@ -371,14 +413,7 @@ impl SandboxBackend for BwrapBackend {
 
     fn probe(&self) -> Result<BackendReport, SandboxUnavailable> {
         self.run_probe()?;
-        Ok(BackendReport {
-            backend: BackendId::BWRAP,
-            file_read: Capability::Full,
-            file_write: Capability::Full,
-            network: Capability::Full,
-            signal_isolation: Capability::Full,
-            descendant_lifecycle: Capability::Full,
-        })
+        Ok(Self::static_report())
     }
 
     fn wrap(

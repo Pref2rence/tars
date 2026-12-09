@@ -31,11 +31,13 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tars_kernel::definition::WorkspaceToolLimits;
+#[cfg(any(test, feature = "test-support"))]
+use tars_sandbox::SandboxUnavailable;
 use tars_sandbox::{
-    BackendId, Launch, NetworkAccess, ReadScope, Sandbox, SandboxPolicy, SandboxUnavailable,
+    BackendId, Launch, LazySandbox, NetworkAccess, ReadScope, Sandbox, SandboxPolicy,
     exit_status_code,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -100,13 +102,44 @@ pub struct SearchExecution {
     pub content: Value,
 }
 
-/// Session-owned search resources: one probe, one resolved executable, one
-/// private temporary directory and one search permit.
+enum RgSource {
+    #[cfg(any(test, feature = "test-support"))]
+    Resolved(Result<PathBuf, String>),
+    Deferred {
+        tools: Option<ExternalTools>,
+        resolved: OnceLock<Result<PathBuf, String>>,
+    },
+}
+
+impl RgSource {
+    fn deferred(tools: Option<&ExternalTools>) -> Self {
+        Self::Deferred {
+            tools: tools.cloned(),
+            resolved: OnceLock::new(),
+        }
+    }
+
+    fn get(&self) -> Result<&Path, String> {
+        let result = match self {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Resolved(result) => result,
+            Self::Deferred { tools, resolved } => {
+                resolved.get_or_init(|| resolve_rg(tools.as_ref()))
+            }
+        };
+        result
+            .as_deref()
+            .map_err(|reason| format!("the search tool requires ripgrep: {reason}"))
+    }
+}
+
+/// Session-owned search resources: one lazy probe, one external-tool source,
+/// one private temporary directory and one search permit.
 pub struct SearchRuntime {
     #[cfg_attr(not(unix), allow(dead_code))]
     workspace: Arc<Workspace>,
-    rg: Result<PathBuf, String>,
-    sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+    rg: RgSource,
+    sandbox: LazySandbox,
     root: PathBuf,
     temp: PathBuf,
     _temp_dir: tempfile::TempDir,
@@ -125,21 +158,23 @@ impl SearchRuntime {
         tools: Option<&ExternalTools>,
     ) -> Result<Arc<Self>, SearchBindError> {
         let root = std::fs::canonicalize(root).map_err(SearchBindError::Workspace)?;
-        let rg = resolve_rg(tools);
-        let sandbox = Sandbox::open().map(Arc::new);
-        Self::build(workspace, root, rg, sandbox)
+        Self::build(
+            workspace,
+            root,
+            RgSource::deferred(tools),
+            LazySandbox::platform(),
+        )
     }
 
-    /// Bind the runtime reusing a sandbox handle already probed during session assembly.
+    /// Bind the runtime reusing a sandbox handle from the sibling command runtime.
     pub fn bind_with_shared_sandbox(
         workspace: Arc<Workspace>,
         root: &Path,
         tools: Option<&ExternalTools>,
-        sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+        sandbox: LazySandbox,
     ) -> Result<Arc<Self>, SearchBindError> {
         let root = std::fs::canonicalize(root).map_err(SearchBindError::Workspace)?;
-        let rg = resolve_rg(tools);
-        Self::build(workspace, root, rg, sandbox)
+        Self::build(workspace, root, RgSource::deferred(tools), sandbox)
     }
 
     /// Bind the runtime with an injected sandbox probe result.
@@ -155,8 +190,12 @@ impl SearchRuntime {
         sandbox: Result<Sandbox, SandboxUnavailable>,
     ) -> Result<Arc<Self>, SearchBindError> {
         let root = std::fs::canonicalize(root).map_err(SearchBindError::Workspace)?;
-        let rg = resolve_rg(tools);
-        Self::build(workspace, root, rg, sandbox.map(Arc::new))
+        Self::build(
+            workspace,
+            root,
+            RgSource::deferred(tools),
+            LazySandbox::from_result(sandbox.map(Arc::new)),
+        )
     }
 
     /// Bind the runtime with an injected sandbox probe and tool path.
@@ -171,14 +210,19 @@ impl SearchRuntime {
         sandbox: Result<Sandbox, SandboxUnavailable>,
     ) -> Result<Arc<Self>, SearchBindError> {
         let root = std::fs::canonicalize(root).map_err(SearchBindError::Workspace)?;
-        Self::build(workspace, root, rg, sandbox.map(Arc::new))
+        Self::build(
+            workspace,
+            root,
+            RgSource::Resolved(rg),
+            LazySandbox::from_result(sandbox.map(Arc::new)),
+        )
     }
 
     fn build(
         workspace: Arc<Workspace>,
         root: PathBuf,
-        rg: Result<PathBuf, String>,
-        sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+        rg: RgSource,
+        sandbox: LazySandbox,
     ) -> Result<Arc<Self>, SearchBindError> {
         let temp_dir = tempfile::tempdir().map_err(SearchBindError::Temporary)?;
         let temp = std::fs::canonicalize(temp_dir.path()).map_err(SearchBindError::Temporary)?;
@@ -206,7 +250,7 @@ impl SearchRuntime {
     }
 
     fn available(&self) -> Result<(&Sandbox, &Path), String> {
-        let sandbox = match &self.sandbox {
+        let sandbox = match self.sandbox.get_or_probe() {
             Ok(sandbox) => sandbox.as_ref(),
             Err(error) if error.backend == BackendId::UNAVAILABLE => {
                 return Err(format!(
@@ -220,10 +264,7 @@ impl SearchRuntime {
                 ));
             }
         };
-        let rg = self
-            .rg
-            .as_deref()
-            .map_err(|reason| format!("the search tool requires ripgrep: {reason}"))?;
+        let rg = self.rg.get()?;
         Ok((sandbox, rg))
     }
 

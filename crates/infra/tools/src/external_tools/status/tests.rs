@@ -667,3 +667,18 @@ fn etxtbsy_retry_does_not_retry_other_io_errors() {
         assert_eq!(attempts, 1);
     }
 }
+
+#[test]
+fn deferred_external_tools_resolve_lazily_and_cache_status() {
+    let absent = std::env::temp_dir().join("tars-deferred-absent-rg");
+    let absent_text = absent.to_string_lossy().replace('\\', "/");
+    let config = config_with(Some(&absent_text));
+    let tools = ExternalTools::deferred(&config);
+    let cloned = tools.clone();
+
+    let first = tools.rg();
+    let second = cloned.rg();
+    assert!(std::ptr::eq(first, second));
+    assert_eq!(first.source, ToolSource::Path(PathBuf::from(&absent_text)));
+    assert!(!first.is_ready());
+}

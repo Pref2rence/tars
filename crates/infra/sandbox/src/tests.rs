@@ -537,6 +537,34 @@ fn unsupported_platforms_fail_closed_through_the_public_entry() {
     assert_eq!(error.backend, BackendId::UNAVAILABLE);
 }
 
+#[test]
+fn lazy_sandbox_platform_status_is_static_and_from_result_does_not_probe() {
+    let lazy = LazySandbox::platform();
+    assert_eq!(lazy.status(), Sandbox::platform_status());
+
+    let unavailable = SandboxUnavailable::new(BackendId::SEATBELT, "injected probe failure");
+    let injected = LazySandbox::from_result(Err(unavailable.clone()));
+    assert_eq!(
+        injected.status(),
+        SandboxStatus::Unavailable(unavailable.clone())
+    );
+    let err = injected.get_or_probe().unwrap_err();
+    assert_eq!(err.backend, BackendId::SEATBELT);
+    assert!(err.to_string().contains("injected probe failure"));
+}
+
+#[test]
+fn cloned_lazy_sandbox_shares_probe_state() {
+    let backend = RecordingBackend::available(full_report());
+    let sandbox = std::sync::Arc::new(Sandbox::open_with(Box::new(backend)).unwrap());
+    let first = LazySandbox::from_result(Ok(sandbox));
+    let second = first.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        first.get_or_probe().unwrap(),
+        second.get_or_probe().unwrap()
+    ));
+}
+
 #[cfg(target_os = "macos")]
 mod seatbelt {
     use super::*;

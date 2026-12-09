@@ -21,9 +21,11 @@ use std::time::{Duration, Instant};
 use tars_kernel::definition::{CommandNetwork, CommandSettings};
 use tars_kernel::time::current_time_ms;
 use tars_sandbox::{
-    BackendId, Launch, NetworkAccess, ProcessTree, ReadScope, Sandbox, SandboxPolicy,
-    SandboxStatus, SandboxUnavailable, exit_status_code,
+    BackendId, Launch, LazySandbox, NetworkAccess, ProcessTree, ReadScope, SandboxPolicy,
+    SandboxStatus, exit_status_code,
 };
+#[cfg(any(test, feature = "test-support"))]
+use tars_sandbox::{Sandbox, SandboxUnavailable};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant as TokioInstant;
@@ -110,7 +112,7 @@ pub struct CommandExecution {
 /// one command permit.
 pub struct CommandRuntime {
     settings: CommandSettings,
-    sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+    sandbox: LazySandbox,
     root: PathBuf,
     temp: PathBuf,
     storage: Option<PathBuf>,
@@ -122,15 +124,15 @@ pub struct CommandRuntime {
 }
 
 impl CommandRuntime {
-    /// Bind a command runtime for `workspace_root`, probing the platform sandbox.
+    /// Bind a command runtime for `workspace_root`, deferring the platform
+    /// sandbox probe until the first command check or launch.
     pub fn bind(
         workspace_root: &Path,
         settings: CommandSettings,
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
         let root = std::fs::canonicalize(workspace_root).map_err(CommandBindError::Workspace)?;
-        let sandbox = Sandbox::open().map(Arc::new);
-        Self::build(root, settings, sandbox, storage)
+        Self::build(root, settings, LazySandbox::platform(), storage)
     }
 
     /// Bind a command runtime using an injected sandbox probe result (tests only).
@@ -142,18 +144,23 @@ impl CommandRuntime {
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
         let root = std::fs::canonicalize(workspace_root).map_err(CommandBindError::Workspace)?;
-        Self::build(root, settings, sandbox.map(Arc::new), storage)
+        Self::build(
+            root,
+            settings,
+            LazySandbox::from_result(sandbox.map(Arc::new)),
+            storage,
+        )
     }
 
-    /// Share the probed sandbox handle with sibling runtimes in the same session.
-    pub fn shared_sandbox(&self) -> Result<Arc<Sandbox>, SandboxUnavailable> {
+    /// Share the lazy sandbox handle with sibling runtimes in the same session.
+    pub fn shared_sandbox(&self) -> LazySandbox {
         self.sandbox.clone()
     }
 
     fn build(
         root: PathBuf,
         settings: CommandSettings,
-        sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
+        sandbox: LazySandbox,
         storage: Option<PathBuf>,
     ) -> Result<Arc<Self>, CommandBindError> {
         let temp_dir = tempfile::tempdir().map_err(CommandBindError::Temporary)?;
@@ -182,24 +189,20 @@ impl CommandRuntime {
 
     /// Why this platform cannot host a command runtime, if it has no backend.
     pub fn unavailable_platform(&self) -> Option<String> {
-        self.sandbox
-            .as_ref()
-            .err()
-            .filter(|error| error.backend == BackendId::UNAVAILABLE)
-            .map(|error| {
-                format!(
+        match self.sandbox.status() {
+            SandboxStatus::Unavailable(error) if error.backend == BackendId::UNAVAILABLE => {
+                Some(format!(
                     "the command tool requires a platform sandbox backend; {} has none: {error}",
                     std::env::consts::OS
-                )
-            })
+                ))
+            }
+            _ => None,
+        }
     }
 
-    /// The probed sandbox captured when this runtime was bound.
+    /// The current or static platform sandbox status for this runtime.
     pub fn sandbox_status(&self) -> SandboxStatus {
-        match &self.sandbox {
-            Ok(sandbox) => SandboxStatus::Available(sandbox.report().clone()),
-            Err(error) => SandboxStatus::Unavailable(error.clone()),
-        }
+        self.sandbox.status()
     }
 
     /// Build the default sandbox policy used when executing inside the sandbox.
@@ -267,7 +270,10 @@ impl CommandRuntime {
             );
         }
         let workdir = self.resolve_workdir(params.workdir.as_deref())?;
-        let sandbox = self.sandbox.as_ref().map_err(|error| error.to_string())?;
+        let sandbox = self
+            .sandbox
+            .get_or_probe()
+            .map_err(|error| error.to_string())?;
         let policy = if outside_sandbox {
             None
         } else {
@@ -374,7 +380,7 @@ impl CommandRuntime {
         if prepared.outside_sandbox && !grant.allow_outside_sandbox {
             return Err(rejected("outside-sandbox execution was not granted"));
         }
-        let sandbox = match &self.sandbox {
+        let sandbox = match self.sandbox.get_or_probe() {
             Ok(sandbox) => sandbox,
             Err(error) => return Err(rejected(error.to_string())),
         };
@@ -452,7 +458,7 @@ impl CommandRuntime {
         if prepared.outside_sandbox && !grant.allow_outside_sandbox {
             return rejected("outside-sandbox execution was not granted");
         }
-        if let Err(error) = &self.sandbox {
+        if let Err(error) = self.sandbox.get_or_probe() {
             return rejected(error.to_string());
         }
         let capture = Arc::new(Mutex::new(LiveOutputCapture::new_background(

@@ -38,7 +38,7 @@ mod status;
 mod unavailable;
 
 pub use backend::{
-    BackendId, BackendReport, Capability, Launch, Limitation, Sandbox, SandboxError,
+    BackendId, BackendReport, Capability, Launch, LazySandbox, Limitation, Sandbox, SandboxError,
     SandboxUnavailable, SandboxedCommand,
 };
 pub use policy::{NetworkAccess, ReadScope, SandboxPolicy, SandboxPolicyError};

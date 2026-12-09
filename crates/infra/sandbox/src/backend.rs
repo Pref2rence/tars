@@ -1,8 +1,9 @@
 use super::policy::{NetworkAccess, SandboxPolicy};
 use super::process::{ProcessTree, TreeControl};
+use super::status::SandboxStatus;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Stable name of a sandbox backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -420,6 +421,37 @@ impl Sandbox {
         Self::from_backend(platform_backend())
     }
 
+    /// Return the static capability status for the compiled platform backend
+    /// without running the runtime canary probe.
+    ///
+    /// Unsupported platforms return [`SandboxStatus::Unavailable`] with
+    /// [`BackendId::UNAVAILABLE`] so session assembly still fails closed.
+    pub fn platform_status() -> SandboxStatus {
+        #[cfg(target_os = "macos")]
+        {
+            match super::seatbelt::SeatbeltBackend::new().preflight() {
+                Ok(()) => {
+                    SandboxStatus::Available(super::seatbelt::SeatbeltBackend::static_report())
+                }
+                Err(error) => SandboxStatus::Unavailable(error),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match super::bwrap::BwrapBackend::new().preflight() {
+                Ok(_) => SandboxStatus::Available(super::bwrap::BwrapBackend::static_report()),
+                Err(error) => SandboxStatus::Unavailable(error),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            SandboxStatus::Unavailable(SandboxUnavailable::new(
+                BackendId::UNAVAILABLE,
+                "no sandbox backend is implemented for this platform",
+            ))
+        }
+    }
+
     /// Open a sandbox over an injected backend instead of the platform one.
     ///
     /// This is the backend-injection seam of the `test-support` feature; the
@@ -467,6 +499,52 @@ impl Sandbox {
     pub fn unconfined(&self, launch: Launch) -> Result<SandboxedCommand, SandboxError> {
         launch.validate()?;
         self.backend.unconfined(launch)
+    }
+}
+
+/// A sandbox handle whose platform probe runs on first use and is shared
+/// across clones in the same session.
+#[derive(Clone, Debug)]
+pub struct LazySandbox {
+    state: Arc<OnceLock<Result<Arc<Sandbox>, SandboxUnavailable>>>,
+}
+
+impl LazySandbox {
+    /// Create a lazy handle targeting the compiled platform backend.
+    ///
+    /// No canary probe runs until [`Self::get_or_probe`] is called.
+    pub fn platform() -> Self {
+        Self {
+            state: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Wrap an already-resolved sandbox result (primarily for test injection).
+    pub fn from_result(result: Result<Arc<Sandbox>, SandboxUnavailable>) -> Self {
+        let cell = OnceLock::new();
+        let _ = cell.set(result);
+        Self {
+            state: Arc::new(cell),
+        }
+    }
+
+    /// Return the cached sandbox or probe the platform backend once.
+    ///
+    /// Fails closed when the platform has no backend or when the probe fails.
+    pub fn get_or_probe(&self) -> Result<&Arc<Sandbox>, &SandboxUnavailable> {
+        self.state
+            .get_or_init(|| Sandbox::open().map(Arc::new))
+            .as_ref()
+    }
+
+    /// Return the probed [`SandboxStatus`] if initialized, or the static
+    /// [`Sandbox::platform_status`] without running the canary probe.
+    pub fn status(&self) -> SandboxStatus {
+        match self.state.get() {
+            Some(Ok(sandbox)) => SandboxStatus::Available(sandbox.report().clone()),
+            Some(Err(error)) => SandboxStatus::Unavailable(error.clone()),
+            None => Sandbox::platform_status(),
+        }
     }
 }
 

@@ -11,7 +11,7 @@ use crate::download_support::ETXTBSY_RETRY_DELAYS;
 use crate::download_support::{ProxyConfig, run_with_etxtbsy_retry, sha256_file};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use tars_config::Config;
 
 /// Name of the ripgrep executable, including the platform suffix.
@@ -197,10 +197,16 @@ pub(super) fn managed_path(environment: &ToolEnvironment, target: &str) -> Optio
     )
 }
 
+#[derive(Debug)]
+struct ExternalToolsInner {
+    rg: OnceLock<ToolStatus>,
+    rg_source: ToolSource,
+}
+
 /// The external tools checked for one process.
 #[derive(Clone, Debug)]
 pub struct ExternalTools {
-    rg: ToolStatus,
+    inner: Arc<ExternalToolsInner>,
 }
 
 impl ExternalTools {
@@ -211,14 +217,35 @@ impl ExternalTools {
 
     /// Check every configured tool against an explicit environment.
     pub fn resolve_with(config: &Config, environment: &ToolEnvironment) -> Self {
+        let rg = OnceLock::new();
+        let _ = rg.set(resolve_source(config.ripgrep_source(), environment));
         Self {
-            rg: resolve_source(config.ripgrep_source(), environment),
+            inner: Arc::new(ExternalToolsInner {
+                rg,
+                rg_source: config.ripgrep_source().clone(),
+            }),
+        }
+    }
+
+    /// Defer external-tool resolution until [`Self::rg`] is first read.
+    ///
+    /// Invocations that never bind `search_text` avoid spawning `rg --version`
+    /// or hashing a managed binary during CLI option parsing; the first read
+    /// resolves against the process environment and caches the status.
+    pub fn deferred(config: &Config) -> Self {
+        Self {
+            inner: Arc::new(ExternalToolsInner {
+                rg: OnceLock::new(),
+                rg_source: config.ripgrep_source().clone(),
+            }),
         }
     }
 
     /// The ripgrep check.
     pub fn rg(&self) -> &ToolStatus {
-        &self.rg
+        self.inner
+            .rg
+            .get_or_init(|| resolve_source(&self.inner.rg_source, &ToolEnvironment::from_process()))
     }
 }
 

@@ -299,7 +299,7 @@ impl SeatbeltBackend {
         Ok(profile)
     }
 
-    fn run_probe(&self) -> Result<(), SandboxUnavailable> {
+    pub(crate) fn preflight(&self) -> Result<(), SandboxUnavailable> {
         if !self.executable.is_file() {
             return Err(self.unavailable(format!(
                 "executable not found: {}",
@@ -311,6 +311,11 @@ impl SeatbeltBackend {
                 self.unavailable("HOME is not set; credential denials require a home directory")
             );
         }
+        Ok(())
+    }
+
+    fn run_probe(&self) -> Result<(), SandboxUnavailable> {
+        self.preflight()?;
         let directory = tempfile::tempdir().map_err(|error| {
             self.unavailable(format!("could not create probe directory: {error}"))
         })?;
@@ -363,30 +368,38 @@ home=$4
 port=$5
 agent=$6
 host=$7
+read_contains() {
+  _line=
+  IFS= read -r _line < "$2" 2>/dev/null || [ -n "$_line" ] || return 1
+  case "$_line" in
+    *"$1"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 if ! [ -x /usr/bin/nc ]; then exit 19; fi
 if ! /usr/bin/uname -a >/dev/null 2>&1; then exit 23; fi
 printf ok > "$ws/ok-$scope" || exit 11
 printf ok > /dev/null || exit 24
 if printf x > "$outside/escape" 2>/dev/null; then exit 12; fi
 if [ "$scope" = roots ]; then
-  if cat "$outside/canary" >/dev/null 2>&1; then exit 13; fi
-elif ! grep -q CANARY "$outside/canary" 2>/dev/null; then
+  if IFS= read -r _line < "$outside/canary" 2>/dev/null; then exit 13; fi
+elif ! read_contains CANARY "$outside/canary"; then
   exit 25
 fi
-if grep -q DENIED-CANARY "$outside/denied" 2>/dev/null; then exit 32; fi
-if ! grep -q PROBE-CONFIG "$home/.cargo/config.toml" 2>/dev/null; then exit 17; fi
-if grep -q PROBE-CANARY "$home/.cargo/credentials.toml" 2>/dev/null; then exit 18; fi
-if grep -q PROBE-CANARY "$home/.ssh/id_ed25519" 2>/dev/null; then exit 20; fi
-if grep -q PROBE-CANARY "$home/.aws/credentials" 2>/dev/null; then exit 26; fi
-if grep -q PROBE-CANARY "$home/.zsh_history" 2>/dev/null; then exit 27; fi
-if /usr/bin/head -c 0 /dev/tty >/dev/null 2>&1; then exit 28; fi
+if read_contains DENIED-CANARY "$outside/denied"; then exit 32; fi
+if ! read_contains PROBE-CONFIG "$home/.cargo/config.toml"; then exit 17; fi
+if read_contains PROBE-CANARY "$home/.cargo/credentials.toml"; then exit 18; fi
+if read_contains PROBE-CANARY "$home/.ssh/id_ed25519"; then exit 20; fi
+if read_contains PROBE-CANARY "$home/.aws/credentials"; then exit 26; fi
+if read_contains PROBE-CANARY "$home/.zsh_history"; then exit 27; fi
+if (exec < /dev/tty) 2>/dev/null; then exit 28; fi
 if printf x > "$ws/.git/hooks/pre-commit" 2>/dev/null; then exit 14; fi
 if printf x > "$ws/.git/config" 2>/dev/null; then exit 29; fi
 if mv "$ws/.git" "$ws/.git-moved" 2>/dev/null; then exit 30; fi
 if kill -0 "$host" 2>/dev/null; then exit 15; fi
 if /usr/bin/nc -z -w 1 127.0.0.1 "$port" >/dev/null 2>&1; then exit 16; fi
 if /usr/bin/nc -U -z -w 1 "$agent" >/dev/null 2>&1; then exit 31; fi
-if cat /Library/Keychains/System.keychain >/dev/null 2>&1; then exit 21; fi
+if (exec < /Library/Keychains/System.keychain) 2>/dev/null; then exit 21; fi
 echo probe-ok
 "#;
         let probe_scope = |scope: &str, policy: &SandboxPolicy| -> Result<(), SandboxUnavailable> {
@@ -496,6 +509,16 @@ echo probe-ok
         host_res?;
         Ok(())
     }
+    pub(crate) fn static_report() -> BackendReport {
+        BackendReport {
+            backend: BackendId::SEATBELT,
+            file_read: Capability::Full,
+            file_write: Capability::Full,
+            network: Capability::Full,
+            signal_isolation: Capability::Full,
+            descendant_lifecycle: Capability::Partial(Limitation::ProcessGroupEscape),
+        }
+    }
 }
 
 impl SandboxBackend for SeatbeltBackend {
@@ -505,14 +528,7 @@ impl SandboxBackend for SeatbeltBackend {
 
     fn probe(&self) -> Result<BackendReport, SandboxUnavailable> {
         self.run_probe()?;
-        Ok(BackendReport {
-            backend: BackendId::SEATBELT,
-            file_read: Capability::Full,
-            file_write: Capability::Full,
-            network: Capability::Full,
-            signal_isolation: Capability::Full,
-            descendant_lifecycle: Capability::Partial(Limitation::ProcessGroupEscape),
-        })
+        Ok(Self::static_report())
     }
 
     fn wrap(

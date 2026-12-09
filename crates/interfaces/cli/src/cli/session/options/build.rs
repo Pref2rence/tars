@@ -128,7 +128,7 @@ pub(super) fn build_session_command(
             Ok(SessionCommand::Create {
                 store,
                 definition: Box::new(definition),
-                external_tools: ExternalTools::resolve(&config),
+                external_tools: ExternalTools::deferred(&config),
                 model_profiles,
                 user_rules_path,
                 credentials_path,
@@ -161,7 +161,7 @@ pub(super) fn build_session_command(
             Ok(SessionCommand::Run {
                 store,
                 id: id.expect("run ID parsed"),
-                external_tools: ExternalTools::resolve(&config),
+                external_tools: ExternalTools::deferred(&config),
                 model_profiles,
                 user_rules_path,
                 credentials_path,
