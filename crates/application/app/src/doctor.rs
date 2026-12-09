@@ -21,8 +21,10 @@ mod tests;
 use self::runtime::command_exists_without_spawning;
 #[cfg(test)]
 use crate::external_tools::ExternalTools;
+#[cfg(all(test, unix))]
+use std::path::PathBuf;
 #[cfg(test)]
-use std::{fs, path::Path, path::PathBuf};
+use std::{fs, path::Path};
 
 pub use self::types::{DoctorInput, DoctorItem, DoctorReport, DoctorStatus};
 

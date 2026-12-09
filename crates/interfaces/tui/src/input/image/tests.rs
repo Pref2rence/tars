@@ -15,6 +15,13 @@ fn path_tokenizer_handles_quotes_escapes_and_fallbacks() {
     assert_eq!(parse_pasted_path_tokens("\"/tmp/unclosed.png"), None);
     assert_eq!(parse_pasted_path_tokens("/tmp/dangling\\"), None);
     assert_eq!(parse_pasted_path_tokens("   \n  "), None);
+    assert_eq!(
+        parse_pasted_path_tokens(r"C:\Users\demo\shot.png  \\server\share\two.webp"),
+        Some(vec![
+            r"C:\Users\demo\shot.png".into(),
+            r"\\server\share\two.webp".into(),
+        ])
+    );
 }
 
 #[test]
@@ -26,14 +33,28 @@ fn resolve_local_path_handles_tilde_file_urls_and_rejects_remote_urls() {
             Some(home.join("pics/a.png"))
         );
     }
-    assert_eq!(
-        resolve_local_path("file:///tmp/my%20shot.png", None),
-        Some(PathBuf::from("/tmp/my shot.png"))
-    );
-    assert_eq!(
-        resolve_local_path("file://localhost/tmp/a.png", None),
-        Some(PathBuf::from("/tmp/a.png"))
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            resolve_local_path("file:///tmp/my%20shot.png", None),
+            Some(PathBuf::from("/tmp/my shot.png"))
+        );
+        assert_eq!(
+            resolve_local_path("file://localhost/tmp/a.png", None),
+            Some(PathBuf::from("/tmp/a.png"))
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            resolve_local_path("file:///C:/tmp/my%20shot.png", None),
+            Some(PathBuf::from("C:/tmp/my shot.png"))
+        );
+        assert_eq!(
+            resolve_local_path("file://localhost/C:/tmp/a.png", None),
+            Some(PathBuf::from("C:/tmp/a.png"))
+        );
+    }
     assert_eq!(
         resolve_local_path("file://remotehost/tmp/a.png", None),
         None

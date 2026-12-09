@@ -41,4 +41,4 @@ sh -n install.sh
 Tests use deterministic local fixtures (HTTP, scripted models, local HTTPS release fixture for `install.sh`, and temporary workspaces) with zero live model credentials. Platform-specific tests are gated with `cfg`:
 
 - **Linux (`ubuntu-latest`) & macOS (`macos-latest`)**: verified in [CI](../.github/workflows/ci.yml) on every pull request (scoped) and `main` push (full workspace), including real Seatbelt on macOS and Bubblewrap (`bwrap` + `seccomp-BPF`) on Linux.
-- **Windows**: not verified in CI; workspace command/search sandboxing fails closed without a backend.
+- **Windows (`windows-latest`)**: verified in [CI](../.github/workflows/ci.yml) for core runtime, CLI, TUI, and native workspace file tools; command/search sandboxing fails closed without a backend.

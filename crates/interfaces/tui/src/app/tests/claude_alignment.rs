@@ -1563,7 +1563,12 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
         .join("\n");
     app.entries[0].editor.insert_str(&multi_line_prompt);
     app.event(key(KeyCode::Enter));
-    until(&mut app, |_| server.requests.lock().unwrap().len() == 1).await;
+    until(&mut app, |a| {
+        server.requests.lock().unwrap().len() == 1
+            && !a.entries[0].refreshing
+            && !a.entries[0].wrapping
+    })
+    .await;
 
     // Scroll up while the real turn is still running on the server.
     app.event(key(KeyCode::PageUp));
@@ -1572,7 +1577,10 @@ async fn cc07_scroll_protection_unread_badge_and_tail_resume() {
 
     // Release server -> real Message::Finished + Message::Materials run.
     server.release.add_permits(1);
-    until(&mut app, |a| a.entries[0].execution == "Completed").await;
+    until(&mut app, |a| {
+        a.entries[0].execution == "Completed" && !a.entries[0].is_turn_running()
+    })
+    .await;
     assert_eq!(app.entries[0].scroll, Some(real_pinned_scroll));
     assert!(app.entries[0].has_unread_output);
     assert!(screen(&app).contains("↓ New output · End/PgDn"));

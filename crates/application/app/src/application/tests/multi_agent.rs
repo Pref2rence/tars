@@ -10,6 +10,7 @@ use crate::events::{
     OnParentComplete, OperationExecutionMode, OperationStatus, SessionEvent,
     TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
+#[cfg(unix)]
 use crate::permission::{ApprovalDecision, ApprovalSubject};
 use crate::policy::PermissionMode;
 use crate::store::{AdmitOperationRequest, NewAgentRow, OutboxCommitRequest};

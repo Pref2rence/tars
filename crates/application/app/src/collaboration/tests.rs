@@ -1,25 +1,41 @@
 use super::*;
-use crate::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
+use crate::application::SessionHost;
+#[cfg(unix)]
+use crate::application::{ClosePolicy, PreparedCreate, text_input};
+#[cfg(unix)]
 use crate::definition::{
     CodeExecutionSettings, CredentialRef, Provider, SessionDefinition, WorkspaceTool,
     WorkspaceToolLimits,
 };
+#[cfg(unix)]
 use crate::events::OperationStatus;
+#[cfg(unix)]
 use crate::permission::PermissionMode;
 use crate::policy::ToolPermissionClass;
+#[cfg(unix)]
 use crate::session::{SubmitRequest, WorkState};
 use crate::tools::ManagedTool;
+#[cfg(unix)]
 use causa::kernel::{
-    BlockContent, CallControl, CancellationToken, ModelGateway, ModelInvokeError, ModelItem,
-    ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ToolCallContext, ToolCallDraft,
-    ToolCallPayload, ToolResultStatus, current_tools,
+    BlockContent, ModelGateway, ModelInvokeError, ModelItem, ModelOutput, ModelRequest,
+    ModelResponse, ModelStopReason, ToolCallDraft, current_tools,
+};
+use causa::kernel::{
+    CallControl, CancellationToken, ToolCallContext, ToolCallPayload, ToolResultStatus,
 };
 use serde_json::json;
+#[cfg(unix)]
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
+#[cfg(unix)]
 use std::time::Duration;
+#[cfg(unix)]
 use tokio::sync::Notify;
 
 #[test]
@@ -184,6 +200,7 @@ fn collaboration_tools_are_marked_read_only_managed_and_reject_spoofed_fields() 
     });
 }
 
+#[cfg(unix)]
 fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
@@ -217,12 +234,14 @@ fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> Session
     }
 }
 
+#[cfg(unix)]
 struct SeenChildRequest {
     model: String,
     tools: Vec<String>,
     texts: Vec<String>,
 }
 
+#[cfg(unix)]
 struct ScriptedAgentGateway {
     main_steps: Mutex<VecDeque<ModelOutput>>,
     seen_main_requests: Arc<Mutex<Vec<Vec<String>>>>,
@@ -230,6 +249,7 @@ struct ScriptedAgentGateway {
     pause_child: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
+#[cfg(unix)]
 impl ScriptedAgentGateway {
     fn new() -> Self {
         Self {
@@ -259,6 +279,7 @@ impl ScriptedAgentGateway {
     }
 }
 
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl ModelGateway for ScriptedAgentGateway {
     async fn invoke(

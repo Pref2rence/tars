@@ -39,6 +39,9 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [dev-dependencies]
 tars-sandbox = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }

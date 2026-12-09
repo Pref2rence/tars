@@ -24,7 +24,7 @@ use self::capture::{Capture, SearchLimit, matches_empty, stderr_message};
 use crate::external_tools::ExternalTools;
 use crate::parameters::SearchParams;
 use crate::workspace::Workspace;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::workspace::WorkspaceError;
 use causa::kernel::{CallControl, ToolResultStatus};
 use serde_json::{Value, json};
@@ -103,7 +103,7 @@ pub struct SearchExecution {
 /// Session-owned search resources: one probe, one resolved executable, one
 /// private temporary directory and one search permit.
 pub struct SearchRuntime {
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     workspace: Arc<Workspace>,
     rg: Result<PathBuf, String>,
     sandbox: Result<Arc<Sandbox>, SandboxUnavailable>,
@@ -270,7 +270,7 @@ impl SearchRuntime {
         } else {
             normalized.join("/")
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             match self.workspace.directory(&path) {
                 Ok(_) => Ok(path),
@@ -280,11 +280,11 @@ impl SearchRuntime {
                 },
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
             Err(SearchCheckError::Failed(
-                "search paths require Unix handle-relative filesystem access".into(),
+                "search paths require handle-relative filesystem access".into(),
             ))
         }
     }
@@ -481,7 +481,7 @@ fn resolve_rg(tools: Option<&ExternalTools>) -> Result<PathBuf, String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn invalid_path_error(
     path: &str,
     directory_error: WorkspaceError,

@@ -1,45 +1,48 @@
 //! Read-before-write precheck, atomic write/edit execution, and checkpoint staging.
 
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 use crate::control::{OperationControl, OperationError};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::control::{is_crlf, normalize_lone_lf_to_crlf, sha256_hex};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::diff::compute_diff;
 use crate::lifecycle::WriteTargetKey;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::parameters::EditSegment;
 use crate::parameters::{EditParams, WriteParams};
 #[cfg(any(test, feature = "test-support"))]
 use crate::protected::TestGate;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::protected::stage_checkpoint_file;
 use crate::protected::{PreparedWrite, ProtectedStorage, StagedCheckpointFile};
-#[cfg(unix)]
-use crate::workspace::{AtomicWriteError, file_identity_from_stat, map_errno};
+#[cfg(any(unix, windows))]
+use crate::workspace::AtomicWriteError;
 use crate::workspace::{FileIdentity, FileVersion, Workspace, WorkspaceError};
 use serde_json::Value;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::io::Read;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tars_kernel::definition::WorkspaceTool;
 use tars_kernel::definition::{WorkspaceToolLimits, WriteToolLimits};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tars_kernel::policy::WriteAction;
 
 /// Refuse writes into version-control metadata in every permission mode.
 ///
 /// Hooks and configuration there run outside the sandbox the next time the
 /// user runs the tool, so an auto-approved write would escape it.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn reject_vcs_metadata(tool: &str, components: &[String]) -> Result<(), OperationError> {
     match Workspace::vcs_metadata_component(components) {
         Some(name) => Err(OperationError::Rejected(format!(
@@ -53,7 +56,7 @@ fn reject_vcs_metadata(tool: &str, components: &[String]) -> Result<(), Operatio
 ///
 /// Both remain read-only to write tools in every permission mode, before
 /// read-before-write checks and confirmation prompts.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn reject_protected_workspace_paths(
     tool: &str,
     components: &[String],
@@ -76,7 +79,7 @@ fn reject_protected_workspace_paths(
 }
 
 /// Validate, read-before-write check, and compute the diff for a `write_file` call.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 pub fn precheck_write(
     workspace: &Workspace,
@@ -137,8 +140,8 @@ pub fn precheck_write(
         existing_mode,
         expected_version,
     ) = if let Some((_parent_dir, target_file)) = existing_target {
-        let stat = rustix::fs::fstat(&target_file).map_err(map_errno)?;
-        let identity = file_identity_from_stat(&stat);
+        let stat = Workspace::file_stat(&target_file)?;
+        let identity = stat.identity;
         let target_key = WriteTargetKey::Existing(identity);
         if seen_write_targets.contains(&target_key) {
             return Err(OperationError::Rejected(
@@ -152,20 +155,20 @@ pub fn precheck_write(
         let Some(recorded_version) = recorded_version else {
             return Err(OperationError::Rejected(format!(
                 "file '{}' ({} bytes) already exists and must be read with read_file before overwriting (if inspected via run_command, read it once with read_file first)",
-                p.path, stat.st_size
+                p.path, stat.size
             )));
         };
 
-        if (stat.st_size as usize) > limits.max_file_scan_bytes {
+        if (stat.size as usize) > limits.max_file_scan_bytes {
             return Err(OperationError::Rejected(format!(
                 "file '{}' size ({} bytes) exceeds maximum readable size of {} bytes and cannot be edited",
-                p.path, stat.st_size, limits.max_file_scan_bytes
+                p.path, stat.size, limits.max_file_scan_bytes
             )));
         }
-        if (stat.st_size as usize) > write_limits.max_edit_file_bytes {
+        if (stat.size as usize) > write_limits.max_edit_file_bytes {
             return Err(OperationError::Rejected(format!(
                 "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
-                p.path, stat.st_size, write_limits.max_edit_file_bytes
+                p.path, stat.size, write_limits.max_edit_file_bytes
             )));
         }
 
@@ -185,7 +188,7 @@ pub fn precheck_write(
         let original_text = String::from_utf8(original_bytes).map_err(|_| {
             OperationError::Rejected("file content is binary or invalid UTF-8".into())
         })?;
-        let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
+        let current_version = FileVersion::from_file_stat(&stat, original_text.as_bytes());
         if current_version != recorded_version {
             let lines = original_text.lines().count();
             return Err(OperationError::Rejected(format!(
@@ -219,7 +222,7 @@ pub fn precheck_write(
             Some(pre_sha256),
             final_content,
             WriteAction::Updated,
-            Some((stat.st_mode & 0o7777) as u32),
+            Some(stat.mode),
             Some(current_version),
         )
     } else {
@@ -269,7 +272,7 @@ pub fn precheck_write(
 }
 
 /// Validate, read-before-write check, apply replacements in memory, and compute the diff for an `edit_file` call.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 pub fn precheck_edit(
     workspace: &Workspace,
@@ -332,8 +335,8 @@ pub fn precheck_edit(
         Err(err) => return Err(OperationError::Access(err)),
     };
 
-    let stat = rustix::fs::fstat(&target_file).map_err(map_errno)?;
-    let identity = file_identity_from_stat(&stat);
+    let stat = Workspace::file_stat(&target_file)?;
+    let identity = stat.identity;
     let target_key = WriteTargetKey::Existing(identity);
     if seen_write_targets.contains(&target_key) {
         return Err(OperationError::Rejected(
@@ -348,20 +351,20 @@ pub fn precheck_edit(
     let Some(recorded_version) = recorded_version else {
         return Err(OperationError::Rejected(format!(
             "file '{}' ({} bytes) must be read with read_file before editing (if modified or created by run_command, read its latest contents with read_file first)",
-            p.path, stat.st_size
+            p.path, stat.size
         )));
     };
 
-    if (stat.st_size as usize) > limits.max_file_scan_bytes {
+    if (stat.size as usize) > limits.max_file_scan_bytes {
         return Err(OperationError::Rejected(format!(
             "file '{}' size ({} bytes) exceeds maximum readable size of {} bytes and cannot be edited",
-            p.path, stat.st_size, limits.max_file_scan_bytes
+            p.path, stat.size, limits.max_file_scan_bytes
         )));
     }
-    if (stat.st_size as usize) > write_limits.max_edit_file_bytes {
+    if (stat.size as usize) > write_limits.max_edit_file_bytes {
         return Err(OperationError::Rejected(format!(
             "file '{}' size ({} bytes) exceeds maximum editable size of {} bytes",
-            p.path, stat.st_size, write_limits.max_edit_file_bytes
+            p.path, stat.size, write_limits.max_edit_file_bytes
         )));
     }
 
@@ -380,7 +383,7 @@ pub fn precheck_edit(
     }
     let original_text = String::from_utf8(original_bytes)
         .map_err(|_| OperationError::Rejected("file content is binary or invalid UTF-8".into()))?;
-    let current_version = FileVersion::from_stat_and_content(&stat, original_text.as_bytes());
+    let current_version = FileVersion::from_file_stat(&stat, original_text.as_bytes());
     if current_version != recorded_version {
         let lines = original_text.lines().count();
         return Err(OperationError::Rejected(format!(
@@ -500,7 +503,7 @@ pub fn precheck_edit(
         rel_path,
         target_key,
         expected_version: Some(current_version),
-        existing_mode: Some((stat.st_mode & 0o7777) as u32),
+        existing_mode: Some(stat.mode),
         original_bytes: Some(raw_original),
         pre_sha256: Some(pre_sha256),
         post_sha256,
@@ -515,7 +518,7 @@ pub fn precheck_edit(
 }
 
 /// Commit a [`PreparedWrite`] atomically to disk, refresh observations, and stage checkpoint metadata.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_prepared_write(
     workspace: &Workspace,
@@ -540,7 +543,7 @@ pub fn execute_prepared_write(
             }
             Err(err) => return Err(OperationError::Access(err)),
         };
-        let stat = rustix::fs::fstat(&target_file).map_err(map_errno)?;
+        let stat = Workspace::file_stat(&target_file)?;
         let mut original_bytes = Vec::new();
         // The confirmation check must not read a file that grew arbitrarily
         // after the precheck; one byte past the limit is enough to fail.
@@ -553,7 +556,7 @@ pub fn execute_prepared_write(
                 "file changed after confirmation".into(),
             ));
         }
-        let current_version = FileVersion::from_stat_and_content(&stat, &original_bytes);
+        let current_version = FileVersion::from_file_stat(&stat, &original_bytes);
         if current_version != expected_version {
             return Err(OperationError::Failed(
                 "file changed after confirmation".into(),
@@ -653,8 +656,8 @@ pub fn execute_prepared_write(
     }))
 }
 
-/// Non-Unix stub for [`precheck_write`].
-#[cfg(not(unix))]
+/// Non-Unix/non-Windows stub for [`precheck_write`].
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)]
 pub fn precheck_write(
     _workspace: &Workspace,
@@ -669,8 +672,8 @@ pub fn precheck_write(
     Err(WorkspaceError::UnsupportedPlatform.into())
 }
 
-/// Non-Unix stub for [`precheck_edit`].
-#[cfg(not(unix))]
+/// Non-Unix/non-Windows stub for [`precheck_edit`].
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)]
 pub fn precheck_edit(
     _workspace: &Workspace,
@@ -685,8 +688,8 @@ pub fn precheck_edit(
     Err(WorkspaceError::UnsupportedPlatform.into())
 }
 
-/// Non-Unix stub for [`execute_prepared_write`].
-#[cfg(not(unix))]
+/// Non-Unix/non-Windows stub for [`execute_prepared_write`].
+#[cfg(not(any(unix, windows)))]
 #[allow(clippy::too_many_arguments)]
 pub fn execute_prepared_write(
     _workspace: &Workspace,
@@ -700,7 +703,7 @@ pub fn execute_prepared_write(
     Err(WorkspaceError::UnsupportedPlatform.into())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn write_operation(
     workspace: &Workspace,
     p: &WriteParams,
@@ -733,7 +736,7 @@ pub(super) fn write_operation(
     )
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn edit_operation(
     workspace: &Workspace,
     p: &EditParams,

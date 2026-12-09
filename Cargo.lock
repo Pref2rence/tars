@@ -2683,6 +2683,7 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]

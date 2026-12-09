@@ -1,17 +1,22 @@
-use super::support::{
-    advance_past_approval_window, app, create_with_definition, ctrl, fixture_definition, key, until,
-};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::support::{advance_past_approval_window, ctrl, fixture_definition};
+use super::support::{app, create_with_definition, key, until};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::render;
-use crossterm::event::{Event, KeyCode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crossterm::event::Event;
+use crossterm::event::KeyCode;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use ratatui::{Terminal, backend::TestBackend, style::Modifier};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::{Value, json};
-use tars_app::{
-    application::{ClosePolicy, SaveStatus},
-    definition::WriteToolLimits,
-    permission::PermissionMode,
-};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_app::application::{ClosePolicy, SaveStatus};
+use tars_app::{definition::WriteToolLimits, permission::PermissionMode};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();
@@ -24,10 +29,12 @@ fn screen(app: &crate::app::App) -> String {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn sse_single_tool(name: &str, args: Value, id: &str) -> String {
     wire::tool("openai-chat", name, args, id)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn sse_batch_tools(tools: &[(&str, Value, &str)]) -> String {
     let calls: Vec<Value> = tools
         .iter()
@@ -65,6 +72,7 @@ fn sse_batch_tools(tools: &[(&str, Value, &str)]) -> String {
     format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn create_test_session(
     app: &mut crate::app::App,
     endpoint: &str,
@@ -1258,6 +1266,7 @@ async fn queued_approvals_reset_scroll_and_rendering_clamps_to_the_last_line() {
     until(&mut app, |a| a.entries[a.selected].execution == "Completed").await;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn screen_at(app: &crate::app::App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();

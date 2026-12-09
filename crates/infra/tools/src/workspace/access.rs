@@ -1,8 +1,109 @@
-// Workspace tools run only on Unix; elsewhere this code is compiled but unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+// Workspace tools run on Unix and Windows; elsewhere this code is compiled but unused.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+#[cfg(any(unix, windows))]
+use tars_kernel::workspace_path::FileIdentity;
+
+/// Platform-specific pinned directory handle (`OwnedFd` on Unix, pinned handle on Windows).
+#[cfg(unix)]
+pub type WorkspaceDir = rustix::fd::OwnedFd;
+
+/// Cross-platform regular file metadata extracted from an open file handle.
+#[cfg(any(unix, windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStat {
+    /// Filesystem identity `(dev, ino)` or `(volume_serial_number, file_index)`.
+    pub identity: FileIdentity,
+    /// File size in bytes.
+    pub size: u64,
+    /// Last modification timestamp in whole seconds since the Unix epoch.
+    pub mtime_secs: i64,
+    /// Sub-second nanosecond component of the last modification timestamp.
+    pub mtime_nanos: u32,
+    /// File permission mode bits (Unix `st_mode & 0o7777`, or `0o644`/`0o444` on Windows).
+    pub mode: u32,
+}
+
+#[cfg(unix)]
+impl FileStat {
+    pub(crate) fn from_unix_stat(stat: &rustix::fs::Stat) -> Self {
+        // `st_mode` is `u16` on macOS and `u32` on Linux.
+        #[allow(clippy::unnecessary_cast)]
+        let mode = (stat.st_mode as u32) & 0o7777;
+        Self {
+            identity: super::write::file_identity_from_stat(stat),
+            size: u64::try_from(stat.st_size).unwrap_or(0),
+            mtime_secs: stat.st_mtime,
+            mtime_nanos: stat.st_mtime_nsec as u32,
+            mode,
+        }
+    }
+}
+
+/// One directory entry produced by [`Workspace::read_dir`].
+#[cfg(unix)]
+pub struct WorkspaceDirEntry {
+    /// Entry file name (or `Err(lossy_name)` when non-UTF-8).
+    pub name: Result<String, String>,
+    /// No-follow classification of the entry.
+    pub kind: EntryKind,
+    /// Raw entry type string for `list_directory` (`"file"`, `"directory"`, `"symlink"`, `"other"`).
+    pub list_kind: &'static str,
+}
+
+/// Iterator over entries in a pinned Unix directory.
+#[cfg(unix)]
+pub struct WorkspaceDirIter<'a> {
+    workspace: &'a Workspace,
+    dir: rustix::fs::Dir,
+}
+
+#[cfg(unix)]
+impl Iterator for WorkspaceDirIter<'_> {
+    type Item = Result<WorkspaceDirEntry, WorkspaceError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use rustix::fs::FileType;
+        loop {
+            let entry = match self.dir.read()? {
+                Ok(entry) => entry,
+                Err(err) => return Some(Err(map_errno(err))),
+            };
+            let name_cstr = entry.file_name();
+            if name_cstr.to_bytes() == b"." || name_cstr.to_bytes() == b".." {
+                continue;
+            }
+            let name = match name_cstr.to_str() {
+                Ok(s) => Ok(s.to_owned()),
+                Err(_) => Err(name_cstr.to_string_lossy().into_owned()),
+            };
+            let hint = entry.file_type();
+            let list_kind = match hint {
+                FileType::RegularFile => "file",
+                FileType::Directory => "directory",
+                FileType::Symlink => "symlink",
+                _ => "other",
+            };
+            let kind = match self.dir.fd() {
+                Ok(fd) => match self.workspace.entry_kind_nofollow(fd, name_cstr, hint) {
+                    Ok(kind) => kind,
+                    Err(err) => return Some(Err(err)),
+                },
+                Err(err) => return Some(Err(map_errno(err))),
+            };
+            return Some(Ok(WorkspaceDirEntry {
+                name,
+                kind,
+                list_kind,
+            }));
+        }
+    }
+}
 
 /// A selected root resource, pinned for the lifetime of an open session.
 pub struct Workspace {
@@ -11,11 +112,17 @@ pub struct Workspace {
     pub root: rustix::fd::OwnedFd,
     #[cfg(unix)]
     pub(super) device: rustix::fs::Dev,
-    root_path: Option<PathBuf>,
+    #[cfg(windows)]
+    pub(super) _root_handle: std::fs::File,
+    #[cfg(windows)]
+    pub(super) device: u64,
+    #[cfg(windows)]
+    pub(super) root_index: u64,
+    pub(super) root_path: Option<PathBuf>,
 }
 
 /// Classification of a directory entry without following symbolic links.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     /// Regular file on the pinned workspace device.
@@ -36,8 +143,8 @@ pub enum WorkspaceError {
     #[error("symbolic links, device boundaries and special files are not accessible")]
     Forbidden,
     /// The platform has no implemented safe workspace access mechanism.
-    #[error("workspace tools require Unix handle-relative filesystem access")]
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[error("workspace tools require handle-relative filesystem access")]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     UnsupportedPlatform,
     /// An ordinary filesystem failure occurred.
     #[error("workspace I/O failed: {0}")]
@@ -75,7 +182,11 @@ impl Workspace {
                 root_path: Some(normalized_root),
             }))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(target_os = "windows")]
+        {
+            super::windows_fs::open_workspace(path)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         Err(WorkspaceError::UnsupportedPlatform)
     }
 
@@ -83,7 +194,7 @@ impl Workspace {
     /// workspace access.
     #[cfg(all(
         any(test, feature = "test-support"),
-        not(any(target_os = "linux", target_os = "macos"))
+        not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
     ))]
     pub fn detached_for_command_tests() -> Arc<Self> {
         Arc::new(Self { root_path: None })
@@ -102,11 +213,14 @@ impl Workspace {
         workspace_root: Option<&Path>,
         raw: &str,
     ) -> Result<String, Cow<'static, str>> {
-        if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') || raw.contains('\\') {
+        if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
             return Err(Cow::Borrowed("invalid workspace path"));
         }
         let candidate = Path::new(raw);
         if !candidate.is_absolute() {
+            if raw.contains('\\') {
+                return Err(Cow::Borrowed("invalid workspace path"));
+            }
             let parts = Self::components(raw)
                 .map_err(|_| Cow::Borrowed("invalid workspace-relative path"))?;
             return Ok(if parts.is_empty() {
@@ -115,20 +229,42 @@ impl Workspace {
                 parts.join("/")
             });
         }
+        #[cfg(not(windows))]
+        if raw.contains('\\') {
+            return Err(Cow::Borrowed("invalid workspace path"));
+        }
         let Some(root) = workspace_root else {
             return Err(Cow::Borrowed("invalid workspace-relative path"));
         };
+        #[cfg(windows)]
+        let mut root_prefix: Option<String> = None;
         let mut root_parts = Vec::new();
         for part in root.components() {
             match part {
+                #[cfg(windows)]
+                Component::Prefix(prefix) => {
+                    root_prefix = Some(
+                        super::windows_fs::normalized_prefix_key(prefix.kind())
+                            .ok_or(Cow::Borrowed("invalid workspace path"))?,
+                    );
+                }
                 Component::RootDir | Component::CurDir => {}
                 Component::Normal(name) => root_parts.push(name),
                 _ => return Err(Cow::Borrowed("invalid workspace path")),
             }
         }
+        #[cfg(windows)]
+        let mut raw_prefix: Option<String> = None;
         let mut raw_parts = Vec::new();
         for part in candidate.components() {
             match part {
+                #[cfg(windows)]
+                Component::Prefix(prefix) => {
+                    raw_prefix = Some(
+                        super::windows_fs::normalized_prefix_key(prefix.kind())
+                            .ok_or(Cow::Borrowed("invalid workspace path"))?,
+                    );
+                }
                 Component::RootDir | Component::CurDir => {}
                 Component::Normal(name) => raw_parts.push(name),
                 _ => {
@@ -138,7 +274,21 @@ impl Workspace {
                 }
             }
         }
-        if !raw_parts.starts_with(&root_parts) {
+        #[cfg(windows)]
+        let prefix_matches = root_prefix == raw_prefix;
+        #[cfg(not(windows))]
+        let prefix_matches = true;
+
+        #[cfg(windows)]
+        let parts_match = raw_parts.len() >= root_parts.len()
+            && raw_parts
+                .iter()
+                .zip(root_parts.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b));
+        #[cfg(not(windows))]
+        let parts_match = raw_parts.starts_with(&root_parts);
+
+        if !prefix_matches || !parts_match {
             return Err(Cow::Owned(format!(
                 "path '{}' is outside the workspace root '{}'; use a workspace-relative path or a path inside the workspace",
                 raw,
@@ -215,6 +365,29 @@ impl Workspace {
             }
             _ => Ok(EntryKind::Other),
         }
+    }
+
+    /// Open a pinned handle to the workspace root directory.
+    #[cfg(unix)]
+    pub fn root_dir(&self) -> Result<WorkspaceDir, WorkspaceError> {
+        self.child_directory(&self.root, ".")
+    }
+
+    /// Read entries of a pinned directory without following symbolic links.
+    #[cfg(unix)]
+    pub fn read_dir(&self, dir: WorkspaceDir) -> Result<WorkspaceDirIter<'_>, WorkspaceError> {
+        let dir = rustix::fs::Dir::new(dir).map_err(map_errno)?;
+        Ok(WorkspaceDirIter {
+            workspace: self,
+            dir,
+        })
+    }
+
+    /// Query cross-platform [`FileStat`] metadata from an already-open regular file handle.
+    #[cfg(unix)]
+    pub fn file_stat(file: &std::fs::File) -> Result<FileStat, WorkspaceError> {
+        let stat = rustix::fs::fstat(file).map_err(map_errno)?;
+        Ok(FileStat::from_unix_stat(&stat))
     }
 
     /// Open a subdirectory chain relative to the pinned workspace root without following symlinks.
@@ -329,7 +502,11 @@ pub fn complete_workspace_paths(
     {
         complete_workspace_paths_unix(root, prefix, limit)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        super::windows_fs::complete_workspace_paths_windows(root, prefix, limit)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (root, prefix, limit);
         Vec::new()
@@ -476,7 +653,11 @@ pub fn search_workspace_paths(
     {
         search_workspace_paths_unix(root, normalized, limit)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        super::windows_fs::search_workspace_paths_windows(root, normalized, limit)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (root, normalized, limit);
         Vec::new()

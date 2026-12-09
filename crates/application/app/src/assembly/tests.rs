@@ -193,7 +193,7 @@ async fn host_reopens_only_saved_workspace_definition_and_rejects_missing_root()
     assert!(error.to_string().contains("workspace resource unavailable"));
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn unsupported_platform_rejects_enabled_workspace_but_still_assembles_empty_catalog() {
     let mut chosen = definition();
@@ -329,6 +329,7 @@ fn a_failed_probe_binds_the_session_with_an_unavailable_status() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn search_definition(directory: &std::path::Path) -> SessionDefinition {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
@@ -417,7 +418,7 @@ async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
 /// Platforms without a workspace/sandbox implementation (e.g. Windows):
 /// creating a session with `search_text` rejects workspace opening rather than
 /// failing with `CommandUnavailable`.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[tokio::test]
 async fn search_creation_without_a_backend_keeps_the_session_open() {
     use crate::permission::PermissionMode;

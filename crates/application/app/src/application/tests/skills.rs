@@ -1,4 +1,5 @@
 use super::support::*;
+#[cfg(unix)]
 use crate::permission::{PermissionDecisionKind, PermissionMode};
 use crate::prelude::DynamicSection;
 use crate::session::WorkObservation;

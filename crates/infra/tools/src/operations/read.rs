@@ -1,11 +1,14 @@
 //! Read-only directory listing and bounded file/image inspection operations.
 
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 use crate::control::{OperationControl, OperationError, fits, json_escaped_len};
 use crate::parameters::{ListParams, ReadParams};
-#[cfg(unix)]
-use crate::workspace::map_errno;
+#[cfg(any(unix, windows))]
+use crate::workspace::FileStat;
 use crate::workspace::{FileIdentity, FileVersion, Workspace, WorkspaceError};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -16,32 +19,26 @@ use tars_context::media::{
 };
 use tars_kernel::definition::WorkspaceToolLimits;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn list(
     workspace: &Workspace,
     p: &ListParams,
     limits: &WorkspaceToolLimits,
     control: &OperationControl,
 ) -> Result<Value, OperationError> {
-    use rustix::fs::{Dir, FileType};
-    let fd = workspace.directory(&p.path)?;
-    let mut dir = Dir::new(fd).map_err(map_errno)?;
+    let dir_handle = workspace.directory(&p.path)?;
+    let dir = workspace.read_dir(dir_handle)?;
     let limit = p.limit.unwrap_or(limits.max_directory_entries);
     let mut output = json!({"path":p.path,"entries":[],"truncated":false,"limit_reason":null});
-    let mut count = 0;
-    while let Some(entry) = dir.read() {
+    for (count, entry) in dir.enumerate() {
         control.check()?;
-        let entry = entry.map_err(map_errno)?;
-        let name = entry.file_name();
-        if name.to_bytes() == b"." || name.to_bytes() == b".." {
-            continue;
-        }
+        let entry = entry?;
         if count == limit {
             output["truncated"] = json!(true);
             output["limit_reason"] = json!("directory_entries");
             break;
         }
-        let name = match name.to_str() {
+        let name = match entry.name {
             Ok(name) => name,
             Err(_) => {
                 output["truncated"] = json!(true);
@@ -49,14 +46,8 @@ pub(super) fn list(
                 break;
             }
         };
-        let kind = match entry.file_type() {
-            FileType::RegularFile => "file",
-            FileType::Directory => "directory",
-            FileType::Symlink => "symlink",
-            _ => "other",
-        };
         let entries = output["entries"].as_array_mut().expect("entries array");
-        entries.push(json!({"name":name,"type":kind}));
+        entries.push(json!({"name":name,"type":entry.list_kind}));
         if !fits(&output, limits.max_output_bytes) {
             output["entries"]
                 .as_array_mut()
@@ -66,12 +57,11 @@ pub(super) fn list(
             output["limit_reason"] = json!("output_bytes");
             break;
         }
-        count += 1;
     }
     Ok(output)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_bounded_chunks(
     file: &mut std::fs::File,
     bytes: &mut Vec<u8>,
@@ -102,7 +92,7 @@ fn read_bounded_chunks(
     Ok(eof)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn bounded_text_from_prefix(
     mut file: std::fs::File,
     mut bytes: Vec<u8>,
@@ -133,11 +123,11 @@ fn bounded_text_from_prefix(
     ))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 fn read_image_response(
     mut file: std::fs::File,
-    stat: &rustix::fs::Stat,
+    stat: &FileStat,
     mut bytes: Vec<u8>,
     eof: bool,
     p: &ReadParams,
@@ -163,7 +153,7 @@ fn read_image_response(
             "media vault is not available for image reading".into(),
         ));
     };
-    let declared_size = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+    let declared_size = stat.size;
     if declared_size > MAX_IMAGE_BYTES as u64 {
         return Err(OperationError::Failed(
             MediaError::FileTooLarge {
@@ -193,7 +183,7 @@ fn read_image_response(
     Ok((output, vec![media_ref]))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read_with_default_lines(
     workspace: &Workspace,
@@ -206,7 +196,7 @@ pub(super) fn read_with_default_lines(
     control: &OperationControl,
 ) -> Result<(Value, Vec<causa::kernel::MediaRef>), OperationError> {
     let mut file = workspace.file(&p.path)?;
-    let stat = rustix::fs::fstat(&file).map_err(map_errno)?;
+    let stat = Workspace::file_stat(&file)?;
     let mut scanned = 0;
     let probe_limit = limits.max_file_scan_bytes.min(12);
     let mut probe = Vec::with_capacity(probe_limit);
@@ -237,7 +227,7 @@ pub(super) fn read_with_default_lines(
         control,
         &mut scanned,
     )?;
-    let version = FileVersion::from_stat_and_content(&stat, text.as_bytes());
+    let version = FileVersion::from_file_stat(&stat, text.as_bytes());
     let start = p.start_line.unwrap_or(1);
     let max_lines = p.max_lines.unwrap_or(default_max_lines);
     let mut output = json!({"path":p.path,"start_line":start,"end_line":null,"text":"","scanned_bytes":scanned,"truncated":scan_limited,"limit_reason":if scan_limited { Some("file_scan_bytes") } else { None }});

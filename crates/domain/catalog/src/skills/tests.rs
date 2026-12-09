@@ -436,6 +436,7 @@ async fn test_si08_load_skill_blocks_path_traversal_and_runtime_symlink_escape()
     let temp = tempfile::tempdir().unwrap();
     let skills_root = temp.path().join("skills");
     fs::create_dir_all(&skills_root).unwrap();
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let skill_file = write_skill(
         &skills_root,
         "safe",

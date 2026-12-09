@@ -6,7 +6,7 @@ pub(crate) mod code_execution;
 pub(crate) use tars_tools::{
     ask_user, background_shell, command, diff, execute, lifecycle, parameters, resources, search,
 };
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use tars_tools::{find, operations};
 
 pub(crate) use ask_user::AskUserTool;
@@ -27,6 +27,10 @@ pub use execute::WorkspaceTools;
 pub(crate) use execute::workspace_tool_definition;
 pub(crate) use lifecycle::ExecutionGrant;
 #[cfg(test)]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    allow(unused_imports)
+)]
 pub(crate) use lifecycle::{
     BatchPrepareState, ManagedTool, ReadOnlyManagedTool, ToolCallIntent, managed_tool_metadata,
 };

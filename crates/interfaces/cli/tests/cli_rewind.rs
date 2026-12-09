@@ -1,9 +1,11 @@
+#[cfg(unix)]
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+#[cfg(unix)]
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Output;
 
 #[cfg(unix)]
 #[path = "../../../application/app/tests/common/workspace_http.rs"]
@@ -26,6 +28,7 @@ fn cli(store: &Path, home: &Path) -> Command {
     cmd
 }
 
+#[cfg(unix)]
 fn json_out(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
         panic!(

@@ -5,7 +5,9 @@
 //! runnable script, so those tests are Unix-only; the remaining states run on
 //! every platform that can build the TUI.
 
-use super::support::{app, ctrl, key, until};
+#[cfg(unix)]
+use super::support::key;
+use super::support::{app, ctrl, until};
 use crate::{
     app::{
         App,
@@ -13,6 +15,7 @@ use crate::{
     },
     render,
 };
+#[cfg(unix)]
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::{
@@ -238,19 +241,23 @@ impl Fake {
         })
     }
 
+    #[cfg(unix)]
     fn recheck_with(&self, check: ToolCheck) {
         *self.recheck.lock().unwrap() = Some(check);
     }
 
+    #[cfg(unix)]
     fn fail_install(&self, reason: &str) {
         *self.install_result.lock().unwrap() = Err(reason.to_owned());
     }
 
     /// Keep the download job running until the test releases it.
+    #[cfg(unix)]
     fn hold_install(&self) {
         *self.gate.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
     }
 
+    #[cfg(unix)]
     fn release_install(&self) {
         let gate = self.gate.lock().unwrap().clone();
         if let Some(gate) = gate {
@@ -383,6 +390,7 @@ async fn missing_managed_rg_asks_and_a_confirmed_download_enters_ready() {
     assert!(!main.contains("search unavailable"), "{main}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn declining_the_download_enters_with_search_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -409,6 +417,7 @@ async fn declining_the_download_enters_with_search_unavailable() {
     assert!(lines.iter().any(|line| line == &status), "{lines:?}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn escape_skips_the_download_and_enters_with_search_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -423,6 +432,7 @@ async fn escape_skips_the_download_and_enters_with_search_unavailable() {
     assert!(screen(&app).contains("search unavailable"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_download_enters_with_the_failure_reason() {
     let dir = tempfile::tempdir().unwrap();

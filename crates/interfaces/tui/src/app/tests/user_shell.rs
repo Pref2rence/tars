@@ -1,8 +1,10 @@
 use super::support::{Server, app, create_with_definition, ctrl, fixture_definition, key, until};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::app::CTRL_C_EXIT_GRACE_WINDOW;
 use crate::{
-    app::{App, CTRL_C_EXIT_GRACE_WINDOW, KEYBOARD_SHORTCUTS_TITLE, Panel},
+    app::{App, KEYBOARD_SHORTCUTS_TITLE, Panel},
     render,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -55,7 +57,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn is_process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])
