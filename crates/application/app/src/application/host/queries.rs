@@ -355,21 +355,30 @@ impl SessionHost {
         saving::io_semaphore(
             &self.inner.io,
             move || -> Result<crate::compact::ExpandedConversation, ApplicationError> {
-                if store.read_saved(&raw_id)?.is_none() {
+                let Some(record) = store.read_saved(&raw_id)? else {
                     return Err(ApplicationError::NotFound);
-                }
-                let agent_rows = store.list_agents(&raw_id)?;
-                let agent = resolve_agent_row(&agent_rows, &raw_id, selector.as_deref())?;
-                let context: causa::kernel::Context =
-                    crate::material::decode_stored(agent.context_json.as_bytes())
-                        .map_err(crate::store::StoreError::from)?;
-                let history: Vec<crate::compact::HistoryRecordEntry> =
-                    serde_json::from_str(&agent.history_index_json)
-                        .map_err(crate::store::StoreError::from)?;
+                };
+                let (agent_id, context, history) = if let Some(sel) = selector.as_deref() {
+                    let agent_rows = store.list_agents(&raw_id)?;
+                    let agent = resolve_agent_row(&agent_rows, &raw_id, Some(sel))?;
+                    if agent.agent_id == raw_id {
+                        (raw_id.clone(), record.context, record.history)
+                    } else {
+                        let context: causa::kernel::Context =
+                            crate::material::decode_stored(agent.context_json.as_bytes())
+                                .map_err(crate::store::StoreError::from)?;
+                        let history: Vec<crate::compact::HistoryRecordEntry> =
+                            serde_json::from_str(&agent.history_index_json)
+                                .map_err(crate::store::StoreError::from)?;
+                        (agent.agent_id.clone(), context, history)
+                    }
+                } else {
+                    (raw_id.clone(), record.context, record.history)
+                };
                 let history_store = crate::store::history::HistoryStore::open_read_only_for_agent(
                     store.root(),
                     &raw_id,
-                    &agent.agent_id,
+                    &agent_id,
                 );
                 Ok(crate::compact::expand_conversation(
                     context.blocks(),

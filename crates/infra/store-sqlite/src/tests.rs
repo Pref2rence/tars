@@ -116,7 +116,7 @@ fn commits_are_exact_idempotent_and_conflicts_preserve_record() {
         Err(StoreError::ConfirmationUnknown)
     ));
     assert!(store.metrics().bytes_written > 0);
-    assert!(store.metrics().snapshot_clones > 0);
+    assert_eq!(store.metrics().snapshot_clones, 0);
     assert_eq!(store.metrics().serialization_count, 2);
 }
 
@@ -3943,4 +3943,78 @@ fn list_summaries_and_resolve_selector_match_semantics_without_context_decode() 
         store.resolve_selector("%").unwrap(),
         SelectorResolution::NotFound
     ));
+}
+
+#[test]
+fn list_child_agents_omits_entry_agent_and_orders_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+    let session_id = Uuid::now_v7().to_string();
+    let child1_id = Uuid::now_v7().to_string();
+    let child2_id = Uuid::now_v7().to_string();
+
+    let writer = store.acquire_writer(&session_id).unwrap();
+    writer.commit(&op(&session_id, None, "entry")).unwrap();
+
+    assert!(store.list_child_agents(&session_id).unwrap().is_empty());
+
+    let def = definition();
+    let mk_agent = |id: &str, name: &str, ts: u64| super::NewAgentRow {
+        agent_id: id.to_owned(),
+        name: name.to_owned(),
+        preset_name: None,
+        interaction: tars_execution::events::AgentInteraction::Reusable,
+        definition_json: serde_json::to_string(&def).unwrap(),
+        context_json: serde_json::to_string(&context(name)).unwrap(),
+        history_index_json: "[]".into(),
+        usage_json: None,
+        created_at_ms: ts,
+        updated_at_ms: ts,
+    };
+    let op1_id = Uuid::now_v7().to_string();
+    writer
+        .admit_operation(&super::AdmitOperationRequest {
+            commit_id: Uuid::now_v7().to_string(),
+            operation_id: op1_id.clone(),
+            target_agent_id: child1_id.clone(),
+            parent_operation_id: None,
+            parent_agent_id: Some(session_id.clone()),
+            source_block_id: Some(Uuid::now_v7().to_string()),
+            dedup_fingerprint: Some("fp-child-1".into()),
+            execution_mode: tars_execution::events::OperationExecutionMode::Background,
+            on_parent_complete: tars_execution::events::OnParentComplete::Continue,
+            depth: 1,
+            input_json: "{}".into(),
+            created_at_ms: 2_000,
+            new_agent: Some(mk_agent(&child1_id, "child-1", 2_000)),
+        })
+        .unwrap();
+    writer
+        .admit_operation(&super::AdmitOperationRequest {
+            commit_id: Uuid::now_v7().to_string(),
+            operation_id: Uuid::now_v7().to_string(),
+            target_agent_id: child2_id.clone(),
+            parent_operation_id: Some(op1_id),
+            parent_agent_id: Some(child1_id.clone()),
+            source_block_id: Some(Uuid::now_v7().to_string()),
+            dedup_fingerprint: Some("fp-child-2".into()),
+            execution_mode: tars_execution::events::OperationExecutionMode::Sync,
+            on_parent_complete: tars_execution::events::OnParentComplete::Cancel,
+            depth: 2,
+            input_json: "{}".into(),
+            created_at_ms: 3_000,
+            new_agent: Some(mk_agent(&child2_id, "child-2", 3_000)),
+        })
+        .unwrap();
+
+    let all = store.list_agents(&session_id).unwrap();
+    assert_eq!(all.len(), 3);
+    let children = store.list_child_agents(&session_id).unwrap();
+    assert_eq!(
+        children
+            .iter()
+            .map(|a| a.agent_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![child1_id.as_str(), child2_id.as_str()]
+    );
 }

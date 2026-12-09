@@ -58,9 +58,10 @@ pub(super) async fn initialize(
                 let id = entry.target.conversation_id.as_str().to_owned();
                 let writer_for_checkpoints = writer.clone();
                 saving::io(host, move || {
-                    let agents = store.list_agents(&id)?;
+                    let agents = store.list_child_agents(&id)?;
                     let operations = store.list_operations(&id)?;
                     let mut pending = HashMap::new();
+                    pending.insert(id.clone(), store.list_pending_inbox_events(&id, &id)?);
                     for agent in &agents {
                         let events = store.list_pending_inbox_events(&id, &agent.agent_id)?;
                         pending.insert(agent.agent_id.clone(), events);
@@ -78,11 +79,6 @@ pub(super) async fn initialize(
             .store
             .clone()
             .ok_or(ApplicationError::StoreUnavailable)?;
-        let history = record
-            .as_ref()
-            .map(|record| record.history.clone())
-            .unwrap_or_default();
-        let saved_context = record.as_ref().map(|record| record.context.clone());
         let id = entry.target.conversation_id.as_str().to_owned();
         let extra_cleanups: Vec<(
             String,
@@ -99,8 +95,7 @@ pub(super) async fn initialize(
             .collect();
         let media_vault = entry.media_vault.clone();
         let writer_for_media = writer.clone();
-        let record_for_media = record.clone();
-        let restored_child_vaults = saving::io(host, move || {
+        let (record, restored_child_vaults) = saving::io(host, move || {
             let map_media_err = |err: crate::media::MediaError| {
                 crate::store::StoreError::References(Arc::new(
                     crate::material::MaterialError::ReferenceUnavailable {
@@ -112,13 +107,13 @@ pub(super) async fn initialize(
                     },
                 ))
             };
-            crate::store::history::cleanup_records(store.root(), &id, &history)?;
-            crate::store::history::cleanup_artifacts(
-                store.root(),
-                &id,
-                &history,
-                saved_context.as_ref(),
-            )?;
+            let history = record
+                .as_ref()
+                .map(|record| record.history.as_slice())
+                .unwrap_or(&[]);
+            let saved_context = record.as_ref().map(|record| &record.context);
+            crate::store::history::cleanup_records(store.root(), &id, history)?;
+            crate::store::history::cleanup_artifacts(store.root(), &id, history, saved_context)?;
             let mut child_vaults = HashMap::new();
             for (agent_id, hist, ctx) in &extra_cleanups {
                 crate::store::history::cleanup_records_for_agent(
@@ -148,7 +143,7 @@ pub(super) async fn initialize(
                     }
                 }
             }
-            if let Some(rec) = &record_for_media {
+            if let Some(rec) = &record {
                 let blobs = writer_for_media.load_managed_media_blobs(rec)?;
                 for (reference, bytes) in blobs {
                     media_vault
@@ -156,7 +151,7 @@ pub(super) async fn initialize(
                         .map_err(map_media_err)?;
                 }
             }
-            Ok(child_vaults)
+            Ok((record, child_vaults))
         })
         .await?;
         (

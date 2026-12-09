@@ -1,10 +1,8 @@
 //! Exclusive [`Writer`] root session snapshot commits and optimistic conflict resolution.
 
 use crate::checkpoints::persist_checkpoints_in_tx;
-use crate::codec::{
-    read_session_record, revision, serialize_record_columns, upsert_session_and_entry_agent,
-};
-use crate::connection::{CommitResolution, Writer};
+use crate::codec::{read_session_record, serialize_record_columns, upsert_session_and_entry_agent};
+use crate::connection::{CommitResolution, PendingCommitFingerprint, RecordFingerprint, Writer};
 use crate::error::{CommitStage, StoreError};
 use crate::history::HistoryRecordEntry;
 use crate::media::{load_managed_media_blobs_from_conn, persist_and_verify_media_in_tx};
@@ -23,7 +21,7 @@ impl Writer {
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         let record = read_session_record(&conn, &self.id)?;
         if state.baseline.is_none() {
-            state.baseline = Some(self.clone_snapshot(&record));
+            state.baseline = Some(RecordFingerprint::of_opt(record.as_ref())?);
         }
         Ok(record)
     }
@@ -107,6 +105,7 @@ impl Writer {
     ) -> Result<SavedSessionRecord, StoreError> {
         operation.validate(&self.id)?;
         canonical_uuid(target_agent_id)?;
+        let op_fp = PendingCommitFingerprint::of(operation)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         if state.pending_admit.is_some() || state.pending_outbox.is_some() {
@@ -120,58 +119,48 @@ impl Writer {
                 // baseline; a newly opened writer cannot infer this history.
                 if state.pending.is_none()
                     && let Some(baseline) = &state.baseline
-                    && revision(baseline) == operation.expected_revision
+                    && baseline.as_ref().map(|fp| fp.revision) == operation.expected_revision
                 {
-                    state.pending = Some((
-                        PreparedCommit {
-                            expected_revision: operation.expected_revision,
-                            record: self.clone_record(&operation.record),
-                        },
-                        self.clone_snapshot(baseline),
-                    ));
+                    state.pending = Some((op_fp, baseline.clone()));
                 }
                 return Err(error);
             }
         };
-        if let Some(current) = &latest
-            && current.last_commit_id == operation.record.last_commit_id
+        let latest_fp = RecordFingerprint::of_opt(latest.as_ref())?;
+        if latest_fp
+            .as_ref()
+            .is_some_and(|fp| fp.last_commit_id == op_fp.record.last_commit_id)
         {
-            if current != &operation.record {
+            if latest_fp.as_ref() != Some(&op_fp.record) {
                 return Err(StoreError::CommitIdentityConflict);
             }
-            state.baseline = Some(self.clone_snapshot(&latest));
+            state.baseline = Some(latest_fp);
             state.pending = None;
-            return Ok(self.clone_record(current));
+            return Ok(latest.expect("matched latest"));
         }
+        drop(latest);
         if let Some((pending, _)) = &state.pending {
-            if pending.record.last_commit_id == operation.record.last_commit_id {
-                if pending != operation {
+            if pending.record.last_commit_id == op_fp.record.last_commit_id {
+                if pending != &op_fp {
                     return Err(StoreError::CommitIdentityConflict);
                 }
-            } else if latest.as_ref() == Some(&pending.record) {
+            } else if latest_fp.as_ref() == Some(&pending.record) {
                 state.pending = None;
-                state.baseline = Some(self.clone_snapshot(&latest));
+                state.baseline = Some(latest_fp.clone());
             } else {
                 return Err(StoreError::PendingCommit);
             }
         }
-        let baseline = state
-            .baseline
-            .get_or_insert_with(|| self.clone_snapshot(&latest));
-        if latest != *baseline || revision(&latest) != operation.expected_revision {
+        let baseline = state.baseline.get_or_insert_with(|| latest_fp.clone());
+        let latest_rev = latest_fp.as_ref().map(|fp| fp.revision);
+        if latest_fp != *baseline || latest_rev != operation.expected_revision {
             return Err(StoreError::Conflict {
                 expected: operation.expected_revision,
-                actual: revision(&latest),
+                actual: latest_rev,
             });
         }
         if state.pending.is_none() {
-            state.pending = Some((
-                PreparedCommit {
-                    expected_revision: operation.expected_revision,
-                    record: self.clone_record(&operation.record),
-                },
-                latest,
-            ));
+            state.pending = Some((op_fp.clone(), latest_fp));
         }
 
         self.hit(CommitStage::Serialize)?;
@@ -211,6 +200,7 @@ impl Writer {
         self.hit(CommitStage::Sync)?;
         self.hit(CommitStage::Replace)?;
         tx.commit()?;
+        drop(serialized);
 
         self.hit(CommitStage::Confirm)?;
         let confirmed = read_session_record(&conn, &self.id)?;
@@ -219,9 +209,9 @@ impl Writer {
         }
 
         self.hit(CommitStage::Reply)?;
-        state.baseline = Some(confirmed);
+        state.baseline = Some(Some(op_fp.record));
         state.pending = None;
-        Ok(self.clone_record(&operation.record))
+        Ok(confirmed.expect("confirmed matches operation"))
     }
 
     /// Resolve whether a previously interrupted root commit was applied in SQLite.
@@ -230,42 +220,46 @@ impl Writer {
         operation: &PreparedCommit,
     ) -> Result<CommitResolution, StoreError> {
         operation.validate(&self.id)?;
+        let op_fp = PendingCommitFingerprint::of(operation)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         if state.pending_admit.is_some() || state.pending_outbox.is_some() {
             return Err(StoreError::PendingCommit);
         }
         let latest = read_session_record(&conn, &self.id)?;
-        if let Some(current) = &latest
-            && current.last_commit_id == operation.record.last_commit_id
+        let latest_fp = RecordFingerprint::of_opt(latest.as_ref())?;
+        if latest_fp
+            .as_ref()
+            .is_some_and(|fp| fp.last_commit_id == op_fp.record.last_commit_id)
         {
-            if current != &operation.record {
+            if latest_fp.as_ref() != Some(&op_fp.record) {
                 return Err(StoreError::CommitIdentityConflict);
             }
-            state.baseline = Some(self.clone_snapshot(&latest));
+            state.baseline = Some(latest_fp);
             state.pending = None;
             return Ok(CommitResolution::Applied(Box::new(
-                self.clone_record(current),
+                latest.expect("matched latest"),
             )));
         }
+        drop(latest);
         let Some((pending, baseline)) = &state.pending else {
             return Err(StoreError::ConfirmationUnknown);
         };
-        if pending != operation {
+        if pending != &op_fp {
             return Err(
-                if pending.record.last_commit_id == operation.record.last_commit_id {
+                if pending.record.last_commit_id == op_fp.record.last_commit_id {
                     StoreError::CommitIdentityConflict
                 } else {
                     StoreError::PendingCommit
                 },
             );
         }
-        if latest == *baseline {
+        if latest_fp == *baseline {
             return Ok(CommitResolution::NotApplied);
         }
         Err(StoreError::Conflict {
             expected: operation.expected_revision,
-            actual: revision(&latest),
+            actual: latest_fp.as_ref().map(|fp| fp.revision),
         })
     }
 }

@@ -7,6 +7,7 @@ use crate::types::{
     AdmitOperationOutcome, AdmitOperationRequest, OutboxCommitRequest, OutboxCommitResult,
 };
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -21,6 +22,7 @@ use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
     pub(crate) serialization_count: AtomicU64,
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
     pub(crate) snapshot_clones: AtomicU64,
     pub(crate) bytes_written: AtomicU64,
     pub(crate) writes: AtomicU64,
@@ -230,11 +232,59 @@ pub enum PendingWriterKind {
     Outbox,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordFingerprint {
+    pub(crate) revision: u64,
+    pub(crate) last_commit_id: String,
+    pub(crate) digest: [u8; 32],
+}
+
+impl RecordFingerprint {
+    pub(crate) fn of(record: &SavedSessionRecord) -> Result<Self, StoreError> {
+        struct Sha256Writer(Sha256);
+        impl io::Write for Sha256Writer {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = Sha256Writer(Sha256::new());
+        serde_json::to_writer(&mut writer, record)?;
+        Ok(Self {
+            revision: record.revision,
+            last_commit_id: record.last_commit_id.clone(),
+            digest: writer.0.finalize().into(),
+        })
+    }
+
+    pub(crate) fn of_opt(record: Option<&SavedSessionRecord>) -> Result<Option<Self>, StoreError> {
+        record.map(Self::of).transpose()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingCommitFingerprint {
+    pub(crate) expected_revision: Option<u64>,
+    pub(crate) record: RecordFingerprint,
+}
+
+impl PendingCommitFingerprint {
+    pub(crate) fn of(op: &PreparedCommit) -> Result<Self, StoreError> {
+        Ok(Self {
+            expected_revision: op.expected_revision,
+            record: RecordFingerprint::of(&op.record)?,
+        })
+    }
+}
+
 // The outer Option distinguishes an unread baseline from confirmed absence.
 #[derive(Default)]
 pub(crate) struct WriterState {
-    pub(crate) baseline: Option<Option<SavedSessionRecord>>,
-    pub(crate) pending: Option<(PreparedCommit, Option<SavedSessionRecord>)>,
+    pub(crate) baseline: Option<Option<RecordFingerprint>>,
+    pub(crate) pending: Option<(PendingCommitFingerprint, Option<RecordFingerprint>)>,
     pub(crate) pending_admit: Option<(AdmitOperationRequest, Option<AdmitOperationOutcome>)>,
     pub(crate) pending_outbox: Option<(OutboxCommitRequest, Option<OutboxCommitResult>)>,
 }
@@ -292,20 +342,6 @@ impl Writer {
 
     pub(crate) fn session_id(&self) -> &str {
         &self.id
-    }
-
-    pub(crate) fn clone_record(&self, record: &SavedSessionRecord) -> SavedSessionRecord {
-        self.counters
-            .snapshot_clones
-            .fetch_add(1, Ordering::Relaxed);
-        record.clone()
-    }
-
-    pub(crate) fn clone_snapshot(
-        &self,
-        record: &Option<SavedSessionRecord>,
-    ) -> Option<SavedSessionRecord> {
-        record.as_ref().map(|r| self.clone_record(r))
     }
 
     pub(crate) fn lock_state_and_conn(

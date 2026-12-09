@@ -148,6 +148,7 @@ pub(crate) fn serialize_record_columns(
     fn serialize_bounded<T: Serialize>(
         value: &T,
         remaining: &mut usize,
+        initial_cap: usize,
     ) -> Result<String, StoreError> {
         struct BoundedBuf {
             bytes: Vec<u8>,
@@ -169,7 +170,7 @@ pub(crate) fn serialize_record_columns(
             }
         }
         let mut buf = BoundedBuf {
-            bytes: Vec::new(),
+            bytes: Vec::with_capacity(initial_cap),
             remaining: *remaining,
             exceeded: false,
         };
@@ -200,21 +201,23 @@ pub(crate) fn serialize_record_columns(
     wire_res?;
 
     let mut remaining = MAX_RECORD_BYTES;
+    let context_cap = counter.written.min(remaining);
     let policy_json = serialize_bounded(
         &StoredSessionPolicy {
             format: record.format.clone(),
         },
         &mut remaining,
+        0,
     )?;
-    let definition_json = serialize_bounded(&record.definition, &mut remaining)?;
-    let context_json = serialize_bounded(&record.context, &mut remaining)?;
-    let history_index_json = serialize_bounded(&record.history, &mut remaining)?;
+    let definition_json = serialize_bounded(&record.definition, &mut remaining, 0)?;
+    let context_json = serialize_bounded(&record.context, &mut remaining, context_cap)?;
+    let history_index_json = serialize_bounded(&record.history, &mut remaining, 0)?;
     let model_override_json = match &record.model_override {
-        Some(model_override) => Some(serialize_bounded(model_override, &mut remaining)?),
+        Some(model_override) => Some(serialize_bounded(model_override, &mut remaining, 0)?),
         None => None,
     };
     let usage_json = match &record.usage {
-        Some(usage) => Some(serialize_bounded(usage, &mut remaining)?),
+        Some(usage) => Some(serialize_bounded(usage, &mut remaining, 0)?),
         None => None,
     };
     let total_bytes = MAX_RECORD_BYTES - remaining;
@@ -678,8 +681,4 @@ pub(crate) fn decode_session_row(
     };
     record.validate(expected_id)?;
     Ok(record)
-}
-
-pub(crate) fn revision(record: &Option<SavedSessionRecord>) -> Option<u64> {
-    record.as_ref().map(|r| r.revision)
 }

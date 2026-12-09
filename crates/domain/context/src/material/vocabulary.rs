@@ -39,6 +39,9 @@ const ARTIFACT_KINDS: [(&str, &str); 3] = [
 /// Decode a stored Context, or a session record holding one under `context`.
 /// Deserialize `bytes` after normalizing legacy Causa tool-status, artifact-kind, and block shapes.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
+    if let Ok(parsed) = serde_json::from_slice::<T>(bytes) {
+        return Ok(parsed);
+    }
     let mut value: Value = serde_json::from_slice(bytes)?;
     let context = match value.get_mut("context") {
         Some(context) => context,

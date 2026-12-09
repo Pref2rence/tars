@@ -432,14 +432,32 @@ impl Writer {
 impl SessionStore {
     /// List all agent rows belonging to `session_id` via a lock-free WAL snapshot.
     pub fn list_agents(&self, session_id: &str) -> Result<Vec<StoredAgentRow>, StoreError> {
+        self.list_agents_filtered(session_id, false)
+    }
+
+    /// List all non-entry child agent rows belonging to `session_id` via a lock-free WAL snapshot.
+    pub fn list_child_agents(&self, session_id: &str) -> Result<Vec<StoredAgentRow>, StoreError> {
+        self.list_agents_filtered(session_id, true)
+    }
+
+    fn list_agents_filtered(
+        &self,
+        session_id: &str,
+        exclude_entry: bool,
+    ) -> Result<Vec<StoredAgentRow>, StoreError> {
         canonical_uuid(session_id)?;
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(Vec::new());
         };
+        let filter = if exclude_entry {
+            "session_id = ?1 AND agent_id != ?1"
+        } else {
+            "session_id = ?1"
+        };
         let sql = format!(
             "SELECT {SELECT_AGENT_COLS}
              FROM agents
-             WHERE session_id = ?1
+             WHERE {filter}
              ORDER BY created_at_ms ASC, agent_id ASC"
         );
         let mut stmt = conn.prepare(&sql)?;

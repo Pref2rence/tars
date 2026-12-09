@@ -284,12 +284,13 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                         just_opened = true;
                     }
                 }
+                let session_usage = record.session_usage();
                 sync_after_save = Some((
                     Some(record.revision),
                     state.generation,
-                    record.context.clone(),
-                    record.history.clone(),
-                    record.session_usage(),
+                    record.context,
+                    record.history,
+                    session_usage,
                     committed_consumed,
                 ));
                 if state.persistent
