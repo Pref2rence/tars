@@ -1,7 +1,10 @@
 //! Handle-relative filesystem tool execution dispatch (read, write, edit, find).
 
-// Workspace tools run only on Unix; elsewhere this code is compiled but unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+// Workspace tools run on Unix and Windows; elsewhere this code is compiled but unused.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 mod read;
 mod write;
@@ -12,7 +15,7 @@ pub use crate::control::{OperationControl, OperationError, json_escaped_len};
 use crate::parameters::Params;
 #[cfg(any(test, feature = "test-support"))]
 use crate::protected::TestGate;
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 use crate::workspace::WorkspaceError;
 use crate::workspace::{FileIdentity, FileVersion, Workspace};
 use serde_json::Value;
@@ -36,7 +39,7 @@ pub fn run(
     #[cfg(any(test, feature = "test-support"))] write_gate: &Mutex<Option<Arc<TestGate>>>,
 ) -> Result<Value, OperationError> {
     control.check()?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     match params {
         Params::List(p) => self::read::list(workspace, p, limits, control),
         Params::Read(p) => self::read::read_with_default_lines(
@@ -78,7 +81,7 @@ pub fn run(
             "run_command must use the sandboxed command executor".into(),
         )),
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (
             workspace,
@@ -106,7 +109,7 @@ pub fn run_readonly(
     control: &OperationControl,
 ) -> Result<(Value, Vec<causa::kernel::MediaRef>), OperationError> {
     control.check()?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     match params {
         Params::List(p) => self::read::list(workspace, p, limits, control).map(|v| (v, Vec::new())),
         Params::Read(p) => self::read::read_with_default_lines(
@@ -126,7 +129,7 @@ pub fn run_readonly(
             "only read-only filesystem operations are allowed".into(),
         )),
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (
             workspace,

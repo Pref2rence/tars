@@ -65,11 +65,29 @@ pub(crate) fn write_system_clipboard_text(bytes: &[u8]) -> Result<(), String> {
     {
         write_linux_clipboard_text(bytes)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        write_windows_clipboard_text(bytes)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = bytes;
         Err("System clipboard write is unsupported on this platform".into())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_clipboard_text(bytes: &[u8]) -> Result<(), String> {
+    let script = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; \
+                  $text = [Console]::In.ReadToEnd(); \
+                  Set-Clipboard -Value $text";
+    run_clipboard_write_with_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+        bytes,
+        CLIPBOARD_READ_TIMEOUT,
+    )
+    .map_err(|err| err.to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -104,7 +122,7 @@ fn write_linux_clipboard_text(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn run_clipboard_write_with_timeout(
     program: &str,
     args: &[&str],
@@ -213,9 +231,39 @@ pub(crate) fn read_system_clipboard_text() -> Result<Option<String>, String> {
     {
         read_linux_clipboard_text()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        read_windows_clipboard_text()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Ok(None)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_clipboard_text() -> Result<Option<String>, String> {
+    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+                  $text = Get-Clipboard -Raw; \
+                  if ($null -ne $text) { [Console]::Out.Write($text) }";
+    match run_clipboard_command_with_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+        MAX_CLIPBOARD_TEXT_BYTES + 1,
+        CLIPBOARD_READ_TIMEOUT,
+    ) {
+        Ok(bytes) => {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            let text = String::from_utf8(bytes)
+                .map_err(|_| "Clipboard text is not valid UTF-8".to_owned())?;
+            Ok((!text.is_empty()).then_some(text))
+        }
+        Err(ClipboardImageError::Timeout) => Err("Clipboard text read timed out after 3s".into()),
+        Err(ClipboardImageError::TooLarge) => Err("Clipboard text exceeds 1 MiB limit".into()),
+        Err(ClipboardImageError::Unsupported(_)) => Ok(None),
+        Err(ClipboardImageError::Failed(msg)) => Err(msg),
     }
 }
 
@@ -309,12 +357,50 @@ pub(crate) fn read_system_clipboard_image() -> ClipboardImageResult {
     {
         read_linux_clipboard_image()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        read_windows_clipboard_image()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Err(ClipboardImageError::Unsupported(
             "Clipboard image paste is not supported on this platform".into(),
         ))
     }
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_clipboard_image() -> ClipboardImageResult {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; \
+                  Add-Type -AssemblyName System.Drawing; \
+                  $img = [System.Windows.Forms.Clipboard]::GetImage(); \
+                  if ($null -eq $img) { exit 0 }; \
+                  $ms = New-Object System.IO.MemoryStream; \
+                  try { \
+                      $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png); \
+                      [Console]::Out.Write([Convert]::ToBase64String($ms.ToArray())) \
+                  } finally { \
+                      $ms.Dispose(); \
+                      $img.Dispose() \
+                  }";
+    let max_b64_bytes = (tars_app::media::MAX_IMAGE_BYTES + 1).div_ceil(3) * 4 + 64;
+    let output = run_clipboard_command_with_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-STA", "-Command", script],
+        max_b64_bytes,
+        CLIPBOARD_READ_TIMEOUT,
+    )?;
+    let trimmed = String::from_utf8(output)
+        .map_err(|_| ClipboardImageError::Failed("Clipboard output is not valid UTF-8".into()))?;
+    let trimmed = trimmed.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let decoded = decode_base64(trimmed, tars_app::media::MAX_IMAGE_BYTES)?;
+    if decoded.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(decoded))
 }
 
 #[cfg(target_os = "macos")]
@@ -426,7 +512,10 @@ fn is_linux_empty_clipboard_error(err: &ClipboardImageError) -> bool {
         || lower.contains("clipboard is empty")
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "windows")),
+    allow(dead_code)
+)]
 fn run_clipboard_command_with_timeout(
     program: &str,
     args: &[&str],
@@ -553,7 +642,7 @@ fn run_clipboard_command_with_timeout(
 }
 
 /// Pure-Rust RFC 4648 standard Base64 decoder enforcing `max_decoded_bytes`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub(crate) fn decode_base64(
     input: &str,
     max_decoded_bytes: usize,

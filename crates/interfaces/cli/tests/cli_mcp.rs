@@ -6,7 +6,9 @@ mod tools;
 
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 fn tars_cmd(home: &Path) -> Command {

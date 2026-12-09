@@ -39,26 +39,34 @@ pub(crate) fn format_human_size(bytes: usize) -> String {
     }
 }
 
+fn looks_like_windows_unquoted_path(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\')
+        || (bytes.len() >= 2 && bytes[0] == b'\\' && bytes[1] == b'\\')
+}
+
 /// Tokenize shell-style path lists (drag-and-drop or pasted paths).
 ///
 /// Supports single quotes (`'...'`), double quotes (`"..."` with `\"` / `\\`),
-/// backslash-escaped characters outside quotes (e.g. `\ `), and arbitrary
-/// whitespace/newline separators. Returns `None` on empty input, unclosed quotes,
-/// or a trailing dangling backslash so callers can fall back losslessly.
+/// backslash-escaped characters outside quotes (e.g. `\ `), unquoted Windows
+/// drive/UNC paths (`C:\...`, `\\...`), and arbitrary whitespace/newline
+/// separators. Returns `None` on empty input, unclosed quotes, or a trailing
+/// dangling backslash so callers can fall back losslessly.
 pub(crate) fn parse_pasted_path_tokens(raw: &str) -> Option<Vec<String>> {
     let mut tokens = Vec::new();
-    let mut chars = raw.chars().peekable();
+    let mut chars = raw.chars();
 
     loop {
-        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+        while chars.clone().next().is_some_and(char::is_whitespace) {
             chars.next();
         }
-        if chars.peek().is_none() {
+        if chars.clone().next().is_none() {
             break;
         }
 
+        let literal_backslash = looks_like_windows_unquoted_path(chars.as_str());
         let mut token = String::new();
-        while let Some(&ch) = chars.peek() {
+        while let Some(ch) = chars.clone().next() {
             if ch.is_whitespace() {
                 break;
             }
@@ -86,7 +94,7 @@ pub(crate) fn parse_pasted_path_tokens(raw: &str) -> Option<Vec<String>> {
                             break;
                         }
                         if inner == '\\' {
-                            match chars.peek().copied() {
+                            match chars.clone().next() {
                                 Some(esc @ ('"' | '\\' | '$' | '`')) => {
                                     chars.next();
                                     token.push(esc);
@@ -104,6 +112,10 @@ pub(crate) fn parse_pasted_path_tokens(raw: &str) -> Option<Vec<String>> {
                     if !closed {
                         return None;
                     }
+                }
+                '\\' if literal_backslash => {
+                    chars.next();
+                    token.push('\\');
                 }
                 '\\' => {
                     chars.next();
@@ -183,6 +195,19 @@ fn decode_file_url_path(after_scheme: &str) -> Option<PathBuf> {
     let decoded = percent_decode(raw_path)?;
     if decoded.contains('\0') {
         return None;
+    }
+    #[cfg(windows)]
+    {
+        // RFC 8089 Windows drive file URI: `file:///C:/dir/shot.png` -> `C:/dir/shot.png`.
+        let bytes = decoded.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && (bytes.len() == 3 || bytes[3] == b'/' || bytes[3] == b'\\')
+        {
+            return Some(PathBuf::from(&decoded[1..]));
+        }
     }
     Some(PathBuf::from(decoded))
 }

@@ -1,14 +1,20 @@
-use super::support::{
-    Server, app, app_with_folder_trust, create_with_definition, ctrl, fixture_definition, key,
-    until,
-};
-use crate::app::{CONFIRM_GUARD_WINDOW, Panel, TRUST_PANEL_TITLE};
+use super::support::{Server, app, create_with_definition, fixture_definition, key, until};
+#[cfg(unix)]
+use super::support::{app_with_folder_trust, ctrl};
+#[cfg(unix)]
+use crate::app::TRUST_PANEL_TITLE;
+use crate::app::{CONFIRM_GUARD_WINDOW, Panel};
 use crate::render;
-use crossterm::event::{Event, KeyCode};
+#[cfg(unix)]
+use crossterm::event::Event;
+use crossterm::event::KeyCode;
 use ratatui::{Terminal, backend::TestBackend};
+#[cfg(unix)]
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use tars_app::application::ClosePolicy;
+#[cfg(unix)]
 use tars_app::definition::{McpApproval, McpServerConfig};
 
 fn screen(app: &crate::app::App) -> String {
@@ -41,6 +47,7 @@ fn type_str(app: &mut crate::app::App, text: &str) {
     }
 }
 
+#[cfg(unix)]
 fn paste(text: &str) -> Event {
     Event::Paste(text.to_owned())
 }

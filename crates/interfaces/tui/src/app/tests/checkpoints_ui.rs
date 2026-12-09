@@ -1,21 +1,24 @@
 use super::support::{app, create_with_definition, fixture_definition, key, until};
-use crate::{
-    app::{COMMANDS, InfoKind, Panel, RewindStep, matching_commands},
-    render,
-};
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+#[cfg(unix)]
+use crate::app::RewindStep;
+use crate::app::{COMMANDS, InfoKind, Panel, matching_commands};
+#[cfg(unix)]
+use crate::render;
+use crossterm::event::{Event, KeyCode};
+#[cfg(unix)]
+use crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
+#[cfg(unix)]
 use ratatui::{Terminal, backend::TestBackend};
 use std::path::PathBuf;
-use tars_app::{
-    application::{ClosePolicy, SaveStatus},
-    definition::WorkspaceTool,
-    permission::PermissionMode,
-};
+#[cfg(unix)]
+use tars_app::application::SaveStatus;
+use tars_app::{application::ClosePolicy, definition::WorkspaceTool, permission::PermissionMode};
 
 #[path = "../../../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code, clippy::duplicate_mod)]
 mod wire;
 
+#[cfg(unix)]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();
@@ -52,6 +55,7 @@ fn write_def(
     def
 }
 
+#[cfg(unix)]
 async fn submit_and_wait_saved(app: &mut crate::app::App, text: &str) {
     app.event(Event::Paste(text.to_owned()));
     app.event(key(KeyCode::Enter));

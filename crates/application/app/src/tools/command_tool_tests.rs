@@ -66,11 +66,11 @@ fn control() -> CallControl {
 }
 
 fn command_test_workspace(root: &Path) -> Arc<Workspace> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         Workspace::open(&root.canonicalize().unwrap()).unwrap()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = root;
         Workspace::detached_for_command_tests()

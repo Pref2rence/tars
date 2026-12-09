@@ -439,7 +439,44 @@ fn open_config_nofollow(
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_config_nofollow(
+    abs_path: &Path,
+    display_path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+) -> Result<std::fs::File, ConfigError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(abs_path)
+        .map_err(|error| ConfigError::Io {
+            path: display_path.to_path_buf(),
+            kind: error.kind(),
+        })?;
+    let meta = file.metadata().map_err(|error| ConfigError::Io {
+        path: display_path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(ConfigError::SymlinkNotAllowed(display_path.to_path_buf()));
+    }
+    if !meta.file_type().is_file() {
+        return Err(ConfigError::Io {
+            path: display_path.to_path_buf(),
+            kind: io::ErrorKind::InvalidInput,
+        });
+    }
+    if meta.len() > MAX_CONFIG_FILE_BYTES as u64 {
+        return Err(ConfigError::TooLarge);
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_config_nofollow(
     abs_path: &Path,
     display_path: &Path,

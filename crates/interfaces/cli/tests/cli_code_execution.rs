@@ -1,6 +1,10 @@
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::fs;
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Output;
 
 #[path = "common/tools.rs"]
 #[allow(dead_code)]
@@ -17,6 +21,7 @@ fn tars_cmd() -> Command {
     command
 }
 
+#[cfg(unix)]
 fn report(output: &Output) -> Value {
     let stdout = std::str::from_utf8(&output.stdout).unwrap();
     serde_json::from_str(stdout).unwrap_or_else(|e| panic!("invalid json `{stdout}`: {e}"))

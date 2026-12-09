@@ -369,6 +369,28 @@ async fn apply_update_with(
     let temp_path = binary.into_temp_path();
     verify_binary_version(&temp_path, &check.latest_version)?;
 
+    #[cfg(windows)]
+    {
+        // Windows forbids overwriting a running executable in place, but allows
+        // renaming it out of the way before moving the verified replacement in.
+        let backup_path = directory.join(format!(".tars-old-{}.exe", uuid::Uuid::now_v7()));
+        let moved_old = if check.install_path.exists() {
+            std::fs::rename(&check.install_path, &backup_path).map_err(SelfUpdateError::Io)?;
+            true
+        } else {
+            false
+        };
+        if let Err(error) = temp_path.persist(&check.install_path) {
+            if moved_old {
+                let _ = std::fs::rename(&backup_path, &check.install_path);
+            }
+            return Err(SelfUpdateError::Io(error.error));
+        }
+        if moved_old {
+            let _ = std::fs::remove_file(&backup_path);
+        }
+    }
+    #[cfg(not(windows))]
     temp_path
         .persist(&check.install_path)
         .map_err(|error| SelfUpdateError::Io(error.error))?;

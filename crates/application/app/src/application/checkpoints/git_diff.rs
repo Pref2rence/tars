@@ -6,8 +6,8 @@ use super::super::types::{
 use super::capture::{CollapsedFilePlan, sha256_hex};
 use crate::tools::compute_diff;
 use crate::workspace::Workspace;
-#[cfg(not(unix))]
-use crate::workspace::WorkspaceError;
+#[cfg(not(any(unix, windows)))]
+use crate::workspace::{FileVersion, WorkspaceError};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
@@ -28,7 +28,7 @@ pub(super) fn synthesize_checkpoint_diff(
     collapsed: &BTreeMap<String, CollapsedFilePlan>,
     max_read_bytes: usize,
 ) -> Result<WorkspaceDiffReport, ApplicationError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let ws = Workspace::open(workspace_root)?;
     let mut files = Vec::new();
     let mut truncated = false;
@@ -39,11 +39,11 @@ pub(super) fn synthesize_checkpoint_diff(
             truncated = true;
             break;
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let current_bytes = ws
             .read_file_bytes_and_mode(rel_path, max_read_bytes)?
             .map(|(bytes, _, _)| bytes);
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let current_bytes = read_non_unix_bounded(workspace_root, rel_path, max_read_bytes)?;
 
         let (status, summary) = match (plan.existed, current_bytes) {
@@ -101,7 +101,7 @@ pub(super) fn synthesize_checkpoint_diff(
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn read_non_unix_bounded(
     workspace_root: &Path,
     rel_path: &str,
@@ -352,13 +352,13 @@ fn build_untracked_diff_files(
     root: &Path,
     paths: Vec<String>,
 ) -> Result<Vec<(WorkspaceDiffFile, bool)>, ApplicationError> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let ws = Workspace::open(root)?;
     let mut out = Vec::with_capacity(paths.len());
     for rel_path in paths {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let read_res = ws.read_file_bytes_and_mode(&rel_path, MAX_UNTRACKED_FILE_BYTES);
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let read_res =
             read_non_unix_bounded(root, &rel_path, MAX_UNTRACKED_FILE_BYTES).map(|opt| {
                 opt.map(|bytes| {

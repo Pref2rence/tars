@@ -1,13 +1,19 @@
 use super::support::*;
-use crate::application::{BackgroundShellStatus, ClosePolicy, PreparedCreate, SessionHost};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::application::BackgroundShellStatus;
+use crate::application::{ClosePolicy, PreparedCreate, SessionHost};
 use crate::definition::WorkspaceTool;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::events::{EventSourceKind, SessionEvent, render_task_notifications};
-use crate::permission::{ApprovalDecision, PermissionMode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::permission::ApprovalDecision;
+use crate::permission::PermissionMode;
 use crate::sandbox::Sandbox;
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus, current_tools,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -21,6 +27,7 @@ struct Step {
 }
 
 impl Step {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn tool(name: &str, args: serde_json::Value) -> Self {
         Self {
             entered: None,
@@ -251,7 +258,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn is_process_alive(pid: i32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return false;

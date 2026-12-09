@@ -104,7 +104,44 @@ fn open_regular_mcp_nofollow(
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_regular_mcp_nofollow(
+    path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+    max_bytes: usize,
+) -> Result<std::fs::File, ConfigError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|error| ConfigError::Io {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+        })?;
+    let meta = file.metadata().map_err(|error| ConfigError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+    })?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(ConfigError::SymlinkNotAllowed(path.to_path_buf()));
+    }
+    if !meta.file_type().is_file() {
+        return Err(ConfigError::InvalidMcpFile(format!(
+            "MCP config {:?} must be a regular file",
+            path
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(ConfigError::TooLarge);
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_regular_mcp_nofollow(
     path: &Path,
     _lstat_meta: &std::fs::Metadata,

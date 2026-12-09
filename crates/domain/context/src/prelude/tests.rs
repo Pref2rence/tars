@@ -287,6 +287,7 @@ fn dynamic_diff_emits_only_changes_handles_removal_tombstones_and_is_tolerant_at
         skills_enabled: true,
         ..Default::default()
     };
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut state = PreludeRuntimeState {
         workspace_root: Some(ws_dir.clone()),
         permission_mode: PermissionMode::Ask,
@@ -545,6 +546,7 @@ async fn subdir_instructions_processor_discovers_ancestors_caps_at_16_and_tolera
         agents_enabled: false,
         ..Default::default()
     };
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut state = PreludeRuntimeState {
         workspace_root: Some(ws.clone()),
         permission_mode: PermissionMode::Ask,
@@ -735,6 +737,7 @@ fn extract_discovered_instruction_dirs_validates_reconstructs_and_caps() {
         ..Default::default()
     };
     let budget = PreludeBudgetConfig::default();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut state = PreludeRuntimeState {
         workspace_root: Some(ws.clone()),
         permission_mode: PermissionMode::Ask,

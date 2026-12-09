@@ -359,7 +359,33 @@ fn open_legacy_file_no_follow(
         })?;
         Ok(File::from(fd))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir.join(file_name))
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::NotFound {
+                    StoreError::InvalidHistory(missing_message.to_owned())
+                } else {
+                    StoreError::from(err)
+                }
+            })?;
+        let fmeta = file.metadata()?;
+        if (fmeta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(StoreError::InvalidHistory(format!(
+                "{kind} {} must not be a symlink",
+                path.display()
+            )));
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         File::open(dir.join(file_name)).map_err(|err| {
             if err.kind() == io::ErrorKind::NotFound {

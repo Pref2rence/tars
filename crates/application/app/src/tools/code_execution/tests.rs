@@ -4,19 +4,26 @@ use super::host::{
 use super::sandbox::{bound_output_payload, run_quickjs_blocking};
 use super::tool::RunCodeTool;
 use crate::application::{ClosePolicy, ManagedSession, PreparedCreate, SessionHost, text_input};
+#[cfg(unix)]
 use crate::compact::spill::SPILL_THRESHOLD_TOKENS;
 use crate::definition::{
     CodeExecutionSettings, CommandSettings, CredentialRef, Provider, SessionDefinition,
     WorkspaceTool, WorkspaceToolLimits,
 };
-use crate::permission::{PermissionDecisionKind, PermissionMode};
+#[cfg(unix)]
+use crate::permission::PermissionDecisionKind;
+use crate::permission::PermissionMode;
 use crate::prelude::PreludeDefinition;
-use crate::session::{ToolPhase, ToolReporter, WorkObservation, WorkRef, WorkState};
+#[cfg(unix)]
+use crate::session::ToolPhase;
+use crate::session::{ToolReporter, WorkObservation, WorkRef, WorkState};
 use crate::tools::{ManagedTool, ToolResources, WorkspaceTools};
 use async_trait::async_trait;
+#[cfg(unix)]
+use causa::kernel::BlockContent;
 use causa::kernel::{
-    BlockContent, BlockId, CallControl, Context, InvocationId, ModelGateway, ModelInvokeError,
-    ModelItem, ModelOutput, ModelRequest, ModelResponse, ModelStopReason, RoundId, Tool, ToolBatch,
+    BlockId, CallControl, Context, InvocationId, ModelGateway, ModelInvokeError, ModelItem,
+    ModelOutput, ModelRequest, ModelResponse, ModelStopReason, RoundId, Tool, ToolBatch,
     ToolCallContext, ToolCallDraft, ToolCallPayload, ToolResultStatus, TurnId,
 };
 use serde_json::{Value, json};
@@ -27,6 +34,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 enum ScriptStep {
+    #[cfg_attr(not(unix), allow(dead_code))]
     ToolCalls(Vec<(&'static str, Value)>),
     Answer(&'static str),
 }
@@ -168,6 +176,7 @@ async fn finish_work(session: &ManagedSession, key: &str) -> WorkObservation {
     obs
 }
 
+#[cfg(unix)]
 fn find_tool_result(
     session: &ManagedSession,
     call_block_id: BlockId,
@@ -820,7 +829,7 @@ async fn ptc06_timeout_oom_stack_subcall_limit_and_cancellation() {
     let settings = CodeExecutionSettings {
         timeout_secs: 1,
         memory_limit_bytes: 4 * 1024 * 1024,
-        stack_limit_bytes: 64 * 1024,
+        stack_limit_bytes: 256 * 1024,
         max_subcalls: 3,
         max_concurrency: 4,
         max_output_bytes: 1024,
@@ -926,7 +935,11 @@ async fn ptc06_timeout_oom_stack_subcall_limit_and_cancellation() {
     })
     .await
     .unwrap();
-    assert!(outcome_trunc.ok);
+    assert!(
+        outcome_trunc.ok,
+        "expected ok outcome for truncation test, got error: {:?}, timed_out={}, cancelled={}",
+        outcome_trunc.error, outcome_trunc.timed_out, outcome_trunc.cancelled
+    );
     assert!(outcome_trunc.truncated);
     assert!(outcome_trunc.output.len() < 1024);
     let _ = bound_output_payload(outcome_trunc.output, &outcome_trunc.stats, 1024);

@@ -32,9 +32,14 @@ fn unavailable_sandbox() -> SandboxStatus {
 
 fn unavailable_external_tools(dir: &Path) -> ExternalTools {
     let cfg_path = dir.join("ext-rg.toml");
+    let missing_rg = dir.join("nonexistent-tars-doctor-rg");
+    let escaped = missing_rg
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     write_file(
         &cfg_path,
-        "version = 1\n[external_tools]\nrg = \"/nonexistent/tars-doctor-rg\"\n",
+        &format!("version = 1\n[external_tools]\nrg = \"{escaped}\"\n"),
     );
     let cfg = Config::load(ConfigSource::File(cfg_path)).unwrap();
     ExternalTools::resolve_with(&cfg, &ToolEnvironment::default())
@@ -539,7 +544,13 @@ fn sqlite_immutable_read_only_creates_no_wal_or_shm_and_handles_special_uri_char
     let ext = unavailable_external_tools(dir.path());
     let sandbox = available_sandbox();
 
-    let store_dir = dir.path().join("store%20#1?test");
+    // `?` is forbidden in Windows filenames; `#` and `%20` are valid on every
+    // platform and still exercise SQLite URI percent-encoding.
+    let store_dir = if cfg!(windows) {
+        dir.path().join("store%20#1_test")
+    } else {
+        dir.path().join("store%20#1?test")
+    };
     let db_path = store_dir.join("tars.db");
     let conn = schema::open_read_write(&db_path).unwrap();
     drop(conn);

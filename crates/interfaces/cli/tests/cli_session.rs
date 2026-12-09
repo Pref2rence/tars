@@ -141,6 +141,7 @@ struct Fixture {
     endpoint: String,
     requests: mpsc::Receiver<String>,
     responses: mpsc::Sender<(u16, Value)>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     answered: mpsc::Receiver<()>,
 }
 impl Fixture {

@@ -1,12 +1,14 @@
-use super::support::app;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::support::{create_with_definition, fixture_definition, key, until};
+use super::support::{app, create_with_definition, fixture_definition, key, until};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::render;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crossterm::event::KeyCode;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use ratatui::{Terminal, backend::TestBackend};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_app::definition::{
     CommandNetwork, CommandSettings, CredentialRef, Provider, SessionDefinition, WorkspaceTool,
 };
@@ -16,6 +18,7 @@ use super::support::advance_past_approval_window;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();
@@ -28,6 +31,7 @@ fn screen(app: &crate::app::App) -> String {
         .collect()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn preset(command: CommandSettings) -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
@@ -61,6 +65,7 @@ fn preset(command: CommandSettings) -> SessionDefinition {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn new_session_preserves_command_settings_from_open_session() {
     let dir = tempfile::tempdir().unwrap();

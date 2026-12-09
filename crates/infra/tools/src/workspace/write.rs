@@ -1,8 +1,15 @@
 //! Workspace write primitives, atomic replacement, and version tracking.
-// Workspace tools run only on Unix; elsewhere this code is compiled but unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+// Workspace tools run on Unix and Windows; elsewhere this code is compiled but unused.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
-use super::{Workspace, WorkspaceError};
+#[cfg(any(unix, windows))]
+use super::FileStat;
+#[cfg(not(windows))]
+use super::Workspace;
+use super::WorkspaceError;
 
 pub use tars_kernel::workspace_path::FileIdentity;
 
@@ -46,21 +53,27 @@ impl FileVersion {
         }
     }
 
-    /// Construct a [`FileVersion`] from Unix `Stat` metadata and observed bytes.
-    #[cfg(unix)]
-    pub fn from_stat_and_content(stat: &rustix::fs::Stat, content: &[u8]) -> Self {
+    /// Construct a [`FileVersion`] from cross-platform [`FileStat`] metadata and observed bytes.
+    #[cfg(any(unix, windows))]
+    pub fn from_file_stat(stat: &FileStat, content: &[u8]) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         std::hash::Hasher::write(&mut hasher, content);
         let hash = std::hash::Hasher::finish(&hasher);
-        let identity = file_identity_from_stat(stat);
         Self {
-            dev: identity.dev,
-            ino: identity.ino,
-            size: stat.st_size as u64,
-            mtime_secs: stat.st_mtime,
-            mtime_nanos: stat.st_mtime_nsec as u32,
+            dev: stat.identity.dev,
+            ino: stat.identity.ino,
+            size: stat.size,
+            mtime_secs: stat.mtime_secs,
+            mtime_nanos: stat.mtime_nanos,
             hash,
         }
+    }
+
+    /// Construct a [`FileVersion`] from Unix `Stat` metadata and observed bytes.
+    #[cfg(unix)]
+    pub fn from_stat_and_content(stat: &rustix::fs::Stat, content: &[u8]) -> Self {
+        let file_stat = FileStat::from_unix_stat(stat);
+        Self::from_file_stat(&file_stat, content)
     }
 }
 
@@ -333,9 +346,9 @@ impl Workspace {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Workspace {
-    /// Unsupported on non-Unix platforms.
+    /// Unsupported on platforms without safe workspace access.
     pub fn read_file_bytes_and_mode(
         &self,
         _rel_path: &str,
@@ -344,7 +357,7 @@ impl Workspace {
         Err(WorkspaceError::UnsupportedPlatform)
     }
 
-    /// Unsupported on non-Unix platforms.
+    /// Unsupported on platforms without safe workspace access.
     pub fn unlink_relative_file(&self, _rel_path: &str) -> Result<(), WorkspaceError> {
         Err(WorkspaceError::UnsupportedPlatform)
     }

@@ -4,7 +4,9 @@ use crate::definition::{WorkspaceTool, WorkspaceToolLimits};
 use crate::permission::{
     ClarificationAnswer, ClarificationDecision, ClarificationRequest, PermissionMode,
 };
-use crate::session::{SubmitRequest, WorkResult, WorkState};
+#[cfg(unix)]
+use crate::session::SubmitRequest;
+use crate::session::{WorkResult, WorkState};
 use causa::kernel::{
     BlockContent, CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus,
@@ -12,6 +14,7 @@ use causa::kernel::{
 };
 use serde_json::json;
 use std::collections::VecDeque;
+#[cfg(unix)]
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};

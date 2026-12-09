@@ -46,7 +46,8 @@ pub use lifecycle::{
 pub use resources::ToolMetrics;
 pub use resources::ToolResources;
 pub use search::SearchRuntime;
-pub use workspace::{
-    AtomicWriteError, EntryKind, FileIdentity, FileVersion, Workspace, WorkspaceError,
-    file_identity_from_stat, map_errno,
-};
+pub use workspace::{AtomicWriteError, FileIdentity, FileVersion, Workspace, WorkspaceError};
+#[cfg(any(unix, windows))]
+pub use workspace::{EntryKind, FileStat, WorkspaceDir, WorkspaceDirEntry};
+#[cfg(unix)]
+pub use workspace::{file_identity_from_stat, map_errno};

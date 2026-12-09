@@ -286,6 +286,7 @@ fn tars_run_converges_background_agent_and_reactive_wakeup_in_text_and_json() {
     }
 }
 
+#[cfg(unix)]
 fn has_task_notification(req: &Value) -> bool {
     req["messages"].as_array().is_some_and(|msgs| {
         msgs.iter().any(|msg| {

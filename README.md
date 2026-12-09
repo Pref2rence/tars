@@ -140,8 +140,8 @@ See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodolog
 
 | Capability | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Unverified (not in CI) |
-| Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Not yet implemented |
+| Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Verified in CI |
+| Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Supported |
 | Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | Fail-closed (no backend yet) |
 
 ## Documentation
