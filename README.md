@@ -22,7 +22,7 @@
 
 **Lighter agent shapes your heavier ambition.**
 
-TARS is a single-binary AI agent written in safe Rust (`#![deny(unsafe_code)]`) on [`causa`](https://crates.io/crates/causa) (`0.3`). It pairs a responsive terminal UI with a scriptable headless CLI—shipping with fail-closed OS sandboxing, `0600` credential isolation, and crash-safe SQLite sessions out of the box. *(Early-stage development, `v0.3.1`.)*
+TARS is a fast, lightweight AI agent written in Rust and shipped as a single native binary—no Node.js, Python, or Bun runtime required. Built on [`causa`](https://crates.io/crates/causa) (`0.3`), it starts instantly with minimal memory overhead, pairing a responsive terminal UI with a scriptable headless CLI, native OS sandboxing, and durable sessions out of the box. *(Early-stage development, `v0.3.1`.)*
 
 ## Highlights
 
