@@ -209,7 +209,7 @@ pub(crate) struct SessionCoordinator {
     pub(super) background_shells: Arc<BackgroundShellRegistry>,
     pub(super) approvals: Arc<ApprovalsHub>,
     pub(super) writer_gate: Arc<tokio::sync::Mutex<()>>,
-    pub(super) wakeup_notify: Arc<Notify>,
+    pub(crate) wakeup_notify: Arc<Notify>,
     pub(crate) state_changed: Arc<Notify>,
     pub(super) shutdown: AtomicBool,
     pub(super) transient_event_seq: std::sync::atomic::AtomicI64,

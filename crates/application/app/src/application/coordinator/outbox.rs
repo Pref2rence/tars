@@ -395,8 +395,8 @@ impl SessionCoordinator {
                 Err(_) => {}
             }
         } else if let Some(ev) = &new_event {
-            // Transient session: synthesize a positive local event_id.
-            let next_id = i64::try_from(finished_at_ms.max(1)).unwrap_or(1);
+            // Transient session: synthesize a unique positive local event_id.
+            let next_id = self.transient_event_seq.fetch_add(1, Ordering::Relaxed);
             inserted_event = Some(InboxEvent {
                 event_id: next_id,
                 session_id: self.session_id.clone(),

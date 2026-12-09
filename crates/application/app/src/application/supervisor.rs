@@ -95,6 +95,7 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             let observation = handle.peek_observation(&work).ok();
             let mut sync_info = None;
             let mut cancel_root_children = false;
+            let mut clear_transient_active = false;
             {
                 let mut state = entry.lock();
                 let captured = result.map_err(ApplicationError::from).and_then(|_| {
@@ -134,7 +135,11 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                                     state.closing == Some(ClosePolicy::DiscardLocal);
                             }
                         } else {
-                            state.active = None;
+                            // Keep `state.active` set until `sync_entry_after_work_finished`
+                            // clears `unit.active_work`, so `wait_settled` cannot observe
+                            // `active == None` while the coordinator still treats the entry
+                            // agent as non-idle for pending wakeup admission.
+                            clear_transient_active = true;
                         }
                         if let Some(obs) = observation
                             && let crate::session::WorkState::Finished(work_res) = obs.state
@@ -166,6 +171,16 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                 } else if cancel_root_children {
                     coord.cancel_children_of_root_work(&work);
                 }
+            }
+            if clear_transient_active {
+                let mut state = entry.lock();
+                if state.active.as_ref() == Some(&work) {
+                    state.active = None;
+                }
+            }
+            if clear_transient_active && let Some(coord) = entry.coordinator.get() {
+                coord.wakeup_notify.notify_one();
+                coord.state_changed.notify_waiters();
             }
             entry.changed();
             continue;

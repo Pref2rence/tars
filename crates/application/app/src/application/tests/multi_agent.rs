@@ -3404,6 +3404,100 @@ async fn concurrent_spawn_agent_batch_enforces_atomic_concurrency_reservation() 
         .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transient_wait_settled_after_catches_wakeup_when_children_settle_before_root_finishes() {
+    let host = SessionHost::new(None);
+    let root_entered = Arc::new(Notify::new());
+    let root_release = Arc::new(Notify::new());
+    let wakeup_captured = Arc::new(Mutex::new(Vec::new()));
+
+    let main_gw = ScriptedGateway::new(
+        vec![
+            ScriptedStep {
+                entered: Some(root_entered.clone()),
+                release: Some(root_release.clone()),
+                response_text: Some("waiting for children".into()),
+                tool_calls: Vec::new(),
+                capture_blocks: None,
+                wait_for_cancel: false,
+            },
+            ScriptedStep {
+                entered: None,
+                release: None,
+                response_text: Some("merged both".into()),
+                tool_calls: Vec::new(),
+                capture_blocks: Some(wakeup_captured.clone()),
+                wait_for_cancel: false,
+            },
+        ],
+        "fallback",
+    );
+    let child_a_gw = ScriptedGateway::simple("child-a-ok");
+    let child_b_gw = ScriptedGateway::simple("child-b-ok");
+
+    host.set_test_gateway(Some(main_gw));
+    host.set_test_agent_gateway(Some(Arc::new(move |name, _| match name {
+        "child-a" => Some(child_a_gw.clone()),
+        "child-b" => Some(child_b_gw.clone()),
+        _ => None,
+    })));
+
+    let session = host
+        .create(PreparedCreate::transient(definition(), Context::new()))
+        .await
+        .unwrap();
+    let root_id = entry_id(&session);
+
+    let receipt = session.submit(request("start transient")).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), root_entered.notified())
+        .await
+        .expect("root entered gateway");
+
+    // Spawn two transient background children while root is in-flight after its preparer ran,
+    // and let both settle before root finishes.
+    session
+        .spawn_agent(spawn_req(&root_id, "child-a", "do a"))
+        .await
+        .unwrap();
+    session
+        .spawn_agent(spawn_req(&root_id, "child-b", "do b"))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        session.wait_background_tasks_settled(),
+    )
+    .await
+    .expect("children settled");
+
+    root_release.notify_one();
+    finished(&session, &receipt.work).await;
+    let settled = tokio::time::timeout(
+        Duration::from_secs(5),
+        session.wait_settled_after(&receipt.work),
+    )
+    .await
+    .expect("wait_settled_after must finish")
+    .unwrap();
+    let wakeup_work = settled.expect("transient wait_settled_after must return wakeup work");
+    assert_ne!(wakeup_work, receipt.work);
+
+    let blocks = wakeup_captured.lock().unwrap().clone();
+    let combined = blocks
+        .iter()
+        .map(extract_block_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        combined.contains("child-a-ok") && combined.contains("child-b-ok"),
+        "expected both transient child notifications, got: {combined}"
+    );
+
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+}
+
 struct CountingGateway {
     inner: Arc<dyn ModelGateway>,
     calls: Arc<AtomicUsize>,
