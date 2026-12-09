@@ -1,12 +1,13 @@
 //! Session lifecycle queries and unlocked session mutations on [`SessionStore`].
 
 use crate::codec::{
-    RawSessionRow, decode_session_row, read_session_record, read_session_record_with_entry_agent,
-    serialize_record_columns, session_select_sql, upsert_session_and_entry_agent,
+    RawSessionRow, RawSessionSummaryRow, decode_session_row, decode_session_summary_row,
+    read_session_record, read_session_record_with_entry_agent, serialize_record_columns,
+    session_select_sql, session_summary_select_sql, upsert_session_and_entry_agent,
 };
 use crate::connection::{
-    AdvisoryLockGuard, ListedSession, SessionStore, acquire_lock, check_lock_active, lock_path,
-    open_lock,
+    AdvisoryLockGuard, ListedSession, ListedSessionSummary, SelectorResolution, SessionStore,
+    acquire_lock, check_lock_active, existing_lock_names, lock_path, open_lock,
 };
 use crate::error::StoreError;
 use crate::history::{HistoryRecord, validate_history_record};
@@ -54,26 +55,161 @@ impl SessionStore {
         load_managed_media_blobs_from_conn(&conn, id, id, &record.context, &record.history)
     }
 
+    /// List persisted session summaries via a lock-free WAL snapshot without
+    /// deserializing full `Context` ASTs into memory.
+    pub fn list_summaries(&self) -> Result<Vec<ListedSessionSummary>, StoreError> {
+        let Some(conn) = schema::open_read_only(&self.db_path)? else {
+            return Ok(Vec::new());
+        };
+        let lock_names = existing_lock_names(&self.locks_dir)?;
+        let version = schema::read_user_version(&conn)?;
+        let sql = session_summary_select_sql(version, None, Some("s.session_id ASC"));
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        let mut raw_rows = Vec::new();
+        while let Some(row) = rows.next()? {
+            let session_id = raw_session_id(row)?;
+            let raw = RawSessionSummaryRow::from_row(row).map_err(StoreError::from);
+            raw_rows.push((session_id, raw));
+        }
+
+        let mut result = Vec::with_capacity(raw_rows.len());
+        for (id, raw_result) in raw_rows {
+            let record = canonical_uuid(&id)
+                .and_then(|()| raw_result.and_then(|raw| decode_session_summary_row(raw, &id)));
+            let active = (|| {
+                canonical_uuid(&id)?;
+                let lock_name = format!("{id}.lock");
+                if lock_names.contains(std::ffi::OsStr::new(&lock_name)) {
+                    check_lock_active(&self.locks_dir, &id)
+                } else {
+                    Ok(false)
+                }
+            })();
+            result.push(ListedSessionSummary {
+                conversation_id: id,
+                record,
+                active,
+            });
+        }
+        result.sort_by(|a, b| a.conversation_id.cmp(&b.conversation_id));
+        Ok(result)
+    }
+
+    /// Resolve a CLI/app selector (`<full-id>`, `"latest"`, or case-insensitive prefix)
+    /// directly in SQLite without loading unrelated session `Context` records.
+    pub fn resolve_selector(&self, selector: &str) -> Result<SelectorResolution, StoreError> {
+        let trimmed = selector.trim();
+        let Some(conn) = schema::open_read_only(&self.db_path)? else {
+            return Ok(SelectorResolution::NotFound);
+        };
+
+        // 1. Exact ID lookup via primary key index (including corrupt rows for repair/delete).
+        let exact: Option<String> = conn
+            .query_row(
+                "SELECT CAST(session_id AS TEXT) FROM sessions WHERE session_id = ?1",
+                params![trimmed],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id) = exact {
+            return Ok(SelectorResolution::Matched(id));
+        }
+
+        let version = schema::read_user_version(&conn)?;
+
+        // 2. "latest" -> first valid row ordered by descending updated_at_ms, then descending ID.
+        if trimmed == "latest" {
+            let sql = session_summary_select_sql(
+                version,
+                None,
+                Some("s.updated_at_ms DESC, s.session_id DESC"),
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id = raw_session_id(row)?;
+                let Ok(raw) = RawSessionSummaryRow::from_row(row) else {
+                    continue;
+                };
+                if canonical_uuid(&id).is_ok() && decode_session_summary_row(raw, &id).is_ok() {
+                    return Ok(SelectorResolution::Matched(id));
+                }
+            }
+            return Ok(SelectorResolution::NotFound);
+        }
+
+        // 3. ASCII case-insensitive prefix match.
+        let pattern = format!("{}%", escape_like_prefix(&trimmed.to_ascii_lowercase()));
+        let mut stmt = conn.prepare(
+            "SELECT CAST(session_id AS TEXT)
+             FROM sessions
+             WHERE lower(CAST(session_id AS TEXT)) LIKE ?1 ESCAPE '\\'",
+        )?;
+        let matches: Vec<String> = stmt
+            .query_map(params![&pattern], |row| row.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        match matches.len() {
+            0 => Ok(SelectorResolution::NotFound),
+            1 => Ok(SelectorResolution::Matched(
+                matches.into_iter().next().expect("one match"),
+            )),
+            total_matches => {
+                let sql = session_summary_select_sql(
+                    version,
+                    Some("lower(CAST(s.session_id AS TEXT)) LIKE ?1 ESCAPE '\\'"),
+                    None,
+                );
+                let mut detail_stmt = conn.prepare(&sql)?;
+                let mut detail_rows = detail_stmt.query(params![&pattern])?;
+                let mut candidates = Vec::with_capacity(total_matches);
+                while let Some(row) = detail_rows.next()? {
+                    let id = raw_session_id(row)?;
+                    let raw_result = RawSessionSummaryRow::from_row(row).map_err(StoreError::from);
+                    let record = canonical_uuid(&id).and_then(|()| {
+                        raw_result.and_then(|raw| decode_session_summary_row(raw, &id))
+                    });
+                    candidates.push(ListedSessionSummary {
+                        conversation_id: id,
+                        record,
+                        active: Ok(false),
+                    });
+                }
+                candidates.sort_by(|a, b| {
+                    let a_key = a
+                        .record
+                        .as_ref()
+                        .map_or((false, 0), |rec| (true, rec.updated_at_ms));
+                    let b_key = b
+                        .record
+                        .as_ref()
+                        .map_or((false, 0), |rec| (true, rec.updated_at_ms));
+                    b_key
+                        .cmp(&a_key)
+                        .then_with(|| a.conversation_id.cmp(&b.conversation_id))
+                });
+                candidates.truncate(5);
+                Ok(SelectorResolution::Ambiguous {
+                    total_matches,
+                    candidates,
+                })
+            }
+        }
+    }
+
     /// List all persisted sessions via a lock-free WAL read-only snapshot.
     pub fn list(&self) -> Result<Vec<ListedSession>, StoreError> {
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(Vec::new());
         };
+        let lock_names = existing_lock_names(&self.locks_dir)?;
         let version = schema::read_user_version(&conn)?;
         let sql = session_select_sql(version, None, Some("s.session_id ASC"));
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query([])?;
         let mut raw_rows = Vec::new();
         while let Some(row) = rows.next()? {
-            let session_id = match row.get_ref(0)? {
-                rusqlite::types::ValueRef::Text(bytes) => {
-                    String::from_utf8_lossy(bytes).into_owned()
-                }
-                rusqlite::types::ValueRef::Integer(n) => n.to_string(),
-                rusqlite::types::ValueRef::Real(r) => r.to_string(),
-                rusqlite::types::ValueRef::Blob(_) => "<blob>".to_owned(),
-                rusqlite::types::ValueRef::Null => "<null>".to_owned(),
-            };
+            let session_id = raw_session_id(row)?;
             let raw = RawSessionRow::from_row(row).map_err(StoreError::from);
             raw_rows.push((session_id, raw));
         }
@@ -84,7 +220,12 @@ impl SessionStore {
                 .and_then(|()| raw_result.and_then(|raw| decode_session_row(raw, &id)));
             let active = (|| {
                 canonical_uuid(&id)?;
-                check_lock_active(&self.locks_dir, &id)
+                let lock_name = format!("{id}.lock");
+                if lock_names.contains(std::ffi::OsStr::new(&lock_name)) {
+                    check_lock_active(&self.locks_dir, &id)
+                } else {
+                    Ok(false)
+                }
             })();
             result.push(ListedSession {
                 conversation_id: id,
@@ -357,4 +498,25 @@ impl SessionStore {
             StoreError::InvalidDatabase(format!("forked session {new_id} missing after commit"))
         })
     }
+}
+
+fn raw_session_id(row: &rusqlite::Row<'_>) -> Result<String, StoreError> {
+    Ok(match row.get_ref(0)? {
+        rusqlite::types::ValueRef::Text(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        rusqlite::types::ValueRef::Integer(n) => n.to_string(),
+        rusqlite::types::ValueRef::Real(r) => r.to_string(),
+        rusqlite::types::ValueRef::Blob(_) => "<blob>".to_owned(),
+        rusqlite::types::ValueRef::Null => "<null>".to_owned(),
+    })
+}
+
+fn escape_like_prefix(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }

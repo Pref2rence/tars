@@ -3832,3 +3832,115 @@ fn workspace_repair_preferences_persist_revoke_canonicalize_and_fail_closed_on_t
     store.set_workspace_auto_repair(&ws, false).unwrap();
     assert!(!store.is_workspace_auto_repair_enabled(&ws).unwrap());
 }
+
+#[test]
+fn list_summaries_and_resolve_selector_match_semantics_without_context_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+
+    assert!(store.list_summaries().unwrap().is_empty());
+    assert!(matches!(
+        store.resolve_selector("latest").unwrap(),
+        SelectorResolution::NotFound
+    ));
+
+    let id_old = "dead0001-0000-7000-8000-000000000001";
+    let id_new = "dead0002-0000-7000-8000-000000000002";
+    let id_corrupt = "dead0003-0000-7000-8000-000000000003";
+
+    for (id, text, ts) in [
+        (id_old, "old", 1_000_u64),
+        (id_new, "new", 2_000_u64),
+        (id_corrupt, "corrupt", 3_000_u64),
+    ] {
+        let writer = store.acquire_writer(id).unwrap();
+        let commit = PreparedCommit::new(
+            None,
+            SavedSessionRecord::new(
+                id.into(),
+                Uuid::now_v7().to_string(),
+                None,
+                definition(),
+                context(text),
+                None,
+                None,
+                ts,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        writer.commit(&commit).unwrap();
+    }
+
+    // Corrupt `id_corrupt` (newest) both JSON-wise and timestamp-wise;
+    // list_summaries must isolate the error and `latest` must skip it.
+    {
+        let conn = schema::open_read_write(store.db_path()).unwrap();
+        conn.execute(
+            "UPDATE agents SET context_json = 'broken json' WHERE session_id = ?1",
+            params![id_corrupt],
+        )
+        .unwrap();
+    }
+
+    // Hold an active lock on `id_old`.
+    let _active_lock = store.acquire_writer(id_old).unwrap();
+
+    let summaries = store.list_summaries().unwrap();
+    assert_eq!(summaries.len(), 3);
+    let old_summary = summaries
+        .iter()
+        .find(|item| item.conversation_id == id_old)
+        .unwrap();
+    assert!(old_summary.record.as_ref().unwrap().block_count >= 1);
+    assert!(*old_summary.active.as_ref().unwrap());
+
+    let new_summary = summaries
+        .iter()
+        .find(|item| item.conversation_id == id_new)
+        .unwrap();
+    assert!(new_summary.record.is_ok());
+    assert!(!(*new_summary.active.as_ref().unwrap()));
+
+    let corrupt_summary = summaries
+        .iter()
+        .find(|item| item.conversation_id == id_corrupt)
+        .unwrap();
+    assert!(matches!(corrupt_summary.record, Err(StoreError::Json(_))));
+
+    // Exact lookup returns even corrupt ID.
+    assert!(matches!(
+        store.resolve_selector(id_corrupt).unwrap(),
+        SelectorResolution::Matched(ref matched) if matched == id_corrupt
+    ));
+    // "latest" skips corrupt newest row and picks id_new.
+    assert!(matches!(
+        store.resolve_selector("latest").unwrap(),
+        SelectorResolution::Matched(ref matched) if matched == id_new
+    ));
+    // Case-insensitive unique prefix resolves cleanly.
+    assert!(matches!(
+        store.resolve_selector("DEAD0002").unwrap(),
+        SelectorResolution::Matched(ref matched) if matched == id_new
+    ));
+    // Shared ambiguous prefix sorts valid descending updated_at_ms first, corrupt last.
+    match store.resolve_selector("dead").unwrap() {
+        SelectorResolution::Ambiguous {
+            total_matches,
+            candidates,
+        } => {
+            assert_eq!(total_matches, 3);
+            assert_eq!(candidates.len(), 3);
+            assert_eq!(candidates[0].conversation_id, id_new);
+            assert_eq!(candidates[1].conversation_id, id_old);
+            assert_eq!(candidates[2].conversation_id, id_corrupt);
+            assert!(candidates[2].record.is_err());
+        }
+        other => panic!("expected Ambiguous, got {other:?}"),
+    }
+    // Escaped LIKE metacharacters must not act as wildcards.
+    assert!(matches!(
+        store.resolve_selector("%").unwrap(),
+        SelectorResolution::NotFound
+    ));
+}

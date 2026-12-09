@@ -15,9 +15,10 @@ pub use tars_store_sqlite::{
     MAX_RECORD_BYTES, MAX_SESSION_TITLE_CHARS, NewAgentRow, NewCheckpointCommit,
     OperationTerminalUpdate, OutboxCommitRequest, OutboxCommitResult, PendingWriterKind,
     PreparedCommit, PromptHistoryItem, ReadAgentPage, RecordMetadata, ReopenReconcileSummary,
-    SavedSessionRecord, SessionStore, SqliteMediaBlobRepository, StoreError, StoredAgentRow,
-    StoredCheckpoint, StoredCheckpointFile, StoredOperationRow, TrustedWorkspaceFolder,
-    WireSessionUsage, Writer, read_legacy_v2_4, sha256_hex, validate_session_title,
+    SavedSessionRecord, SelectorResolution, SessionStore, SqliteMediaBlobRepository, StoreError,
+    StoredAgentRow, StoredCheckpoint, StoredCheckpointFile, StoredOperationRow,
+    TrustedWorkspaceFolder, WireSessionUsage, Writer, read_legacy_v2_4, sha256_hex,
+    validate_session_title,
 };
 
 #[cfg(test)]

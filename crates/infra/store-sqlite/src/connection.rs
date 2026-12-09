@@ -7,6 +7,8 @@ use crate::types::{
     AdmitOperationOutcome, AdmitOperationRequest, OutboxCommitRequest, OutboxCommitResult,
 };
 use rusqlite::Connection;
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +16,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
+use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
 
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
@@ -168,6 +171,50 @@ pub struct ListedSession {
     pub record: Result<SavedSessionRecord, StoreError>,
     /// Whether an active writer currently holds this session's advisory lock.
     pub active: Result<bool, StoreError>,
+}
+
+/// Lightweight validated session metadata decoded without parsing full `Context` ASTs.
+#[derive(Debug, Clone)]
+pub struct SavedSessionSummaryRecord {
+    /// Immutable execution definition frozen when the session opened.
+    pub definition: SessionDefinition,
+    /// Active runtime model/profile override when switched from the definition.
+    pub model_override: Option<SessionModelOverride>,
+    /// Current validated persistent revision.
+    pub revision: u64,
+    /// Number of Context blocks in the saved entry-agent context.
+    pub block_count: usize,
+    /// Derived or explicit human-readable session title.
+    pub title: Option<String>,
+    /// Last-activity timestamp in Unix epoch milliseconds.
+    pub updated_at_ms: u64,
+}
+
+/// Summary of one session produced by [`SessionStore::list_summaries`].
+#[derive(Debug)]
+pub struct ListedSessionSummary {
+    /// Canonical session conversation UUID.
+    pub conversation_id: String,
+    /// Validated summary metadata or per-row store error.
+    pub record: Result<SavedSessionSummaryRecord, StoreError>,
+    /// Whether an active writer currently holds this session's advisory lock.
+    pub active: Result<bool, StoreError>,
+}
+
+/// Result of resolving a CLI/app session selector directly against SQLite.
+#[derive(Debug)]
+pub enum SelectorResolution {
+    /// Selector resolved unambiguously to this canonical/raw session ID.
+    Matched(String),
+    /// No persisted session matched the selector.
+    NotFound,
+    /// Multiple sessions matched the case-insensitive prefix (up to 5 top candidates).
+    Ambiguous {
+        /// Total number of matching sessions before truncating to 5 candidates.
+        total_matches: usize,
+        /// Top candidates ordered by valid-first, descending `updated_at_ms`, then ID.
+        candidates: Vec<ListedSessionSummary>,
+    },
 }
 
 /// Kind of unconfirmed commit currently staged on [`Writer`].
@@ -365,6 +412,19 @@ pub(crate) fn open_lock(locks_dir: &Path, id: &str) -> Result<File, StoreError> 
         .create(true)
         .truncate(false)
         .open(lock_path(locks_dir, id))?)
+}
+
+pub(crate) fn existing_lock_names(locks_dir: &Path) -> Result<HashSet<OsString>, StoreError> {
+    let entries = match fs::read_dir(locks_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut names = HashSet::new();
+    for entry in entries {
+        names.insert(entry?.file_name());
+    }
+    Ok(names)
 }
 
 pub(crate) fn check_lock_active(locks_dir: &Path, id: &str) -> Result<bool, StoreError> {

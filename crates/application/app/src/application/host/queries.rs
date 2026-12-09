@@ -14,7 +14,7 @@ impl SessionHost {
             .store
             .clone()
             .ok_or(ApplicationError::StoreUnavailable)?;
-        let listed = saving::io(&self.inner, move || store.list()).await?;
+        let listed = saving::io(&self.inner, move || store.list_summaries()).await?;
         Ok(listed
             .into_iter()
             .map(|item| {
@@ -26,7 +26,7 @@ impl SessionHost {
                     record: item
                         .record
                         .map(|record| SavedSessionSummary {
-                            block_count: record.context.blocks().len(),
+                            block_count: record.block_count,
                             definition: record.definition,
                             model_override: record.model_override,
                             revision: record.revision,
@@ -47,17 +47,67 @@ impl SessionHost {
         &self,
         selector: &str,
     ) -> Result<ConversationId, SessionSelectorError> {
-        if selector.trim().is_empty() {
+        let trimmed = selector.trim();
+        if trimmed.is_empty() {
             return Err(SessionSelectorError::EmptySelector);
         }
-        let listings = self.list().await.map_err(|err| match err {
-            ApplicationError::StoreUnavailable => SessionSelectorError::StoreUnavailable,
-            ApplicationError::Store(store_err) => SessionSelectorError::Store(store_err),
-            other => SessionSelectorError::Store(Arc::new(
-                crate::store::StoreError::InvalidDatabase(other.to_string()),
-            )),
-        })?;
-        resolve_session_selector_from_listings(selector, &listings)
+        let store = self
+            .inner
+            .store
+            .clone()
+            .ok_or(SessionSelectorError::StoreUnavailable)?;
+        let owned_selector = trimmed.to_owned();
+        let resolution = saving::io(&self.inner, move || store.resolve_selector(&owned_selector))
+            .await
+            .map_err(|err| match err {
+                ApplicationError::StoreUnavailable => SessionSelectorError::StoreUnavailable,
+                ApplicationError::Store(store_err) => SessionSelectorError::Store(store_err),
+                other => SessionSelectorError::Store(Arc::new(
+                    crate::store::StoreError::InvalidDatabase(other.to_string()),
+                )),
+            })?;
+        match resolution {
+            crate::store::SelectorResolution::Matched(id) => Ok(ConversationId::from(id)),
+            crate::store::SelectorResolution::NotFound => Err(SessionSelectorError::NotFound {
+                selector: trimmed.to_owned(),
+            }),
+            crate::store::SelectorResolution::Ambiguous {
+                total_matches,
+                candidates,
+            } => {
+                let candidates = candidates
+                    .into_iter()
+                    .map(|item| {
+                        let short_id = item.conversation_id.chars().take(8).collect();
+                        let conversation_id = ConversationId::from(item.conversation_id);
+                        match item.record {
+                            Ok(rec) => SessionCandidate {
+                                conversation_id,
+                                short_id,
+                                title: rec.title,
+                                model: rec
+                                    .definition
+                                    .with_model_override(rec.model_override.as_ref())
+                                    .model,
+                                updated_at_ms: rec.updated_at_ms,
+                            },
+                            Err(_) => SessionCandidate {
+                                conversation_id,
+                                short_id,
+                                title: None,
+                                model: "(corrupt)".to_owned(),
+                                updated_at_ms: 0,
+                            },
+                        }
+                    })
+                    .collect();
+                Err(SessionSelectorError::Ambiguous {
+                    selector: trimmed.to_owned(),
+                    total_matches,
+                    candidates,
+                })
+            }
+        }
     }
 
     /// Inspect one saved session record read-only without resolving credentials,
