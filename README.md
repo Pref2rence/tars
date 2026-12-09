@@ -22,7 +22,7 @@
 
 **Lighter agent shapes your heavier ambition.**
 
-TARS is a fast, lightweight AI agent written in Rust and shipped as a single native binary—no Node.js, Python, or Bun runtime required. Built on [`causa`](https://crates.io/crates/causa) (`0.3`), it starts instantly with minimal memory overhead, pairing a responsive terminal UI with a scriptable headless CLI, native OS sandboxing, and durable sessions out of the box. *(Early-stage development, `v0.3.1`.)*
+TARS is a fast, lightweight AI agent written in Rust and shipped as a single native binary—no Node.js, Python, or Bun runtime required. Built on [`causa`](https://crates.io/crates/causa) (`0.3`), it starts instantly with minimal memory overhead, pairing a responsive terminal UI with a scriptable headless CLI, native OS sandboxing, and durable sessions out of the box. *(Early-stage development, `v0.3.2`.)*
 
 ## Highlights
 
@@ -60,7 +60,7 @@ Upgrade an existing installation in place with `tars update` (add `--yes` to ski
 Pass flags after `sh -s --` (installs into `~/.local/bin` by default without editing shell rc files, verifying `SHA256SUMS.txt` automatically):
 
 ```sh
-curl -fsSL https://tars.inceptae.com/install.sh | sh -s -- --version v0.3.1 --install-dir ~/.local/bin
+curl -fsSL https://tars.inceptae.com/install.sh | sh -s -- --version v0.3.2 --install-dir ~/.local/bin
 ```
 
 Supported targets:
@@ -71,7 +71,7 @@ Manual verification:
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing   # macOS (use sha256sum on Linux)
-gh attestation verify tars-v0.3.1-<target>.tar.gz --repo Pref2rence/tars
+gh attestation verify tars-v0.3.2-<target>.tar.gz --repo Pref2rence/tars
 ```
 
 </details>

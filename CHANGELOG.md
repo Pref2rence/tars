@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-10
+
+### Added
+
+- **Website & brand identity**: Hosted `install.sh` on `tars.inceptae.com` (`ad85af6`) and added the TARS horizon brand identity, icon kit, and README banners (`614736f`, `2f2667f`, `5baa0d7`).
+
+### Changed
+
+- **Deferred sandbox probe & external tool resolution on startup (`eed42c7`)**: Added `LazySandbox` with zero-spawn `preflight()` checks, replaced external `cat`/`grep`/`head` in sandbox probes with POSIX shell builtins, and added `ExternalTools::deferred`, reducing `tools-on` cold-start `t_first_request` p50 from `53.28 ms` to `7.52 ms` (`-85.9%`).
+- **SQL-backed session selector resolution & summary listing (`451902d`)**: Added `SessionStore::resolve_selector` (exact PK lookup, early-stop `latest`, escaped `LIKE` prefix) and JSON1-backed `list_summaries`, making `--resume` `O(1)` across multi-session SQLite stores (`17.63 -> 8.68 ms`, RSS `20.59 -> 16.75 MiB` at 200 sessions).
+- **Lower long-session memory amplification (`a1ffb3f`)**: Added zero-DOM fast path in `tars_context::material::vocabulary::decode`, `SessionStore::list_child_agents`, zero-clone `opening::initialize` / `read_saved_history`, and streaming SHA-256 `RecordFingerprint` in `WriterState` (`snapshot_clones == 0`), cutting 200K-token `--resume` RSS scaling delta by `24.0%` and `session history --json` Peak RSS by `27.4%`.
+
+### Fixed
+
+- **Multi-agent wakeup & debounce latency (`563a626`, `f3c9178`)**: Dropped the idle `Notify::notified()` waiter before entering `sibling_debounce` (eliminating the 50 ms bimodal wakeup tail on final sibling completion) and closed a transient completion/wakeup race in `supervisor`.
+- **Blocking worker progress delivery (`2cb06f7`)**: Emitted returned progress after a blocking worker completes.
+
 ## [0.3.1] - 2026-12-09
 
 ### Added

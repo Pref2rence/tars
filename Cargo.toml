@@ -4,7 +4,7 @@ members = ["crates/kernel", "crates/domain/catalog", "crates/domain/governance",
 default-members = ["crates/interfaces/cli"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.96"
 publish = false
