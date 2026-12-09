@@ -13,19 +13,26 @@
   <a href="rust-toolchain.toml"><img alt="Rust 1.96+" src="https://img.shields.io/badge/rust-1.96%2B-orange.svg"></a>
 </p>
 
-**A fast and lightweight AI Agent written in Rust.**
+<p align="center">
+  <a href="https://tars.inceptae.com">Website</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="docs/README.md">Docs</a>
+</p>
 
-TARS ships as a single native `tars` binary built on [`causa`](https://crates.io/crates/causa) (`0.3`), combining a responsive terminal UI with a scriptable headless CLI (`-p`, `run`, `session`, `auth`, `mcp`, `trust`, `tools`, `doctor`, `completions`, `update`). Currently in early-stage development (`v0.3.1`).
+**Lighter agent shapes your heavier ambition.**
 
-## Why TARS?
+TARS is a single-binary AI agent written in safe Rust (`#![deny(unsafe_code)]`) on [`causa`](https://crates.io/crates/causa) (`0.3`). It pairs a responsive terminal UI with a scriptable headless CLI—shipping with fail-closed OS sandboxing, `0600` credential isolation, and crash-safe SQLite sessions out of the box. *(Early-stage development, `v0.3.1`.)*
 
-- **Compact binary, low memory footprint:** Self-contained native Rust executable (`#![deny(unsafe_code)]`) with no Node.js, Python, or Bun runtime—giving fast startup and minimal RAM overhead.
-- **Native sandboxing & secret isolation:** Enforces macOS Seatbelt and Linux Bubblewrap (`bwrap` + `seccomp-BPF`), permission modes, read-before-write guards, and a `0600` credential store blocked inside the sandbox.
-- **Reliable persistence & rewind:** SQLite-backed sessions with advisory file locks, interrupted-turn repair, and turn-level `/diff` and `/rewind` checkpoints.
-- **Long-horizon context & tool orchestration:** Automatic output spilling, zero-LLM micro-compaction, summary chains, prompt caching, and an opt-in JS sandbox (`run_code`) to batch read-only tool calls in one turn.
-- **Multi-protocol, multimodal & multi-agent:** Supports OpenAI, Anthropic, and custom endpoints, image inputs, MCP servers, and scoped sub-agents.
+## Highlights
 
-## Positioning
+- **Single native binary, minimal footprint:** Zero Node.js, Python, or Bun runtime—fast cold starts and low memory overhead.
+- **Fail-closed OS sandboxing:** Enforces macOS Seatbelt and Linux Bubblewrap (`bwrap` + `seccomp-BPF`), permission modes, read-before-write guards, and an isolated `0600` credential store blocked inside the sandbox.
+- **Durable sessions & rewind:** Embedded SQLite WAL with advisory file locks, interrupted-turn crash repair, and turn-level `/diff` and `/rewind` checkpoints.
+- **Long-horizon context & tool batching:** Automatic output spilling, zero-LLM micro-compaction, summary chains, prompt caching, and an opt-in QuickJS sandbox (`run_code`) to batch read-only tool calls in one turn.
+- **Multi-protocol, multimodal & multi-agent:** OpenAI, Anthropic, and custom endpoints, image inputs, MCP servers, and scoped sub-agents.
+
+## How TARS compares
 
 | Dimension | TARS | Typical TS / Python CLI Agents |
 | --- | --- | --- |
@@ -108,7 +115,7 @@ tars -p -c "Follow up on the previous turn"
 tars doctor --json
 ```
 
-See the **[CLI reference](docs/cli.md)** for `tars -p`, `run`, `session`, `auth`, `mcp`, `trust`, `tools`, `doctor`, and `completions`.
+See the **[CLI reference](docs/cli.md)** for `tars -p`, `run`, `session`, `auth`, `mcp`, `trust`, `tools`, `doctor`, `completions`, and `update`.
 
 > [!NOTE]
 > `search_text` uses external `rg` (ripgrep >= 14), never downloaded silently. Check or install the verified binary via `tars tools status` and `tars tools install rg`.
@@ -136,6 +143,14 @@ See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodolog
 | Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Unverified (not in CI) |
 | Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Not yet implemented |
 | Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | Fail-closed (no backend yet) |
+
+## Documentation
+
+- **[TUI guide](docs/tui.md)** — Interactive shortcuts, `/provider`, `/model`, `/diff`, and `/rewind`
+- **[CLI reference](docs/cli.md)** — Headless mode (`-p`), subcommands, and scripting
+- **[Configuration](docs/configuration.md)** — `config.toml`, profiles, credentials, and MCP setup
+- **[Workspace tools & sandbox](docs/workspace-tools.md)** — Seatbelt / `bwrap` boundaries and `run_code`
+- **[Session lifecycle](docs/session-lifecycle.md)** — SQLite WAL persistence, locking, and crash repair
 
 ## Contributing
 
