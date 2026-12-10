@@ -135,6 +135,17 @@ impl CommandRuntime {
         Self::build(root, settings, LazySandbox::platform(), storage)
     }
 
+    /// Bind a command runtime reusing a shared [`LazySandbox`] handle.
+    pub fn bind_with_shared_sandbox(
+        workspace_root: &Path,
+        settings: CommandSettings,
+        sandbox: LazySandbox,
+        storage: Option<PathBuf>,
+    ) -> Result<Arc<Self>, CommandBindError> {
+        let root = std::fs::canonicalize(workspace_root).map_err(CommandBindError::Workspace)?;
+        Self::build(root, settings, sandbox, storage)
+    }
+
     /// Bind a command runtime using an injected sandbox probe result (tests only).
     #[cfg(any(test, feature = "test-support"))]
     pub fn bind_with_sandbox(

@@ -693,3 +693,66 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
         assert!(!format!("{err:?}").contains(secret));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn shared_sandbox_is_reused_by_command_and_search_runtimes() {
+    use crate::definition::{CommandSettings, WorkspaceTool};
+    use crate::sandbox::test_support::RecordingBackend;
+    use crate::sandbox::{BackendId, BackendReport, Capability, LazySandbox, Sandbox};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let report = BackendReport::new(
+        BackendId::RECORDING,
+        Capability::Full,
+        Capability::Full,
+        Capability::Full,
+        Capability::Full,
+        Capability::Full,
+    );
+    let sandbox =
+        Arc::new(Sandbox::open_with(Box::new(RecordingBackend::available(report))).unwrap());
+    let shared = LazySandbox::from_result(Ok(sandbox.clone()));
+
+    let mut def = definition();
+    def.workspace_root = Some(root);
+    def.tools = vec![WorkspaceTool::RunCommand, WorkspaceTool::SearchText];
+    def.command = Some(CommandSettings::default());
+
+    let bound = super::workspace_binding::bind_workspace_tools(
+        &def,
+        def.effective_command_settings(),
+        crate::tools::ToolResources::new(16),
+        None,
+        None,
+        Some(shared.clone()),
+        None,
+        None,
+        "agent-1",
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let bound_sandbox = bound.lazy_sandbox.expect("shared lazy sandbox surfaced");
+    assert!(bound_sandbox.is_probed());
+    assert!(Arc::ptr_eq(bound_sandbox.get_or_probe().unwrap(), &sandbox));
+    let cmd_sandbox = bound
+        .workspace_tools
+        .as_ref()
+        .and_then(|wt| wt.command_runtime())
+        .expect("command runtime bound")
+        .shared_sandbox();
+    assert!(Arc::ptr_eq(cmd_sandbox.get_or_probe().unwrap(), &sandbox));
+    let search_sandbox = bound
+        .search_runtime
+        .as_ref()
+        .expect("search runtime bound")
+        .shared_sandbox();
+    assert!(Arc::ptr_eq(
+        search_sandbox.get_or_probe().unwrap(),
+        &sandbox
+    ));
+}

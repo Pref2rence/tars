@@ -561,6 +561,10 @@ pub(super) async fn assembled(
         Some(tools) => base.with_external_tools(tools),
         None => base,
     };
+    let base = match host.shared_sandbox.clone() {
+        Some(sandbox) => base.with_shared_sandbox(sandbox),
+        None => base,
+    };
     #[cfg(test)]
     let base = if definition.effective_command_settings().is_some() {
         let sandbox = host

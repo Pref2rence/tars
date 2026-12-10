@@ -22,6 +22,7 @@ pub(crate) fn bind_workspace_tools(
     tools: Arc<ToolResources>,
     storage: Option<&Path>,
     external_tools: Option<&ExternalTools>,
+    shared_sandbox: Option<crate::sandbox::LazySandbox>,
     media_vault: Option<Arc<crate::media::MediaVault>>,
     background_shells: Option<Arc<crate::tools::BackgroundShellRegistry>>,
     effective_agent_id: &str,
@@ -62,13 +63,32 @@ pub(crate) fn bind_workspace_tools(
                 sandbox,
                 storage.map(Path::to_path_buf),
             ),
+            None => match shared_sandbox.clone() {
+                Some(sandbox) => crate::tools::CommandRuntime::bind_with_shared_sandbox(
+                    root,
+                    settings,
+                    sandbox,
+                    storage.map(Path::to_path_buf),
+                ),
+                None => crate::tools::CommandRuntime::bind(
+                    root,
+                    settings,
+                    storage.map(Path::to_path_buf),
+                ),
+            },
+        };
+        #[cfg(not(test))]
+        let command = match shared_sandbox.clone() {
+            Some(sandbox) => crate::tools::CommandRuntime::bind_with_shared_sandbox(
+                root,
+                settings,
+                sandbox,
+                storage.map(Path::to_path_buf),
+            ),
             None => {
                 crate::tools::CommandRuntime::bind(root, settings, storage.map(Path::to_path_buf))
             }
         };
-        #[cfg(not(test))]
-        let command =
-            crate::tools::CommandRuntime::bind(root, settings, storage.map(Path::to_path_buf));
         let command =
             command.map_err(|error| AssemblyError::CommandUnavailable(error.to_string()))?;
         // Creating a session fails closed without a backend; reopening may
@@ -110,9 +130,15 @@ pub(crate) fn bind_workspace_tools(
                 external_tools,
                 cmd.shared_sandbox(),
             ),
-            (None, None) => {
-                crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools)
-            }
+            (None, None) => match shared_sandbox {
+                Some(sandbox) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                    workspace.clone(),
+                    root,
+                    external_tools,
+                    sandbox,
+                ),
+                None => crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
+            },
         };
         #[cfg(not(test))]
         let bound = match command.as_ref() {
@@ -122,7 +148,15 @@ pub(crate) fn bind_workspace_tools(
                 external_tools,
                 cmd.shared_sandbox(),
             ),
-            None => crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
+            None => match shared_sandbox {
+                Some(sandbox) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                    workspace.clone(),
+                    root,
+                    external_tools,
+                    sandbox,
+                ),
+                None => crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
+            },
         };
         Some(bound.map_err(|error| AssemblyError::SearchUnavailable(error.to_string()))?)
     } else {

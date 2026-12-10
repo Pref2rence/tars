@@ -566,3 +566,65 @@ async fn auto_with_corrupted_managed_binary_fails_closed_instead_of_using_path()
             .is_some_and(|r| r.contains("SHA-256"))
     );
 }
+
+#[tokio::test]
+async fn startup_sandbox_probe_is_attached_to_session_host() {
+    use tars_app::sandbox::LazySandbox;
+
+    struct ProbingBackend {
+        tools: ToolCheck,
+        lazy: LazySandbox,
+    }
+
+    impl StartupBackend for ProbingBackend {
+        fn sandbox(&self) -> SandboxCheck {
+            SandboxCheck {
+                available: false,
+                detail: "test probe".to_owned(),
+            }
+        }
+
+        fn sandbox_probe(
+            &self,
+        ) -> (
+            SandboxCheck,
+            Option<tars_app::sandbox::SandboxStatus>,
+            Option<LazySandbox>,
+        ) {
+            let status = self.lazy.status();
+            (
+                SandboxCheck {
+                    available: status.is_available(),
+                    detail: status.brief(),
+                },
+                Some(status),
+                Some(self.lazy.clone()),
+            )
+        }
+
+        fn tools(&self) -> ToolCheck {
+            self.tools.clone()
+        }
+
+        fn install(&self) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let lazy = LazySandbox::platform();
+    let backend = Arc::new(ProbingBackend {
+        tools: system_unavailable(dir.path()),
+        lazy,
+    });
+    let mut app = app(dir.path());
+    app.set_startup_backend(backend);
+    assert!(app.host.shared_sandbox().is_none());
+    app.begin_startup();
+    until(&mut app, |app| app.startup.is_none()).await;
+    let attached = app
+        .host
+        .shared_sandbox()
+        .expect("startup lazy sandbox attached to session host");
+    assert!(!attached.is_probed());
+}

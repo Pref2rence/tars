@@ -102,6 +102,9 @@ impl SessionCoordinator {
         if let Some(tools) = self.host.external_tools.clone() {
             resources = resources.with_external_tools(tools);
         }
+        if let Some(sandbox) = self.host.shared_sandbox.clone() {
+            resources = resources.with_shared_sandbox(sandbox);
+        }
         if can_delegate {
             let extra = crate::collaboration::collaboration_tools(
                 crate::collaboration::CollaborationContext::for_child(

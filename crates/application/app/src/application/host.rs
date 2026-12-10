@@ -36,6 +36,8 @@ pub(super) struct HostInner {
     pub tool_resources: Arc<crate::tools::ToolResources>,
     /// Process-wide external-tool check, when the entry point resolved one.
     pub external_tools: Option<crate::external_tools::ExternalTools>,
+    /// Process-wide sandbox handle shared across sessions, subagents, and user shells.
+    pub shared_sandbox: Option<crate::sandbox::LazySandbox>,
     pub snapshot_clones: Arc<std::sync::atomic::AtomicU64>,
     pub external_hosts: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -107,6 +109,21 @@ impl SessionHost {
             .external_tools = Some(tools);
         self
     }
+    /// Attach a process-wide [`crate::sandbox::LazySandbox`] handle shared across sessions,
+    /// subagents, and on-demand user shells bound by this host.
+    #[must_use]
+    pub fn with_shared_sandbox(mut self, sandbox: crate::sandbox::LazySandbox) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("shared sandbox is attached before the host is cloned")
+            .shared_sandbox = Some(sandbox);
+        self
+    }
+
+    /// Return the process-wide [`crate::sandbox::LazySandbox`] handle, if one was attached.
+    pub fn shared_sandbox(&self) -> Option<&crate::sandbox::LazySandbox> {
+        self.inner.shared_sandbox.as_ref()
+    }
+
     /// Attach an optional isolated credentials store file path (`credentials.toml`).
     ///
     /// By default no credentials file is read, keeping tests and unconfigured
@@ -206,6 +223,7 @@ impl SessionHost {
                 io: Arc::new(Semaphore::new(options.max_storage_operations)),
                 tool_resources: crate::tools::ToolResources::new(16),
                 external_tools: None,
+                shared_sandbox: None,
                 options,
                 runtime_config: RwLock::new(runtime_config),
                 external_hosts: std::sync::atomic::AtomicUsize::new(1),

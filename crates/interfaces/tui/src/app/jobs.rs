@@ -167,6 +167,7 @@ pub(super) enum Message {
     StartupSandbox(
         super::startup::SandboxCheck,
         Option<tars_app::sandbox::SandboxStatus>,
+        Option<tars_app::sandbox::LazySandbox>,
     ),
     /// The startup tool check (or its re-resolve after an installation) finished.
     StartupTools(super::startup::ToolCheck),
@@ -496,7 +497,7 @@ impl App {
             | Message::Retried(_, _)
             | Message::Exported(_, _)
             | Message::MarkdownExported { .. }) => self.complete_work(m),
-            Message::StartupSandbox(check, raw) => self.startup_sandbox(check, raw),
+            Message::StartupSandbox(check, raw, lazy) => self.startup_sandbox(check, raw, lazy),
             Message::StartupTools(check) => self.startup_tools(check),
             Message::StartupInstalled(result) => self.startup_installed(result),
             m @ (Message::DoctorLoaded(_)

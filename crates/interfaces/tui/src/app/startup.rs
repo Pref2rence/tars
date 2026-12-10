@@ -29,7 +29,7 @@ use tars_app::{
     external_tools::{
         ExternalTools, RIPGREP_VERSION, ToolSource, ToolStatus, install_managed_rg, ripgrep_asset,
     },
-    sandbox::{Sandbox, SandboxStatus},
+    sandbox::{LazySandbox, SandboxStatus},
 };
 use tokio::time::Instant as TokioInstant;
 
@@ -83,6 +83,12 @@ pub(crate) trait StartupBackend: Send + Sync {
     fn sandbox_report(&self) -> (SandboxCheck, Option<SandboxStatus>) {
         (self.sandbox(), None)
     }
+    /// Probe the platform sandbox, optionally returning both the raw status and
+    /// a reusable [`LazySandbox`] handle for all sessions on this host.
+    fn sandbox_probe(&self) -> (SandboxCheck, Option<SandboxStatus>, Option<LazySandbox>) {
+        let (check, status) = self.sandbox_report();
+        (check, status, None)
+    }
     /// Resolve the external tools. Blocking; called from a blocking task.
     fn tools(&self) -> ToolCheck;
     /// Download and install the managed tool after an explicit yes.
@@ -106,11 +112,15 @@ impl StartupBackend for ProcessBackend {
     }
 
     fn sandbox_report(&self) -> (SandboxCheck, Option<SandboxStatus>) {
-        let status = match Sandbox::open() {
-            Ok(sandbox) => SandboxStatus::Available(sandbox.report().clone()),
-            Err(error) => SandboxStatus::Unavailable(error),
-        };
-        (SandboxCheck::of(&status), Some(status))
+        let (check, status, _) = self.sandbox_probe();
+        (check, status)
+    }
+
+    fn sandbox_probe(&self) -> (SandboxCheck, Option<SandboxStatus>, Option<LazySandbox>) {
+        let lazy = LazySandbox::platform();
+        let _ = lazy.get_or_probe();
+        let status = lazy.status();
+        (SandboxCheck::of(&status), Some(status), Some(lazy))
     }
 
     fn tools(&self) -> ToolCheck {
@@ -150,6 +160,7 @@ pub(crate) struct Startup {
     phase: Phase,
     sandbox: Option<SandboxCheck>,
     sandbox_status: Option<SandboxStatus>,
+    lazy_sandbox: Option<LazySandbox>,
     tools: Option<ToolCheck>,
     guard: GuardWindow,
     deadline: TokioInstant,
@@ -162,6 +173,7 @@ impl Startup {
             phase: Phase::Checking,
             sandbox: None,
             sandbox_status: None,
+            lazy_sandbox: None,
             tools: None,
             guard: GuardWindow::new(),
             deadline: TokioInstant::now() + timeout,
@@ -257,10 +269,10 @@ impl App {
         self.dirty = true;
         let backend = self.startup_backend.clone();
         self.spawn_job(None, JobKind::Startup, async move {
-            let (check, raw) = blocking(move || backend.sandbox_report())
+            let (check, raw, lazy) = blocking(move || backend.sandbox_probe())
                 .await
                 .expect("startup check task");
-            Message::StartupSandbox(check, raw)
+            Message::StartupSandbox(check, raw, lazy)
         });
         self.spawn_tools_check();
     }
@@ -391,12 +403,18 @@ impl App {
     }
 
     /// The sandbox check finished.
-    pub(super) fn startup_sandbox(&mut self, check: SandboxCheck, raw: Option<SandboxStatus>) {
+    pub(super) fn startup_sandbox(
+        &mut self,
+        check: SandboxCheck,
+        raw: Option<SandboxStatus>,
+        lazy: Option<LazySandbox>,
+    ) {
         let Some(startup) = self.startup.as_mut() else {
             return;
         };
         startup.sandbox = Some(check);
         startup.sandbox_status = raw;
+        startup.lazy_sandbox = lazy;
         self.startup_decide();
     }
 
@@ -536,19 +554,28 @@ impl App {
         };
         self.sandbox = startup.sandbox;
         self.sandbox_status = startup.sandbox_status;
-        if let Some(ToolCheck { tools, .. }) = startup.tools {
+        let tools = startup.tools.map(|check| check.tools);
+        let lazy_sandbox = startup.lazy_sandbox;
+        if tools.is_some() || lazy_sandbox.is_some() {
             let user_rules_path = self
                 .options
                 .config
                 .config_dir()
                 .map(|dir| dir.join("permissions.toml"));
-            self.host = tars_app::application::SessionHost::new(Some(self.options.store.clone()))
-                .with_external_tools(tools.clone())
-                .with_user_rules_path(user_rules_path)
-                .with_credentials_path(self.credentials_path.clone())
-                .with_model_profiles(self.options.config.model_profiles())
-                .with_ask_user_enabled(true);
-            self.external_tools = Some(tools);
+            let mut host =
+                tars_app::application::SessionHost::new(Some(self.options.store.clone()))
+                    .with_user_rules_path(user_rules_path)
+                    .with_credentials_path(self.credentials_path.clone())
+                    .with_model_profiles(self.options.config.model_profiles())
+                    .with_ask_user_enabled(true);
+            if let Some(tools) = tools {
+                host = host.with_external_tools(tools.clone());
+                self.external_tools = Some(tools);
+            }
+            if let Some(sandbox) = lazy_sandbox {
+                host = host.with_shared_sandbox(sandbox);
+            }
+            self.host = host;
         }
         self.search_reason = reason;
         self.dirty = true;

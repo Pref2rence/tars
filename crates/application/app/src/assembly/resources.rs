@@ -36,6 +36,8 @@ pub(crate) struct SessionResources {
     pub(crate) model_override: Option<SessionModelOverride>,
     /// Process-wide external-tool check used to bind the search runtime.
     pub(crate) external_tools: Option<ExternalTools>,
+    /// Process-wide sandbox handle reused across sessions when pre-probed.
+    pub(crate) shared_sandbox: Option<crate::sandbox::LazySandbox>,
     /// Initial session-wide usage statistics restored from a saved record.
     pub(crate) initial_usage: Option<crate::usage::SessionUsage>,
     /// Initial persisted prompt-size anchor restored when reopening a saved session.
@@ -92,6 +94,7 @@ impl SessionResources {
             compact_threshold: None,
             persistent: false,
             external_tools: None,
+            shared_sandbox: None,
             initial_usage: None,
             initial_prompt_anchor: None,
             skill_registry: None,
@@ -123,6 +126,12 @@ impl SessionResources {
     /// Bind the search runtime with the process-wide external-tool check.
     pub(crate) fn with_external_tools(mut self, tools: ExternalTools) -> Self {
         self.external_tools = Some(tools);
+        self
+    }
+
+    /// Reuse a process-wide lazy sandbox handle across command/search runtimes.
+    pub(crate) fn with_shared_sandbox(mut self, sandbox: crate::sandbox::LazySandbox) -> Self {
+        self.shared_sandbox = Some(sandbox);
         self
     }
 

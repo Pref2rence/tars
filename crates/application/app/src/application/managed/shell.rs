@@ -125,6 +125,11 @@ impl ManagedSession {
                         .expect("test command sandbox")
                         .take()
                 });
+                let shared_sandbox = self
+                    .entry
+                    .coordinator
+                    .get()
+                    .and_then(|coord| coord.host.shared_sandbox.clone());
                 #[cfg(test)]
                 let bound = match injected_sandbox {
                     Some(sandbox) => CommandRuntime::bind_with_sandbox(
@@ -133,10 +138,26 @@ impl ManagedSession {
                         sandbox,
                         storage,
                     ),
-                    None => CommandRuntime::bind(workspace_root, command_settings, storage),
+                    None => match shared_sandbox {
+                        Some(sandbox) => CommandRuntime::bind_with_shared_sandbox(
+                            workspace_root,
+                            command_settings,
+                            sandbox,
+                            storage,
+                        ),
+                        None => CommandRuntime::bind(workspace_root, command_settings, storage),
+                    },
                 };
                 #[cfg(not(test))]
-                let bound = CommandRuntime::bind(workspace_root, command_settings, storage);
+                let bound = match shared_sandbox {
+                    Some(sandbox) => CommandRuntime::bind_with_shared_sandbox(
+                        workspace_root,
+                        command_settings,
+                        sandbox,
+                        storage,
+                    ),
+                    None => CommandRuntime::bind(workspace_root, command_settings, storage),
+                };
                 let bound =
                     bound.map_err(|err| ApplicationError::CommandUnavailable(err.to_string()))?;
                 if let Some(reason) = bound.unavailable_platform() {
