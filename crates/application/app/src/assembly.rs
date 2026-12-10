@@ -6,6 +6,7 @@ pub(crate) mod preparer;
 mod provider;
 mod resources;
 mod retry;
+mod sandbox_warmup;
 mod workspace_binding;
 
 #[cfg(test)]

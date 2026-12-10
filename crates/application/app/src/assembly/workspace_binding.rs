@@ -11,6 +11,8 @@ use std::sync::Arc;
 pub(crate) struct BoundWorkspaceTools {
     pub(crate) workspace_tools: Option<Arc<WorkspaceTools>>,
     pub(crate) command_status: Option<crate::sandbox::SandboxStatus>,
+    pub(crate) lazy_sandbox: Option<crate::sandbox::LazySandbox>,
+    pub(crate) search_runtime: Option<Arc<crate::tools::SearchRuntime>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -35,6 +37,8 @@ pub(crate) fn bind_workspace_tools(
         return Ok(BoundWorkspaceTools {
             workspace_tools: None,
             command_status: None,
+            lazy_sandbox: None,
+            search_runtime: None,
         });
     }
 
@@ -125,6 +129,11 @@ pub(crate) fn bind_workspace_tools(
         None
     };
 
+    let lazy_sandbox = command
+        .as_ref()
+        .map(|cmd| cmd.shared_sandbox())
+        .or_else(|| search.as_ref().map(|sr| sr.shared_sandbox()));
+    let search_runtime = search.clone();
     let tool_limits = definition.tool_limits.clone();
     let write_limits = definition.write_limits.unwrap_or_default();
     let settings = command_settings.unwrap_or_default();
@@ -160,5 +169,7 @@ pub(crate) fn bind_workspace_tools(
     Ok(BoundWorkspaceTools {
         workspace_tools: Some(workspace_tools),
         command_status,
+        lazy_sandbox,
+        search_runtime,
     })
 }

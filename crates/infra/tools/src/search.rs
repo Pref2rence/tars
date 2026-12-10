@@ -119,6 +119,14 @@ impl RgSource {
         }
     }
 
+    fn is_resolved(&self) -> bool {
+        match self {
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Resolved(_) => true,
+            Self::Deferred { resolved, .. } => resolved.get().is_some(),
+        }
+    }
+
     fn get(&self) -> Result<&Path, String> {
         let result = match self {
             #[cfg(any(test, feature = "test-support"))]
@@ -216,6 +224,21 @@ impl SearchRuntime {
             RgSource::Resolved(rg),
             LazySandbox::from_result(sandbox.map(Arc::new)),
         )
+    }
+
+    /// Return a clone of the session's lazy sandbox handle.
+    pub fn shared_sandbox(&self) -> LazySandbox {
+        self.sandbox.clone()
+    }
+
+    /// Return whether the `rg` executable has already been resolved.
+    pub fn is_rg_resolved(&self) -> bool {
+        self.rg.is_resolved()
+    }
+
+    /// Resolve and cache the `rg` executable path without running a search.
+    pub fn warmup_rg(&self) {
+        let _ = self.rg.get();
     }
 
     fn build(

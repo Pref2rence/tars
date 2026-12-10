@@ -540,10 +540,12 @@ fn unsupported_platforms_fail_closed_through_the_public_entry() {
 #[test]
 fn lazy_sandbox_platform_status_is_static_and_from_result_does_not_probe() {
     let lazy = LazySandbox::platform();
+    assert!(!lazy.is_probed());
     assert_eq!(lazy.status(), Sandbox::platform_status());
 
     let unavailable = SandboxUnavailable::new(BackendId::SEATBELT, "injected probe failure");
     let injected = LazySandbox::from_result(Err(unavailable.clone()));
+    assert!(injected.is_probed());
     assert_eq!(
         injected.status(),
         SandboxStatus::Unavailable(unavailable.clone())

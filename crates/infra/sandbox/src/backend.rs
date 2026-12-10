@@ -528,6 +528,11 @@ impl LazySandbox {
         }
     }
 
+    /// Return whether the sandbox probe has already completed (or been injected).
+    pub fn is_probed(&self) -> bool {
+        self.state.get().is_some()
+    }
+
     /// Return the cached sandbox or probe the platform backend once.
     ///
     /// Fails closed when the platform has no backend or when the probe fails.

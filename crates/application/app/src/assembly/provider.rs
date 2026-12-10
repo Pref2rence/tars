@@ -81,6 +81,8 @@ pub(crate) fn assemble(
     let BoundWorkspaceTools {
         workspace_tools,
         command_status,
+        lazy_sandbox,
+        search_runtime,
     } = bind_workspace_tools(
         definition,
         command_settings,
@@ -128,7 +130,7 @@ pub(crate) fn assemble(
     if let Some(anchor) = restored_anchor {
         usage.seed_anchor(anchor);
     }
-    let gateways = build_protocol_gateways(
+    let mut gateways = build_protocol_gateways(
         &effective_definition,
         credentials_path.as_deref(),
         media_vault.clone(),
@@ -140,6 +142,13 @@ pub(crate) fn assemble(
         #[cfg(test)]
         test_gateway_resolver.as_ref(),
     )?;
+    if let Some(sandbox) = lazy_sandbox {
+        gateways.main = Arc::new(super::sandbox_warmup::SandboxWarmupGateway::new(
+            gateways.main,
+            sandbox,
+            search_runtime,
+        ));
+    }
     let compaction = persistent
         .then_some(storage_for_history.as_deref())
         .flatten()
