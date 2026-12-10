@@ -40,5 +40,5 @@ sh -n install.sh
 
 Tests use deterministic local fixtures (HTTP, scripted models, local HTTPS release fixture for `install.sh`, and temporary workspaces) with zero live model credentials. Platform-specific tests are gated with `cfg`:
 
-- **Linux (`ubuntu-latest`) & macOS (`macos-latest`)**: verified in [CI](../.github/workflows/ci.yml) on every pull request (scoped) and `main` push (full workspace), including real Seatbelt on macOS and Bubblewrap (`bwrap` + `seccomp-BPF`) on Linux.
+- **Linux (`ubuntu-latest`) & macOS (`macos-latest`)**: verified in [CI](../.github/workflows/ci.yml). On Rust pull requests, Linux runs formatting, `clippy`, `doc`, and scoped tests (with Bubblewrap `bwrap` + `seccomp-BPF` when sandbox-using crates are affected), while macOS runs Seatbelt/macOS-specific crates (`tars-sandbox`, `tars-tools`, `tars-tui`) only when touched. On Rust pushes to `main`, both platforms run the full workspace; docs-only and `website/**` changes skip Rust CI jobs.
 - **Windows**: not verified in CI; workspace command/search sandboxing fails closed without a backend.

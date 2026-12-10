@@ -21,9 +21,11 @@ GLOBAL_TRIGGER_EXACT = {
     "rust-toolchain.toml",
     "deny.toml",
     ".github/workflows/ci.yml",
+    ".github/scripts/scoped-test.py",
 }
 GLOBAL_TRIGGER_PREFIXES = ("crates/kernel/",)
-BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-cli"}
+BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-app", "tars-tui", "tars-cli"}
+MACOS_PR_CRATES = {"tars-sandbox", "tars-tools", "tars-tui"}
 
 
 def detect_changed_files(root: Path, base: str | None) -> list[str]:
@@ -82,6 +84,7 @@ def compute_plan(
     mode: str,
     narrow: bool,
     force_workspace: bool,
+    skip_non_rust: bool = False,
 ) -> dict[str, Any]:
     members = load_workspace_members(root)
     all_names = {m["name"] for m in members}
@@ -96,7 +99,7 @@ def compute_plan(
             rev_graph[dep].add(m["name"])
 
     direct_crates: set[str] = set()
-    global_trigger = force_workspace or mode == "workspace"
+    global_trigger = force_workspace or (mode == "workspace" and not skip_non_rust)
     cargo_manifest_or_deny_changed = False
 
     for f in changed_files:
@@ -108,6 +111,10 @@ def compute_plan(
             if f == rel_dir or f.startswith(rel_dir + "/"):
                 direct_crates.add(member["name"])
                 break
+
+    if mode == "workspace" and skip_non_rust and not force_workspace:
+        if global_trigger or cargo_manifest_or_deny_changed or direct_crates:
+            global_trigger = True
 
     if global_trigger:
         affected_crates = sorted(all_names)
@@ -146,15 +153,25 @@ def compute_plan(
                 continue
             test_dir = member["dir"] / "tests"
             available_tests = (
-                {p.stem for p in test_dir.glob("*.rs")} if test_dir.is_dir() else set()
+                (
+                    {p.stem for p in test_dir.glob("*.rs")}
+                    | {p.parent.name for p in test_dir.glob("*/main.rs")}
+                )
+                if test_dir.is_dir()
+                else set()
             )
             only_tests = all(f.startswith(f"{rel_dir}/tests/") for f in crate_files)
             if only_tests:
-                targets = []
+                targets: list[str] = []
+                seen_targets: set[str] = set()
+                prefix = f"{rel_dir}/tests/"
                 for f in crate_files:
-                    stem = Path(f).stem
-                    if stem in available_tests:
-                        targets.extend(["--test", stem])
+                    rel_test = f[len(prefix):]
+                    parts = Path(rel_test).parts
+                    cand = parts[0] if len(parts) > 1 else Path(f).stem
+                    if cand in available_tests and cand not in seen_targets:
+                        seen_targets.add(cand)
+                        targets.extend(["--test", cand])
                 if targets:
                     narrowed_targets[crate_name] = targets
                 continue
@@ -163,16 +180,37 @@ def compute_plan(
                 f.startswith(f"{rel_dir}/src/cli/") for f in crate_files
             ):
                 targets = ["--bins"]
+                seen_targets = set()
                 for f in crate_files:
                     stem = Path(f).stem
                     for cand in (f"cli_{stem}", f"{stem}_cli", stem):
-                        if cand in available_tests:
+                        if cand in available_tests and cand not in seen_targets:
+                            seen_targets.add(cand)
                             targets.extend(["--test", cand])
+                if not seen_targets and "integration" in available_tests:
+                    targets.extend(["--test", "integration"])
                 narrowed_targets[crate_name] = targets
 
     run_cli_smoke = full_workspace or ("tars-cli" in affected_crates)
     run_bwrap = full_workspace or bool(set(affected_crates) & BWRAP_CRATES)
     run_deny = full_workspace or cargo_manifest_or_deny_changed
+
+    if full_workspace:
+        run_macos = True
+        macos_scope_flags = "--workspace"
+        run_macos_cli_smoke = True
+    elif run_rust:
+        macos_crates = sorted(
+            (direct_crates & MACOS_PR_CRATES)
+            | ({"tars-tools"} if "tars-sandbox" in direct_crates else set())
+        )
+        run_macos = len(macos_crates) > 0
+        macos_scope_flags = " ".join(f"-p {name}" for name in macos_crates)
+        run_macos_cli_smoke = False
+    else:
+        run_macos = False
+        macos_scope_flags = ""
+        run_macos_cli_smoke = False
 
     return {
         "mode": mode,
@@ -186,6 +224,9 @@ def compute_plan(
         "run_cli_smoke": run_cli_smoke,
         "run_bwrap": run_bwrap,
         "run_deny": run_deny,
+        "run_macos": run_macos,
+        "macos_scope_flags": macos_scope_flags,
+        "run_macos_cli_smoke": run_macos_cli_smoke,
     }
 
 
@@ -242,12 +283,24 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print plan and commands without running")
     parser.add_argument("--ci-plan", action="store_true", help="print JSON CI plan without running Cargo")
     parser.add_argument("--force-workspace", action="store_true", help="force full workspace scope")
+    parser.add_argument(
+        "--skip-non-rust",
+        action="store_true",
+        help="in workspace mode without --force-workspace, skip Cargo if changed files do not touch Rust/CI/manifests",
+    )
     parser.add_argument("--github-output", help="write GitHub Actions outputs to this file")
     args = parser.parse_args(argv)
 
     root = repo_root()
     changed = sorted(args.files) if args.files is not None else detect_changed_files(root, args.base)
-    plan = compute_plan(root, changed, args.mode, args.narrow, args.force_workspace)
+    plan = compute_plan(
+        root,
+        changed,
+        args.mode,
+        args.narrow,
+        args.force_workspace,
+        args.skip_non_rust,
+    )
     commands = build_commands(plan)
     plan["commands"] = [" ".join(shlex.quote(tok) for tok in cmd) for cmd in commands]
 
@@ -260,6 +313,9 @@ def main(argv: list[str]) -> int:
             fh.write(f"run_cli_smoke={'true' if plan['run_cli_smoke'] else 'false'}\n")
             fh.write(f"run_bwrap={'true' if plan['run_bwrap'] else 'false'}\n")
             fh.write(f"run_deny={'true' if plan['run_deny'] else 'false'}\n")
+            fh.write(f"run_macos={'true' if plan['run_macos'] else 'false'}\n")
+            fh.write(f"macos_scope_flags={plan['macos_scope_flags']}\n")
+            fh.write(f"run_macos_cli_smoke={'true' if plan['run_macos_cli_smoke'] else 'false'}\n")
 
     if args.ci_plan or args.dry_run:
         print(json.dumps(plan, indent=2))
