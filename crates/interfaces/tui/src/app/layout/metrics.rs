@@ -24,12 +24,6 @@ pub(crate) fn footer_base_rows(width: u16) -> u16 {
     if width < FOOTER_STACK_BELOW { 2 } else { 1 }
 }
 
-#[cfg(test)]
-pub(crate) fn footer_base_height(app: &App) -> u16 {
-    let _ = app;
-    footer_base_rows(u16::MAX)
-}
-
 fn footer_base_height_for(width: u16) -> u16 {
     footer_base_rows(width)
 }

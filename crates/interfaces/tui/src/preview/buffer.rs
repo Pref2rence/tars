@@ -243,12 +243,6 @@ impl Preview {
         };
     }
 
-    #[cfg(test)]
-    pub fn layout(&mut self, width: u16) {
-        let theme = self.body_theme;
-        self.layout_with_theme(width, &theme);
-    }
-
     pub fn layout_with_theme(&mut self, width: u16, theme: &Theme) {
         let width = width.max(1);
         let collapsed = self.is_reasoning_collapsed();
@@ -373,11 +367,6 @@ impl Preview {
         self.laid_out_bytes = self.text.len();
         self.reasoning_laid_out_bytes = self.reasoning.len();
         self.reasoning_collapsed_laid_out = collapsed;
-    }
-
-    #[cfg(test)]
-    pub fn index_bytes(&self) -> usize {
-        self.body_lines.capacity() * std::mem::size_of::<Line<'static>>()
     }
 
     pub fn label(&self) -> &'static str {

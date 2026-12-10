@@ -25,9 +25,6 @@ use chrome::{
     composer_badge, footer, render_history_search_bar, render_margin_scrollbar,
     trim_trailing_orphaned_table_border, welcome,
 };
-#[cfg(test)]
-pub(crate) use header::format_attachment_bar;
-#[cfg(not(test))]
 use header::format_attachment_bar;
 use header::{
     build_activity_line, build_header_lines, is_empty_landing, shell_mode_color,

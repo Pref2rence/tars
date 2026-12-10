@@ -183,27 +183,6 @@ impl ToolView {
         self.styled_episode_lines_for(&[], |_| true, true, false, usize::MAX, now, theme)
     }
 
-    #[cfg(test)]
-    pub(crate) fn call_elapsed(
-        &self,
-        call_block_id: causa::kernel::BlockId,
-        now: Instant,
-    ) -> Option<Duration> {
-        let idx = self
-            .calls
-            .iter()
-            .position(|call| call.call_block_id == call_block_id)?;
-        let timing = self.timings.get(idx)?;
-        let effective_now = timing.paused_at.unwrap_or(now);
-        Some(
-            timing
-                .finished_at
-                .unwrap_or(effective_now)
-                .saturating_duration_since(timing.started_at)
-                .saturating_sub(timing.paused_duration),
-        )
-    }
-
     /// Render settled `committed_tail` cards followed by settled/terminal `self.calls`
     /// scoped to one archived or trailing Working Episode, folding contiguous successful
     /// rail-free calls.

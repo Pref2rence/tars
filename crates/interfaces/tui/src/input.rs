@@ -7,8 +7,6 @@ mod graphemes;
 pub(crate) mod image;
 mod onboarding;
 pub(crate) mod paste;
-#[cfg(test)]
-pub(crate) use complete::complete_theme_arg;
 pub(crate) use complete::{
     CompleteResult, CompletionContext, ModelArgCompletion, SlashCommandCandidate, char_col_to_byte,
     complete_editor, complete_slash_arg, replace_range_in_editor, set_editor_text,
