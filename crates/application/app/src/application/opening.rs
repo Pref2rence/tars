@@ -59,7 +59,14 @@ pub(super) async fn initialize(
                 let writer_for_checkpoints = writer.clone();
                 saving::io(host, move || {
                     let agents = store.list_child_agents(&id)?;
+                    #[cfg(all(test, unix))]
+                    let timer = std::time::Instant::now();
                     let operations = store.list_operations(&id)?;
+                    #[cfg(all(test, unix))]
+                    super::measurements::long_session::READ.store(
+                        timer.elapsed().as_nanos() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
                     let mut pending = HashMap::new();
                     pending.insert(id.clone(), store.list_pending_inbox_events(&id, &id)?);
                     for agent in &agents {
@@ -467,6 +474,8 @@ pub(super) async fn initialize(
     entry_unit.inbox = entry_inbox;
     entry_unit.permissions = permissions.clone();
 
+    #[cfg(all(test, unix))]
+    let timer = std::time::Instant::now();
     let coordinator = SessionCoordinator::new(
         entry_id,
         host.options.coordinator.clone(),
@@ -483,6 +492,11 @@ pub(super) async fn initialize(
         restored_pending_events,
         coord_command_rules,
         coord_workspace_rules_backend,
+    );
+    #[cfg(all(test, unix))]
+    super::measurements::long_session::BUILD.store(
+        timer.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
     );
     if let Some(reminder) = owner.reminder_runtime() {
         reminder.attach_background_tasks(Arc::new(crate::reminder::ActiveTasksAdapter(

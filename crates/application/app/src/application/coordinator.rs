@@ -22,3 +22,6 @@ pub use types::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,
 };
+
+#[cfg(all(test, unix))]
+mod slot_probe;
