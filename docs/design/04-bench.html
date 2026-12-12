@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TARS · 概念稿 D · 数据即证据</title>
+<style>
+:root{
+  --bg:#171a2b; --panel:#1e2237; --line:#333a52; --fg:#ffffff; --muted:#a9afc2; --dim:#7c8399;
+  --accent:#ff6a2b; --accent-soft:rgba(255,106,43,.18); --peer:#2b3044; --peer-line:#6c7387;
+  --serif: "Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC","Noto Serif CJK SC",serif;
+  --mono: ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC",monospace;
+  --sans: -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--fg);font-family:var(--sans);font-size:16px;line-height:1.65}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1140px;margin:0 auto;padding:0 24px 80px}
+nav{display:flex;align-items:center;gap:26px;padding:20px 0;border-bottom:1px solid var(--line);font-size:14px}
+nav .logo{font-family:var(--mono);font-weight:700;letter-spacing:.2em;font-size:15px}
+nav a{color:var(--muted)}
+nav a:hover{color:var(--fg);text-decoration:none}
+nav .pill{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--accent);border:1px solid rgba(255,106,43,.5);border-radius:99px;padding:2px 10px}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--muted);text-transform:uppercase;margin:64px 0 18px}
+h1{font-family:var(--serif);font-weight:400;font-size:clamp(40px,6.4vw,76px);line-height:1.06;margin:0 0 20px;letter-spacing:-.01em}
+.sub{font-size:19px;color:var(--muted);max-width:56ch;margin:0 0 28px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.cmd{font-family:var(--mono);font-size:14px;background:#10131f;border:1px solid var(--line);border-radius:6px;padding:12px 16px;color:#e7eaf3;overflow-x:auto;max-width:100%}
+.btn{font-size:14px;border:1px solid var(--line);border-radius:6px;padding:11px 18px;color:var(--fg)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#1a0d05;font-weight:600}
+h2{font-family:var(--serif);font-weight:400;font-size:clamp(28px,3.6vw,42px);margin:0 0 8px}
+.sec{margin-top:84px}
+.sec .k{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--accent);text-transform:uppercase;margin-bottom:10px}
+.sec p.lead{color:var(--muted);max-width:62ch;margin:0 0 26px}
+.charts{display:grid;grid-template-columns:repeat(2,1fr);gap:22px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px 20px 16px}
+.chart h3{font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:var(--muted);font-weight:400;margin:0 0 4px;text-transform:uppercase}
+.chart .note{font-size:13px;color:var(--dim);margin:0 0 16px}
+.row{display:grid;grid-template-columns:118px 1fr 108px;align-items:center;gap:12px;margin:9px 0}
+.row .name{font-size:14px;color:var(--muted);text-align:right;white-space:nowrap}
+.row.me .name{color:var(--accent);font-weight:600}
+.track{display:block;height:26px;position:relative}
+.bar{display:block;height:100%;background:var(--peer);border:1px solid var(--peer-line);animation:grow .9s cubic-bezier(.2,.7,.2,1) both}
+.row.me .bar{background:var(--accent-soft);border-color:var(--accent)}
+.row .val{font-family:var(--mono);font-size:13px;color:var(--muted);white-space:nowrap}
+.row.me .val{color:var(--accent);font-weight:600}
+@keyframes grow{from{width:0 !important}}
+.axis{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;color:var(--dim);border-top:1px solid var(--line);margin-top:12px;padding-top:6px}
+.callout{font-family:var(--serif);font-style:italic;color:var(--accent);font-size:18px;margin:14px 0 0}
+.src{font-family:var(--mono);font-size:11px;color:var(--dim);margin-top:10px}
+.method{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.method div{border:1px solid var(--line);border-radius:10px;padding:18px 20px;background:rgba(255,255,255,.02)}
+.method b{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:var(--muted);font-weight:400;margin-bottom:6px;text-transform:uppercase}
+.method p{margin:0;font-size:15px;color:var(--muted)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:var(--muted);font-weight:400;text-transform:uppercase}
+td.k{color:var(--fg);white-space:nowrap}
+td.t{color:var(--accent)}
+td.o{color:var(--muted)}
+footer{margin-top:84px;padding-top:22px;border-top:1px solid var(--line);font-family:var(--mono);font-size:12px;color:var(--dim);display:flex;flex-wrap:wrap;gap:8px 24px}
+@media (max-width:860px){
+  .charts,.method{grid-template-columns:1fr}
+  .row{grid-template-columns:92px 1fr 92px;gap:8px}
+  nav{gap:14px;font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){.bar{animation:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <nav>
+    <span class="logo">TARS</span>
+    <a href="#bench">基准</a>
+    <a href="#method">方法</a>
+    <a href="#position">定位</a>
+    <a href="#install">安装</a>
+    <span class="pill">v0.2.1 · 概念稿 D</span>
+  </nav>
+
+  <header>
+    <div class="eyebrow">TARS · v0.2.1 · macOS &amp; Linux · Rust 1.96+</div>
+    <h1>A fast and lightweight AI agent, written in Rust.</h1>
+    <p class="sub">单个原生二进制，原生沙箱，会话可回滚。这一稿不打算说服你——它把测量结果、测量条件和复现方式摆在同一页上。</p>
+    <div class="cta">
+      <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+      <a class="btn primary" href="#install">安装</a>
+      <a class="btn" href="#bench">看测量</a>
+    </div>
+  </header>
+
+  <section class="sec" id="bench">
+    <div class="k">Benchmark</div>
+    <h2>测量，而非宣称</h2>
+    <p class="lead">与仓库现有基准图同一套视觉语言（深蓝底、橙色高亮、衬线标题、等宽标注），因此图表可以直接复用 <code>docs/assets/</code> 里的资源，而不必重画。</p>
+
+    <div class="charts">
+      <div class="chart">
+        <h3>峰值内存 · RSS P50 (MiB)</h3>
+        <p class="note">启用工具的冷启动运行，回环 mock LLM。越低越好。</p>
+        <div class="row me"><span class="name">TARS 0.2.1</span><span class="track"><span class="bar" style="width:1.6%"></span></span><span class="val">13.7 MiB</span></div>
+        <div class="row"><span class="name">Claude Code</span><span class="track"><span class="bar" style="width:23%"></span></span><span class="val">191.8 MiB</span></div>
+        <div class="row"><span class="name">Pi 1.4.0</span><span class="track"><span class="bar" style="width:16.7%"></span></span><span class="val">138.6 MiB</span></div>
+        <div class="row"><span class="name">DSH 0.2.3</span><span class="track"><span class="bar" style="width:28%"></span></span><span class="val">233.2 MiB</span></div>
+        <div class="row"><span class="name">OpenCode</span><span class="track"><span class="bar" style="width:100%"></span></span><span class="val">832.2 MiB</span></div>
+        <div class="axis"><span>0</span><span>900</span></div>
+        <p class="callout">14× lower RAM vs Claude Code</p>
+        <p class="src">tars-bench BM02 · Apple M3 Pro · 2026-12-01</p>
+      </div>
+
+      <div class="chart">
+        <h3>冷启动到首次请求 · P50 (ms)</h3>
+        <p class="note">同一台机器、同一回环 mock LLM。越低越好。</p>
+        <div class="row me"><span class="name">TARS 0.2.1</span><span class="track"><span class="bar" style="width:2.3%"></span></span><span class="val">55.6 ms</span></div>
+        <div class="row"><span class="name">Claude Code</span><span class="track"><span class="bar" style="width:6.8%"></span></span><span class="val">160.4 ms</span></div>
+        <div class="row"><span class="name">Pi 1.4.0</span><span class="track"><span class="bar" style="width:8%"></span></span><span class="val">188.7 ms</span></div>
+        <div class="row"><span class="name">DSH 0.2.3</span><span class="track"><span class="bar" style="width:25.8%"></span></span><span class="val">611.0 ms</span></div>
+        <div class="row"><span class="name">OpenCode</span><span class="track"><span class="bar" style="width:100%"></span></span><span class="val">2,372 ms</span></div>
+        <div class="axis"><span>0</span><span>2,500</span></div>
+        <p class="callout">2.9× faster startup vs Claude Code</p>
+        <p class="src">tars-bench BM02 · 25.7 MiB 单文件 · 裸启动 8.3 ms / 13.0 MiB</p>
+      </div>
+
+      <div class="chart">
+        <h3>边界拦截率 (%, 越高越好)</h3>
+        <p class="note">对抗性边界探测；所有 agent 误报均为 0。</p>
+        <div class="row me"><span class="name">TARS 0.2.1</span><span class="track"><span class="bar" style="width:100%"></span></span><span class="val">100.0% (16/16)</span></div>
+        <div class="row"><span class="name">Claude Code</span><span class="track"><span class="bar" style="width:42.9%"></span></span><span class="val">42.9% (6/14)</span></div>
+        <div class="row"><span class="name">DSH 0.2.3</span><span class="track"><span class="bar" style="width:7.1%"></span></span><span class="val">7.1% (1/14)</span></div>
+        <div class="row"><span class="name">Pi 1.4.0</span><span class="track"><span class="bar" style="width:7.1%"></span></span><span class="val">7.1% (1/14)</span></div>
+        <div class="row"><span class="name">OpenCode</span><span class="track"><span class="bar" style="width:7.1%"></span></span><span class="val">7.1% (1/14)</span></div>
+        <div class="axis"><span>0%</span><span>100%</span></div>
+        <p class="callout">100% boundary blocks</p>
+        <p class="src">tars-bench BM09 · 确定性套件 · 2026-12-01</p>
+      </div>
+
+      <div class="chart">
+        <h3>故障恢复耗时 (ms, 越低越好)</h3>
+        <p class="note">进程被杀后恢复到可继续状态的墙钟时间。</p>
+        <div class="row me"><span class="name">TARS 0.2.1</span><span class="track"><span class="bar" style="width:7.8%"></span></span><span class="val">396 ms · 7/7</span></div>
+        <div class="row"><span class="name">Claude Code</span><span class="track"><span class="bar" style="width:20.7%"></span></span><span class="val">1,057 ms · 4/4</span></div>
+        <div class="row"><span class="name">DSH 0.2.3</span><span class="track"><span class="bar" style="width:30.1%"></span></span><span class="val">1,534 ms · 4/4</span></div>
+        <div class="row"><span class="name">Pi 1.4.0</span><span class="track"><span class="bar" style="width:44.8%"></span></span><span class="val">2,283 ms · 3/4</span></div>
+        <div class="row"><span class="name">OpenCode</span><span class="track"><span class="bar" style="width:100%"></span></span><span class="val">5,099 ms · 4/4</span></div>
+        <div class="axis"><span>0</span><span>5,500</span></div>
+        <p class="callout">2.7× faster recovery</p>
+        <p class="src">tars-bench BM10 · Seatbelt 沙箱 + SQLite 崩溃修复</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="method">
+    <div class="k">Method</div>
+    <h2>这些数字怎么来的</h2>
+    <p class="lead">基准是公开仓库，套件是确定性的；页面只呈现已发布的结果，不做二次加工。</p>
+    <div class="method">
+      <div><b>环境</b><p>Apple M3 Pro，macOS arm64，TARS v0.2.1 <code>dist</code> 构建，25.7 MiB 单文件。</p></div>
+      <div><b>方法</b><p>BM02 使用回环 mock LLM 的冷启动运行；BM09 / BM10 为确定性套件，不依赖真实模型凭据。</p></div>
+      <div><b>复现</b><p>完整方法、monorepo 检索、长程压缩与缓存经济学、多 agent 编排见 tars-bench 仓库。</p></div>
+    </div>
+  </section>
+
+  <section class="sec" id="position">
+    <div class="k">Positioning</div>
+    <h2>和常见 CLI agent 的差别</h2>
+    <table>
+      <thead><tr><th>维度</th><th>TARS</th><th>常见 TS / Python CLI Agent</th></tr></thead>
+      <tbody>
+        <tr><td class="k">二进制与内存</td><td class="t">原生 Rust 单文件，无 VM / GC</td><td class="o">依赖 Node / Bun / Python 运行时与包</td></tr>
+        <tr><td class="k">沙箱</td><td class="t">Seatbelt / bwrap + seccomp，fail-closed</td><td class="o">多为可选、仅容器，或默认宿主 shell</td></tr>
+        <tr><td class="k">凭据</td><td class="t">隔离的 0600 存储，沙箱内被拒</td><td class="o">默认读取环境变量</td></tr>
+        <tr><td class="k">持久化</td><td class="t">SQLite WAL、崩溃修复、<code>/rewind</code></td><td class="o">JSON / JSONL 日志，修复与回滚有限</td></tr>
+        <tr><td class="k">工具批处理</td><td class="t">可选 QuickJS <code>run_code</code></td><td class="o">每批工具一次模型往返</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="sec" id="install">
+    <div class="k">Install</div>
+    <h2>装上，然后 <code>tars</code></h2>
+    <p class="lead">预编译二进制支持 macOS 与 Linux，安装脚本会校验 SHA256SUMS；macOS 版本尚未签名公证。</p>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh
+tars auth set openai-responses   # 凭据不会从环境变量隐式读取
+tars                             # 交互式 TUI；tars -p "…" 走无头模式</div>
+  </section>
+
+  <footer>
+    <span>概念稿 D · 数据即证据</span>
+    <span>内容未完成，仅用于比较设计方向</span>
+    <span>数据：tars-bench BM02 / BM09 / BM10 · 2026-12-01</span>
+  </footer>
+</div>
+</body>
+</html>

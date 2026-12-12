@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TARS · 视觉风格 4 · 暗色光晕</title>
+<style>
+:root{
+  --bg:#0d0f14; --ink:#eef1f6; --mid:#9aa3b2; --dim:#6b7385;
+  --glass:rgba(255,255,255,.05); --stroke:rgba(255,255,255,.10);
+  --a:#6f7bf7; --b:#25c2a0; --c:#ff8a5c;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;color:var(--ink);font-family:var(--sans);font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased;
+  background:
+    radial-gradient(900px 620px at 16% -6%, rgba(111,123,247,.34), transparent 62%),
+    radial-gradient(820px 600px at 92% 22%, rgba(37,194,160,.20), transparent 62%),
+    radial-gradient(760px 560px at 62% 104%, rgba(255,138,92,.16), transparent 62%),
+    var(--bg);
+  background-attachment:fixed;
+}
+.top{display:flex;justify-content:space-between;gap:16px;padding:26px 32px;font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--dim)}
+.in{max-width:1100px;margin:0 auto;padding:0 32px;display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:center}
+section{padding:92px 0}
+.hero{padding-top:56px}
+.label{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--a)}
+h1{font-weight:600;font-size:clamp(32px,4.4vw,56px);line-height:1.16;letter-spacing:-.025em;margin:20px 0 22px}
+.hero .in{grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr)}
+.hero-cmd{max-width:1100px;margin:30px auto 0;padding:0 32px}
+.hero-cmd .cmd{margin-top:0}
+h2{font-weight:600;font-size:clamp(28px,3.9vw,48px);line-height:1.2;letter-spacing:-.02em;margin:16px 0 16px}
+p{margin:0;color:var(--mid);max-width:32ch}
+.glass{background:var(--glass);border:1px solid var(--stroke);border-radius:24px;backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:0 40px 90px -50px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.07)}
+.cmd{font-family:var(--mono);font-size:13px;color:var(--ink);background:rgba(255,255,255,.06);border:1px solid var(--stroke);border-radius:14px;padding:15px 20px;margin-top:32px;display:inline-block;max-width:100%;overflow-x:auto;white-space:nowrap}
+.session{padding:26px 26px 22px}
+.s-row{display:flex;align-items:center;gap:12px;font-size:18px}
+.s-row i{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--a),var(--b));flex:none;box-shadow:0 0 18px rgba(111,123,247,.9)}
+.s-tool{font-family:var(--mono);font-size:12px;color:var(--dim);margin:10px 0 0 22px}
+.s-tool b{color:var(--b);font-weight:400}
+.s-tool u{color:var(--c);text-decoration:none}
+.s-confirm{margin-top:18px;border:1px solid rgba(255,138,92,.38);border-radius:16px;padding:16px 18px;background:rgba(255,138,92,.07)}
+.s-cmd{font-family:var(--mono);font-size:14px}
+.s-meta{font-size:13px;color:var(--mid);margin-top:4px}
+.s-btns{display:flex;gap:8px;margin-top:14px}
+.btn{font-size:13px;border:1px solid var(--stroke);border-radius:99px;padding:5px 16px;color:var(--mid)}
+.btn.p{background:linear-gradient(135deg,var(--a),var(--b));border-color:transparent;color:#0b0d12;font-weight:600}
+.num{font-weight:600;font-size:clamp(64px,10vw,124px);line-height:1;letter-spacing:-.035em;background:linear-gradient(120deg,#fff 20%,#a9b4ff 70%,#7fe6cf);-webkit-background-clip:text;background-clip:text;color:transparent}
+.num span{font-size:.24em;letter-spacing:.02em;margin-left:.2em;color:var(--dim);-webkit-text-fill-color:var(--dim)}
+.bars{margin:26px 0 10px}
+.bars i{display:block;height:12px;border-radius:99px;margin-bottom:12px}
+.bars i.me{width:1.8%;min-width:8px;background:linear-gradient(90deg,var(--a),var(--b));box-shadow:0 0 20px rgba(111,123,247,.7)}
+.bars i.pe{width:100%;background:rgba(255,255,255,.12)}
+.cap{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--dim);text-transform:uppercase}
+.card{padding:30px}
+svg.dia{width:100%;height:auto;display:block}
+.t{font-family:var(--mono);font-size:11px;letter-spacing:.14em}
+.foot{max-width:1100px;margin:0 auto;padding:0 32px 90px}
+.foot .glass{max-width:760px;padding:38px 38px 34px}
+.meta{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--dim);margin-top:22px}
+@media (max-width:860px){
+  .in,.hero .in{grid-template-columns:1fr;gap:40px}
+  section{padding:64px 0}
+}
+</style>
+</head>
+<body>
+<div class="top"><span>TARS</span><span>视觉风格 4 / 5 · 暗色光晕</span></div>
+
+<section class="hero">
+  <div class="in">
+    <div>
+      <div class="label">v0.2.1 · macOS · Linux</div>
+      <h1>一个 Rust 写的<br>本地优先 AI Agent。</h1>
+      <p>单文件，原生沙箱，会话可回滚。</p>
+    </div>
+    <div class="glass session">
+      <div class="s-row"><i></i>把 README 的安装步骤更新到 v0.2.1</div>
+      <div class="s-tool">read_file · README.md</div>
+      <div class="s-tool">edit_file · README.md <b>+2</b> <u>−2</u></div>
+      <div class="s-confirm">
+        <div class="s-cmd">cargo test --locked</div>
+        <div class="s-meta">工作区可写 · 凭据读不到 · 网络已收紧</div>
+        <div class="s-btns"><span class="btn p">允许</span><span class="btn">拒绝</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="hero-cmd"><div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div></div>
+</section>
+
+<section id="s1">
+  <div class="in">
+    <div>
+      <div class="label">01 — 体量</div>
+      <h2>小到可以忽略。</h2>
+      <p>峰值内存 13.7 MiB。常见的 CLI agent 需要 138 到 832 MiB。</p>
+    </div>
+    <div class="glass card">
+      <div class="num">13.7<span>MiB</span></div>
+      <div class="bars"><i class="me"></i><i class="pe"></i></div>
+      <div class="cap"><span>TARS</span><span>同类 · 832.2 MiB</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="s2">
+  <div class="in">
+    <div>
+      <div class="label">02 — 边界</div>
+      <h2>它只写你的工作区。</h2>
+      <p>其余整机只读。凭据在沙箱里读不到，网络默认收紧。</p>
+    </div>
+    <div class="glass card">
+      <svg class="dia" viewBox="0 0 400 250" role="img" aria-label="沙箱边界示意">
+        <rect x="8" y="8" width="384" height="234" rx="22" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.5"/>
+        <text x="28" y="36" class="t" fill="#9aa3b2">整机 · 只读</text>
+        <rect x="84" y="62" width="200" height="128" rx="18" fill="rgba(111,123,247,.28)" stroke="rgba(111,123,247,.7)" stroke-width="1.5"/>
+        <text x="104" y="96" class="t" fill="#c9cfff">工作区 · 可写</text>
+        <circle cx="332" cy="186" r="18" fill="none" stroke="#ff8a5c" stroke-width="1.5"/>
+        <line x1="316" y1="202" x2="348" y2="170" stroke="#ff8a5c" stroke-width="1.5"/>
+        <text x="318" y="226" class="t" fill="#ff8a5c">凭据</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<section id="s3">
+  <div class="in">
+    <div>
+      <div class="label">03 — 回滚</div>
+      <h2>做错了，倒带。</h2>
+      <p>每一回合都是一个检查点。进程被杀，396 毫秒后继续。</p>
+    </div>
+    <div class="glass card">
+      <svg class="dia" viewBox="0 0 400 190" role="img" aria-label="回滚示意">
+        <defs>
+          <marker id="m3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#25c2a0"/>
+          </marker>
+        </defs>
+        <line x1="34" y1="140" x2="366" y2="140" stroke="rgba(255,255,255,.16)" stroke-width="4" stroke-linecap="round"/>
+        <circle cx="86" cy="140" r="12" fill="#14171d" stroke="rgba(255,255,255,.4)" stroke-width="2"/>
+        <circle cx="200" cy="140" r="12" fill="#14171d" stroke="rgba(255,255,255,.4)" stroke-width="2"/>
+        <circle cx="314" cy="140" r="12" fill="#25c2a0"/>
+        <path d="M314 122 C 288 34, 232 34, 208 120" fill="none" stroke="#25c2a0" stroke-width="2" marker-end="url(#m3)"/>
+        <text x="262" y="30" text-anchor="middle" class="t" fill="#25c2a0">/rewind</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<div class="foot" id="end">
+  <div class="glass">
+    <h2>装上，然后 tars。</h2>
+    <p>预编译二进制支持 macOS 与 Linux，安装脚本会校验 SHA256SUMS。</p>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+    <div class="meta">v0.2.1 · MIT · 概念稿，内容未完成</div>
+  </div>
+</div>
+</body>
+</html>

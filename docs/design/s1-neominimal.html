@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TARS · 视觉风格 1 · 新极简</title>
+<script>document.documentElement.className='js'</script>
+<style>
+:root{
+  --bg:#fcfcfb; --ink:#15161a; --mid:#6f7278; --soft:#a5a8ad; --hair:#e8e8e5; --accent:#c8451f;
+  --sans:-apple-system,BlinkMacSystemFont,"Helvetica Neue","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1120px;margin:0 auto;padding:0 32px}
+.top{display:flex;justify-content:space-between;gap:16px;padding:26px 0;font-family:var(--mono);font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--soft)}
+section{min-height:min(80vh,700px);display:flex;flex-direction:column;justify-content:center;padding:92px 0;border-top:1px solid var(--hair)}
+.hero{border-top:0;min-height:min(86vh,760px);position:relative}
+.label{font-family:var(--mono);font-size:11px;letter-spacing:.22em;text-transform:uppercase;color:var(--soft)}
+h1{font-weight:300;font-size:clamp(38px,6.4vw,84px);line-height:1.14;letter-spacing:-.02em;margin:24px 0 26px}
+h2{font-weight:300;font-size:clamp(26px,3.8vw,48px);line-height:1.24;letter-spacing:-.01em;margin:18px 0 18px}
+p{color:var(--mid);max-width:34ch;margin:0}
+.sub{font-size:19px}
+.fig{font-weight:200;font-size:clamp(76px,15vw,196px);line-height:.9;letter-spacing:-.04em;font-variant-numeric:tabular-nums;margin:16px 0 20px}
+.fig .u{font-size:.2em;font-weight:300;letter-spacing:.04em;color:var(--soft);margin-left:.22em}
+.cmd{font-family:var(--mono);font-size:13px;color:var(--ink);border:1px solid var(--hair);padding:15px 20px;margin-top:38px;display:inline-block;max-width:100%;overflow-x:auto;white-space:nowrap}
+.two{display:grid;grid-template-columns:1.05fr .95fr;gap:72px;align-items:center}
+.orb{position:absolute;right:-60px;top:38%;width:320px;height:320px;transform:translateY(-50%);pointer-events:none}
+svg{width:100%;height:auto;display:block}
+.d-lab{font-family:var(--mono);font-size:10px;letter-spacing:.16em;fill:var(--soft)}
+.d-inv{font-family:var(--mono);font-size:10px;letter-spacing:.16em;fill:var(--bg)}
+.d-acc{font-family:var(--mono);font-size:10px;letter-spacing:.16em;fill:var(--accent)}
+footer{padding:92px 0 70px;border-top:1px solid var(--hair)}
+footer .cmd{margin-top:0}
+.meta{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--soft);margin-top:26px}
+.js [data-reveal]{opacity:0;transform:translateY(16px);transition:opacity 1s ease,transform 1s cubic-bezier(.2,.7,.2,1)}
+.js [data-reveal].in{opacity:1;transform:none}
+@media (max-width:860px){
+  .two{grid-template-columns:1fr;gap:40px}
+  section{min-height:auto;padding:72px 0}
+  .orb{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js [data-reveal]{opacity:1;transform:none;transition:none}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top"><span>TARS</span><span>视觉风格 1 / 5 · 新极简</span></header>
+
+  <section class="hero">
+    <svg class="orb" viewBox="0 0 340 340" aria-hidden="true">
+      <circle cx="170" cy="170" r="168" fill="none" stroke="#e8e8e5" stroke-width="1"/>
+      <circle cx="170" cy="2" r="4" fill="#c8451f"/>
+    </svg>
+    <div class="label">v0.2.1 · macOS · Linux</div>
+    <h1>一个 Rust 写的<br>本地优先 AI Agent。</h1>
+    <p class="sub">单文件，原生沙箱，会话可回滚。</p>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+  </section>
+
+  <section id="s1">
+    <div data-reveal>
+      <div class="label">01 — 体量</div>
+      <div class="fig">13.7<span class="u">MiB</span></div>
+      <p>峰值内存。常见的 CLI agent 需要 138 到 832 MiB。</p>
+    </div>
+  </section>
+
+  <section id="s2">
+    <div class="two" data-reveal>
+      <div>
+        <div class="label">02 — 边界</div>
+        <h2>它只写你的工作区。</h2>
+        <p>其余整机只读。凭据在沙箱里读不到，网络默认收紧。</p>
+      </div>
+      <svg viewBox="0 0 380 230" role="img" aria-label="沙箱边界示意">
+        <rect x="6" y="6" width="368" height="218" fill="none" stroke="#15161a" stroke-width="1"/>
+        <text x="20" y="28" class="d-lab">整机 · 只读</text>
+        <rect x="92" y="64" width="176" height="112" fill="#15161a"/>
+        <text x="106" y="88" class="d-inv">工作区 · 可写</text>
+        <circle cx="318" cy="176" r="10" fill="none" stroke="#c8451f" stroke-width="1"/>
+        <line x1="306" y1="188" x2="330" y2="164" stroke="#c8451f" stroke-width="1"/>
+        <text x="296" y="206" class="d-acc">凭据</text>
+      </svg>
+    </div>
+  </section>
+
+  <section id="s3">
+    <div class="two" data-reveal>
+      <div>
+        <div class="label">03 — 回滚</div>
+        <h2>做错了，倒带。</h2>
+        <p>每一回合都是一个检查点。进程被杀，396 毫秒后继续。</p>
+      </div>
+      <svg viewBox="0 0 380 150" role="img" aria-label="回滚示意">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#c8451f"/>
+          </marker>
+        </defs>
+        <line x1="20" y1="112" x2="360" y2="112" stroke="#15161a" stroke-width="1"/>
+        <circle cx="70" cy="112" r="4.5" fill="#fcfcfb" stroke="#15161a" stroke-width="1"/>
+        <circle cx="190" cy="112" r="4.5" fill="#fcfcfb" stroke="#15161a" stroke-width="1"/>
+        <circle cx="310" cy="112" r="4.5" fill="#15161a"/>
+        <path d="M310 104 C 282 36, 222 36, 194 102" fill="none" stroke="#c8451f" stroke-width="1" marker-end="url(#a)"/>
+        <text x="252" y="30" text-anchor="middle" class="d-acc">/rewind</text>
+      </svg>
+    </div>
+  </section>
+
+  <footer id="end">
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+    <div class="meta">v0.2.1 · MIT · 概念稿，内容未完成</div>
+  </footer>
+</div>
+<script>
+(function () {
+  var els = Array.prototype.slice.call(document.querySelectorAll('[data-reveal]'));
+  if (!('IntersectionObserver' in window)) {
+    els.forEach(function (e) { e.className += ' in'; });
+    return;
+  }
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      en.target.className += ' in';
+      io.unobserve(en.target);
+    });
+  }, { threshold: 0.2 });
+  els.forEach(function (e) { io.observe(e); });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TARS · 概念稿 B · 边界图纸</title>
+<style>
+:root{
+  --blue:#123a6b; --blue-deep:#0d2d55; --ink:#ffffff; --cyan:#bfe3ff; --dim:#8fb6dc;
+  --deny:#ff8a5c; --allow:#9be7c0;
+  --mono: ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,"Noto Sans Mono CJK SC","PingFang SC",monospace;
+  --sans: -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background-color:var(--blue);
+  background-image:
+    linear-gradient(rgba(255,255,255,.055) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,.055) 1px,transparent 1px),
+    linear-gradient(rgba(255,255,255,.11) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(255,255,255,.11) 1px,transparent 1px);
+  background-size:24px 24px,24px 24px,120px 120px,120px 120px;
+  color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.7;
+}
+.wrap{max-width:1080px;margin:0 auto;padding:34px 20px 70px}
+.sheet{border:1.5px solid rgba(255,255,255,.7);background:rgba(13,45,85,.55);padding:22px 22px 26px;margin-bottom:26px}
+.head{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;justify-content:space-between;border-bottom:1px solid rgba(255,255,255,.35);padding-bottom:16px;margin-bottom:18px}
+h1{font-size:34px;line-height:1.2;margin:0;font-weight:600;letter-spacing:.01em}
+h1 small{display:block;font-family:var(--mono);font-size:12px;font-weight:400;letter-spacing:.18em;color:var(--cyan);margin-bottom:8px;text-transform:uppercase}
+h2{font-size:19px;margin:0 0 4px;font-weight:600}
+.sheet-no{font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:var(--cyan);text-transform:uppercase}
+.lead{color:var(--cyan);margin:0 0 14px;max-width:70ch}
+.titleblock{font-family:var(--mono);font-size:12px;border:1px solid rgba(255,255,255,.6);display:grid;grid-template-columns:repeat(2,minmax(120px,1fr));min-width:290px}
+.titleblock div{padding:6px 9px;border:1px solid rgba(255,255,255,.25);border-width:0 0 1px 1px}
+.titleblock div:nth-child(2n){border-right:0}
+.titleblock b{display:block;font-weight:400;color:var(--dim);font-size:10px;letter-spacing:.14em;text-transform:uppercase}
+figure{margin:0}
+svg{display:block;width:100%;height:auto}
+.t-lab{font-family:var(--mono);font-size:12px;letter-spacing:.1em;fill:#fff}
+.t-dim{font-family:var(--mono);font-size:12px;fill:var(--cyan)}
+.t-deny{font-family:var(--mono);font-size:12px;letter-spacing:.08em;fill:var(--deny)}
+.t-ok{font-family:var(--mono);font-size:12px;fill:var(--allow)}
+figcaption{font-family:var(--mono);font-size:12px;color:var(--dim);margin-top:10px;letter-spacing:.04em}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px 28px}
+.note{border-left:2px solid var(--cyan);padding:2px 0 2px 12px}
+.note b{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.12em;color:var(--cyan);font-weight:400;text-transform:uppercase;margin-bottom:2px}
+.note p{margin:0}
+.stack{display:flex;gap:26px;flex-wrap:wrap;align-items:flex-start;margin-top:6px}
+.win{width:300px;border:1.5px solid #fff;padding:10px;background:rgba(255,255,255,.04)}
+.win .seg{border:1px solid var(--cyan);padding:8px 10px;margin-bottom:6px;font-family:var(--mono);font-size:12px}
+.win .seg.fixed{border-style:solid;background:rgba(191,227,255,.10)}
+.win .seg.sum{border-color:var(--allow);background:rgba(155,231,192,.10)}
+.win .seg.recent{border-style:dashed}
+.win .thr{border-top:1px dashed var(--deny);margin:10px 0 6px;padding-top:4px;font-family:var(--mono);font-size:11px;color:var(--deny)}
+.flow{flex:1;min-width:250px}
+.flow .step{border:1px solid rgba(255,255,255,.45);padding:10px 12px;margin-bottom:8px}
+.flow .step b{font-family:var(--mono);font-size:12px;letter-spacing:.1em;color:var(--cyan);font-weight:400;display:block}
+.install{font-family:var(--mono);font-size:13px;border:1px solid rgba(255,255,255,.6);padding:12px 14px;background:rgba(0,0,0,.18);overflow-x:auto;white-space:pre}
+.foot{font-family:var(--mono);font-size:12px;color:var(--dim);letter-spacing:.06em}
+@media (max-width:640px){
+  h1{font-size:26px}
+  .sheet{padding:16px 14px 18px}
+  .titleblock{min-width:0;width:100%}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <section class="sheet">
+    <div class="head">
+      <div>
+        <h1><small>Concept B · 边界图纸</small>TARS 的保证，画成图纸</h1>
+      </div>
+      <div class="titleblock" aria-label="图签">
+        <div><b>项目</b>TARS</div>
+        <div><b>图号</b>B-01</div>
+        <div><b>版本</b>v0.2.1</div>
+        <div><b>日期</b>2026-12</div>
+        <div><b>比例</b>1 : 1</div>
+        <div><b>状态</b>概念稿</div>
+      </div>
+    </div>
+    <p class="lead">核心想法：TARS 最难被竞品抄走的不是"快"，而是<strong>边界</strong>——它能写什么、不能读什么、失败时往哪边倒。这一稿把产品介绍当成一张工程图来读：每条保证都是图上的一条线，而不是一句形容词。</p>
+    <div class="cols">
+      <div class="note"><b>读法</b><p>实线 = 允许；虚线 = 拒绝；斜线填充 = 只读。橙色区域是沙箱内<strong>不可读也不可写</strong>的地方。</p></div>
+      <div class="note"><b>为什么这样画</b><p>安全类产品最容易写成恐吓式文案。图纸口吻让访客自己核对边界，而不是被说服。</p></div>
+      <div class="note"><b>风险</b><p>信息密度高，对非技术访客不友好；适合作为文档首页或安全专页，而非唯一的落地页。</p></div>
+    </div>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-no">图 1 · 沙箱边界</div>
+    <h2>唯一可写的地方是工作区</h2>
+    <p class="lead">命令在沙箱里运行：整机只读，工作区可写，<code>.git</code> 只有对象与引用可写，凭据与网络被单独收紧。</p>
+    <figure>
+      <svg viewBox="0 0 960 540" role="img" aria-label="TARS 沙箱边界示意图">
+        <defs>
+          <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke="#bfe3ff" stroke-opacity=".4" stroke-width="1"/>
+          </pattern>
+          <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#bfe3ff"/>
+          </marker>
+        </defs>
+
+        <rect x="16" y="16" width="928" height="508" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.5"/>
+        <text x="34" y="506" class="t-dim">HOST · 整机只读</text>
+
+        <line x1="56" y1="50" x2="656" y2="50" stroke="#bfe3ff" stroke-width="1" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+        <text x="356" y="42" text-anchor="middle" class="t-dim">写入边界</text>
+
+        <rect x="56" y="76" width="600" height="400" fill="rgba(255,255,255,.05)" stroke="#fff" stroke-width="2"/>
+        <text x="74" y="106" class="t-lab">WORKSPACE · 唯一可写区域</text>
+
+        <rect x="92" y="176" width="330" height="262" fill="none" stroke="#bfe3ff" stroke-width="1.2"/>
+        <text x="108" y="204" class="t-lab">.git</text>
+        <rect x="108" y="220" width="298" height="92" fill="rgba(155,231,192,.09)" stroke="#9be7c0" stroke-width="1.2"/>
+        <text x="124" y="250" class="t-ok">objects / refs / index</text>
+        <text x="124" y="276" class="t-dim">可写</text>
+        <rect x="108" y="328" width="298" height="92" fill="url(#hatch)" stroke="#bfe3ff" stroke-width="1.2" stroke-dasharray="5 4"/>
+        <text x="124" y="358" class="t-lab">hooks / config / modules</text>
+        <text x="124" y="384" class="t-dim">只读 · 入口不可创建或删除</text>
+
+        <rect x="452" y="176" width="176" height="120" fill="none" stroke="#bfe3ff" stroke-width="1.2"/>
+        <text x="468" y="204" class="t-lab">工作区文件</text>
+        <text x="468" y="230" class="t-dim">先读后写</text>
+        <text x="468" y="254" class="t-dim">写入需按权限模式</text>
+        <text x="468" y="278" class="t-dim">确认或直接执行</text>
+
+        <rect x="700" y="76" width="216" height="150" fill="rgba(255,138,92,.09)" stroke="#ff8a5c" stroke-width="1.4" stroke-dasharray="6 5"/>
+        <text x="716" y="106" class="t-deny">CREDENTIALS</text>
+        <text x="716" y="132" class="t-dim">credentials.toml · 0600</text>
+        <text x="716" y="158" class="t-deny">✕ 沙箱内不可读</text>
+        <text x="716" y="182" class="t-deny">✕ 沙箱内不可写</text>
+        <text x="716" y="206" class="t-dim">不读 shell 环境变量</text>
+
+        <rect x="700" y="256" width="216" height="120" fill="rgba(255,138,92,.09)" stroke="#ff8a5c" stroke-width="1.4" stroke-dasharray="6 5"/>
+        <text x="716" y="286" class="t-deny">NETWORK</text>
+        <text x="716" y="312" class="t-dim">仅 IP 出站</text>
+        <text x="716" y="336" class="t-dim">+ 系统 DNS socket</text>
+        <text x="716" y="360" class="t-dim">可收紧为 deny</text>
+
+        <rect x="700" y="400" width="216" height="76" fill="none" stroke="#bfe3ff" stroke-width="1.2"/>
+        <text x="716" y="428" class="t-lab">/dev</text>
+        <text x="716" y="452" class="t-dim">仅 4 个设备</text>
+
+        <circle cx="656" cy="476" r="3" fill="#bfe3ff"/>
+        <line x1="656" y1="476" x2="690" y2="500" stroke="#bfe3ff" stroke-width="1"/>
+        <text x="696" y="504" class="t-dim">fail-closed：后端不可用即拒绝执行</text>
+      </svg>
+      <figcaption>依据 docs/workspace-tools.md · macOS Seatbelt；Linux 为 bwrap + seccomp-BPF，不可用时 fail-closed。</figcaption>
+    </figure>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-no">图 2 · 会话持久化与回滚</div>
+    <h2>进程死了，回合还在</h2>
+    <p class="lead">每一回合落盘并形成检查点；中断的回合可修复，任意检查点可回退。</p>
+    <figure>
+      <svg viewBox="0 0 960 230" role="img" aria-label="会话持久化、中断修复与回滚时间线">
+        <defs>
+          <marker id="arrow2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#bfe3ff"/>
+          </marker>
+        </defs>
+        <line x1="40" y1="128" x2="920" y2="128" stroke="#fff" stroke-opacity=".6" stroke-width="1.5"/>
+
+        <circle cx="120" cy="128" r="7" fill="none" stroke="#fff" stroke-width="2"/>
+        <text x="120" y="158" text-anchor="middle" class="t-lab">turn 1</text>
+        <text x="120" y="178" text-anchor="middle" class="t-dim">checkpoint</text>
+
+        <circle cx="320" cy="128" r="7" fill="none" stroke="#fff" stroke-width="2"/>
+        <text x="320" y="158" text-anchor="middle" class="t-lab">turn 2</text>
+        <text x="320" y="178" text-anchor="middle" class="t-dim">checkpoint</text>
+
+        <circle cx="520" cy="128" r="7" fill="none" stroke="#fff" stroke-width="2"/>
+        <text x="520" y="158" text-anchor="middle" class="t-lab">turn 3</text>
+        <text x="520" y="178" text-anchor="middle" class="t-dim">checkpoint</text>
+
+        <path d="M520 118 C 470 44, 370 44, 322 116" fill="none" stroke="#bfe3ff" stroke-width="1.2" marker-end="url(#arrow2)"/>
+        <text x="421" y="46" text-anchor="middle" class="t-dim">/rewind</text>
+
+        <line x1="690" y1="116" x2="706" y2="140" stroke="#ff8a5c" stroke-width="2"/>
+        <line x1="706" y1="116" x2="690" y2="140" stroke="#ff8a5c" stroke-width="2"/>
+        <text x="698" y="158" text-anchor="middle" class="t-deny">中断</text>
+        <text x="698" y="178" text-anchor="middle" class="t-dim">进程被杀 / 回合未完成</text>
+
+        <rect x="826" y="116" width="24" height="24" fill="rgba(155,231,192,.12)" stroke="#9be7c0" stroke-width="1.6"/>
+        <text x="838" y="158" text-anchor="middle" class="t-ok">修复</text>
+        <text x="838" y="178" text-anchor="middle" class="t-dim">396 ms · 7/7</text>
+
+        <rect x="40" y="196" width="880" height="26" fill="rgba(255,255,255,.05)" stroke="#bfe3ff" stroke-width="1"/>
+        <text x="56" y="214" class="t-dim">SQLite WAL · 咨询式文件锁 · 每回合落盘 · 重开沿用已保存的会话定义</text>
+      </svg>
+      <figcaption>恢复耗时取自 tars-bench BM10（TARS v0.2.1 · 2026-12-01）。</figcaption>
+    </figure>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-no">图 3 · 长程上下文</div>
+    <h2>上下文不是越堆越长</h2>
+    <p class="lead">估算越过阈值就整体替换为模型写出的摘要；大输出先落盘，只把指针留在上下文里。</p>
+    <div class="stack">
+      <div class="win" aria-label="上下文窗口构成">
+        <div class="seg fixed">系统提示 + 工具定义</div>
+        <div class="seg sum">摘要（替换掉的材料）</div>
+        <div class="seg recent">最近回合</div>
+        <div class="thr">compact_threshold</div>
+        <div class="seg recent">新回合 →</div>
+      </div>
+      <div class="flow">
+        <div class="step"><b>输出溢出</b>超长工具输出写入工作区文件，上下文只留路径与摘要。</div>
+        <div class="step"><b>零 LLM 微压缩</b>不额外调用模型即可裁掉低价值材料。</div>
+        <div class="step"><b>摘要链 + prompt 缓存</b>旧摘要被新摘要吸收，重复前缀命中缓存。</div>
+        <div class="step"><b>run_code 批处理</b>可选 QuickJS 沙箱，一轮内批量执行只读工具调用。</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sheet">
+    <div class="sheet-no">技术要求</div>
+    <h2>图上没画出来的约束</h2>
+    <div class="cols">
+      <div class="note"><b>单文件</b><p>原生 Rust 可执行文件，25.7 MiB，无 Node / Python / Bun 运行时；<code>#![deny(unsafe_code)]</code>。</p></div>
+      <div class="note"><b>权限模式</b><p>ask / accept-edits / full-access 可在运行中切换，并随会话记录保存；重开时被降级会明确提示。</p></div>
+      <div class="note"><b>凭据</b><p>命名引用解析自 0600 存储；CI 场景需显式 <code>--api-key-env</code>，不会自动改写全局配置。</p></div>
+      <div class="note"><b>MCP</b><p>全局 <code>mcp.json</code> 与受信任的 <code>.tars/mcp.json</code>；按审批设置与权限模式执行、询问或拒绝。</p></div>
+      <div class="note"><b>多协议</b><p>OpenAI、Anthropic 与自定义端点；支持图片输入与受限子 agent。</p></div>
+      <div class="note"><b>平台</b><p>macOS 与 Linux 预编译；macOS 尚未签名公证。</p></div>
+    </div>
+    <div class="install" style="margin-top:18px">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+  </section>
+
+  <p class="foot">概念稿 B · 边界图纸 · 内容未完成，仅用于比较设计方向。</p>
+</div>
+</body>
+</html>

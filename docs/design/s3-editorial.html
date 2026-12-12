@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TARS · 视觉风格 3 · 暖调编辑</title>
+<style>
+:root{
+  --bg:#f7f1e7; --ink:#2b2620; --mid:#6e655a; --soft:#a99f92; --card:#fffaf2; --line:#e9dfcf;
+  --terra:#b5532a; --sage:#7d8f7a; --sand:#e6d8c3;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Songti SC","Noto Serif CJK SC",serif;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;color:var(--ink);font-family:var(--sans);font-size:17px;line-height:1.7;-webkit-font-smoothing:antialiased;
+  background:
+    radial-gradient(640px 520px at 10% 4%, rgba(243,201,168,.55), transparent 62%),
+    radial-gradient(760px 620px at 92% 34%, rgba(125,143,122,.26), transparent 62%),
+    radial-gradient(700px 560px at 30% 96%, rgba(243,201,168,.40), transparent 62%),
+    var(--bg);
+}
+.top{display:flex;justify-content:space-between;gap:16px;padding:26px 32px;font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--soft)}
+.in{max-width:1080px;margin:0 auto;padding:0 32px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px;align-items:center}
+.hero-cmd{max-width:1080px;margin:30px auto 0;padding:0 32px}
+.hero-cmd .cmd{margin-top:0}
+section{padding:88px 0}
+.hero{padding-top:56px}
+.label{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:var(--terra)}
+h1{font-family:var(--serif);font-weight:400;font-size:clamp(32px,4.2vw,52px);line-height:1.18;letter-spacing:-.01em;margin:20px 0 22px}
+h2{font-family:var(--serif);font-weight:400;font-size:clamp(26px,3.4vw,42px);line-height:1.2;margin:16px 0 16px}
+.hero .in{grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr)}
+p{margin:0;color:var(--mid);max-width:32ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:26px;padding:34px 34px 30px;box-shadow:0 30px 60px -42px rgba(84,60,30,.55)}
+.cmd{font-family:var(--mono);font-size:13px;background:var(--ink);color:#f7f1e7;border-radius:14px;padding:15px 20px;margin-top:32px;display:inline-block;max-width:100%;overflow-x:auto;white-space:nowrap}
+.stack{position:relative;height:300px}
+.stack .c{position:absolute;left:0;right:92px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px 20px;font-family:var(--mono);font-size:13px;color:var(--mid);box-shadow:0 24px 44px -34px rgba(84,60,30,.6);display:flex;align-items:center;gap:12px}
+.stack .c i{width:9px;height:9px;border-radius:50%;background:var(--sand);flex:none}
+.stack .c1{top:0;transform:rotate(-2.5deg)}
+.stack .c2{top:104px;transform:rotate(1.2deg);border-color:var(--terra)}
+.stack .c2 i{background:var(--terra)}
+.stack .c3{top:208px;transform:rotate(-1.4deg)}
+.stack svg{position:absolute;right:0;top:96px;width:92px;height:150px}
+.n{font-family:var(--serif);font-size:clamp(64px,10vw,120px);line-height:1;letter-spacing:-.02em}
+.n span{font-size:.26em;color:var(--soft);margin-left:.2em}
+.bars{margin:24px 0 10px}
+.bars i{display:block;height:14px;border-radius:99px;margin-bottom:10px}
+.bars i.me{width:1.8%;min-width:8px;background:var(--terra)}
+.bars i.pe{width:100%;background:var(--sand)}
+.cap{display:flex;justify-content:space-between;font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--soft);text-transform:uppercase}
+svg.dia{width:100%;height:auto;display:block}
+.t{font-family:var(--mono);font-size:11px;letter-spacing:.14em}
+.foot{max-width:1080px;margin:0 auto;padding:0 32px 80px}
+.foot .card{background:var(--ink);border-color:var(--ink);color:#f7f1e7;max-width:760px}
+.foot .cmd{background:rgba(255,255,255,.09);margin-top:22px}
+.foot p{color:#c9bfb0;max-width:44ch}
+.meta{font-family:var(--mono);font-size:11px;letter-spacing:.2em;text-transform:uppercase;color:#9a9082;margin-top:22px}
+@media (max-width:860px){
+  .in,.hero .in{grid-template-columns:1fr;gap:40px}
+  section{padding:64px 0}
+  .stack{height:280px}
+  .stack .c{right:0}
+  .stack svg{display:none}
+}
+</style>
+</head>
+<body>
+<div class="top"><span>TARS</span><span>视觉风格 3 / 5 · 暖调编辑</span></div>
+
+<section class="hero">
+  <div class="in">
+    <div>
+      <div class="label">v0.2.1 · macOS · Linux</div>
+      <h1>一个 Rust 写的<br>本地优先 AI Agent。</h1>
+      <p>单文件，原生沙箱，会话可回滚。</p>
+    </div>
+    <div class="stack" aria-hidden="true">
+      <div class="c c1"><i></i>turn 1 · 读文件</div>
+      <div class="c c2"><i></i>turn 2 · 改文件</div>
+      <div class="c c3"><i></i>turn 3 · 等待确认</div>
+      <svg viewBox="0 0 92 150">
+        <defs>
+          <marker id="m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#b5532a"/>
+          </marker>
+        </defs>
+        <path d="M78 138 C 84 62, 52 24, 16 30" fill="none" stroke="#b5532a" stroke-width="2" marker-end="url(#m)"/>
+      </svg>
+    </div>
+  </div>
+  <div class="hero-cmd"><div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div></div>
+</section>
+
+<section id="s1">
+  <div class="in">
+    <div>
+      <div class="label">01 — 体量</div>
+      <h2>小到可以忽略。</h2>
+      <p>峰值内存 13.7 MiB。常见的 CLI agent 需要 138 到 832 MiB。</p>
+    </div>
+    <div class="card">
+      <div class="n">13.7<span>MiB</span></div>
+      <div class="bars"><i class="me"></i><i class="pe"></i></div>
+      <div class="cap"><span>TARS</span><span>同类 · 832.2 MiB</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="s2">
+  <div class="in">
+    <div>
+      <div class="label">02 — 边界</div>
+      <h2>它只写你的工作区。</h2>
+      <p>其余整机只读。凭据在沙箱里读不到，网络默认收紧。</p>
+    </div>
+    <div class="card">
+      <svg class="dia" viewBox="0 0 400 250" role="img" aria-label="沙箱边界示意">
+        <rect x="8" y="8" width="384" height="234" rx="22" fill="none" stroke="#7d8f7a" stroke-width="2"/>
+        <text x="28" y="36" class="t" fill="#7d8f7a">整机 · 只读</text>
+        <rect x="84" y="62" width="200" height="128" rx="18" fill="#f3c9a8"/>
+        <text x="104" y="96" class="t" fill="#8a3d1c">工作区 · 可写</text>
+        <circle cx="332" cy="186" r="18" fill="none" stroke="#b5532a" stroke-width="2"/>
+        <line x1="316" y1="202" x2="348" y2="170" stroke="#b5532a" stroke-width="2"/>
+        <text x="318" y="226" class="t" fill="#b5532a">凭据</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<section id="s3">
+  <div class="in">
+    <div>
+      <div class="label">03 — 回滚</div>
+      <h2>做错了，倒带。</h2>
+      <p>每一回合都是一个检查点。进程被杀，396 毫秒后继续。</p>
+    </div>
+    <div class="card">
+      <svg class="dia" viewBox="0 0 400 190" role="img" aria-label="回滚示意">
+        <defs>
+          <marker id="m2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#b5532a"/>
+          </marker>
+        </defs>
+        <line x1="34" y1="140" x2="366" y2="140" stroke="#e6d8c3" stroke-width="6" stroke-linecap="round"/>
+        <circle cx="86" cy="140" r="13" fill="#fffaf2" stroke="#7d8f7a" stroke-width="3"/>
+        <circle cx="200" cy="140" r="13" fill="#fffaf2" stroke="#7d8f7a" stroke-width="3"/>
+        <circle cx="314" cy="140" r="13" fill="#b5532a"/>
+        <path d="M314 122 C 288 34, 232 34, 208 120" fill="none" stroke="#b5532a" stroke-width="2.5" marker-end="url(#m2)"/>
+        <text x="262" y="30" text-anchor="middle" class="t" fill="#b5532a">/rewind</text>
+      </svg>
+    </div>
+  </div>
+</section>
+
+<div class="foot" id="end">
+  <div class="card">
+    <h2 style="color:#f7f1e7">装上，然后 tars。</h2>
+    <p>预编译二进制支持 macOS 与 Linux，安装脚本会校验 SHA256SUMS。</p>
+    <div class="cmd">curl -fsSL https://raw.githubusercontent.com/Pref2rence/tars/v0.2.1/install.sh | sh</div>
+    <div class="meta">v0.2.1 · MIT · 概念稿，内容未完成</div>
+  </div>
+</div>
+</body>
+</html>

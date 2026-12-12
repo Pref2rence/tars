@@ -9,19 +9,19 @@ interface BenchmarkBar {
 }
 
 const MEMORY_BARS: BenchmarkBar[] = [
-  { label: 'TARS 0.2.1', valueLabel: '13.7 MiB', targetWidth: '2.2%', delayMs: 0, isTars: true },
-  { label: 'Pi 1.4.0', valueLabel: '138.6 MiB', targetWidth: '16.7%', delayMs: 90 },
-  { label: 'Claude Code', valueLabel: '191.8 MiB', targetWidth: '23.0%', delayMs: 180 },
-  { label: 'DSH 0.2.3', valueLabel: '233.2 MiB', targetWidth: '28.0%', delayMs: 270 },
-  { label: 'OpenCode', valueLabel: '832.2 MiB', targetWidth: '100%', delayMs: 360 },
+  { label: 'TARS 0.3.2', valueLabel: '13.9 MiB', targetWidth: '3.5%', delayMs: 0, isTars: true },
+  { label: 'Pi 1.8.0', valueLabel: '137.9 MiB', targetWidth: '34.5%', delayMs: 90 },
+  { label: 'Claude Code', valueLabel: '210.4 MiB', targetWidth: '52.6%', delayMs: 180 },
+  { label: 'DSH 0.2.3', valueLabel: '234.8 MiB', targetWidth: '58.7%', delayMs: 270 },
+  { label: 'OpenCode 2.5', valueLabel: '342.4 MiB', targetWidth: '85.6%', delayMs: 360 },
 ];
 
 const STARTUP_BARS: BenchmarkBar[] = [
-  { label: 'TARS 0.2.1', valueLabel: '55.6 ms', targetWidth: '2.5%', delayMs: 45, isTars: true },
-  { label: 'Claude Code', valueLabel: '160.4 ms', targetWidth: '6.8%', delayMs: 135 },
-  { label: 'Pi 1.4.0', valueLabel: '188.7 ms', targetWidth: '8.0%', delayMs: 225 },
-  { label: 'DSH 0.2.3', valueLabel: '611.0 ms', targetWidth: '25.8%', delayMs: 315 },
-  { label: 'OpenCode', valueLabel: '2,372 ms', targetWidth: '100%', delayMs: 405 },
+  { label: 'TARS 0.3.2', valueLabel: '7.1 ms', targetWidth: '0.9%', delayMs: 45, isTars: true },
+  { label: 'Claude Code', valueLabel: '202.1 ms', targetWidth: '25.3%', delayMs: 135 },
+  { label: 'Pi 1.8.0', valueLabel: '218.9 ms', targetWidth: '27.4%', delayMs: 225 },
+  { label: 'OpenCode 2.5', valueLabel: '476.8 ms', targetWidth: '59.6%', delayMs: 315 },
+  { label: 'DSH 0.2.3', valueLabel: '665.1 ms', targetWidth: '83.1%', delayMs: 405 },
 ];
 
 function useCountUp(target: number, active: boolean, runKey: number) {
@@ -62,8 +62,8 @@ export default function AmbitionSection() {
   const [runKey, setRunKey] = React.useState(0);
   const replayTimerRef = React.useRef<number | null>(null);
 
-  const memCount = useCountUp(13.7, benchVisible, runKey);
-  const startupCount = useCountUp(55.6, benchVisible, runKey);
+  const memCount = useCountUp(13.9, benchVisible, runKey);
+  const startupCount = useCountUp(7.1, benchVisible, runKey);
 
   React.useEffect(() => {
     const observer = new IntersectionObserver(
@@ -154,10 +154,10 @@ export default function AmbitionSection() {
             </div>
             <div className="flex flex-col items-end gap-0.5 text-right">
               <span className="font-serif text-[28px] leading-none italic text-[var(--color-accent-signal)]">
-                {'{14×}'}
+                {'{15×}'}
               </span>
               <span className="font-mono text-[10px] tracking-[0.06em] text-[var(--color-text-muted)] uppercase">
-                lower RAM vs peer
+                lower RAM vs Claude
               </span>
             </div>
           </div>
@@ -206,15 +206,15 @@ export default function AmbitionSection() {
 
             <div className="chart-ruler" aria-hidden="true">
               <span>0</span>
+              <span>100</span>
               <span>200</span>
-              <span>400</span>
-              <span>600</span>
-              <span>800 MiB</span>
+              <span>300</span>
+              <span>400 MiB</span>
             </div>
           </div>
 
           <div className="flex flex-wrap justify-between gap-3 border-t border-[var(--color-border-inset)] pt-3 font-mono text-[10px] tracking-[0.04em] text-[var(--color-text-muted)]">
-            <span>25.7 MiB standalone binary · 13.0 MiB bare</span>
+            <span>28.2 MiB standalone binary · 13.4 MiB bare</span>
             <span>ZERO NODE / PYTHON VM</span>
           </div>
         </article>
@@ -242,10 +242,10 @@ export default function AmbitionSection() {
             </div>
             <div className="flex flex-col items-end gap-0.5 text-right">
               <span className="font-serif text-[28px] leading-none italic text-[var(--color-accent-signal)]">
-                {'{2.9×}'}
+                {'{28.5×}'}
               </span>
               <span className="font-mono text-[10px] tracking-[0.06em] text-[var(--color-text-muted)] uppercase">
-                faster startup
+                faster vs Claude
               </span>
             </div>
           </div>
@@ -294,15 +294,15 @@ export default function AmbitionSection() {
 
             <div className="chart-ruler" aria-hidden="true">
               <span>0</span>
+              <span>200</span>
+              <span>400</span>
               <span>600</span>
-              <span>1200</span>
-              <span>1800</span>
-              <span>2400 ms</span>
+              <span>800 ms</span>
             </div>
           </div>
 
           <div className="flex flex-wrap justify-between gap-3 border-t border-[var(--color-border-inset)] pt-3 font-mono text-[10px] tracking-[0.04em] text-[var(--color-text-muted)]">
-            <span>8.3 ms bare launch · tools-enabled cold run</span>
+            <span>6.8 ms bare launch · tools-enabled cold run</span>
             <span>LOOPBACK MOCK LLM</span>
           </div>
         </article>
@@ -311,7 +311,7 @@ export default function AmbitionSection() {
       {/* PART B: BRIDGE STATEMENT + BORDERLESS DEPLOYMENT REACH CARDS */}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-6">
         <h3 className="max-w-[680px] text-[clamp(22px,2.2vw,28px)] leading-[1.3] font-medium tracking-[-0.025em]">
-          When an agent runs in 13.7 MiB and wakes in milliseconds,{' '}
+          When an agent runs in 13.9 MiB and wakes in 7.1 ms,{' '}
           <span className="text-[var(--color-text-secondary)]">
             it stops being just a terminal tool.
           </span>
@@ -424,7 +424,7 @@ export default function AmbitionSection() {
                 fontSize="8.5"
                 fontWeight="600"
               >
-                13.7 MiB
+                13.9 MiB
               </text>
 
               <rect x="194" y="131" width="94" height="16" rx="4" fill="#1A1917" fillOpacity="0.07" />
@@ -642,7 +642,7 @@ export default function AmbitionSection() {
 
           <div>
             <div className="font-mono text-[11.5px] font-bold tracking-[0.04em] text-[var(--color-accent-signal)]">
-              aarch64-linux · 8.3 ms bare
+              aarch64-linux · 6.8 ms bare
             </div>
             <p className="mt-1 text-[13.5px] leading-[1.58] text-[var(--color-text-secondary)]">
               Run a single native ARM64 binary on constrained edge boards—leaving scarce memory and
@@ -746,7 +746,7 @@ export default function AmbitionSection() {
 
           <div>
             <div className="font-mono text-[11.5px] font-bold tracking-[0.04em] text-[var(--color-accent-signal)]">
-              14× denser pods · fail-closed
+              15× denser pods · fail-closed
             </div>
             <p className="mt-1 text-[13.5px] leading-[1.58] text-[var(--color-text-secondary)]">
               Pack dramatically more concurrent sandboxed workers per host for CI pipelines, eval

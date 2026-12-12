@@ -122,19 +122,19 @@ See the **[CLI reference](docs/cli.md)** for `tars -p`, `run`, `session`, `auth`
 
 ## Benchmarks
 
-Evaluated with **[`Pref2rence/tars-bench`](https://github.com/Pref2rence/tars-bench)** (`tars 0.2.1` `dist` build on Apple M3 Pro, macOS arm64):
+Evaluated with **[`Pref2rence/tars-bench`](https://github.com/Pref2rence/tars-bench)** (`tars 0.3.2` `dist` build on Apple M3 Pro, macOS arm64):
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-footprint-dark.png">
-  <img alt="TARS v0.2.1 Memory Footprint and Cold-Start Latency" src="docs/assets/benchmark-footprint-light.png">
+  <img alt="TARS v0.3.2 Memory Footprint and Cold-Start Latency" src="docs/assets/benchmark-footprint-light.png">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-reliability-dark.png">
-  <img alt="TARS v0.2.1 Sandbox Enforcement and Fault Recovery" src="docs/assets/benchmark-reliability-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-scaling-dark.png">
+  <img alt="TARS v0.3.2 Long-Session Resume and Concurrent Subagent Scaling" src="docs/assets/benchmark-scaling-light.png">
 </picture>
 
-See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodology, monorepo search (`BM03`), long-horizon compaction/cache economics (`BM04`–`BM06`), multi-agent orchestration (`BM08`), and Terminal-Bench 4.0 Harbor integration (`BM07`).
+See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodology, monorepo search (`BM03`), long-horizon compaction/cache economics (`BM04`–`BM06`), multi-agent orchestration (`BM08`), and Terminal-Bench 4.1 Harbor integration (`BM07`).
 
 ## Platform support & status
 
