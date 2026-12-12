@@ -93,7 +93,7 @@ pub(super) fn child_progress_label(update: &tars_app::session::ProgressUpdate) -
         ProgressUpdate::ModelStarted | ProgressUpdate::Reasoning { .. } => "Thinking".to_owned(),
         ProgressUpdate::Text { .. } => "Generating".to_owned(),
         ProgressUpdate::ModelOutputReady => "Processing".to_owned(),
-        ProgressUpdate::ToolCallDelta { .. } => return None,
+        ProgressUpdate::RoundCompleted(_) | ProgressUpdate::ToolCallDelta { .. } => return None,
         ProgressUpdate::Compaction(_) => "Compacting".to_owned(),
         ProgressUpdate::Tool(call) => match call.phase {
             ToolPhase::Waiting | ToolPhase::Running => {

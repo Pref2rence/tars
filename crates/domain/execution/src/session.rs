@@ -20,9 +20,9 @@ pub use tool_progress::{
     ToolPhase, ToolProgress, ToolProgressSnapshot, ToolReporter, argument_summary,
 };
 pub use types::{
-    ConversationId, ProgressUpdate, RetainedWork, SessionConfig, SessionError, SubmitRejection,
-    SubmitRequest, WorkObservation, WorkProgress, WorkReceipt, WorkRef, WorkResult, WorkState,
-    WorkerFault,
+    ConversationId, ProgressUpdate, RetainedWork, RoundTelemetry, SessionConfig, SessionError,
+    SubmitRejection, SubmitRequest, WorkObservation, WorkProgress, WorkReceipt, WorkRef,
+    WorkResult, WorkState, WorkerFault,
 };
 
 #[cfg(test)]

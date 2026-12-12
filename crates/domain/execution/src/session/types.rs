@@ -18,6 +18,17 @@ pub struct WorkProgress {
     pub update: ProgressUpdate,
 }
 
+/// Per-round completion telemetry captured from a complete model output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundTelemetry {
+    /// Canonical kernel stop reason name (`end_turn`, `tool_use`, `max_tokens`, etc.).
+    pub stop_reason: &'static str,
+    /// Raw wire stop reason from the upstream provider, when disclosed.
+    pub raw_stop_reason: Option<String>,
+    /// Token usage reported for this model round, when disclosed.
+    pub usage: Option<crate::usage::CallUsage>,
+}
+
 /// Nonterminal observations for a model preview, independent of work/save state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgressUpdate {
@@ -51,6 +62,8 @@ pub enum ProgressUpdate {
     /// Complete output accepted by Causa, before material conversion/commit.
     /// This is not a successful work result or a save confirmation.
     ModelOutputReady,
+    /// Per-round stop reason and token accounting emitted once Causa accepts `ModelOutput`.
+    RoundCompleted(RoundTelemetry),
     /// A bounded tool-stage observation; reliable snapshots remain on work observation.
     Tool(super::ToolProgress),
     /// Advisory context-compaction lifecycle; reliable facts remain the Context

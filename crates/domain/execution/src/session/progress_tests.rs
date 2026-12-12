@@ -212,10 +212,10 @@ async fn lagged_and_dropped_progress_receivers_do_not_delay_reliable_result() {
         .await
         .unwrap();
     assert!(matches!(result.state, WorkState::Finished(_)));
-    assert_eq!(progress.len(), 258); // next receive reports exact missed observations
+    assert_eq!(progress.len(), 259); // next receive reports exact missed observations
     assert!(matches!(
         progress.try_recv(),
-        Err(broadcast::error::TryRecvError::Lagged(130))
+        Err(broadcast::error::TryRecvError::Lagged(131))
     ));
     assert_eq!(progress.len(), 128);
     drop(progress);
@@ -420,6 +420,7 @@ async fn model_progress_tracks_each_invocation_in_a_multi_round_work() {
             ProgressUpdate::Text { .. } => text_rounds.push(item.invocation_id.round_id.0),
             ProgressUpdate::Reasoning { .. }
             | ProgressUpdate::ToolCallDelta { .. }
+            | ProgressUpdate::RoundCompleted(_)
             | ProgressUpdate::Tool(_)
             | ProgressUpdate::Compaction(_) => {}
         }

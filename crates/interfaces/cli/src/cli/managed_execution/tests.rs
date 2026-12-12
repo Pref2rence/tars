@@ -314,4 +314,60 @@ fn stream_json_emitter_writes_valid_ndjson_lines() {
     assert_eq!(lines[5]["stage"], "started");
     assert_eq!(lines[6]["type"], "agent_event");
     assert_eq!(lines[6]["agent_name"], "helper");
+
+    for line in &lines {
+        assert!(line["ts_ms"].is_u64(), "expected ts_ms on {line}");
+    }
+    assert_eq!(lines[0]["attempt"], 1);
+    assert_eq!(lines[4]["invocation_id"]["round_id"], 0);
+    assert!(lines[4]["call_block_id"].is_string());
+
+    // Simulate round completion with usage and a mid-stream retry on round 1.
+    let mut out_extra = Vec::new();
+    let mut err_extra = Vec::new();
+    emitter.on_progress(
+        &work_progress(
+            0,
+            ProgressUpdate::RoundCompleted(tars_app::session::RoundTelemetry {
+                stop_reason: "tool_use",
+                raw_stop_reason: Some("tool_calls".into()),
+                usage: Some(tars_app::usage::CallUsage {
+                    input_tokens: 120,
+                    cache_read_tokens: Some(80),
+                    cache_write_tokens: None,
+                    output_tokens: 45,
+                    reasoning_tokens: Some(15),
+                }),
+            }),
+        ),
+        &mut out_extra,
+        &mut err_extra,
+    );
+    emitter.on_progress(
+        &work_progress(1, ProgressUpdate::ModelStarted),
+        &mut out_extra,
+        &mut err_extra,
+    );
+    emitter.on_progress(
+        &work_progress(1, ProgressUpdate::ModelStarted),
+        &mut out_extra,
+        &mut err_extra,
+    );
+    let extra_lines: Vec<serde_json::Value> = String::from_utf8(out_extra)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(extra_lines.len(), 4);
+    assert_eq!(extra_lines[0]["type"], "round_usage");
+    assert_eq!(extra_lines[0]["stop_reason"], "tool_use");
+    assert_eq!(extra_lines[0]["raw_stop_reason"], "tool_calls");
+    assert_eq!(extra_lines[0]["usage"]["prompt_tokens"], 200);
+    assert_eq!(extra_lines[0]["usage"]["reasoning_tokens"], 15);
+    assert_eq!(extra_lines[1]["type"], "model_started");
+    assert_eq!(extra_lines[1]["attempt"], 1);
+    assert_eq!(extra_lines[2]["type"], "model_retry");
+    assert_eq!(extra_lines[2]["attempt"], 2);
+    assert_eq!(extra_lines[3]["type"], "model_started");
+    assert_eq!(extra_lines[3]["attempt"], 2);
 }

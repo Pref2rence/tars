@@ -2,13 +2,16 @@ use super::super::output_format::OutputFormat;
 use causa::kernel::{BlockId, InvocationId, ToolResultStatus};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use std::time::SystemTime;
 use tars_app::permission::escape_untrusted_text;
 use tars_app::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
+use tars_app::usage::unix_millis;
 
 pub(super) struct StreamEmitter {
     format: OutputFormat,
     root_agent_id: String,
     agent_names: HashMap<String, String>,
+    round_attempts: HashMap<(String, u32), u32>,
     pub(super) emitted_any_text: bool,
     round_emitted_text: bool,
     round_completed: bool,
@@ -26,6 +29,7 @@ impl StreamEmitter {
             format,
             root_agent_id: root_agent_id.to_owned(),
             agent_names: HashMap::new(),
+            round_attempts: HashMap::new(),
             emitted_any_text: false,
             round_emitted_text: false,
             round_completed: false,
@@ -87,11 +91,19 @@ impl StreamEmitter {
         }
     }
 
-    fn write_ndjson(&mut self, out: &mut dyn Write, value: &serde_json::Value) {
+    fn write_ndjson(&mut self, out: &mut dyn Write, mut value: serde_json::Value) {
         if self.stdout_broken_pipe || self.stdout_failed {
             return;
         }
-        if let Ok(line) = serde_json::to_string(value) {
+        if let Some(obj) = value.as_object_mut()
+            && !obj.contains_key("ts_ms")
+        {
+            obj.insert(
+                "ts_ms".to_owned(),
+                serde_json::json!(unix_millis(SystemTime::now())),
+            );
+        }
+        if let Ok(line) = serde_json::to_string(&value) {
             self.write_stdout(out, line.as_bytes());
             self.write_stdout(out, b"\n");
             self.flush_stdout(out);
@@ -165,16 +177,42 @@ impl StreamEmitter {
                 ProgressUpdate::Compaction(progress) => {
                     report_compaction_progress(progress, err, true);
                 }
-                ProgressUpdate::Reasoning { .. } | ProgressUpdate::ToolCallDelta { .. } => {}
+                ProgressUpdate::Reasoning { .. }
+                | ProgressUpdate::ToolCallDelta { .. }
+                | ProgressUpdate::RoundCompleted(_) => {}
             },
             OutputFormat::StreamJson => match &event.update {
                 ProgressUpdate::ModelStarted => {
+                    let key = (
+                        event.invocation_id.turn_id.0.clone(),
+                        event.invocation_id.round_id.0,
+                    );
+                    let attempt = self.round_attempts.entry(key).or_insert(0);
+                    *attempt += 1;
+                    let attempt = *attempt;
+                    if attempt > 1 {
+                        self.write_ndjson(
+                            out,
+                            serde_json::json!({
+                                "type": "model_retry",
+                                "conversation_id": event.work.conversation_id.as_str(),
+                                "work_id": event.work.turn_id.0,
+                                "invocation_id": {
+                                    "turn_id": event.invocation_id.turn_id.0,
+                                    "round_id": event.invocation_id.round_id.0,
+                                },
+                                "attempt": attempt,
+                                "reason": "mid_stream_reset",
+                            }),
+                        );
+                    }
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "model_started",
                             "conversation_id": event.work.conversation_id.as_str(),
                             "work_id": event.work.turn_id.0,
+                            "attempt": attempt,
                             "invocation_id": {
                                 "turn_id": event.invocation_id.turn_id.0,
                                 "round_id": event.invocation_id.round_id.0,
@@ -185,7 +223,7 @@ impl StreamEmitter {
                 ProgressUpdate::Text { delta, truncated } => {
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "text_delta",
                             "delta": delta,
                             "truncated": truncated,
@@ -195,7 +233,7 @@ impl StreamEmitter {
                 ProgressUpdate::Reasoning { delta, truncated } => {
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "reasoning_delta",
                             "delta": delta,
                             "truncated": truncated,
@@ -210,7 +248,7 @@ impl StreamEmitter {
                 } => {
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "tool_call_delta",
                             "call_index": call_index,
                             "name_delta": name_delta,
@@ -220,6 +258,25 @@ impl StreamEmitter {
                     );
                 }
                 ProgressUpdate::ModelOutputReady => {}
+                ProgressUpdate::RoundCompleted(round) => {
+                    self.write_ndjson(
+                        out,
+                        serde_json::json!({
+                            "type": "round_usage",
+                            "conversation_id": event.work.conversation_id.as_str(),
+                            "work_id": event.work.turn_id.0,
+                            "invocation_id": {
+                                "turn_id": event.invocation_id.turn_id.0,
+                                "round_id": event.invocation_id.round_id.0,
+                            },
+                            "stop_reason": round.stop_reason,
+                            "raw_stop_reason": round.raw_stop_reason,
+                            "usage": round.usage.as_ref().map(|u| {
+                                crate::cli::usage_json::figures_value(&u.figures())
+                            }),
+                        }),
+                    );
+                }
                 ProgressUpdate::Tool(call) => {
                     report_tool_rule_provenance(call, &mut self.reported_rule_calls, err);
                     let phase = tool_phase_name(call.phase);
@@ -232,19 +289,29 @@ impl StreamEmitter {
                     )) {
                         self.write_ndjson(
                             out,
-                            &serde_json::json!({
+                            serde_json::json!({
                                 "type": "tool_progress",
+                                "invocation_id": {
+                                    "turn_id": call.invocation_id.turn_id.0,
+                                    "round_id": call.invocation_id.round_id.0,
+                                },
+                                "call_block_id": call.call_block_id.0.to_string(),
                                 "tool_name": call.tool_name,
                                 "phase": phase,
                                 "status": status,
                                 "arguments_summary": call.arguments_summary,
+                                "operation_not_started": call.operation_not_started,
+                                "permission_rule": call
+                                    .permission_decision
+                                    .as_ref()
+                                    .and_then(|decision| decision.rule_summary()),
                             }),
                         );
                     }
                 }
                 ProgressUpdate::Compaction(progress) => {
                     report_compaction_progress(progress, err, false);
-                    self.write_ndjson(out, &compaction_progress_json(progress));
+                    self.write_ndjson(out, compaction_progress_json(progress));
                 }
             },
         }
@@ -279,7 +346,7 @@ impl StreamEmitter {
                 if self.format == OutputFormat::StreamJson {
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "agent_event",
                             "event": "auto_wakeup_limit_reached",
                             "agent_id": agent_id,
@@ -312,7 +379,7 @@ impl StreamEmitter {
                 if self.format == OutputFormat::StreamJson {
                     self.write_ndjson(
                         out,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "type": "agent_event",
                             "event": "operation_state_changed",
                             "agent_id": target_agent_id,

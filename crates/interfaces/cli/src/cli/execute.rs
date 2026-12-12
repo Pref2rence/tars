@@ -258,6 +258,10 @@ pub(super) fn format_terminal_output(
         OutputFormat::StreamJson => {
             if let Some(obj) = json_value.as_object_mut() {
                 obj.insert("type".to_owned(), serde_json::json!("result"));
+                obj.insert(
+                    "ts_ms".to_owned(),
+                    serde_json::json!(tars_app::usage::unix_millis(std::time::SystemTime::now())),
+                );
             }
             format!("{json_value}\n")
         }
@@ -389,6 +393,7 @@ pub(super) fn early_failure_with_format(format: OutputFormat, error: &str) -> Ex
                 "{}\n",
                 serde_json::json!({
                     "type": "result",
+                    "ts_ms": tars_app::usage::unix_millis(std::time::SystemTime::now()),
                     "status": "not_started",
                     "text": "",
                     "conversation_id": null,

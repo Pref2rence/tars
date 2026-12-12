@@ -20,6 +20,11 @@ fn figures_fields(figures: &UsageFigures) -> serde_json::Map<String, Value> {
     fields
 }
 
+/// Convert [`UsageFigures`] into a standalone token JSON object.
+pub fn figures_value(figures: &UsageFigures) -> Value {
+    Value::Object(figures_fields(figures))
+}
+
 /// Convert a [`PurposeUsage`] into a standard usage JSON block.
 pub fn purpose_usage_value(usage: &PurposeUsage) -> Value {
     let mut block = figures_fields(&usage.figures());

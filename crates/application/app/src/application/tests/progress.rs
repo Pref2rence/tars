@@ -166,7 +166,7 @@ async fn managed_lag_drop_and_reopen_keep_progress_instance_scoped_and_results_r
     old.wait_saved().await.unwrap();
     assert!(matches!(
         lagged.try_recv(),
-        Err(broadcast::error::TryRecvError::Lagged(130))
+        Err(broadcast::error::TryRecvError::Lagged(131))
     ));
     drop(lagged);
     while !matches!(

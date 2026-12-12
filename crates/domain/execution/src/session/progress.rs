@@ -1,5 +1,6 @@
-use super::types::{ProgressUpdate, WorkProgress, WorkRef};
-use causa::kernel::StreamDelta;
+use super::types::{ProgressUpdate, RoundTelemetry, WorkProgress, WorkRef};
+use crate::usage::CallUsage;
+use causa::kernel::{InvocationId, ModelStopReason, StreamDelta};
 use causa::runtime::{RunEvent, RunObserver};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -14,6 +15,30 @@ fn bound_utf8(text: &str, max_bytes: usize) -> (String, bool) {
         end -= 1;
     }
     (text[..end].to_owned(), end < text.len())
+}
+
+fn stop_reason_name(reason: ModelStopReason) -> &'static str {
+    match reason {
+        ModelStopReason::EndTurn => "end_turn",
+        ModelStopReason::ToolUse => "tool_use",
+        ModelStopReason::MaxTokens => "max_tokens",
+        ModelStopReason::Refusal => "refusal",
+        ModelStopReason::ContextWindowExceeded => "context_window_exceeded",
+        ModelStopReason::Unrecognized => "unrecognized",
+    }
+}
+
+fn emit(
+    sender: &broadcast::Sender<Arc<WorkProgress>>,
+    work: &WorkRef,
+    invocation_id: &InvocationId,
+    update: ProgressUpdate,
+) {
+    let _ = sender.send(Arc::new(WorkProgress {
+        work: work.clone(),
+        invocation_id: invocation_id.clone(),
+        update,
+    }));
 }
 
 pub(super) fn observer(
@@ -98,17 +123,35 @@ pub(super) fn observer(
                     },
                 )
             }
-            RunEvent::ModelOutput { invocation_id, .. } => {
-                (*invocation_id, ProgressUpdate::ModelOutputReady)
+            RunEvent::ModelOutput {
+                invocation_id,
+                output,
+                ..
+            } => {
+                // No await, task, history or admission coupling. Slow receivers detect
+                // Lagged and still obtain the reliable result through wait/observe.
+                emit(
+                    &sender,
+                    &work,
+                    invocation_id,
+                    ProgressUpdate::ModelOutputReady,
+                );
+                emit(
+                    &sender,
+                    &work,
+                    invocation_id,
+                    ProgressUpdate::RoundCompleted(RoundTelemetry {
+                        stop_reason: stop_reason_name(output.stop_reason),
+                        raw_stop_reason: output.raw_stop_reason.clone(),
+                        usage: output.usage.as_ref().map(CallUsage::from_model_usage),
+                    }),
+                );
+                return;
             }
             _ => return,
         };
         // No await, task, history or admission coupling. Slow receivers detect
         // Lagged and still obtain the reliable result through wait/observe.
-        let _ = sender.send(Arc::new(WorkProgress {
-            work: work.clone(),
-            invocation_id: invocation_id.clone(),
-            update,
-        }));
+        emit(&sender, &work, invocation_id, update);
     })
 }

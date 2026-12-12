@@ -455,6 +455,7 @@ impl Entry {
                 }
                 self.preview.mark_ready();
             }
+            ProgressUpdate::RoundCompleted(_) => {}
             ProgressUpdate::Tool(_) => unreachable!("handled independently of model preview"),
             ProgressUpdate::Compaction(_) => {
                 unreachable!("handled independently of model preview")

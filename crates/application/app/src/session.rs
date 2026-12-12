@@ -5,10 +5,10 @@ mod owner;
 pub use owner::Session;
 pub(crate) use tars_execution::session::argument_summary;
 pub use tars_execution::session::{
-    ConversationId, ModelFailure, ProgressUpdate, RetainedWork, SessionConfig, SessionError,
-    SessionHandle, SubmitRejection, SubmitRequest, ToolPhase, ToolProgress, ToolProgressSnapshot,
-    ToolReporter, WorkObservation, WorkProgress, WorkReceipt, WorkRef, WorkResult, WorkState,
-    WorkerFault,
+    ConversationId, ModelFailure, ProgressUpdate, RetainedWork, RoundTelemetry, SessionConfig,
+    SessionError, SessionHandle, SubmitRejection, SubmitRequest, ToolPhase, ToolProgress,
+    ToolProgressSnapshot, ToolReporter, WorkObservation, WorkProgress, WorkReceipt, WorkRef,
+    WorkResult, WorkState, WorkerFault,
 };
 
 #[cfg(test)]

@@ -721,3 +721,166 @@ fn ce04_stream_json_ndjson_format_conflicts_and_json_backward_compat() {
             .contains("invalid image")
     );
 }
+
+fn chat_tool_calls_sse(calls: &[(&str, &str, String)]) -> String {
+    let mut sse = String::new();
+    for (idx, (call_id, name, arguments)) in calls.iter().enumerate() {
+        sse.push_str(&format!(
+            "data: {}\n\n",
+            json!({
+                "id": "chat_tc",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": idx,
+                            "id": call_id,
+                            "type": "function",
+                            "function": { "name": name, "arguments": arguments }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })
+        ));
+    }
+    sse.push_str(&format!(
+        "data: {}\n\n",
+        json!({"id":"chat_tc","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
+    ));
+    sse.push_str("data: [DONE]\n\n");
+    sse
+}
+
+#[test]
+fn print_config_agents_max_concurrent_per_agent_allows_six_parallel_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+
+    std::fs::write(
+        &cfg_path,
+        format!(
+            r#"
+version = 1
+default_profile = "bench"
+
+[agents]
+max_concurrent_per_agent = 6
+sibling_debounce_ms = 200
+
+[profiles.bench]
+provider = "openai-chat"
+model = "mock-model"
+endpoint = "{endpoint}"
+api_key_env = "TARS_TEST_KEY"
+"#
+        ),
+    )
+    .unwrap();
+
+    let calls: Vec<(&str, &str, String)> = (1..=6)
+        .map(|i| {
+            let id = Box::leak(format!("call_{i}").into_boxed_str()) as &str;
+            (
+                id,
+                "spawn_agent",
+                json!({"agent": "explore", "prompt": format!("__CHILD_{i}__")}).to_string(),
+            )
+        })
+        .collect();
+    let first_turn = chat_tool_calls_sse(&calls);
+
+    let srv_handle = std::thread::spawn(move || {
+        // 1 initial spawn turn + 1 dispatched reply + 6 child turns + 1 wakeup turn.
+        for _ in 0..9 {
+            let Ok(mut socket) = tools::accept_post(&listener) else {
+                return;
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let body = loop {
+                let mut chunk = [0; 4096];
+                let Ok(count) = socket.read(&mut chunk) else {
+                    return;
+                };
+                if count == 0 {
+                    return;
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+                let Some(end) = bytes.windows(4).position(|s| s == b"\r\n\r\n") else {
+                    continue;
+                };
+                let headers = std::str::from_utf8(&bytes[..end]).unwrap();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().unwrap())
+                    })
+                    .unwrap();
+                if bytes.len() >= end + 4 + length {
+                    break bytes[end + 4..end + 4 + length].to_vec();
+                }
+            };
+            let payload: Value = serde_json::from_slice(&body).unwrap();
+            let messages = payload["messages"].as_array().unwrap();
+            let last_user = messages
+                .iter()
+                .rev()
+                .find(|m| m["role"] == "user")
+                .and_then(|m| m["content"].as_str())
+                .unwrap_or("");
+            let has_tool = messages.iter().any(|m| m["role"] == "tool");
+
+            let sse = if last_user.contains("<task-notification") {
+                chat_chunked_sse(&["ALL_SIX_DONE"])
+            } else if last_user.contains("__CHILD_") {
+                chat_chunked_sse(&["CHILD_OK"])
+            } else if !has_tool {
+                first_turn.clone()
+            } else {
+                // Verify none of the 6 spawn_agent tool results were rejected by concurrency limit.
+                for m in messages.iter().filter(|m| m["role"] == "tool") {
+                    let content = m["content"].as_str().unwrap_or("");
+                    assert!(
+                        !content.contains("concurrency limit")
+                            && !content.contains("max_active_ops"),
+                        "unexpected concurrency rejection: {content}"
+                    );
+                }
+                chat_chunked_sse(&["DISPATCHED_SIX"])
+            };
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+        }
+    });
+
+    let out = tars_cmd(dir.path())
+        .args([
+            "-p",
+            "Run 6 concurrent subagents",
+            "--config",
+            cfg_path.to_str().unwrap(),
+            "--json",
+        ])
+        .env("TARS_TEST_KEY", "dummy-key")
+        .output()
+        .unwrap();
+    let _ = srv_handle.join();
+    assert!(out.status.success(), "{out:?}");
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["status"], "completed", "{parsed}");
+    assert_eq!(parsed["text"], "ALL_SIX_DONE", "{parsed}");
+}

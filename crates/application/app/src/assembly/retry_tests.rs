@@ -1013,6 +1013,17 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
                 truncated: false,
             },
             &ProgressUpdate::ModelOutputReady,
+            &ProgressUpdate::RoundCompleted(crate::session::RoundTelemetry {
+                stop_reason: "end_turn",
+                raw_stop_reason: None,
+                usage: Some(crate::usage::CallUsage {
+                    input_tokens: 80,
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
+                    output_tokens: 20,
+                    reasoning_tokens: None,
+                }),
+            }),
         ]
     );
 
