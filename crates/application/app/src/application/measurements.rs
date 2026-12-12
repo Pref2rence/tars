@@ -999,3 +999,6 @@ async fn multi_agent_resource_probe() {
 
 #[cfg(unix)]
 pub(crate) mod long_session;
+
+#[cfg(unix)]
+mod materials;
