@@ -15,7 +15,7 @@ use crate::events::{
     BackgroundTaskRegistry, BackgroundTaskSnapshot, ConsumedInboxEvents, EventSourceKind,
     InboxEvent, SessionBus, SessionEvent, WakePolicy,
 };
-use crate::permission::{ApprovalsHub, CommandRuleSet, WorkspaceRulesBackend};
+use crate::permission::ApprovalsHub;
 use crate::session::{WorkRef, WorkResult};
 use crate::store::{StoreError, StoredAgentRow, StoredOperationRow};
 use crate::tools::BackgroundShellRegistry;
@@ -44,8 +44,6 @@ impl SessionCoordinator {
         mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
         restored_operations: Vec<StoredOperationRow>,
         restored_pending_events: HashMap<String, Vec<InboxEvent>>,
-        command_rules: CommandRuleSet,
-        workspace_rules_backend: Option<WorkspaceRulesBackend>,
     ) -> Arc<Self> {
         let store_root = persistent
             .then(|| host.store.as_ref().map(|s| s.root().to_path_buf()))
@@ -178,8 +176,6 @@ impl SessionCoordinator {
                 dedup_index,
                 active_root_turn: None,
                 auto_wakeup_turns: HashSet::new(),
-                command_rules,
-                workspace_rules_backend,
                 save_blocked: None,
                 abandoned_admit: None,
                 pending_admits: VecDeque::new(),
@@ -324,15 +320,19 @@ impl SessionCoordinator {
             .collect()
     }
 
-    pub(crate) fn update_command_rules(&self, rules: CommandRuleSet) {
-        self.state.lock().expect("coord lock").command_rules = rules;
-    }
-
-    pub(crate) fn update_workspace_rules_backend(&self, backend: Option<WorkspaceRulesBackend>) {
-        self.state
-            .lock()
-            .expect("coord lock")
-            .workspace_rules_backend = backend;
+    #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn set_test_agent_after_prepare_hook(
+        &self,
+        agent_id: &str,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let state = self.state.lock().expect("coord lock");
+        if let Some(unit) = state.agents.get(agent_id)
+            && let Some(owner) = &unit.owner
+        {
+            owner.set_test_after_prepare_hook(hook);
+        }
     }
 
     pub(crate) fn note_entry_user_submit(&self, work: &WorkRef) {

@@ -44,7 +44,7 @@ When enabled, `run_code` executes stateless ES2020 async scripts in QuickJS-NG (
 
 ## Multi-agent narrowing and workspace trust
 
-- **Monotonic narrowing (`child <= parent`)**: `spawn_agent`, `message_agent`, `read_agent`, and `cancel_agent` never grant a child agent tools, permission mode, limits, or MCP servers exceeding its parent.
+- **Monotonic narrowing (`child <= parent`)**: `spawn_agent`, `message_agent`, `read_agent`, and `cancel_agent` never grant a child agent tools, permission mode, limits, or MCP servers exceeding its parent. Runtime permission-mode changes and session/workspace command-rule updates take effect immediately across active and reusable child agents while keeping each child clamped to its initial mode ceiling.
 - **Two isolated SQLite trust layers**:
   1. `trusted_workspaces` (folder-level path trust via TUI welcome wizard / `tars trust`).
   2. `workspace_trust` (SHA-256 content-pinned trust for `.tars/permissions.toml`, `.tars/agents/*.md`, and `.tars/mcp.json`).

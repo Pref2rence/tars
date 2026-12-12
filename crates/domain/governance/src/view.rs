@@ -5,7 +5,15 @@ use super::ports::{WorkspaceAppendError, WorkspaceRulesAppender};
 use super::rules::{CommandRule, CommandRuleSet, RuleDecision};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use tars_kernel::definition::permission_mode_rank;
 use tars_kernel::policy::PermissionMode;
+
+fn clamp_mode(mode: PermissionMode, ceiling: Option<PermissionMode>) -> PermissionMode {
+    match ceiling {
+        Some(max_mode) if permission_mode_rank(mode) > permission_mode_rank(max_mode) => max_mode,
+        _ => mode,
+    }
+}
 
 struct PermissionStateInner {
     mode: PermissionMode,
@@ -17,13 +25,14 @@ struct PermissionStateInner {
 pub struct PermissionView {
     state: Arc<RwLock<PermissionStateInner>>,
     rules: Arc<RwLock<CommandRuleSet>>,
+    mode_ceiling: Option<PermissionMode>,
 }
 
 impl PermissionView {
     /// Read the current permission mode and revision together consistently.
     pub fn get(&self) -> (PermissionMode, u64) {
         let guard = self.state.read().expect("permission lock");
-        (guard.mode, guard.revision)
+        (clamp_mode(guard.mode, self.mode_ceiling), guard.revision)
     }
 
     /// Read the current permission mode.
@@ -34,6 +43,11 @@ impl PermissionView {
     /// Read the current revision number.
     pub fn revision(&self) -> u64 {
         self.get().1
+    }
+
+    /// Return the static permission-mode ceiling applied to this view, if derived for a child agent.
+    pub fn mode_ceiling(&self) -> Option<PermissionMode> {
+        self.mode_ceiling
     }
 
     /// Snapshot the currently active command rule layers.
@@ -62,6 +76,7 @@ pub struct PermissionHub {
     approvals: Arc<ApprovalsHub>,
     rules: Arc<RwLock<CommandRuleSet>>,
     workspace_backend: Arc<Mutex<Option<WorkspaceRulesBackend>>>,
+    mode_ceiling: Option<PermissionMode>,
 }
 
 impl PermissionHub {
@@ -100,7 +115,31 @@ impl PermissionHub {
             approvals,
             rules: Arc::new(RwLock::new(rules)),
             workspace_backend: Arc::new(Mutex::new(workspace_backend)),
+            mode_ceiling: None,
         }
+    }
+
+    /// Derive a child [`PermissionHub`] sharing this hub's live mode revision,
+    /// command rules, workspace rules persistence backend, and approvals channel,
+    /// while clamping effective permission evaluations to at most `ceiling`.
+    ///
+    /// Calling [`Self::derive_child`] on an already-derived hub composes
+    /// monotonically (`min(existing_ceiling, ceiling)`). Derived child hubs never
+    /// mutate the shared root mode via [`Self::set`].
+    pub fn derive_child(&self, ceiling: PermissionMode) -> Self {
+        let effective_ceiling = clamp_mode(ceiling, self.mode_ceiling);
+        Self {
+            state: self.state.clone(),
+            approvals: self.approvals.clone(),
+            rules: self.rules.clone(),
+            workspace_backend: self.workspace_backend.clone(),
+            mode_ceiling: Some(effective_ceiling),
+        }
+    }
+
+    /// Return the static permission-mode ceiling applied to this hub, if derived for a child agent.
+    pub fn mode_ceiling(&self) -> Option<PermissionMode> {
+        self.mode_ceiling
     }
 
     /// Return a cloneable read-only [`PermissionView`] of mode, revision, and rules.
@@ -108,6 +147,7 @@ impl PermissionHub {
         PermissionView {
             state: self.state.clone(),
             rules: self.rules.clone(),
+            mode_ceiling: self.mode_ceiling,
         }
     }
 
@@ -221,11 +261,17 @@ impl PermissionHub {
     /// Read the active permission mode and monotonic revision counter.
     pub fn get(&self) -> (PermissionMode, u64) {
         let guard = self.state.read().expect("permission lock");
-        (guard.mode, guard.revision)
+        (clamp_mode(guard.mode, self.mode_ceiling), guard.revision)
     }
 
-    /// Update the active permission mode, bumping the revision when it changes.
+    /// Update the active permission mode on a root hub, bumping the revision when it changes.
+    ///
+    /// On a derived child hub (where [`Self::mode_ceiling`] is `Some`), this is a read-only
+    /// no-op returning [`Self::get`] so child handles never mutate the root session's mode.
     pub fn set(&self, mode: PermissionMode) -> (PermissionMode, u64) {
+        if self.mode_ceiling.is_some() {
+            return self.get();
+        }
         let mut guard = self.state.write().expect("permission lock");
         if guard.mode != mode {
             guard.mode = mode;

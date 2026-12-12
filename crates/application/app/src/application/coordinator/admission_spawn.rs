@@ -5,6 +5,7 @@ use crate::application::agent::{AgentDescriptor, AgentUnit};
 use crate::application::types::*;
 use crate::definition::{
     SessionDefinition, check_permission_mode_narrowing, narrow_child_definition,
+    permission_mode_rank,
 };
 use crate::events::{
     BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES, MAX_PROMPT_BYTES,
@@ -87,11 +88,17 @@ impl SessionCoordinator {
         let caller_live_mode = if caller_agent_id == self.entry_agent_id {
             entry_live_mode
         } else {
-            caller_unit
-                .permissions
-                .as_ref()
-                .map(|p| p.get().0)
-                .unwrap_or_else(|| caller_def.initial_permission_mode())
+            caller_unit.permissions.as_ref().map_or_else(
+                || {
+                    let init = caller_def.initial_permission_mode();
+                    if permission_mode_rank(init) <= permission_mode_rank(entry_live_mode) {
+                        init
+                    } else {
+                        entry_live_mode
+                    }
+                },
+                |p| p.get().0,
+            )
         };
         Ok((caller_def, caller_live_mode))
     }
@@ -260,11 +267,17 @@ impl SessionCoordinator {
             let caller_live_mode = if req.caller_agent_id == self.entry_agent_id {
                 entry_live_mode
             } else {
-                caller_unit
-                    .permissions
-                    .as_ref()
-                    .map(|p| p.get().0)
-                    .unwrap_or_else(|| caller_def.initial_permission_mode())
+                caller_unit.permissions.as_ref().map_or_else(
+                    || {
+                        let init = caller_def.initial_permission_mode();
+                        if permission_mode_rank(init) <= permission_mode_rank(entry_live_mode) {
+                            init
+                        } else {
+                            entry_live_mode
+                        }
+                    },
+                    |p| p.get().0,
+                )
             };
 
             let mut effective_narrowing = req.narrowing.clone();

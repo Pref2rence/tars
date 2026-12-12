@@ -54,6 +54,8 @@ pub(crate) struct SessionResources {
     pub(crate) inbox: Option<Arc<crate::events::InboxDrainHandle>>,
     /// Explicit origin metadata attached to `ApprovalRequest`s.
     pub(crate) approval_origin: Option<crate::permission::ApprovalOrigin>,
+    /// Pre-derived permission hub (e.g. `root_hub.derive_child(ceiling)` for child agents).
+    pub(crate) permissions: Option<Arc<crate::permission::PermissionHub>>,
     /// Session-shared interactive approval hub (`child <= parent`).
     pub(crate) shared_approvals: Option<Arc<crate::permission::ApprovalsHub>>,
     /// Additional tools registered on `ToolExecutor` (e.g. collaboration tools).
@@ -103,6 +105,7 @@ impl SessionResources {
             agent_id: None,
             inbox: None,
             approval_origin: None,
+            permissions: None,
             shared_approvals: None,
             extra_tools: Vec::new(),
             media_vault: None,
@@ -195,6 +198,15 @@ impl SessionResources {
         origin: crate::permission::ApprovalOrigin,
     ) -> Self {
         self.approval_origin = Some(origin);
+        self
+    }
+
+    /// Reuse an existing (or derived child) [`crate::permission::PermissionHub`] directly.
+    pub(crate) fn with_permissions(
+        mut self,
+        permissions: Arc<crate::permission::PermissionHub>,
+    ) -> Self {
+        self.permissions = Some(permissions);
         self
     }
 

@@ -3,6 +3,7 @@ use super::state::*;
 use super::types::*;
 use crate::application::saving;
 use crate::application::types::*;
+use crate::definition::permission_mode_rank;
 use crate::events::{
     AgentInteraction, BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES,
     MAX_PROMPT_BYTES, OperationExecutionMode, OperationStatus, SessionEvent, TaskLifecyclePolicy,
@@ -185,21 +186,26 @@ impl SessionCoordinator {
             } else {
                 caller_unit.descriptor.definition.clone()
             };
+            let clamp_to_entry = |mode: PermissionMode| {
+                if permission_mode_rank(mode) <= permission_mode_rank(entry_live_mode) {
+                    mode
+                } else {
+                    entry_live_mode
+                }
+            };
             let caller_live_mode = if req.caller_agent_id == self.entry_agent_id {
                 entry_live_mode
             } else {
-                caller_unit
-                    .permissions
-                    .as_ref()
-                    .map(|p| p.get().0)
-                    .unwrap_or_else(|| caller_def.initial_permission_mode())
+                caller_unit.permissions.as_ref().map_or_else(
+                    || clamp_to_entry(caller_def.initial_permission_mode()),
+                    |p| p.get().0,
+                )
             };
             let target_def = &target_unit.descriptor.definition;
-            let target_live_mode = target_unit
-                .permissions
-                .as_ref()
-                .map(|p| p.get().0)
-                .unwrap_or_else(|| target_def.initial_permission_mode());
+            let target_live_mode = target_unit.permissions.as_ref().map_or_else(
+                || clamp_to_entry(target_def.initial_permission_mode()),
+                |p| p.get().0,
+            );
 
             verify_capability_coverage(
                 &caller_def,

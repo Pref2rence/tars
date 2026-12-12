@@ -7,7 +7,7 @@ use crate::events::{
     BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
     OnParentComplete, OperationExecutionMode, OperationStatus, SessionBus, WakePolicy,
 };
-use crate::permission::{ApprovalsHub, CommandRuleSet, WorkspaceRulesBackend};
+use crate::permission::ApprovalsHub;
 use crate::store::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
 use crate::tools::BackgroundShellRegistry;
 use crate::usage::SessionUsage;
@@ -92,8 +92,6 @@ pub(super) struct CoordinatorState {
     pub(super) dedup_index: HashMap<(Option<String>, String), String>,
     pub(super) active_root_turn: Option<TurnId>,
     pub(super) auto_wakeup_turns: HashSet<TurnId>,
-    pub(super) command_rules: CommandRuleSet,
-    pub(super) workspace_rules_backend: Option<WorkspaceRulesBackend>,
     pub(super) save_blocked: Option<Arc<StoreError>>,
     pub(super) abandoned_admit: Option<AdmitOperationRequest>,
     pub(super) pending_admits: VecDeque<PendingReactiveAdmit>,

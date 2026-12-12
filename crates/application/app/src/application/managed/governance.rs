@@ -2,7 +2,6 @@ use super::super::saving;
 use super::super::types::*;
 use super::ManagedSession;
 use crate::permission::PermissionMode;
-use std::sync::Arc;
 
 impl ManagedSession {
     /// Snapshot of the instance's MCP servers, in definition order.
@@ -232,13 +231,7 @@ impl ManagedSession {
             .permissions
             .as_ref()
             .ok_or(ApplicationError::PermissionUnavailable)?;
-        let removed = permissions.remove_session_rule(index);
-        let rules = permissions.command_rules();
-        drop(state);
-        if let Some(coord) = self.entry.coordinator.get() {
-            coord.update_command_rules(rules);
-        }
-        Ok(removed)
+        Ok(permissions.remove_session_rule(index))
     }
 
     /// Clear all in-memory session command rules, returning the number of rules cleared.
@@ -257,13 +250,7 @@ impl ManagedSession {
             .permissions
             .as_ref()
             .ok_or(ApplicationError::PermissionUnavailable)?;
-        let count = permissions.clear_session_rules();
-        let rules = permissions.command_rules();
-        drop(state);
-        if let Some(coord) = self.entry.coordinator.get() {
-            coord.update_command_rules(rules);
-        }
-        Ok(count)
+        Ok(permissions.clear_session_rules())
     }
 
     /// Trust the workspace `.tars/permissions.toml` snapshot captured when this
@@ -321,26 +308,7 @@ impl ManagedSession {
             .filter(|rule| rule.decision == crate::permission::RuleDecision::Allow)
             .count();
         if let Some(permissions) = &state.permissions {
-            permissions.trust_workspace_rules(snapshot.rules, snapshot.raw_text.clone());
-            let rules = permissions.command_rules();
-            let backend =
-                self.entry
-                    .store
-                    .as_ref()
-                    .map(|store| crate::permission::WorkspaceRulesBackend {
-                        workspace_root: snapshot.workspace_root,
-                        appender: Arc::new(
-                            tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(
-                                Arc::new(store.clone()),
-                            ),
-                        ),
-                        trusted: true,
-                        trusted_raw_text: Some(snapshot.raw_text),
-                    });
-            if let Some(coord) = self.entry.coordinator.get() {
-                coord.update_command_rules(rules);
-                coord.update_workspace_rules_backend(backend);
-            }
+            permissions.trust_workspace_rules(snapshot.rules, snapshot.raw_text);
         }
         state.open_report.workspace_rules.allow_rules.clear();
         state.open_report.workspace_rules.previous_trusted_text = None;

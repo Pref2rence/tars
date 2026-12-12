@@ -72,6 +72,19 @@ impl ManagedSession {
             owner.set_test_after_prepare_hook(hook);
         }
     }
+
+    /// Register a test hook invoked after `prepare` on an already-assembled child agent.
+    #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn set_test_agent_after_prepare_hook(
+        &self,
+        agent_id: &str,
+        hook: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        if let Some(coord) = self.entry.coordinator.get() {
+            coord.set_test_agent_after_prepare_hook(agent_id, hook);
+        }
+    }
     /// Subscribe to this instance's bounded, temporary model observations.
     /// Subscribe before submit; late subscriptions have no history. Capacity is
     /// 128 observations, each text fragment at most 16 KiB. `Lagged` does not

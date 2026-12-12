@@ -347,8 +347,6 @@ pub(super) async fn initialize(
     let entry_context_snapshot = context.clone();
     let entry_history_snapshot = history.clone();
     let entry_usage_snapshot = usage.unwrap_or_default();
-    let coord_command_rules = command_rules.clone();
-    let coord_workspace_rules_backend = workspace_rules_backend.clone();
     let extra_tools = if definition.prelude.agents_enabled {
         crate::collaboration::collaboration_tools(
             crate::collaboration::CollaborationContext::for_entry(
@@ -490,8 +488,6 @@ pub(super) async fn initialize(
         restored_child_vaults,
         restored_operations,
         restored_pending_events,
-        coord_command_rules,
-        coord_workspace_rules_backend,
     );
     #[cfg(all(test, unix))]
     super::measurements::long_session::BUILD.store(

@@ -22,6 +22,8 @@ use causa::runtime::new_block_id;
 use std::collections::VecDeque;
 use tokio::sync::Barrier;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod governance_sync;
 mod recovery;
 
 struct ScriptedStep {

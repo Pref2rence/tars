@@ -22,16 +22,15 @@ impl SessionCoordinator {
             history,
             usage,
             inbox,
-            command_rules,
-            workspace_rules_backend,
+            derived_permissions,
             effective_mode,
             can_delegate,
             active_op_slot,
             media_vault,
         ) = {
             let entry_state = entry.lock();
-            let entry_mode = entry_state
-                .permissions
+            let entry_permissions = entry_state.permissions.clone();
+            let entry_mode = entry_permissions
                 .as_ref()
                 .map(|p| p.get().0)
                 .unwrap_or(PermissionMode::Ask);
@@ -41,12 +40,16 @@ impl SessionCoordinator {
                 .get(agent_id)
                 .ok_or_else(|| format!("unknown agent {agent_id}"))?;
             let def = unit.descriptor.definition.clone();
-            let mode = if permission_mode_rank(def.initial_permission_mode())
-                <= permission_mode_rank(entry_mode)
-            {
-                def.initial_permission_mode()
-            } else {
-                entry_mode
+            let child_ceiling = def.initial_permission_mode();
+            let derived_permissions = entry_permissions
+                .as_ref()
+                .map(|root_hub| Arc::new(root_hub.derive_child(child_ceiling)));
+            let mode = match &derived_permissions {
+                Some(perms) => perms.get().0,
+                None if permission_mode_rank(child_ceiling) <= permission_mode_rank(entry_mode) => {
+                    child_ceiling
+                }
+                None => entry_mode,
             };
             let can_delegate =
                 unit.depth < state.config.max_delegation_depth && def.prelude.agents_enabled;
@@ -57,8 +60,7 @@ impl SessionCoordinator {
                 unit.history.clone(),
                 unit.usage,
                 unit.inbox.clone(),
-                state.command_rules.clone(),
-                state.workspace_rules_backend.clone(),
+                derived_permissions,
                 mode,
                 can_delegate,
                 unit.active_op_slot.clone(),
@@ -94,11 +96,12 @@ impl SessionCoordinator {
             .with_credentials_path(self.host.credentials_path())
             .with_compaction(history, None, None)
             .with_usage(Some(usage))
-            .with_command_rules(command_rules)
-            .with_workspace_rules_backend(workspace_rules_backend)
             .with_media_vault(media_vault.clone())
             .with_ask_user_enabled(self.agent_permits_ask_user(entry, agent_id))
             .persistent(self.persistent);
+        if let Some(perms) = derived_permissions {
+            resources = resources.with_permissions(perms);
+        }
         if let Some(tools) = self.host.external_tools.clone() {
             resources = resources.with_external_tools(tools);
         }

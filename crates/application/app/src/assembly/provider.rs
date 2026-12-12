@@ -51,6 +51,7 @@ pub(crate) fn assemble(
         agent_id,
         inbox,
         approval_origin,
+        permissions: shared_permissions,
         shared_approvals,
         extra_tools,
         media_vault,
@@ -249,19 +250,23 @@ pub(crate) fn assemble(
         (Some(builtin), Some(command)) => Some(builtin.max(command)),
         (builtin, command) => builtin.or(command),
     };
-    let permissions = Arc::new(match shared_approvals {
-        Some(approvals) => crate::permission::PermissionHub::with_shared_approvals(
-            current_mode,
-            command_rules,
-            workspace_rules_backend,
-            approvals,
-        ),
-        None => crate::permission::PermissionHub::with_rules_and_backend(
-            current_mode,
-            command_rules,
-            workspace_rules_backend,
-        ),
-    });
+    let permissions = match shared_permissions {
+        Some(existing) => existing,
+        None => Arc::new(match shared_approvals {
+            Some(approvals) => crate::permission::PermissionHub::with_shared_approvals(
+                current_mode,
+                command_rules,
+                workspace_rules_backend,
+                approvals,
+            ),
+            None => crate::permission::PermissionHub::with_rules_and_backend(
+                current_mode,
+                command_rules,
+                workspace_rules_backend,
+            ),
+        }),
+    };
+    let effective_initial_mode = permissions.get().0;
     let view = permissions.view();
     #[cfg(test)]
     let test_processors = Arc::new(std::sync::Mutex::new(
@@ -304,7 +309,7 @@ pub(crate) fn assemble(
     let reasoning_effort_for_work = reasoning_effort_slot.clone();
     let model_slot_for_work = runtime_model_slot.clone();
     let reminder_runtime = Arc::new(crate::reminder::ReminderRuntime::from_session_handles(
-        current_mode,
+        effective_initial_mode,
         permissions.clone(),
         definition.workspace_root.clone(),
         discovered_instruction_dirs.clone(),
