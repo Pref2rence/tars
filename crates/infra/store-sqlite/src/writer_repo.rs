@@ -1,8 +1,12 @@
 //! Exclusive [`Writer`] root session snapshot commits and optimistic conflict resolution.
 
 use crate::checkpoints::persist_checkpoints_in_tx;
-use crate::codec::{read_session_record, serialize_record_columns, upsert_session_and_entry_agent};
-use crate::connection::{CommitResolution, PendingCommitFingerprint, RecordFingerprint, Writer};
+use crate::codec::{
+    read_session_record, serialize_measured_record_columns, upsert_session_and_entry_agent,
+};
+use crate::connection::{
+    CommitResolution, PendingCommitFingerprint, RecordFingerprint, RecordMeasurement, Writer,
+};
 use crate::error::{CommitStage, StoreError};
 use crate::history::HistoryRecordEntry;
 use crate::media::{load_managed_media_blobs_from_conn, persist_and_verify_media_in_tx};
@@ -105,7 +109,10 @@ impl Writer {
     ) -> Result<SavedSessionRecord, StoreError> {
         operation.validate(&self.id)?;
         canonical_uuid(target_agent_id)?;
-        let op_fp = PendingCommitFingerprint::of(operation)?;
+        // Hash every byte of the record once and keep the measured JSON length; the
+        // Serialize stage reuses that count instead of serializing the record again.
+        let measured = RecordMeasurement::of(&operation.record)?;
+        let op_fp = PendingCommitFingerprint::of_measured(operation.expected_revision, &measured);
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         if state.pending_admit.is_some() || state.pending_outbox.is_some() {
@@ -167,7 +174,7 @@ impl Writer {
         self.counters
             .serialization_count
             .fetch_add(1, Ordering::Relaxed);
-        let serialized = serialize_record_columns(&operation.record)?;
+        let serialized = serialize_measured_record_columns(&measured)?;
         let updated_at_ms_i64 = i64::try_from(operation.record.updated_at_ms)
             .map_err(|_| StoreError::InvalidDatabase("updated_at_ms overflows i64".into()))?;
 

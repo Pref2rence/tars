@@ -1,4 +1,5 @@
 use super::*;
+use crate::{codec, connection};
 use causa::kernel::{BlockContent, BlockMeta, ContentPart, Context, ContextBlock, MediaRef};
 use causa::runtime::new_block_id;
 use rusqlite::params;
@@ -606,6 +607,140 @@ fn oversized_save_stops_before_disk_write_and_store_hook_reaches_new_writer() {
             ..
         })
     ));
+}
+
+#[test]
+fn measured_commit_matches_independent_digest_length_and_columns() {
+    use sha2::{Digest, Sha256};
+
+    let (_folder, store, id, writer) = setup();
+    let initial = op(&id, None, "多字节 🦀 \\ \"quoted\"\n");
+    let wire = serde_json::to_vec(&initial.record).unwrap();
+
+    let measured = connection::RecordMeasurement::of(&initial.record).unwrap();
+    // One pass hashes every serialized byte and counts exactly those bytes.
+    assert_eq!(measured.record(), &initial.record);
+    assert_eq!(measured.json_bytes(), wire.len());
+    let expected: [u8; 32] = Sha256::digest(&wire).into();
+    assert_eq!(measured.fingerprint().digest, expected);
+    assert_eq!(
+        measured.fingerprint(),
+        &connection::RecordFingerprint::of(&initial.record).unwrap()
+    );
+    assert_eq!(
+        connection::PendingCommitFingerprint::of_measured(initial.expected_revision, &measured),
+        connection::PendingCommitFingerprint::of(&initial).unwrap()
+    );
+
+    // Both encoding paths produce identical columns from the same record.
+    let independent = codec::serialize_record_columns(&initial.record).unwrap();
+    let reused = codec::serialize_measured_record_columns(&measured).unwrap();
+    assert_eq!(independent.policy_json, reused.policy_json);
+    assert_eq!(independent.definition_json, reused.definition_json);
+    assert_eq!(independent.context_json, reused.context_json);
+    assert_eq!(independent.history_index_json, reused.history_index_json);
+    assert_eq!(independent.model_override_json, reused.model_override_json);
+    assert_eq!(independent.usage_json, reused.usage_json);
+    assert_eq!(independent.total_bytes, reused.total_bytes);
+    assert_eq!(
+        reused.total_bytes,
+        reused.policy_json.len()
+            + reused.definition_json.len()
+            + reused.context_json.len()
+            + reused.history_index_json.len()
+            + reused.model_override_json.as_deref().map_or(0, str::len)
+            + reused.usage_json.as_deref().map_or(0, str::len)
+    );
+
+    // Writer metrics count column encoding and persisted bytes.
+    assert_eq!(writer.commit(&initial).unwrap(), initial.record);
+    assert_eq!(store.metrics().writes, 1);
+    assert_eq!(store.metrics().serialization_count, 1);
+    assert_eq!(store.metrics().bytes_written, reused.total_bytes as u64);
+}
+
+#[test]
+fn oversized_commit_keeps_size_limit_after_stage_and_identity_checks() {
+    let (_folder, store, id, writer) = setup();
+    let initial = op(&id, None, "small baseline");
+    writer.commit(&initial).unwrap();
+
+    // Both encoding paths reject the same record at the same strict limit.
+    let mut oversized = op(&id, Some(1), &"y".repeat(MAX_RECORD_BYTES));
+    let measured_oversized = connection::RecordMeasurement::of(&oversized.record).unwrap();
+    assert!(measured_oversized.json_bytes() > MAX_RECORD_BYTES);
+    assert!(matches!(
+        codec::serialize_measured_record_columns(&measured_oversized),
+        Err(StoreError::RecordTooLarge {
+            limit: MAX_RECORD_BYTES,
+        })
+    ));
+    assert!(matches!(
+        codec::serialize_record_columns(&oversized.record),
+        Err(StoreError::RecordTooLarge {
+            limit: MAX_RECORD_BYTES,
+        })
+    ));
+
+    // The Serialize-stage fault keeps its precedence over the size limit.
+    writer.set_fault_hook(Some(failure(CommitStage::Serialize)));
+    assert!(matches!(
+        writer.commit(&oversized),
+        Err(StoreError::CommitIo {
+            stage: CommitStage::Serialize,
+            ..
+        })
+    ));
+    writer.set_fault_hook(None);
+
+    // The size limit is checked after the Serialize stage and before Write.
+    assert!(matches!(
+        writer.commit(&oversized),
+        Err(StoreError::RecordTooLarge { .. })
+    ));
+    writer.set_fault_hook(Some(failure(CommitStage::Write)));
+    assert!(matches!(
+        writer.commit(&oversized),
+        Err(StoreError::RecordTooLarge { .. })
+    ));
+    writer.set_fault_hook(None);
+    assert_eq!(store.metrics().writes, 1);
+    assert_eq!(writer.read_latest().unwrap(), Some(initial.record.clone()));
+    assert_eq!(
+        writer.resolve_commit(&oversized).unwrap(),
+        CommitResolution::NotApplied
+    );
+
+    // The same commit identity with different bytes stays an identity conflict.
+    let oversized_commit_id = std::mem::replace(
+        &mut oversized.record.last_commit_id,
+        initial.record.last_commit_id.clone(),
+    );
+    assert!(matches!(
+        writer.commit(&oversized),
+        Err(StoreError::CommitIdentityConflict)
+    ));
+    oversized.record.last_commit_id = oversized_commit_id;
+
+    // A different unconfirmed commit is reported before any size error.
+    assert!(matches!(
+        writer.commit(&op(&id, Some(1), "different pending")),
+        Err(StoreError::PendingCommit)
+    ));
+
+    // A stale revision conflicts before the record size is ever checked.
+    drop(writer);
+    let reopened = store.acquire_writer(&id).unwrap();
+    oversized.expected_revision = Some(7);
+    oversized.record.revision = 8;
+    assert!(matches!(
+        reopened.commit(&oversized),
+        Err(StoreError::Conflict {
+            expected: Some(7),
+            actual: Some(1),
+        })
+    ));
+    assert_eq!(store.metrics().writes, 1);
 }
 
 #[test]

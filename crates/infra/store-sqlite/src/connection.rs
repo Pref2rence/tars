@@ -239,25 +239,72 @@ pub(crate) struct RecordFingerprint {
     pub(crate) digest: [u8; 32],
 }
 
-impl RecordFingerprint {
-    pub(crate) fn of(record: &SavedSessionRecord) -> Result<Self, StoreError> {
-        struct Sha256Writer(Sha256);
-        impl io::Write for Sha256Writer {
+/// Bind a fingerprint and byte count to the exact record serialized. The
+/// count is only a size hint and limit check, never part of commit identity.
+#[derive(Debug)]
+pub(crate) struct RecordMeasurement<'a> {
+    record: &'a SavedSessionRecord,
+    fingerprint: RecordFingerprint,
+    json_bytes: usize,
+}
+
+impl<'a> RecordMeasurement<'a> {
+    /// Hash every serialized byte of `record` and count how many there were.
+    pub(crate) fn of(record: &'a SavedSessionRecord) -> Result<Self, StoreError> {
+        struct Sha256Counter {
+            hasher: Sha256,
+            written: usize,
+        }
+        impl io::Write for Sha256Counter {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.0.update(buf);
+                self.hasher.update(buf);
+                self.written += buf.len();
                 Ok(buf.len())
             }
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
         }
-        let mut writer = Sha256Writer(Sha256::new());
+        let mut writer = Sha256Counter {
+            hasher: Sha256::new(),
+            written: 0,
+        };
         serde_json::to_writer(&mut writer, record)?;
         Ok(Self {
-            revision: record.revision,
-            last_commit_id: record.last_commit_id.clone(),
-            digest: writer.0.finalize().into(),
+            record,
+            fingerprint: RecordFingerprint {
+                revision: record.revision,
+                last_commit_id: record.last_commit_id.clone(),
+                digest: writer.hasher.finalize().into(),
+            },
+            json_bytes: writer.written,
         })
+    }
+
+    /// The exact record whose bytes were hashed and counted.
+    pub(crate) fn record(&self) -> &'a SavedSessionRecord {
+        self.record
+    }
+
+    /// Identity of the hashed bytes, without the measured length.
+    pub(crate) fn fingerprint(&self) -> &RecordFingerprint {
+        &self.fingerprint
+    }
+
+    /// Exact number of JSON bytes hashed by this pass.
+    pub(crate) fn json_bytes(&self) -> usize {
+        self.json_bytes
+    }
+
+    /// Keep only the commit identity of the measured bytes.
+    pub(crate) fn into_fingerprint(self) -> RecordFingerprint {
+        self.fingerprint
+    }
+}
+
+impl RecordFingerprint {
+    pub(crate) fn of(record: &SavedSessionRecord) -> Result<Self, StoreError> {
+        Ok(RecordMeasurement::of(record)?.into_fingerprint())
     }
 
     pub(crate) fn of_opt(record: Option<&SavedSessionRecord>) -> Result<Option<Self>, StoreError> {
@@ -277,6 +324,17 @@ impl PendingCommitFingerprint {
             expected_revision: op.expected_revision,
             record: RecordFingerprint::of(&op.record)?,
         })
+    }
+
+    /// Identity of a commit whose record bytes were already hashed and counted.
+    pub(crate) fn of_measured(
+        expected_revision: Option<u64>,
+        measured: &RecordMeasurement<'_>,
+    ) -> Self {
+        Self {
+            expected_revision,
+            record: measured.fingerprint().clone(),
+        }
     }
 }
 

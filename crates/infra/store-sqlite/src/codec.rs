@@ -1,6 +1,6 @@
 //! SQLite row serialization and decoding codecs for [`SavedSessionRecord`].
 
-use crate::connection::SavedSessionSummaryRecord;
+use crate::connection::{RecordMeasurement, SavedSessionSummaryRecord};
 use crate::error::StoreError;
 use crate::record::{RECORD_FORMAT, SavedSessionRecord, WireSessionUsage};
 use crate::schema::read_user_version;
@@ -122,9 +122,32 @@ pub(crate) struct SerializedRecordColumns {
     pub(crate) total_bytes: usize,
 }
 
+/// Serialize `record` into its stored columns, including an independent full-wire
+/// size pre-check for callers that have not already hashed the whole record
+/// (legacy import and fork).
 pub(crate) fn serialize_record_columns(
     record: &SavedSessionRecord,
 ) -> Result<SerializedRecordColumns, StoreError> {
+    let wire_bytes = measure_wire_bytes(record)?;
+    serialize_columns(record, wire_bytes)
+}
+
+/// Serialize the already-hashed record of `measurement`, reusing the exact JSON byte
+/// count that pass observed instead of serializing the whole record again.
+pub(crate) fn serialize_measured_record_columns(
+    measurement: &RecordMeasurement<'_>,
+) -> Result<SerializedRecordColumns, StoreError> {
+    let wire_bytes = measurement.json_bytes();
+    if wire_bytes > MAX_RECORD_BYTES {
+        return Err(StoreError::RecordTooLarge {
+            limit: MAX_RECORD_BYTES,
+        });
+    }
+    serialize_columns(measurement.record(), wire_bytes)
+}
+
+/// Check the full wire payload footprint first to match MAX_RECORD_BYTES strictly.
+fn measure_wire_bytes(record: &SavedSessionRecord) -> Result<usize, StoreError> {
     struct BoundedCounter {
         remaining: usize,
         written: usize,
@@ -145,6 +168,29 @@ pub(crate) fn serialize_record_columns(
         }
     }
 
+    let mut counter = BoundedCounter {
+        remaining: MAX_RECORD_BYTES,
+        written: 0,
+        exceeded: false,
+    };
+    let wire_res = serde_json::to_writer(&mut counter, record);
+    if counter.exceeded {
+        return Err(StoreError::RecordTooLarge {
+            limit: MAX_RECORD_BYTES,
+        });
+    }
+    wire_res?;
+    Ok(counter.written)
+}
+
+/// Split an already size-checked record into its stored columns.
+///
+/// `wire_bytes` is the measured full-wire size of exactly this record; it only guides
+/// the Context buffer pre-allocation and never replaces the per-column total limit.
+fn serialize_columns(
+    record: &SavedSessionRecord,
+    wire_bytes: usize,
+) -> Result<SerializedRecordColumns, StoreError> {
     fn serialize_bounded<T: Serialize>(
         value: &T,
         remaining: &mut usize,
@@ -186,22 +232,8 @@ pub(crate) fn serialize_record_columns(
             .map_err(|e| StoreError::InvalidDatabase(format!("non-UTF-8 JSON serialization: {e}")))
     }
 
-    // Check full wire payload footprint first to match MAX_RECORD_BYTES strictly.
-    let mut counter = BoundedCounter {
-        remaining: MAX_RECORD_BYTES,
-        written: 0,
-        exceeded: false,
-    };
-    let wire_res = serde_json::to_writer(&mut counter, record);
-    if counter.exceeded {
-        return Err(StoreError::RecordTooLarge {
-            limit: MAX_RECORD_BYTES,
-        });
-    }
-    wire_res?;
-
     let mut remaining = MAX_RECORD_BYTES;
-    let context_cap = counter.written.min(remaining);
+    let context_cap = wire_bytes.min(remaining);
     let policy_json = serialize_bounded(
         &StoredSessionPolicy {
             format: record.format.clone(),
