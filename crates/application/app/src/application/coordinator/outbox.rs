@@ -406,6 +406,7 @@ impl SessionCoordinator {
         }
 
         // Update in-memory agent & operation state, push parent inbox event, and collect child cascade.
+        let mut reclaimed_single_work = None;
         let (cascade_tokens, cascade_suppress_ids, op_notify, parent_op_id, delivery) = {
             let entry_state = entry.lock();
             let mut state = self.state.lock().expect("coord lock");
@@ -427,6 +428,21 @@ impl SessionCoordinator {
                 unit.saving = false;
                 if has_updated_materials {
                     remove_consumed_from_pending(&mut unit.pending_events, &consumed);
+                }
+                if unit.descriptor.interaction == crate::events::AgentInteraction::SingleWork {
+                    if let Some(owner_history) = unit
+                        .owner
+                        .as_ref()
+                        .and_then(|o| o.compaction())
+                        .and_then(|c| c.history())
+                    {
+                        unit.history_store = Some(owner_history);
+                    }
+                    reclaimed_single_work = Some((
+                        unit.handle.take(),
+                        unit.owner.take(),
+                        unit.permissions.take(),
+                    ));
                 }
             }
 
@@ -484,6 +500,7 @@ impl SessionCoordinator {
                 delivery,
             )
         };
+        drop(reclaimed_single_work);
 
         if execution_mode == OperationExecutionMode::Background {
             let _ = self.background_tasks.transition(operation_id, status);

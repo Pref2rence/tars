@@ -53,6 +53,7 @@ pub(crate) fn assemble(
         approval_origin,
         permissions: shared_permissions,
         shared_approvals,
+        scoped_mcp,
         extra_tools,
         media_vault,
         discovered_instruction_dirs,
@@ -287,7 +288,10 @@ pub(crate) fn assemble(
     let skill_registry_for_work = skill_registry.clone();
     let loaded_skills_for_work = loaded_skills.clone();
     let permissions_for_work = permissions.clone();
-    let mcp_for_work = mcp.clone();
+    let mcp_for_work = scoped_mcp.or_else(|| {
+        mcp.as_ref()
+            .map(|rt| Arc::new(crate::mcp::ScopedMcpRuntime::unrestricted(rt.clone())))
+    });
     let inbox_for_work = inbox;
     let approval_origin_slot = Arc::new(std::sync::Mutex::new(approval_origin));
     let approval_origin_for_work = approval_origin_slot.clone();

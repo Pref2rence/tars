@@ -24,12 +24,14 @@ impl SessionCoordinator {
             inbox,
             derived_permissions,
             effective_mode,
+            scoped_mcp,
             can_delegate,
             active_op_slot,
             media_vault,
         ) = {
             let entry_state = entry.lock();
             let entry_permissions = entry_state.permissions.clone();
+            let entry_mcp = entry_state.owner.as_ref().and_then(|owner| owner.mcp());
             let entry_mode = entry_permissions
                 .as_ref()
                 .map(|p| p.get().0)
@@ -51,6 +53,16 @@ impl SessionCoordinator {
                 }
                 None => entry_mode,
             };
+            let scoped_mcp = if self.host.options.connect_mcp_servers {
+                entry_mcp.map(|root_mcp| {
+                    Arc::new(crate::mcp::ScopedMcpRuntime::new(
+                        root_mcp,
+                        unit.mcp_scope.clone(),
+                    ))
+                })
+            } else {
+                None
+            };
             let can_delegate =
                 unit.depth < state.config.max_delegation_depth && def.prelude.agents_enabled;
             (
@@ -62,26 +74,11 @@ impl SessionCoordinator {
                 unit.inbox.clone(),
                 derived_permissions,
                 mode,
+                scoped_mcp,
                 can_delegate,
                 unit.active_op_slot.clone(),
                 unit.media_vault.clone(),
             )
-        };
-
-        let mcp = if self.host.options.connect_mcp_servers && !definition.mcp_servers.is_empty() {
-            match crate::mcp::McpRuntime::start(&definition).await {
-                Ok(mcp) => mcp,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut state = self.state.lock().expect("coord lock");
-                    if let Some(unit) = state.agents.get_mut(agent_id) {
-                        unit.assembly_error = Some(msg.clone());
-                    }
-                    return Err(msg);
-                }
-            }
-        } else {
-            None
         };
 
         let storage = self.host.store.as_ref().map(|s| s.root().to_path_buf());
@@ -101,6 +98,9 @@ impl SessionCoordinator {
             .persistent(self.persistent);
         if let Some(perms) = derived_permissions {
             resources = resources.with_permissions(perms);
+        }
+        if let Some(mcp_view) = scoped_mcp {
+            resources = resources.with_scoped_mcp(mcp_view);
         }
         if let Some(tools) = self.host.external_tools.clone() {
             resources = resources.with_external_tools(tools);
@@ -146,17 +146,19 @@ impl SessionCoordinator {
             context,
             resources,
             effective_mode,
-            mcp.clone(),
+            None,
             true,
         ) {
             Ok(assembled) => {
-                if let Some(history_store) =
-                    assembled.session.compaction().and_then(|c| c.history())
-                {
-                    media_vault.bind_history_store(history_store);
+                let history_store = assembled.session.compaction().and_then(|c| c.history());
+                if let Some(ref hs) = history_store {
+                    media_vault.bind_history_store(hs.clone());
                 }
                 let mut state = self.state.lock().expect("coord lock");
                 if let Some(unit) = state.agents.get_mut(agent_id) {
+                    if let Some(hs) = history_store {
+                        unit.history_store = Some(hs);
+                    }
                     unit.handle = Some(assembled.session.handle());
                     unit.owner = Some(assembled.session);
                     unit.permissions = Some(assembled.permissions);
@@ -165,9 +167,6 @@ impl SessionCoordinator {
                 Ok(())
             }
             Err(err) => {
-                if let Some(mcp) = mcp {
-                    mcp.close().await;
-                }
                 let msg = err.to_string();
                 let mut state = self.state.lock().expect("coord lock");
                 if let Some(unit) = state.agents.get_mut(agent_id) {

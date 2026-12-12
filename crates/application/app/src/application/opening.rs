@@ -471,6 +471,7 @@ pub(super) async fn initialize(
     );
     entry_unit.inbox = entry_inbox;
     entry_unit.permissions = permissions.clone();
+    entry_unit.mcp_scope = crate::mcp::McpServerScope::unrestricted();
 
     #[cfg(all(test, unix))]
     let timer = std::time::Instant::now();

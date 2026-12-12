@@ -56,6 +56,7 @@ impl SessionCoordinator {
 
         let mut op_count_by_agent: HashMap<String, usize> = HashMap::new();
         let mut max_depth_by_agent: HashMap<String, u32> = HashMap::new();
+        let mut spawn_mcp_inheritance: HashMap<String, (Option<String>, bool)> = HashMap::new();
         let mut operations = HashMap::new();
         let mut dedup_index = HashMap::new();
 
@@ -67,6 +68,12 @@ impl SessionCoordinator {
                 .entry(row.target_agent_id.clone())
                 .or_insert(1);
             *max_depth = (*max_depth).max(row.depth);
+            if let Some((caller_id, inherited)) = parse_spawn_mcp_inherited(&row.input_json) {
+                spawn_mcp_inheritance.insert(
+                    row.target_agent_id.clone(),
+                    (caller_id.or_else(|| row.parent_agent_id.clone()), inherited),
+                );
+            }
 
             if let Some(source_block_id) = &row.source_block_id {
                 dedup_index.insert(
@@ -142,6 +149,24 @@ impl SessionCoordinator {
                 pending_events,
                 confirmed_work_count,
                 store_root.as_deref(),
+            );
+            let include_workspace =
+                spawn_mcp_inheritance
+                    .get(&row.agent_id)
+                    .is_some_and(|(parent_id, inherited)| {
+                        *inherited
+                            && parent_id
+                                .as_deref()
+                                .and_then(|pid| agents.get(pid))
+                                .is_some_and(|parent| parent.mcp_scope.includes_workspace())
+                    });
+            unit.mcp_scope = crate::mcp::McpServerScope::new(
+                unit.descriptor
+                    .definition
+                    .mcp_servers
+                    .iter()
+                    .map(|s| s.id.clone()),
+                include_workspace,
             );
             if let Some(vault) = restored_child_vaults.remove(&row.agent_id) {
                 if let Some(store) = &unit.history_store {
@@ -309,15 +334,39 @@ impl SessionCoordinator {
         self.state.lock().expect("coord lock").save_blocked.clone()
     }
 
-    pub(crate) fn take_child_mcps(&self) -> Vec<Arc<crate::mcp::McpRuntime>> {
-        let mut state = self.state.lock().expect("coord lock");
-        let entry_id = self.entry_agent_id.clone();
-        state
-            .agents
-            .iter_mut()
-            .filter(|(id, _)| **id != entry_id)
-            .filter_map(|(_, unit)| unit.owner.as_mut().and_then(|o| o.take_mcp()))
-            .collect()
+    pub(crate) fn release_all_child_runtimes(&self) {
+        let reclaimed: Vec<_> = {
+            let mut state = self.state.lock().expect("coord lock");
+            let entry_id = self.entry_agent_id.clone();
+            state
+                .agents
+                .iter_mut()
+                .filter(|(id, _)| **id != entry_id)
+                .map(|(_, unit)| {
+                    if let Some(owner_history) = unit
+                        .owner
+                        .as_ref()
+                        .and_then(|o| o.compaction())
+                        .and_then(|c| c.history())
+                    {
+                        unit.history_store = Some(owner_history);
+                    }
+                    (
+                        unit.handle.take(),
+                        unit.owner.take(),
+                        unit.permissions.take(),
+                    )
+                })
+                .collect()
+        };
+        drop(reclaimed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_has_live_runtime_for_test(&self, agent_id: &str) -> Option<(bool, bool)> {
+        let state = self.state.lock().expect("coord lock");
+        let unit = state.agents.get(agent_id)?;
+        Some((unit.owner.is_some(), unit.handle.is_some()))
     }
 
     #[cfg(test)]

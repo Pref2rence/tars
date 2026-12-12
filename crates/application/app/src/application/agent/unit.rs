@@ -25,6 +25,7 @@ pub(crate) struct AgentUnit {
     pub(crate) owner: Option<Session>,
     pub(crate) handle: Option<SessionHandle>,
     pub(crate) permissions: Option<Arc<PermissionHub>>,
+    pub(crate) mcp_scope: crate::mcp::McpServerScope,
     pub(crate) assembly_error: Option<String>,
     pub(crate) inbox: Arc<InboxDrainHandle>,
     pub(crate) active_operation_id: Option<String>,
@@ -70,6 +71,13 @@ impl AgentUnit {
         if let Some(store) = &history_store {
             media_vault.bind_history_store(store.clone());
         }
+        let mcp_scope = crate::mcp::McpServerScope::allow_list(
+            descriptor
+                .definition
+                .mcp_servers
+                .iter()
+                .map(|s| s.id.clone()),
+        );
         Self {
             descriptor,
             depth,
@@ -81,6 +89,7 @@ impl AgentUnit {
             owner: None,
             handle: None,
             permissions: None,
+            mcp_scope,
             assembly_error: None,
             inbox,
             active_operation_id: None,

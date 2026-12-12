@@ -180,10 +180,18 @@ impl McpRuntime {
 
     /// Registered sources of the servers that started, in slot order.
     pub fn sources(&self) -> Vec<Arc<dyn DynamicToolSource>> {
+        self.sources_where(|_, _| true)
+    }
+
+    pub(super) fn sources_where(
+        &self,
+        allow: impl Fn(&str, bool) -> bool,
+    ) -> Vec<Arc<dyn DynamicToolSource>> {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
             .iter()
+            .filter(|slot| allow(&slot.config.id, slot.origin == SlotOrigin::Workspace))
             .filter_map(|slot| match &slot.state {
                 SlotState::Ready(source) => Some(source.clone() as Arc<dyn DynamicToolSource>),
                 SlotState::Failed(_) | SlotState::Disabled(_) => None,
@@ -193,10 +201,15 @@ impl McpRuntime {
 
     /// Whether at least one enabled, connected MCP server slot is active.
     pub fn has_enabled_servers(&self) -> bool {
+        self.has_enabled_servers_where(|_, _| true)
+    }
+
+    pub(super) fn has_enabled_servers_where(&self, allow: impl Fn(&str, bool) -> bool) -> bool {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
             .iter()
+            .filter(|slot| allow(&slot.config.id, slot.origin == SlotOrigin::Workspace))
             .any(|slot| matches!(slot.state, SlotState::Ready(_)))
     }
 
@@ -208,10 +221,18 @@ impl McpRuntime {
 
     /// Largest per-call deadline among currently enabled, connected servers.
     pub fn max_tool_timeout(&self) -> Option<Duration> {
+        self.max_tool_timeout_where(|_, _| true)
+    }
+
+    pub(super) fn max_tool_timeout_where(
+        &self,
+        allow: impl Fn(&str, bool) -> bool,
+    ) -> Option<Duration> {
         self.servers
             .read()
             .expect("MCP runtime servers lock")
             .iter()
+            .filter(|slot| allow(&slot.config.id, slot.origin == SlotOrigin::Workspace))
             .filter_map(|slot| match &slot.state {
                 SlotState::Ready(_) => Some(Duration::from_secs(slot.config.tool_timeout_sec)),
                 SlotState::Failed(_) | SlotState::Disabled(_) => None,
@@ -452,12 +473,13 @@ impl McpRuntime {
         shutdown_sources(sources).await;
     }
 
-    async fn refresh_if_stale(&self) {
+    async fn refresh_if_stale_where(&self, allow: &impl Fn(&str, bool) -> bool) {
         let sources: Vec<Arc<McpServerSource>> = {
             self.servers
                 .read()
                 .expect("MCP runtime servers lock")
                 .iter()
+                .filter(|slot| allow(&slot.config.id, slot.origin == SlotOrigin::Workspace))
                 .filter_map(|slot| match &slot.state {
                     SlotState::Ready(source) => Some(source.clone()),
                     SlotState::Failed(_) | SlotState::Disabled(_) => None,
@@ -467,6 +489,15 @@ impl McpRuntime {
         for source in sources {
             source.refresh_if_stale().await;
         }
+    }
+
+    fn server_is_workspace(&self, server_id: &str) -> bool {
+        self.servers
+            .read()
+            .expect("MCP runtime servers lock")
+            .iter()
+            .find(|slot| slot.config.id == server_id)
+            .is_some_and(|slot| slot.origin == SlotOrigin::Workspace)
     }
 
     fn ready_source(&self, server_id: &str) -> Option<Arc<McpServerSource>> {
@@ -479,15 +510,16 @@ impl McpRuntime {
                 _ => None,
             })
     }
-}
 
-#[async_trait::async_trait]
-impl ReadOnlySubcallProvider for McpRuntime {
-    async fn list_tools(&self) -> Vec<SandboxToolDescriptor> {
-        self.refresh_if_stale().await;
+    pub(super) async fn list_readonly_tools_where(
+        &self,
+        allow: impl Fn(&str, bool) -> bool,
+    ) -> Vec<SandboxToolDescriptor> {
+        self.refresh_if_stale_where(&allow).await;
         self.permission_table
             .readonly_tools()
             .into_iter()
+            .filter(|entry| allow(&entry.server_id, self.server_is_workspace(&entry.server_id)))
             .map(|entry| SandboxToolDescriptor {
                 name: entry.name,
                 description: entry.description,
@@ -497,10 +529,15 @@ impl ReadOnlySubcallProvider for McpRuntime {
             .collect()
     }
 
-    async fn describe_tool(&self, name: &str) -> Option<SandboxToolDescriptor> {
-        self.refresh_if_stale().await;
+    pub(super) async fn describe_readonly_tool_where(
+        &self,
+        name: &str,
+        allow: impl Fn(&str, bool) -> bool,
+    ) -> Option<SandboxToolDescriptor> {
+        self.refresh_if_stale_where(&allow).await;
         self.permission_table
             .readonly_tool(name)
+            .filter(|entry| allow(&entry.server_id, self.server_is_workspace(&entry.server_id)))
             .map(|entry| SandboxToolDescriptor {
                 name: entry.name,
                 description: entry.description,
@@ -509,18 +546,23 @@ impl ReadOnlySubcallProvider for McpRuntime {
             })
     }
 
-    async fn call_tool(
+    pub(super) async fn call_readonly_tool_where(
         &self,
         name: &str,
         arguments: serde_json::Value,
         control: &CallControl,
+        allow: impl Fn(&str, bool) -> bool,
     ) -> Result<serde_json::Value, SubcallError> {
-        self.refresh_if_stale().await;
+        self.refresh_if_stale_where(&allow).await;
         if let Err(err) = control.check() {
             return Err(SubcallError::Fatal(err.to_string()));
         }
         // Re-verify live classification in McpPermissionTable right before dispatching.
-        let Some(entry) = self.permission_table.readonly_tool(name) else {
+        let Some(entry) = self
+            .permission_table
+            .readonly_tool(name)
+            .filter(|entry| allow(&entry.server_id, self.server_is_workspace(&entry.server_id)))
+        else {
             return Err(SubcallError::Rejected(format!(
                 "tool '{name}' is not a read-only tool available inside run_code"
             )));
@@ -544,6 +586,60 @@ impl ReadOnlySubcallProvider for McpRuntime {
             Ok(payload) => map_mcp_payload(payload, control),
             Err(err) => Err(map_mcp_execution_error(name, err, control)),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_closed_for_test(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_failed_workspace_slot(&self, id: &str) {
+        let config = McpServerConfig {
+            id: id.to_owned(),
+            command: Some("true".to_owned()),
+            args: Vec::new(),
+            url: None,
+            env: Default::default(),
+            headers: Default::default(),
+            startup_timeout_sec: 5,
+            tool_timeout_sec: 5,
+            enabled_tools: None,
+            disabled_tools: None,
+            approval: tars_kernel::definition::McpApproval::Writes,
+            tools: Default::default(),
+            required: false,
+        };
+        let status = failed_status(&config, "test placeholder".to_owned());
+        self.servers
+            .write()
+            .expect("MCP runtime servers lock")
+            .push(ServerSlot {
+                config,
+                origin: SlotOrigin::Workspace,
+                state: SlotState::Failed(status),
+            });
+    }
+}
+
+#[async_trait::async_trait]
+impl ReadOnlySubcallProvider for McpRuntime {
+    async fn list_tools(&self) -> Vec<SandboxToolDescriptor> {
+        self.list_readonly_tools_where(|_, _| true).await
+    }
+
+    async fn describe_tool(&self, name: &str) -> Option<SandboxToolDescriptor> {
+        self.describe_readonly_tool_where(name, |_, _| true).await
+    }
+
+    async fn call_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        control: &CallControl,
+    ) -> Result<serde_json::Value, SubcallError> {
+        self.call_readonly_tool_where(name, arguments, control, |_, _| true)
+            .await
     }
 }
 

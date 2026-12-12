@@ -50,7 +50,7 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     // from the lock scope so no application lock is held across the wait; a
     // policy replacement while we wait leaves the rest to the next attempt.
     let child_save_blocked = entry.coordinator.get().and_then(|c| c.save_blocked_error());
-    let (mcp, child_mcps) = {
+    let mcp = {
         let entries = host.entries.lock().expect("directory has no callbacks");
         let mut state = entry.lock();
         if state.closing != Some(policy) {
@@ -113,18 +113,14 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         let mcp = state.owner.as_mut().and_then(|owner| owner.take_mcp());
         drop(state);
         drop(entries);
-        let child_mcps = entry
-            .coordinator
-            .get()
-            .map_or_else(Vec::new, |c| c.take_child_mcps());
-        (mcp, child_mcps)
+        if let Some(coord) = entry.coordinator.get() {
+            coord.release_all_child_runtimes();
+        }
+        mcp
     };
     if let Some(mcp) = mcp {
         // Close failures are not a close outcome; the transport is gone either
         // way and the session state must still be published.
-        mcp.close().await;
-    }
-    for mcp in child_mcps {
         mcp.close().await;
     }
     let mut entries = host.entries.lock().expect("directory has no callbacks");

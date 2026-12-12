@@ -205,6 +205,7 @@ impl SessionCoordinator {
             depth,
             root_turn_id,
             child_def,
+            child_mcp_scope,
             effective_timeout_secs,
             created_at_ms,
         ) = {
@@ -257,6 +258,7 @@ impl SessionCoordinator {
                 });
             }
 
+            let caller_includes_workspace = caller_unit.mcp_scope.includes_workspace();
             let caller_def = if req.caller_agent_id == self.entry_agent_id {
                 entry_state
                     .effective_definition()
@@ -316,6 +318,10 @@ impl SessionCoordinator {
 
             let child_def = narrow_child_definition(&caller_def, &effective_narrowing)?;
             check_permission_mode_narrowing(caller_live_mode, child_def.initial_permission_mode())?;
+            let child_mcp_scope = crate::mcp::McpServerScope::new(
+                child_def.mcp_servers.iter().map(|s| s.id.clone()),
+                caller_includes_workspace && effective_narrowing.mcp_server_ids.is_none(),
+            );
 
             // Reserve concurrency slot only as the final fallible step under `state`
             // and wrap it in a guard AFTER `state` unlocks so early returns never re-lock `state`.
@@ -332,6 +338,7 @@ impl SessionCoordinator {
                 depth,
                 root_turn_id,
                 child_def,
+                child_mcp_scope,
                 effective_timeout.unwrap_or(state.config.default_operation_timeout_secs),
                 crate::time::current_time_ms(),
             )
@@ -459,6 +466,7 @@ impl SessionCoordinator {
             0,
             store_root.as_deref(),
         );
+        unit.mcp_scope = child_mcp_scope;
         unit.active_operation_id = Some(operation_id.clone());
 
         let cancel_token = CancellationToken::new();

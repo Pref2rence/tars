@@ -11,6 +11,7 @@
 
 mod permissions;
 mod runtime;
+mod scope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;
 #[cfg(not(any(test, feature = "test-support")))]
@@ -24,6 +25,7 @@ mod workspace;
 pub use permissions::McpPermissionTable;
 pub use permissions::{McpToolAdapter, McpToolInfo, classify_mcp_tool};
 pub use runtime::{McpRuntime, McpStartError};
+pub use scope::{McpServerScope, ScopedMcpRuntime};
 pub use status::{
     MAX_MCP_SERVERS, McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpTransport,
 };

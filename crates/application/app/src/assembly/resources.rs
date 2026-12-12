@@ -58,6 +58,8 @@ pub(crate) struct SessionResources {
     pub(crate) permissions: Option<Arc<crate::permission::PermissionHub>>,
     /// Session-shared interactive approval hub (`child <= parent`).
     pub(crate) shared_approvals: Option<Arc<crate::permission::ApprovalsHub>>,
+    /// Scoped, non-owning view over the session-shared `McpRuntime` for child agents.
+    pub(crate) scoped_mcp: Option<Arc<crate::mcp::ScopedMcpRuntime>>,
     /// Additional tools registered on `ToolExecutor` (e.g. collaboration tools).
     pub(crate) extra_tools: Vec<Arc<dyn causa::kernel::Tool>>,
     /// Session-scoped media vault injected into the main conversation gateway.
@@ -107,6 +109,7 @@ impl SessionResources {
             approval_origin: None,
             permissions: None,
             shared_approvals: None,
+            scoped_mcp: None,
             extra_tools: Vec::new(),
             media_vault: None,
             discovered_instruction_dirs: None,
@@ -216,6 +219,12 @@ impl SessionResources {
         approvals: Arc<crate::permission::ApprovalsHub>,
     ) -> Self {
         self.shared_approvals = Some(approvals);
+        self
+    }
+
+    /// Attach a non-owning, server-filtered view over the session-shared `McpRuntime`.
+    pub(crate) fn with_scoped_mcp(mut self, mcp: Arc<crate::mcp::ScopedMcpRuntime>) -> Self {
+        self.scoped_mcp = Some(mcp);
         self
     }
 

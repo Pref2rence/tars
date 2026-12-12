@@ -24,6 +24,8 @@ use tokio::sync::Barrier;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod governance_sync;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mcp_lifecycle;
 mod recovery;
 
 struct ScriptedStep {

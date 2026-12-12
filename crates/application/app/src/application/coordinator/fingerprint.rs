@@ -394,6 +394,22 @@ pub(super) fn parse_error_from_outcome_json(raw: Option<&str>) -> Option<String>
     val.get("error").and_then(|v| v.as_str()).map(str::to_owned)
 }
 
+pub(super) fn parse_spawn_mcp_inherited(input_json: &str) -> Option<(Option<String>, bool)> {
+    let val: serde_json::Value = serde_json::from_str(input_json).ok()?;
+    if val.get("kind").and_then(|v| v.as_str()) != Some("spawn_agent") {
+        return None;
+    }
+    let caller = val
+        .get("caller_agent_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let inherited = val
+        .get("narrowing")
+        .and_then(|n| n.get("mcp_server_ids"))
+        .is_some_and(serde_json::Value::is_null);
+    Some((caller, inherited))
+}
+
 fn canonical_narrowing_view(req: &ChildNarrowingRequest) -> CanonicalNarrowing<'_> {
     CanonicalNarrowing {
         model_override: req.model_override.as_ref().map(|m| CanonicalModelOverride {

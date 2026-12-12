@@ -450,25 +450,30 @@ impl SessionCoordinator {
         tokio::pin!(deadline_sleep);
 
         let mut timed_out = false;
-        let wait_fut = handle.wait(&work_ref, timeout + Duration::from_secs(5));
-        tokio::pin!(wait_fut);
+        {
+            // Scope the pinned wait future so its borrow of `handle` ends before
+            // the handle is released ahead of settlement.
+            let wait_fut = handle.wait(&work_ref, timeout + Duration::from_secs(5));
+            tokio::pin!(wait_fut);
 
-        tokio::select! {
-            _ = &mut wait_fut => {}
-            _ = cancel_token.cancelled() => {
-                let _ = handle.cancel(&work_ref);
-                let _ = handle.wait_finished(&work_ref).await;
-            }
-            _ = &mut deadline_sleep => {
-                timed_out = true;
-                let _ = handle.cancel(&work_ref);
-                let _ = handle.wait_finished(&work_ref).await;
+            tokio::select! {
+                _ = &mut wait_fut => {}
+                _ = cancel_token.cancelled() => {
+                    let _ = handle.cancel(&work_ref);
+                    let _ = handle.wait_finished(&work_ref).await;
+                }
+                _ = &mut deadline_sleep => {
+                    timed_out = true;
+                    let _ = handle.cancel(&work_ref);
+                    let _ = handle.wait_finished(&work_ref).await;
+                }
             }
         }
         progress_task.abort();
 
         // Step F: Capture returned materials, result text, and consumed inbox events.
         let observation = handle.observe(&work_ref).ok();
+        drop(handle);
         let (status, result_text, error, updated_materials, total_consumed) = {
             let mut state = self.state.lock().expect("coord lock");
             let Some(unit) = state.agents.get_mut(&target_agent_id) else {

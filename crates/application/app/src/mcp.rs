@@ -12,8 +12,8 @@ mod tests;
 pub(crate) use tars_extensions::mcp::source;
 #[allow(unused_imports)]
 pub(crate) use tars_extensions::mcp::{
-    LoadedWorkspaceMcp, McpRuntime, WorkspaceMcpSnapshot, load_workspace_mcp_snapshot,
-    workspace_mcp_diff,
+    LoadedWorkspaceMcp, McpRuntime, McpServerScope, ScopedMcpRuntime, WorkspaceMcpSnapshot,
+    load_workspace_mcp_snapshot, workspace_mcp_diff,
 };
 pub use tars_extensions::mcp::{
     McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpStartError, McpTransport,

@@ -12,8 +12,8 @@ pub use code_execution::{
     SandboxToolSummary, SubcallError, SubcallHost, SubcallStats, run_code_tool_definition,
 };
 pub use mcp::{
-    LoadedWorkspaceMcp, MAX_MCP_SERVERS, McpReadyToolSummary, McpRuntime, McpServerStatus,
-    McpSkippedTool, McpStartError, McpToolAdapter, McpToolInfo, McpTransport, WorkspaceMcpReport,
-    WorkspaceMcpSnapshot, WorkspaceMcpTrustPrompt, classify_mcp_tool, load_workspace_mcp_snapshot,
-    test_mcp_server_connection, workspace_mcp_diff,
+    LoadedWorkspaceMcp, MAX_MCP_SERVERS, McpReadyToolSummary, McpRuntime, McpServerScope,
+    McpServerStatus, McpSkippedTool, McpStartError, McpToolAdapter, McpToolInfo, McpTransport,
+    ScopedMcpRuntime, WorkspaceMcpReport, WorkspaceMcpSnapshot, WorkspaceMcpTrustPrompt,
+    classify_mcp_tool, load_workspace_mcp_snapshot, test_mcp_server_connection, workspace_mcp_diff,
 };
