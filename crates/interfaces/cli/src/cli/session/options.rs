@@ -41,6 +41,7 @@ pub(crate) enum SessionCommand {
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
         model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+        coordinator: tars_app::application::CoordinatorConfig,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,
@@ -56,6 +57,7 @@ pub(crate) enum SessionCommand {
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
         model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+        coordinator: tars_app::application::CoordinatorConfig,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
         trust_workspace_rules: bool,

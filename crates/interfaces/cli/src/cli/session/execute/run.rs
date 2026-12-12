@@ -56,6 +56,7 @@ pub(super) async fn create(
     definition: SessionDefinition,
     external_tools: tars_app::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -90,6 +91,7 @@ pub(super) async fn create(
         tars_app::application::HostOptions {
             connect_mcp_servers: false,
             trust_workspace_mcp,
+            coordinator,
             ..Default::default()
         },
     )
@@ -211,6 +213,7 @@ pub(super) async fn run_saved(
     id: String,
     external_tools: tars_app::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -243,6 +246,7 @@ pub(super) async fn run_saved(
         resolved_id.as_str().to_owned(),
         external_tools,
         model_profiles,
+        coordinator,
         user_rules_path,
         credentials_path,
         trust_workspace_rules,
@@ -265,6 +269,7 @@ pub(crate) async fn run_saved_with_format(
     id: String,
     external_tools: tars_app::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
     trust_workspace_rules: bool,
@@ -284,6 +289,7 @@ pub(crate) async fn run_saved_with_format(
         tars_app::application::HostOptions {
             trust_workspace_mcp,
             ask_user_enabled: connect_approvals,
+            coordinator,
             ..Default::default()
         },
     )

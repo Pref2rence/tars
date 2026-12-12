@@ -256,6 +256,7 @@ impl App {
             .with_user_rules_path(user_rules_path.clone())
             .with_credentials_path(credentials_path.clone())
             .with_model_profiles(options.config.model_profiles())
+            .with_coordinator_config(options.config.coordinator().into())
             .with_ask_user_enabled(true);
         let startup_backend: Arc<dyn super::startup::StartupBackend> =
             Arc::new(super::startup::ProcessBackend::new(options.config.clone()));

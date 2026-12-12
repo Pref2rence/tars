@@ -35,6 +35,10 @@ New sessions prepend a cache-friendly two-region prelude: a static `Role::System
 
 `run_code` (`[code_execution]`) is opt-in and off by default for primary sessions (enabled automatically for read-only `explore` subagents). See [Workspace tools](workspace-tools.md#code-execution) for isolation boundaries.
 
+## Multi-agent limits
+
+Top-level `[agents]` configures subagent discovery (`dirs`, `include_workspace`) as well as host-level coordinator bounds: `max_depth` (`1..=8`, default `1`), `max_concurrent_per_agent` (`1..=64`, default `4`), `max_concurrent_per_session` (`1..=64`, default `4`), `max_auto_wakeups` (`1..=128`, default `16`), `sibling_debounce_ms` (`0..=5000`, default `50`), and `default_timeout_secs` (`1..=86400`, default `600`). Setting `max_concurrent_per_agent` alone raises `max_concurrent_per_session` to at least the same value.
+
 ## External tools
 
 `search_text` runs external `rg` (>= 14) via `[external_tools] rg` (`auto` | `managed` | `system` | `/abs/path`):

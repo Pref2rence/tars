@@ -15,7 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use tars_kernel::definition::{
-    CodeExecutionSettings, DynamicCustomSlot, McpServerConfig, ModelProfile, SessionDefinition,
+    CodeExecutionSettings, CoordinatorSettings, DEFAULT_AGENT_CONCURRENCY,
+    DEFAULT_SESSION_AGENT_CONCURRENCY, DynamicCustomSlot, McpServerConfig, ModelProfile,
+    SessionDefinition,
 };
 use tars_kernel::ids::ToolSource;
 
@@ -136,6 +138,12 @@ struct FileSkills {
 struct FileAgents {
     dirs: Option<Vec<PathBuf>>,
     include_workspace: Option<bool>,
+    max_depth: Option<u32>,
+    max_concurrent_per_agent: Option<usize>,
+    max_concurrent_per_session: Option<usize>,
+    max_auto_wakeups: Option<usize>,
+    sibling_debounce_ms: Option<u64>,
+    default_timeout_secs: Option<u64>,
 }
 
 /// The `[external_tools]` table of the shared configuration.
@@ -161,6 +169,7 @@ pub struct Config {
     tui_theme: TuiTheme,
     prelude_defaults: ResolvedPreludeDefaults,
     code_execution_defaults: Option<ProfileCodeExecution>,
+    coordinator: CoordinatorSettings,
     warnings: Vec<String>,
 }
 
@@ -396,6 +405,7 @@ impl Config {
             }
             prelude_defaults.include_workspace_skills = skills.include_workspace;
         }
+        let mut coordinator = CoordinatorSettings::default();
         if let Some(agents) = raw.agents {
             if let Some(dirs) = agents.dirs {
                 let mut resolved = Vec::with_capacity(dirs.len());
@@ -405,6 +415,39 @@ impl Config {
                 prelude_defaults.agent_dirs = Some(resolved);
             }
             prelude_defaults.include_workspace_agents = agents.include_workspace;
+            if let Some(max_depth) = agents.max_depth {
+                coordinator.max_depth = max_depth;
+            }
+            match (
+                agents.max_concurrent_per_agent,
+                agents.max_concurrent_per_session,
+            ) {
+                (Some(per_agent), Some(per_session)) => {
+                    coordinator.max_concurrent_per_agent = per_agent;
+                    coordinator.max_concurrent_per_session = per_session;
+                }
+                (Some(per_agent), None) => {
+                    coordinator.max_concurrent_per_agent = per_agent;
+                    coordinator.max_concurrent_per_session =
+                        per_agent.max(DEFAULT_SESSION_AGENT_CONCURRENCY);
+                }
+                (None, Some(per_session)) => {
+                    coordinator.max_concurrent_per_agent =
+                        DEFAULT_AGENT_CONCURRENCY.min(per_session);
+                    coordinator.max_concurrent_per_session = per_session;
+                }
+                (None, None) => {}
+            }
+            if let Some(max_auto_wakeups) = agents.max_auto_wakeups {
+                coordinator.max_auto_wakeups = max_auto_wakeups;
+            }
+            if let Some(sibling_debounce_ms) = agents.sibling_debounce_ms {
+                coordinator.sibling_debounce_ms = sibling_debounce_ms;
+            }
+            if let Some(default_timeout_secs) = agents.default_timeout_secs {
+                coordinator.default_timeout_secs = default_timeout_secs;
+            }
+            coordinator.validate().map_err(ConfigError::Definition)?;
         }
         if let Some(code_execution) = &raw.code_execution {
             code_execution
@@ -473,6 +516,7 @@ impl Config {
             tui_theme,
             prelude_defaults,
             code_execution_defaults: raw.code_execution,
+            coordinator,
             warnings: Vec::new(),
         })
     }
@@ -605,5 +649,10 @@ impl Config {
     /// Top-level `[agents].include_workspace` override, if specified.
     pub fn prelude_include_workspace_agents(&self) -> Option<bool> {
         self.prelude_defaults.include_workspace_agents
+    }
+
+    /// Validated multi-agent coordinator limits from `[agents]`.
+    pub fn coordinator(&self) -> CoordinatorSettings {
+        self.coordinator
     }
 }

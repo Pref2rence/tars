@@ -2586,3 +2586,83 @@ fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_fr
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].config.id, "docs");
 }
+
+#[test]
+fn agents_coordinator_settings_parse_and_validate() {
+    use tars_kernel::definition::CoordinatorSettings;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+
+    // 1. Omitting [agents] preserves defaults.
+    std::fs::write(&cfg_path, "version = 1\n").unwrap();
+    let default_cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(default_cfg.coordinator(), CoordinatorSettings::default());
+
+    // 2. Setting max_concurrent_per_agent alone raises max_concurrent_per_session to match.
+    std::fs::write(
+        &cfg_path,
+        "version = 1\n[agents]\nmax_concurrent_per_agent = 20\n",
+    )
+    .unwrap();
+    let per_agent_cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(per_agent_cfg.coordinator().max_concurrent_per_agent, 20);
+    assert_eq!(per_agent_cfg.coordinator().max_concurrent_per_session, 20);
+
+    // 3. Setting max_concurrent_per_session below default clamps max_concurrent_per_agent down.
+    std::fs::write(
+        &cfg_path,
+        "version = 1\n[agents]\nmax_concurrent_per_session = 2\n",
+    )
+    .unwrap();
+    let clamped_cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(clamped_cfg.coordinator().max_concurrent_per_agent, 2);
+    assert_eq!(clamped_cfg.coordinator().max_concurrent_per_session, 2);
+
+    // 4. Full valid configuration overrides every field cleanly.
+    std::fs::write(
+        &cfg_path,
+        r#"
+version = 1
+[agents]
+max_depth = 3
+max_concurrent_per_agent = 8
+max_concurrent_per_session = 24
+max_auto_wakeups = 32
+sibling_debounce_ms = 0
+default_timeout_secs = 1200
+"#,
+    )
+    .unwrap();
+    let full_cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(
+        full_cfg.coordinator(),
+        CoordinatorSettings {
+            max_depth: 3,
+            max_concurrent_per_agent: 8,
+            max_concurrent_per_session: 24,
+            max_auto_wakeups: 32,
+            sibling_debounce_ms: 0,
+            default_timeout_secs: 1200,
+        }
+    );
+
+    // 5. Out-of-range, inverted, and unknown fields are rejected.
+    for bad in [
+        "version = 1\n[agents]\nmax_depth = 0\n",
+        "version = 1\n[agents]\nmax_depth = 9\n",
+        "version = 1\n[agents]\nmax_concurrent_per_agent = 0\n",
+        "version = 1\n[agents]\nmax_concurrent_per_agent = 65\n",
+        "version = 1\n[agents]\nmax_concurrent_per_agent = 10\nmax_concurrent_per_session = 6\n",
+        "version = 1\n[agents]\nmax_auto_wakeups = 129\n",
+        "version = 1\n[agents]\nsibling_debounce_ms = 5001\n",
+        "version = 1\n[agents]\ndefault_timeout_secs = 0\n",
+        "version = 1\n[agents]\nunknown_key = 1\n",
+    ] {
+        std::fs::write(&cfg_path, bad).unwrap();
+        assert!(
+            Config::load(ConfigSource::File(cfg_path.clone())).is_err(),
+            "expected invalid [agents] config to fail: {bad}"
+        );
+    }
+}

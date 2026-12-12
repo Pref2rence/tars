@@ -347,6 +347,11 @@ pub enum DefinitionError {
     /// Code execution settings have a bound outside supported limits.
     #[error("code execution settings exceed supported bounds")]
     InvalidCodeExecutionSettings,
+    /// Multi-agent coordinator settings under `[agents]` exceed supported bounds or conflict.
+    #[error(
+        "agent coordinator settings exceed supported bounds or have per-agent concurrency above session concurrency"
+    )]
+    InvalidAgentSettings,
     /// Reasoning effort is blank or contains control characters.
     #[error("reasoning_effort must not be blank or contain control characters")]
     InvalidReasoningEffort,

@@ -17,6 +17,7 @@ pub(super) struct TransientRunRequest {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,
@@ -53,6 +54,7 @@ pub(super) fn run(options: RunOptions) -> ExitCode {
             definition: options.definition,
             external_tools: options.external_tools,
             model_profiles: options.model_profiles,
+            coordinator: options.coordinator,
             user_rules_path: options.user_rules_path,
             credentials_path: options.credentials_path,
             input,
@@ -125,6 +127,7 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
         .with_user_rules_path(request.user_rules_path)
         .with_credentials_path(request.credentials_path)
         .with_model_profiles(request.model_profiles)
+        .with_coordinator_config(request.coordinator)
         .with_ask_user_enabled(connect_approvals);
     let session = match host.create(prepared).await {
         Ok(session) => session,

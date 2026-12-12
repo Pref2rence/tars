@@ -21,6 +21,16 @@ default_profile = "default"
 # [tui]
 # theme = "auto"                # auto | dark | light | high-contrast
 
+# Multi-agent subagent discovery and coordinator concurrency limits.
+# [agents]
+# include_workspace = true
+# max_depth = 1                     # 1..=8
+# max_concurrent_per_agent = 4      # 1..=64
+# max_concurrent_per_session = 4    # 1..=64 (>= max_concurrent_per_agent)
+# max_auto_wakeups = 16             # 1..=128
+# sibling_debounce_ms = 50          # 0..=5000
+# default_timeout_secs = 600        # 1..=86400
+
 [profiles.default]
 provider = "openai-chat"
 model = "replace-with-your-model-id"

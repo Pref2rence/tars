@@ -182,6 +182,21 @@ impl SessionHost {
             .ask_user_enabled = enabled;
         self
     }
+    /// Attach validated multi-agent coordinator limits for sessions opened on this host.
+    #[must_use]
+    pub fn with_coordinator_config(
+        mut self,
+        coordinator: super::coordinator::CoordinatorConfig,
+    ) -> Self {
+        coordinator
+            .validate()
+            .expect("coordinator limits must be within supported bounds");
+        Arc::get_mut(&mut self.inner)
+            .expect("coordinator config is configured before the host is cloned")
+            .options
+            .coordinator = coordinator;
+        self
+    }
     /// Update the runtime credentials path, user rules path, and child-agent
     /// model profiles in place without replacing the host's open session table.
     pub fn update_runtime_config(
@@ -210,6 +225,7 @@ impl SessionHost {
         {
             return Err(ApplicationError::InvalidOptions);
         }
+        options.coordinator.validate()?;
         let runtime_config = HostRuntimeConfig {
             credentials_path: options.credentials_path.clone(),
             user_rules_path: options.user_rules_path.clone(),

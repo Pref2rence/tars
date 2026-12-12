@@ -16,7 +16,13 @@ pub use tars_execution::collaboration::{
     SpawnAgentRequest,
 };
 
-pub use tars_kernel::definition::DEFAULT_OPERATION_TIMEOUT_SECS;
+pub use tars_kernel::definition::{
+    CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MAX_AGENT_AUTO_WAKEUPS,
+    MAX_AGENT_CONCURRENCY, MAX_AGENT_SIBLING_DEBOUNCE_MS, MAX_AGENT_TIMEOUT_SECS,
+    MAX_DELEGATION_DEPTH, MAX_SESSION_AGENT_CONCURRENCY, MIN_AGENT_AUTO_WAKEUPS,
+    MIN_AGENT_CONCURRENCY, MIN_AGENT_SIBLING_DEBOUNCE_MS, MIN_AGENT_TIMEOUT_SECS,
+    MIN_DELEGATION_DEPTH, MIN_SESSION_AGENT_CONCURRENCY,
+};
 
 /// Resource limits and scheduling parameters for a session's `SessionCoordinator`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +51,41 @@ impl Default for CoordinatorConfig {
             sibling_debounce: Duration::from_millis(DEFAULT_SIBLING_DEBOUNCE_MS),
             default_operation_timeout_secs: DEFAULT_OPERATION_TIMEOUT_SECS,
         }
+    }
+}
+
+impl From<CoordinatorSettings> for CoordinatorConfig {
+    fn from(settings: CoordinatorSettings) -> Self {
+        Self {
+            max_delegation_depth: settings.max_depth,
+            max_active_ops_per_agent: settings.max_concurrent_per_agent,
+            max_active_child_ops_per_session: settings.max_concurrent_per_session,
+            max_auto_wakeups: settings.max_auto_wakeups,
+            sibling_debounce: Duration::from_millis(settings.sibling_debounce_ms),
+            default_operation_timeout_secs: settings.default_timeout_secs,
+        }
+    }
+}
+
+impl CoordinatorConfig {
+    pub(crate) fn validate(&self) -> Result<(), ApplicationError> {
+        let debounce_ms = u64::try_from(self.sibling_debounce.as_millis())
+            .map_err(|_| ApplicationError::InvalidOptions)?;
+        if !(MIN_DELEGATION_DEPTH..=MAX_DELEGATION_DEPTH).contains(&self.max_delegation_depth)
+            || !(MIN_AGENT_CONCURRENCY..=MAX_AGENT_CONCURRENCY)
+                .contains(&self.max_active_ops_per_agent)
+            || !(MIN_SESSION_AGENT_CONCURRENCY..=MAX_SESSION_AGENT_CONCURRENCY)
+                .contains(&self.max_active_child_ops_per_session)
+            || self.max_active_ops_per_agent > self.max_active_child_ops_per_session
+            || !(MIN_AGENT_AUTO_WAKEUPS..=MAX_AGENT_AUTO_WAKEUPS).contains(&self.max_auto_wakeups)
+            || !(MIN_AGENT_SIBLING_DEBOUNCE_MS..=MAX_AGENT_SIBLING_DEBOUNCE_MS)
+                .contains(&debounce_ms)
+            || !(MIN_AGENT_TIMEOUT_SECS..=MAX_AGENT_TIMEOUT_SECS)
+                .contains(&self.default_operation_timeout_secs)
+        {
+            return Err(ApplicationError::InvalidOptions);
+        }
+        Ok(())
     }
 }
 

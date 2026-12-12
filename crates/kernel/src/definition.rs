@@ -2,6 +2,7 @@
 
 mod code_execution;
 mod command;
+mod coordinator;
 mod mcp;
 mod model_profile;
 mod narrowing;
@@ -11,6 +12,15 @@ mod workspace;
 
 pub use code_execution::CodeExecutionSettings;
 pub use command::{CommandNetwork, CommandSettings};
+pub use coordinator::{
+    CoordinatorSettings, DEFAULT_AGENT_AUTO_WAKEUPS, DEFAULT_AGENT_CONCURRENCY,
+    DEFAULT_AGENT_SIBLING_DEBOUNCE_MS, DEFAULT_DELEGATION_MAX_DEPTH,
+    DEFAULT_SESSION_AGENT_CONCURRENCY, MAX_AGENT_AUTO_WAKEUPS, MAX_AGENT_CONCURRENCY,
+    MAX_AGENT_SIBLING_DEBOUNCE_MS, MAX_AGENT_TIMEOUT_SECS, MAX_DELEGATION_DEPTH,
+    MAX_SESSION_AGENT_CONCURRENCY, MIN_AGENT_AUTO_WAKEUPS, MIN_AGENT_CONCURRENCY,
+    MIN_AGENT_SIBLING_DEBOUNCE_MS, MIN_AGENT_TIMEOUT_SECS, MIN_DELEGATION_DEPTH,
+    MIN_SESSION_AGENT_CONCURRENCY,
+};
 pub use mcp::{
     McpApproval, McpServerConfig, McpToolSetting, expand_template, expand_template_recording,
     is_tchar, is_transport_header, redact_substitutions, valid_header_name,

@@ -71,6 +71,7 @@ pub(super) fn build_session_command(
     };
     let config = configuration::load(&values, no_config)?;
     let model_profiles = config.model_profiles();
+    let coordinator = tars_app::application::CoordinatorConfig::from(config.coordinator());
     let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
     let credentials_path = configuration::credentials_path_for(&config, no_config);
     let store = values
@@ -130,6 +131,7 @@ pub(super) fn build_session_command(
                 definition: Box::new(definition),
                 external_tools: ExternalTools::deferred(&config),
                 model_profiles,
+                coordinator,
                 user_rules_path,
                 credentials_path,
                 trust_workspace_rules,
@@ -163,6 +165,7 @@ pub(super) fn build_session_command(
                 id: id.expect("run ID parsed"),
                 external_tools: ExternalTools::deferred(&config),
                 model_profiles,
+                coordinator,
                 user_rules_path,
                 credentials_path,
                 trust_workspace_rules,

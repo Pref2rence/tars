@@ -65,6 +65,7 @@ pub(super) struct RunOptions {
     /// Resolved once from the loaded configuration and handed to the host.
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,
@@ -221,6 +222,7 @@ impl RunOptions {
         let config = configuration::load(&values, no_config)?;
         let external_tools = ExternalTools::deferred(&config);
         let model_profiles = config.model_profiles();
+        let coordinator = tars_app::application::CoordinatorConfig::from(config.coordinator());
         let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
         let credentials_path = configuration::credentials_path_for(&config, no_config);
         let mut definition = configuration::definition(
@@ -233,10 +235,10 @@ impl RunOptions {
             },
             code_execution_enabled,
         )?;
-        // Transient `tars run` executes one initial user work plus up to 16
+        // Transient `tars run` executes one initial user work plus up to `max_auto_wakeups`
         // reactive auto-wakeups; keep retained work bounded while preserving all
         // observations until convergence completes.
-        definition.retained_work_capacity = 17;
+        definition.retained_work_capacity = (coordinator.max_auto_wakeups + 1).max(17);
         let input = string("--input")?;
         super::managed_execution::validate_prompt_options(
             input.as_deref(),
@@ -247,6 +249,7 @@ impl RunOptions {
             definition,
             external_tools,
             model_profiles,
+            coordinator,
             user_rules_path,
             credentials_path,
             input,

@@ -99,6 +99,7 @@ pub(in crate::cli) struct TransientPrintOptions {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub positional: Option<String>,
@@ -115,6 +116,7 @@ pub(in crate::cli) struct ResumePrintOptions {
     pub selector: String,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub trust_workspace_rules: bool,
@@ -417,6 +419,7 @@ impl PrintCommand {
         let config = configuration::load(&values, no_config)?;
         let external_tools = ExternalTools::deferred(&config);
         let model_profiles = config.model_profiles();
+        let coordinator = tars_app::application::CoordinatorConfig::from(config.coordinator());
         let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
         let credentials_path = configuration::credentials_path_for(&config, no_config);
         let output_format = format_builder.build();
@@ -472,6 +475,7 @@ impl PrintCommand {
                 selector,
                 external_tools,
                 model_profiles,
+                coordinator,
                 user_rules_path,
                 credentials_path,
                 trust_workspace_rules,
@@ -500,12 +504,13 @@ impl PrintCommand {
             },
             code_execution_enabled,
         )?;
-        definition.retained_work_capacity = 17;
+        definition.retained_work_capacity = (coordinator.max_auto_wakeups + 1).max(17);
 
         Ok(Self::Transient(Box::new(TransientPrintOptions {
             definition,
             external_tools,
             model_profiles,
+            coordinator,
             user_rules_path,
             credentials_path,
             positional: positional_prompt,
