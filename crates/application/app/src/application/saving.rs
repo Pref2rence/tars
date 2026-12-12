@@ -1,8 +1,29 @@
 use super::entry::{Entry, State};
 use super::host::HostInner;
 use super::types::*;
-use crate::store::{CommitResolution, PreparedCommit, SavedSessionRecord};
+use crate::store::{CommitResolution, PendingWriterKind, PreparedCommit, SavedSessionRecord};
 use std::sync::Arc;
+
+pub(super) async fn root_precedes_coordinator(entry: &Entry) -> bool {
+    let _writer_guard = entry.writer_gate.lock().await;
+    let state = entry.lock();
+    if state.pending.is_none() {
+        return false;
+    }
+    let writer_pending = state
+        .writer
+        .as_ref()
+        .map_or(PendingWriterKind::None, |writer| writer.pending_kind());
+    root_goes_first(writer_pending, state.pending_attempted)
+}
+
+fn root_goes_first(writer_pending: PendingWriterKind, root_attempted: bool) -> bool {
+    match writer_pending {
+        PendingWriterKind::RootCommit => true,
+        PendingWriterKind::Admit | PendingWriterKind::Outbox => false,
+        PendingWriterKind::None => root_attempted,
+    }
+}
 
 /// Running compaction values and history index for the next record.
 pub(super) fn compaction_record(
@@ -182,40 +203,36 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
         .collect();
     // Both the supervisor and blocking closure own the writer. Dropping a wait
     // cannot release the OS lock while serialization/replacement may still run.
-    let result = io(host, move || {
+    let commit_id = pending.record.last_commit_id.clone();
+    let result = write_io(host, commit_id, move || {
         if attempted {
             match writer.resolve_commit(&pending)? {
-                CommitResolution::Applied(record) => return Ok(*record),
+                CommitResolution::Applied(record) => return Ok(Ok(*record)),
                 CommitResolution::NotApplied => {}
             }
         }
-        check_artifact_references(
-            &pending.record,
-            history_store.as_deref(),
-            Some(&media_vault),
-        )?;
-        let media_refs = crate::media::collect_context_managed_media_refs(&pending.record.context);
-        let media_blobs = media_vault
-            .snapshot_blobs_for_refs(&media_refs)
-            .map_err(|err| {
-                let block_id = first_block_for_media_refs(&pending.record.context, &media_refs);
-                crate::store::StoreError::References(Arc::new(
-                    crate::material::MaterialError::ReferenceUnavailable {
-                        block_id,
-                        source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
-                    },
-                ))
-            })?;
-        writer.commit_with_consumed_events_media_and_checkpoints(
-            &pending,
-            &entry_agent_id,
-            &consumed.delivered_ids,
-            &consumed.dropped_ids,
-            &media_blobs,
-            &pending_checkpoints,
-        )
+        let media_blobs =
+            match prepare_references(&pending.record, history_store.as_deref(), &media_vault) {
+                Ok(blobs) => blobs,
+                Err(error) => return Ok(Err(error)),
+            };
+        writer
+            .commit_with_consumed_events_media_and_checkpoints(
+                &pending,
+                &entry_agent_id,
+                &consumed.delivered_ids,
+                &consumed.dropped_ids,
+                &media_blobs,
+                &pending_checkpoints,
+            )
+            .map(Ok)
     })
     .await;
+    let (result, reached_writer) = match result {
+        Ok(Ok(record)) => (Ok(record), true),
+        Ok(Err(error)) => (Err(Arc::new(error)), attempted),
+        Err(error) => (Err(error), true),
+    };
     let mut just_opened = false;
     let mut sync_after_save = None;
     {
@@ -315,29 +332,11 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     .record
                     .last_commit_id
                     .clone();
-                let error = match error {
-                    ApplicationError::Store(error) => error,
-                    other => {
-                        state.lifecycle = Lifecycle::Faulted;
-                        state.error = Some(other);
-                        state.fault = state.error.clone();
-                        state.close_in_flight = state.closing == Some(ClosePolicy::DiscardLocal);
-                        drop(state);
-                        drop(_writer_guard);
-                        entry.changed();
-                        return;
-                    }
-                };
-                if matches!(&*error, crate::store::StoreError::PendingCommit)
-                    && state.writer.as_ref().is_none_or(|w| {
-                        w.pending_kind() != crate::store::PendingWriterKind::RootCommit
-                    })
-                {
-                    // Commit was rejected before touching `WriterState::pending` (e.g. a child
-                    // outbox was pending). Keep `pending_attempted = false` so retry refreshes
-                    // `expected_revision` once the blocking outbox clears.
-                    state.pending_attempted = false;
-                }
+                // Preflight failures can retry without resolving a write that never started.
+                // A different pending writer operation also refused a new root write.
+                state.pending_attempted = attempted
+                    || (reached_writer
+                        && !matches!(&*error, crate::store::StoreError::PendingCommit));
                 state.save = SaveStatus::SaveBlocked {
                     error: error.clone(),
                     commit_id: pending_commit_id,
@@ -369,6 +368,41 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
     }
     drop(_writer_guard);
     entry.changed();
+}
+
+pub(super) async fn write_io<T: Send + 'static>(
+    host: &Arc<HostInner>,
+    commit_id: String,
+    operation: impl FnOnce() -> Result<T, crate::store::StoreError> + Send + 'static,
+) -> Result<T, Arc<crate::store::StoreError>> {
+    match io(host, operation).await {
+        Ok(reply) => Ok(reply),
+        Err(ApplicationError::Store(error)) => Err(error),
+        Err(error) => Err(Arc::new(crate::store::StoreError::CommitOutcomeUnknown {
+            commit_id,
+            reason: error.to_string(),
+        })),
+    }
+}
+
+fn prepare_references(
+    record: &SavedSessionRecord,
+    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    media_vault: &crate::media::MediaVault,
+) -> Result<Vec<crate::media::ManagedMediaBlob>, crate::store::StoreError> {
+    check_artifact_references(record, history, Some(media_vault))?;
+    let media_refs = crate::media::collect_context_managed_media_refs(&record.context);
+    media_vault
+        .snapshot_blobs_for_refs(&media_refs)
+        .map_err(|err| {
+            let block_id = first_block_for_media_refs(&record.context, &media_refs);
+            crate::store::StoreError::References(Arc::new(
+                crate::material::MaterialError::ReferenceUnavailable {
+                    block_id,
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
+                },
+            ))
+        })
 }
 
 pub(super) async fn io<T: Send + 'static>(
@@ -584,4 +618,30 @@ fn first_block_for_media_refs(
         }
     }
     causa::kernel::BlockId::new(uuid::Uuid::nil())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn sc05_retained_writer_operation_defines_recovery_order() {
+        let cases = [
+            (PendingWriterKind::None, false, false),
+            (PendingWriterKind::None, true, true),
+            (PendingWriterKind::RootCommit, false, true),
+            (PendingWriterKind::RootCommit, true, true),
+            (PendingWriterKind::Admit, false, false),
+            (PendingWriterKind::Admit, true, false),
+            (PendingWriterKind::Outbox, false, false),
+            (PendingWriterKind::Outbox, true, false),
+        ];
+        for (writer, root_attempted, root_first) in cases {
+            assert_eq!(
+                root_goes_first(writer, root_attempted),
+                root_first,
+                "{writer:?} {root_attempted}"
+            );
+        }
+    }
 }

@@ -640,12 +640,14 @@ impl InboxDrainHandle {
         handle
     }
 
-    /// Enqueue a single event, ignoring duplicates already queued, delivered, or dropped.
-    pub fn enqueue(&self, event: InboxEvent) {
+    /// Return whether the event was enqueued. Previously seen event IDs are ignored.
+    pub fn enqueue(&self, event: InboxEvent) -> bool {
         let mut state = self.state.lock().expect("inbox drain lock");
-        if state.seen_ids.insert(event.event_id) {
-            state.queued.push(event);
+        if !state.seen_ids.insert(event.event_id) {
+            return false;
         }
+        state.queued.push(event);
+        true
     }
 
     /// Enqueue multiple events, ignoring duplicates already queued, delivered, or dropped.

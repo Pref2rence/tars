@@ -1,7 +1,6 @@
 use super::fingerprint::*;
 use super::state::*;
 use crate::application::saving;
-use crate::application::types::*;
 use crate::events::{
     BackgroundTaskKind, ConsumedInboxEvents, DrainedNotification, OnParentComplete,
     OperationExecutionMode, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
@@ -95,11 +94,14 @@ impl SessionCoordinator {
             };
             let w = writer.clone();
             let req_clone = req.clone();
-            let res = saving::io(&coord.host, move || w.commit_outbox(&req_clone)).await;
+            let res = saving::write_io(&coord.host, req_clone.commit_id.clone(), move || {
+                w.commit_outbox(&req_clone)
+            })
+            .await;
             match res {
                 Ok(out) => {
                     if let Some(entry) = coord.entry.upgrade() {
-                        entry.lock().revision = Some(out.session_revision);
+                        entry.lock().reflect_writer_revision(out.session_revision);
                     }
                     let mut state = coord.state.lock().expect("coord lock");
                     if let Some(unit) = state.agents.get_mut(&agent_id) {
@@ -110,31 +112,18 @@ impl SessionCoordinator {
                     }
                     state.child_saves_in_flight = state.child_saves_in_flight.saturating_sub(1);
                 }
-                Err(ApplicationError::Store(err)) => {
-                    let deferred_before_write =
-                        matches!(&*err, crate::store::StoreError::PendingCommit);
+                Err(err) => {
                     if let Some(entry) = coord.entry.upgrade() {
-                        let mut es = entry.lock();
-                        es.save = SaveStatus::SaveBlocked {
-                            error: err.clone(),
-                            commit_id: req.commit_id.clone(),
-                            material_version: entry.version(&es),
-                        };
-                        es.error = Some(ApplicationError::SaveBlocked(err.clone()));
-                        entry.changed();
+                        coord.block_outbox(
+                            &entry,
+                            QueuedOutbox {
+                                req,
+                                deferred_before_write: true,
+                            },
+                            err,
+                            false,
+                        );
                     }
-                    let mut state = coord.state.lock().expect("coord lock");
-                    state.save_blocked = Some(err);
-                    state.pending_outboxes.push_back(QueuedOutbox {
-                        req,
-                        deferred_before_write,
-                    });
-                    if let Some(unit) = state.agents.get_mut(&agent_id) {
-                        unit.saving = false;
-                    }
-                    state.child_saves_in_flight = state.child_saves_in_flight.saturating_sub(1);
-                }
-                Err(_) => {
                     let mut state = coord.state.lock().expect("coord lock");
                     if let Some(unit) = state.agents.get_mut(&agent_id) {
                         unit.saving = false;

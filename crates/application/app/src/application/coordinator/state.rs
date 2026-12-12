@@ -78,6 +78,12 @@ pub(super) struct PendingReactiveAdmit {
     pub(super) drained: DrainedNotification,
 }
 
+#[derive(Default)]
+pub(super) struct ShellDeliveryState {
+    pub(super) finishing: bool,
+    pub(super) suppress_wake: bool,
+}
+
 pub(super) struct CoordinatorState {
     pub(super) config: CoordinatorConfig,
     pub(super) agents: HashMap<String, AgentUnit>,
@@ -89,8 +95,11 @@ pub(super) struct CoordinatorState {
     pub(super) command_rules: CommandRuleSet,
     pub(super) workspace_rules_backend: Option<WorkspaceRulesBackend>,
     pub(super) save_blocked: Option<Arc<StoreError>>,
+    pub(super) abandoned_admit: Option<AdmitOperationRequest>,
     pub(super) pending_admits: VecDeque<PendingReactiveAdmit>,
     pub(super) pending_outboxes: VecDeque<QueuedOutbox>,
+    /// Track shell wake suppression from registration to inbox publication.
+    pub(super) shell_deliveries: HashMap<String, ShellDeliveryState>,
     pub(super) active_tasks: HashMap<String, JoinHandle<()>>,
     pub(super) utility_tasks: Vec<JoinHandle<()>>,
     pub(super) scheduler_task: Option<JoinHandle<()>>,
@@ -98,6 +107,12 @@ pub(super) struct CoordinatorState {
     pub(super) admissions_in_flight: usize,
     pub(super) pending_caller_ops: HashMap<String, usize>,
     pub(super) pending_child_ops: usize,
+}
+
+impl CoordinatorState {
+    pub(super) fn has_shell_delivery_in_flight(&self) -> bool {
+        self.shell_deliveries.values().any(|shell| shell.finishing)
+    }
 }
 
 pub(super) struct AdmissionInFlightGuard(pub(super) Arc<SessionCoordinator>);

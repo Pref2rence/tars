@@ -22,6 +22,8 @@ use causa::runtime::new_block_id;
 use std::collections::VecDeque;
 use tokio::sync::Barrier;
 
+mod recovery;
+
 struct ScriptedStep {
     entered: Option<Arc<Notify>>,
     release: Option<Arc<Notify>>,

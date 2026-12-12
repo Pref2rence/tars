@@ -114,10 +114,13 @@ impl Writer {
             return Ok(result);
         }
 
-        if let Some((pending_req, _)) = &state.pending_outbox {
+        if let Some((pending_req, result)) = &state.pending_outbox {
             if pending_req.commit_id == req.commit_id {
                 if pending_req != req {
                     return Err(StoreError::CommitIdentityConflict);
+                }
+                if result.is_some() {
+                    return Err(StoreError::ConfirmationUnknown);
                 }
             } else {
                 return Err(StoreError::PendingCommit);

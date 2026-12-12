@@ -14,6 +14,7 @@ mod opening;
 mod progress;
 mod prompt_history;
 mod reasoning_effort;
+mod recovery;
 mod release;
 mod repair;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

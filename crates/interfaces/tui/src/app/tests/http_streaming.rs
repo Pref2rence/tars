@@ -479,6 +479,9 @@ async fn final_snapshot_survives_save_blocked_and_export_without_retaining_previ
     })
     .await;
     assert!(app.entries[0].preview.text.is_empty());
+    let blocked = app.entries[0].session.as_ref().unwrap().status().save;
+    let label = crate::app::jobs::save_label(&blocked);
+    assert!(label.contains("SAVE BLOCKED") && label.contains("Ctrl-R retry"));
     app.event(ctrl('e'));
     until(&mut app, |a| {
         a.entries[0].notice.contains("Exported actual materials")

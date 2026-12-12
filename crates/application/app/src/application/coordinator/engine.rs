@@ -1,5 +1,6 @@
 //! Core multi-agent `SessionCoordinator` lifecycle and queries.
 
+use super::delivery::InboxEventSource;
 use super::fingerprint::*;
 use super::shell_hooks::CoordinatorShellHooks;
 use super::state::*;
@@ -180,8 +181,10 @@ impl SessionCoordinator {
                 command_rules,
                 workspace_rules_backend,
                 save_blocked: None,
+                abandoned_admit: None,
                 pending_admits: VecDeque::new(),
                 pending_outboxes: VecDeque::new(),
+                shell_deliveries: HashMap::new(),
                 active_tasks: HashMap::new(),
                 utility_tasks: Vec::new(),
                 scheduler_task: None,
@@ -300,6 +303,8 @@ impl SessionCoordinator {
     pub(crate) fn has_pending_child_saves(&self) -> bool {
         let state = self.state.lock().expect("coord lock");
         state.child_saves_in_flight > 0
+            || state.has_shell_delivery_in_flight()
+            || state.abandoned_admit.is_some()
             || !state.pending_admits.is_empty()
             || !state.pending_outboxes.is_empty()
     }
@@ -443,25 +448,30 @@ impl SessionCoordinator {
     ///
     /// Callers holding `Entry::state` may invoke this while keeping the `Entry -> Coordinator`
     /// lock order intact, then drop both locks before calling [`Self::apply_cancel_all_active`].
-    pub(crate) fn collect_cancel_all_active(&self) -> (Vec<CancellationToken>, Vec<String>) {
+    pub(crate) fn collect_cancel_all_active(
+        &self,
+    ) -> (Vec<CancellationToken>, Vec<InboxEventSource>) {
         let mut state = self.state.lock().expect("coord lock");
         let mut tokens = Vec::new();
         let mut suppress_ids = Vec::new();
         for op in state.operations.values_mut() {
+            // A terminal result can still have an outstanding outbox commit.
+            op.suppress_wake = true;
             if op.status.is_active() {
-                op.suppress_wake = true;
                 tokens.push(op.cancel_token.clone());
-                suppress_ids.push(op.operation_id.clone());
+                suppress_ids.push((EventSourceKind::AgentOperation, op.operation_id.clone()));
             }
+        }
+        for shell in state.shell_deliveries.values_mut() {
+            shell.suppress_wake = true;
         }
         for unit in state.agents.values_mut() {
             for ev in &mut unit.pending_events {
                 if ev.wake_policy == WakePolicy::WakeIfIdle {
                     ev.wake_policy = WakePolicy::SuppressWake;
-                    if ev.source_kind == EventSourceKind::AgentOperation
-                        && !suppress_ids.contains(&ev.source_id)
-                    {
-                        suppress_ids.push(ev.source_id.clone());
+                    let source = (ev.source_kind, ev.source_id.clone());
+                    if !suppress_ids.contains(&source) {
+                        suppress_ids.push(source);
                     }
                 }
             }
@@ -474,13 +484,13 @@ impl SessionCoordinator {
     pub(crate) fn apply_cancel_all_active(
         &self,
         tokens: Vec<CancellationToken>,
-        suppress_ids: Vec<String>,
+        suppress_ids: Vec<InboxEventSource>,
     ) {
         let _ = self.background_tasks.cancel_all();
         for token in tokens {
             token.cancel();
         }
-        self.suppress_events_sync_best_effort(&suppress_ids);
+        self.suppress_inbox_sources_sync_best_effort(&suppress_ids);
         self.wakeup_notify.notify_waiters();
         self.state_changed.notify_waiters();
     }
@@ -550,6 +560,7 @@ impl SessionCoordinator {
         }
         Ok(self.active_finite_background_tasks() == 0
             && state.child_saves_in_flight == 0
+            && !state.has_shell_delivery_in_flight()
             && state.pending_admits.is_empty()
             && state.pending_outboxes.is_empty()
             && state.admissions_in_flight == 0
@@ -646,6 +657,23 @@ impl SessionCoordinator {
                 notified.await;
             }
         }
+    }
+
+    pub(crate) fn shutdown_has_tasks_to_join(&self) -> bool {
+        let state = self.state.lock().expect("coord lock");
+        !state.active_tasks.is_empty()
+            || !state.utility_tasks.is_empty()
+            || state.child_saves_in_flight > 0
+            || state.admissions_in_flight > 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_test_shutdown_task(&self, handle: tokio::task::JoinHandle<()>) {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .utility_tasks
+            .push(handle);
     }
 
     // -----------------------------------------------------------------------

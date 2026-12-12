@@ -472,11 +472,15 @@ impl SessionCoordinator {
                 };
                 let w = writer.clone();
                 let req_clone = admit_req.clone();
-                match saving::io(&self.host, move || w.admit_operation(&req_clone)).await {
+                match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
+                    w.admit_operation(&req_clone)
+                })
+                .await
+                {
                     Ok(AdmitOperationOutcome::Admitted {
                         session_revision, ..
                     }) => {
-                        entry.lock().revision = Some(session_revision);
+                        entry.lock().reflect_writer_revision(session_revision);
                     }
                     Ok(AdmitOperationOutcome::Replayed(_))
                     | Ok(AdmitOperationOutcome::DedupConflict { .. }) => {
@@ -491,15 +495,7 @@ impl SessionCoordinator {
                         self.state_changed.notify_waiters();
                         return;
                     }
-                    Err(ApplicationError::Store(store_err)) => {
-                        self.handle_child_reactive_admit_failure(
-                            &entry, &writer, store_err, admit_req, prompt, timeout, drained,
-                        );
-                        return;
-                    }
-                    Err(other) => {
-                        let store_err =
-                            Arc::new(crate::store::StoreError::InvalidDatabase(other.to_string()));
+                    Err(store_err) => {
                         self.handle_child_reactive_admit_failure(
                             &entry, &writer, store_err, admit_req, prompt, timeout, drained,
                         );
@@ -531,8 +527,13 @@ impl SessionCoordinator {
         drained: DrainedNotification,
     ) {
         let is_pending_commit = matches!(&*store_err, crate::store::StoreError::PendingCommit);
-        let retain_pending_admit =
-            !is_pending_commit && writer.pending_kind() == crate::store::PendingWriterKind::Admit;
+        let retain_pending_admit = !is_pending_commit
+            && (writer.pending_kind() == crate::store::PendingWriterKind::Admit
+                || matches!(
+                    &*store_err,
+                    crate::store::StoreError::CommitOutcomeUnknown { .. }
+                        | crate::store::StoreError::Poisoned
+                ));
         // Strictly maintain Entry::state -> Coordinator::state lock ordering.
         {
             let mut es = entry.lock();

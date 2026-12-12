@@ -15,6 +15,7 @@ submit -> Dirty -> WorkResult::Finished -> freeze returned Context -> Saving
 ```
 
 - Execution completion (`Finished`) and persistence (`Saved`) are independent facts: a failed save never marks a completed turn as failed, and retrying a save (`retry_save` / TUI `Ctrl-R`) commits the frozen snapshot without re-calling the model.
+- A missing write acknowledgment can leave the outcome uncertain even if SQLite committed the change. TARS keeps the save blocked while it cannot confirm the result. If retry still fails, export the current materials before deciding whether to discard local changes. Discard cannot undo a committed write.
 - Each open session runs at most one active root work at a time (checked against the request-key deduplication table; `Conflict` on mismatched args with a retained key).
 - Dropping a `ManagedSession` handle does not abort closing supervision, though process termination without awaiting save/close cannot guarantee persistence.
 
@@ -28,6 +29,9 @@ submit -> Dirty -> WorkResult::Finished -> freeze returned Context -> Saving
 ## Multi-agent convergence
 
 - Child spawns (`spawn_agent` / `message_agent`) persist via transactional outbox and notify parents through a causal `agent_events` inbox (mid-turn `<task-notification>` injection or 7-guard idle reactive wakeup capped at 16 auto-wakeups per user turn cycle, with 50 ms sibling debounce).
+- If a child result or background command notification could not be saved, resolve the storage problem and retry with `Ctrl-R` in the TUI. After confirmation, the open session can deliver the notification without reopening. Retrying the save does not rerun the completed work. An eligible notification can wake an idle parent and start a new turn.
+- If a child launch already returned an error and a later save retry confirms the launch was recorded, TARS marks that unstarted operation `Interrupted`. The save retry does not start it.
+- A pending notification stays in SQLite until the receiving turn saves its materials. If the process exits first, the next explicit turn can receive it. After a successful save, later turns can still see the notification in history without receiving another copy.
 - Explicit cancellation, deadline expiry, or session close (`Save` or `DiscardLocal`) cascades cancellation across active child tasks and awaits settlement; normal parent completion respects each child's `on_parent_complete` (`continue` or `cancel`).
 
 ## Usage and streaming boundaries

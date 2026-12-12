@@ -96,6 +96,14 @@ pub enum StoreError {
     /// The current record cannot establish whether this commit was applied.
     #[error("the current record cannot establish whether this commit was applied")]
     ConfirmationUnknown,
+    /// The application lost the result of the blocking write task.
+    #[error("commit {commit_id} outcome is unknown: {reason}")]
+    CommitOutcomeUnknown {
+        /// Identity of the immutable request that must be checked before any retry.
+        commit_id: String,
+        /// Why the result of the storage task was lost.
+        reason: String,
+    },
     /// Store writer coordination was poisoned.
     #[error("store writer coordination was poisoned")]
     Poisoned,

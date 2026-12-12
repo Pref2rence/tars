@@ -2,7 +2,6 @@ use super::fingerprint::*;
 use super::state::*;
 use super::types::*;
 use crate::application::agent::{AgentDescriptor, AgentUnit};
-use crate::application::saving;
 use crate::application::types::*;
 use crate::definition::{
     SessionDefinition, check_permission_mode_narrowing, narrow_child_definition,
@@ -19,6 +18,17 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 
 impl SessionCoordinator {
+    #[cfg(test)]
+    pub(crate) fn pending_spawn_reservations_for_test(&self, caller_agent_id: &str) -> usize {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .pending_caller_ops
+            .get(caller_agent_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Spawn a new child agent and admit its initial operation.
     pub(crate) async fn spawn_agent_operation(
         self: &Arc<Self>,
@@ -171,15 +181,13 @@ impl SessionCoordinator {
 
         // 2. Dedup check BEFORE capacity / busy / repair checks (AC03).
         if let Some(source_block_id) = &req.source_block_id
-            && let Some(outcome) = self
-                .try_replay_dedup(
-                    req.caller_operation_id.as_deref(),
-                    source_block_id,
-                    &fingerprint,
-                    req.execution_mode,
-                )
-                .await?
+            && let Some(receipt) = self.lookup_dedup_receipt(
+                req.caller_operation_id.as_deref(),
+                source_block_id,
+                &fingerprint,
+            )?
         {
+            let outcome = self.await_replay(receipt, req.execution_mode).await?;
             return Ok(AdmittedOutcome::Immediate(outcome));
         }
 
@@ -362,15 +370,14 @@ impl SessionCoordinator {
             let _writer_guard = self.writer_gate.lock().await;
             self.check_open_and_unblocked(&entry)?;
             if let Some(source_block_id) = &req.source_block_id
-                && let Some(outcome) = self
-                    .try_replay_dedup(
-                        req.caller_operation_id.as_deref(),
-                        source_block_id,
-                        &fingerprint,
-                        req.execution_mode,
-                    )
-                    .await?
+                && let Some(receipt) = self.lookup_dedup_receipt(
+                    req.caller_operation_id.as_deref(),
+                    source_block_id,
+                    &fingerprint,
+                )?
             {
+                drop(_writer_guard);
+                let outcome = self.await_replay(receipt, req.execution_mode).await?;
                 return Ok(AdmittedOutcome::Immediate(outcome));
             }
 
@@ -401,7 +408,8 @@ impl SessionCoordinator {
                 }),
             };
 
-            let admit_res = saving::io(&self.host, move || writer.admit_operation(&admit_req))
+            let admit_res = self
+                .persist_explicit_admission(&entry, writer, admit_req)
                 .await
                 .map_err(CoordinatorError::from)?;
             match admit_res {
@@ -420,7 +428,7 @@ impl SessionCoordinator {
                 AdmitOperationOutcome::Admitted {
                     session_revision, ..
                 } => {
-                    entry.lock().revision = Some(session_revision);
+                    entry.lock().reflect_writer_revision(session_revision);
                 }
             }
         }

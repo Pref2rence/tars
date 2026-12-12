@@ -6,6 +6,16 @@ use crate::store::CommitResolution;
 use std::sync::Arc;
 
 pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: ClosePolicy) -> bool {
+    let _writer_guard = entry.writer_gate.lock().await;
+    // A retry can register a cancellation/settlement task after the supervisor
+    // releases its coordinator wait. Join it before dropping the writer.
+    if entry
+        .coordinator
+        .get()
+        .is_some_and(|coord| coord.shutdown_has_tasks_to_join())
+    {
+        return false;
+    }
     let confirm = {
         let state = entry.lock();
         if state.closing != Some(policy) {
@@ -20,7 +30,6 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     // Confirmation never retries a write. The original commit remains fixed,
     // and the guard remains held even if all close waiters abandon this call.
     let disposition = if let Some((pending, writer)) = confirm {
-        let _writer_guard = entry.writer_gate.lock().await;
         Some(
             match saving::io(host, move || writer.resolve_commit(&pending)).await {
                 Ok(CommitResolution::Applied(record)) => CommitDisposition::Applied {
@@ -77,8 +86,8 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         if policy == ClosePolicy::Save && state.persistent {
             let error = if state.fault.is_some() {
                 state.fault.clone()
-            } else if let Some(err) = child_save_blocked {
-                Some(ApplicationError::SaveBlocked(err))
+            } else if let Some(err) = &child_save_blocked {
+                Some(ApplicationError::SaveBlocked(err.clone()))
             } else if state.pending.is_some() {
                 state.error.clone().or(Some(ApplicationError::SavePending))
             } else if !matches!(state.save, SaveStatus::Saved { .. }) {
@@ -127,10 +136,12 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     }
     if let Some(CommitDisposition::Applied { revision }) = &disposition {
         state.revision = Some(*revision);
-        state.save = SaveStatus::Saved {
-            revision: *revision,
-            material_version: entry.version(&state),
-        };
+        if child_save_blocked.is_none() {
+            state.save = SaveStatus::Saved {
+                revision: *revision,
+                material_version: entry.version(&state),
+            };
+        }
     }
     state.close_outcome = Some(CloseOutcome {
         policy,

@@ -1,3 +1,4 @@
+use super::delivery::InboxEventSource;
 use super::fingerprint::*;
 use super::state::*;
 use crate::application::entry::Entry;
@@ -6,12 +7,12 @@ use crate::application::types::*;
 use crate::compact::HistoryRecordEntry;
 use crate::events::{
     AgentNotificationPayload, BackgroundTaskKind, ConsumedInboxEvents,
-    DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventDeliveryState, EventPriority, EventSourceKind,
-    InboxEvent, NewInboxEvent, OperationExecutionMode, OperationStatus, SessionEvent, WakePolicy,
-    truncate_utf8_boundary,
+    DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventPriority, EventSourceKind, NewInboxEvent,
+    OperationExecutionMode, OperationStatus, SessionEvent, WakePolicy, truncate_utf8_boundary,
 };
 use crate::store::{
     AdmitOperationOutcome, AgentMaterialUpdate, OperationTerminalUpdate, OutboxCommitRequest,
+    StoreError,
 };
 use crate::usage::SessionUsage;
 use causa::kernel::Context;
@@ -23,14 +24,14 @@ impl SessionCoordinator {
         self: &Arc<Self>,
         entry: &Arc<Entry>,
     ) -> Result<(), ApplicationError> {
-        let writer = {
-            let state = entry.lock();
-            state.writer.clone()
-        };
-        let Some(writer) = writer else {
+        let _writer_guard = self.writer_gate.lock().await;
+        let Some(writer) = entry.lock().writer.clone() else {
             return Ok(());
         };
-        let _writer_guard = self.writer_gate.lock().await;
+        if entry.lock().closing == Some(ClosePolicy::DiscardLocal) {
+            return Err(ApplicationError::Closing);
+        }
+        self.recover_abandoned_admission(entry, &writer).await?;
         loop {
             let next_admit = {
                 let mut state = self.state.lock().expect("coord lock");
@@ -39,11 +40,15 @@ impl SessionCoordinator {
             if let Some(pending) = next_admit {
                 let w = writer.clone();
                 let req_clone = pending.admit_req.clone();
-                match saving::io(&self.host, move || w.admit_operation(&req_clone)).await {
+                match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
+                    w.admit_operation(&req_clone)
+                })
+                .await
+                {
                     Ok(AdmitOperationOutcome::Admitted {
                         session_revision, ..
                     }) => {
-                        entry.lock().revision = Some(session_revision);
+                        entry.lock().reflect_writer_revision(session_revision);
                         let op_id = pending.admit_req.operation_id;
                         let target_agent_id = pending.admit_req.target_agent_id;
                         self.bus.publish(SessionEvent::OperationStateChanged {
@@ -77,9 +82,13 @@ impl SessionCoordinator {
                         self.state_changed.notify_waiters();
                         continue;
                     }
-                    Err(ApplicationError::Store(err)) => {
-                        let retain_admit =
-                            writer.pending_kind() == crate::store::PendingWriterKind::Admit;
+                    Err(err) => {
+                        let retain_admit = writer.pending_kind()
+                            == crate::store::PendingWriterKind::Admit
+                            || matches!(
+                                &*err,
+                                StoreError::CommitOutcomeUnknown { .. } | StoreError::Poisoned
+                            );
                         {
                             let mut es = entry.lock();
                             es.save = SaveStatus::SaveBlocked {
@@ -104,22 +113,6 @@ impl SessionCoordinator {
                         }
                         self.state_changed.notify_waiters();
                         return Err(ApplicationError::SaveBlocked(err));
-                    }
-                    Err(other) => {
-                        let mut state = self.state.lock().expect("coord lock");
-                        if writer.pending_kind() == crate::store::PendingWriterKind::Admit {
-                            state.pending_admits.push_front(pending);
-                        } else {
-                            rollback_child_reactive_wakeup(
-                                &mut state,
-                                &pending.admit_req.operation_id,
-                                &pending.admit_req.target_agent_id,
-                                &pending.drained,
-                            );
-                        }
-                        drop(state);
-                        self.state_changed.notify_waiters();
-                        return Err(other);
                     }
                 }
             }
@@ -157,35 +150,70 @@ impl SessionCoordinator {
             };
             let w = writer.clone();
             let req_clone = next_item.req.clone();
-            match saving::io(&self.host, move || w.commit_outbox(&req_clone)).await {
+            match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
+                w.commit_outbox(&req_clone)
+            })
+            .await
+            {
                 Ok(res) => {
-                    entry.lock().revision = Some(res.session_revision);
-                    let mut state = self.state.lock().expect("coord lock");
-                    if let Some(upd) = &next_item.req.agent_update
-                        && let Some(unit) = state.agents.get_mut(&upd.agent_id)
-                        && let Some(mat_rev) = res.agent_material_revision
-                    {
-                        unit.material_revision = mat_rev;
-                    }
-                }
-                Err(ApplicationError::Store(err)) => {
-                    let requeued = QueuedOutbox {
-                        deferred_before_write: matches!(
-                            &*err,
-                            crate::store::StoreError::PendingCommit
-                        ),
-                        req: next_item.req,
+                    let delivery = {
+                        let mut entry_state = entry.lock();
+                        entry_state.reflect_writer_revision(res.session_revision);
+                        let mut state = self.state.lock().expect("coord lock");
+                        if let Some(upd) = &next_item.req.agent_update
+                            && let Some(unit) = state.agents.get_mut(&upd.agent_id)
+                            && let Some(mat_rev) = res.agent_material_revision
+                        {
+                            unit.material_revision = mat_rev;
+                        }
+                        self.stage_inbox_delivery(
+                            &entry_state,
+                            &mut state,
+                            &next_item.req.new_events,
+                            &res.inserted_event_ids,
+                        )
                     };
-                    let mut state = self.state.lock().expect("coord lock");
-                    state.pending_outboxes.push_front(requeued);
-                    state.save_blocked = Some(err.clone());
-                    drop(state);
-                    self.state_changed.notify_waiters();
+                    self.publish_inbox_delivery(delivery);
+                }
+                Err(err) => {
+                    self.block_outbox(entry, next_item, err.clone(), true);
                     return Err(ApplicationError::SaveBlocked(err));
                 }
-                Err(other) => return Err(other),
             }
         }
+    }
+
+    pub(super) fn block_outbox(
+        &self,
+        entry: &Entry,
+        mut item: QueuedOutbox,
+        error: Arc<StoreError>,
+        retrying: bool,
+    ) {
+        let refused_before_write = matches!(&*error, StoreError::PendingCommit);
+        item.deferred_before_write &= refused_before_write;
+        let mut es = entry.lock();
+        if !refused_before_write || !matches!(es.save, SaveStatus::SaveBlocked { .. }) {
+            es.save = SaveStatus::SaveBlocked {
+                error: error.clone(),
+                commit_id: item.req.commit_id.clone(),
+                material_version: entry.version(&es),
+            };
+            es.error = Some(ApplicationError::SaveBlocked(error.clone()));
+        }
+        let mut state = self.state.lock().expect("coord lock");
+        if !refused_before_write || state.save_blocked.is_none() {
+            state.save_blocked = Some(error);
+        }
+        if retrying {
+            state.pending_outboxes.push_front(item);
+        } else {
+            state.pending_outboxes.push_back(item);
+        }
+        drop(state);
+        drop(es);
+        entry.changed();
+        self.state_changed.notify_waiters();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -207,7 +235,7 @@ impl SessionCoordinator {
         let finished_at_ms = crate::time::current_time_ms();
 
         // Determine wake policy and prepare NewInboxEvent if Background.
-        let (new_event, agent_name) = {
+        let new_event = {
             let entry_state = entry.lock();
             let entry_closing = matches!(
                 entry_state.lifecycle,
@@ -228,6 +256,7 @@ impl SessionCoordinator {
                 .map_or_else(|| target_agent_id.to_owned(), |u| u.descriptor.name.clone());
 
             let wake_policy = if force_suppress_wake
+                || status != OperationStatus::Completed
                 || op_suppress
                 || parent_dead
                 || entry_closing
@@ -239,7 +268,7 @@ impl SessionCoordinator {
                 WakePolicy::WakeIfIdle
             };
 
-            let new_event = if execution_mode == OperationExecutionMode::Background
+            if execution_mode == OperationExecutionMode::Background
                 && let Some(parent_id) = parent_agent_id
             {
                 let full_text = result_text.as_deref().unwrap_or("");
@@ -248,7 +277,7 @@ impl SessionCoordinator {
                 let payload = AgentNotificationPayload {
                     operation_id: operation_id.to_owned(),
                     agent_id: target_agent_id.to_owned(),
-                    agent_name: agent_name.clone(),
+                    agent_name,
                     status,
                     summary_text: summary_prefix.to_owned(),
                     total_bytes: full_text.len(),
@@ -268,17 +297,15 @@ impl SessionCoordinator {
                 })
             } else {
                 None
-            };
-            (new_event, agent_name)
+            }
         };
-        let _ = agent_name;
 
         let outcome_json = serde_json::to_string(&OperationOutcomeJson {
             error: error.clone(),
         })
         .ok();
 
-        let mut inserted_event: Option<InboxEvent> = None;
+        let mut inserted_event_ids = Vec::new();
         let mut new_material_revision: Option<u64> = None;
 
         let writer_for_outbox = if self.persistent {
@@ -286,8 +313,12 @@ impl SessionCoordinator {
         } else {
             None
         };
+        let _writer_guard = if writer_for_outbox.is_some() {
+            Some(self.writer_gate.lock().await)
+        } else {
+            None
+        };
         if let Some(writer) = writer_for_outbox {
-            let _writer_guard = self.writer_gate.lock().await;
             let expected_session_revision = entry.lock().revision.unwrap_or(0);
             let (expected_material_revision, media_vault) = {
                 let state = self.state.lock().expect("coord lock");
@@ -347,75 +378,36 @@ impl SessionCoordinator {
 
             let w = writer.clone();
             let req_clone = outbox_req.clone();
-            match saving::io(&self.host, move || w.commit_outbox(&req_clone)).await {
+            match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
+                w.commit_outbox(&req_clone)
+            })
+            .await
+            {
                 Ok(out) => {
-                    entry.lock().revision = Some(out.session_revision);
+                    entry.lock().reflect_writer_revision(out.session_revision);
                     new_material_revision = out.agent_material_revision;
-                    if let Some(&event_id) = out.inserted_event_ids.first()
-                        && let Some(ev) = &new_event
-                    {
-                        inserted_event = Some(InboxEvent {
-                            event_id,
-                            session_id: self.session_id.clone(),
-                            target_agent_id: ev.target_agent_id.clone(),
-                            priority: ev.priority,
-                            source_kind: ev.source_kind,
-                            source_id: ev.source_id.clone(),
-                            coalesce_key: ev.coalesce_key.clone(),
-                            wake_policy: ev.wake_policy,
-                            payload_json: ev.payload_json.clone(),
-                            state: EventDeliveryState::Pending,
-                            claimed_op_id: None,
-                            created_at_ms: ev.created_at_ms,
-                            delivered_at_ms: None,
-                        });
-                    }
+                    inserted_event_ids = out.inserted_event_ids;
                 }
-                Err(ApplicationError::Store(store_err)) => {
-                    // AC11: Enter SaveBlocked WITHOUT killing other running child agents!
-                    let deferred_before_write =
-                        matches!(&*store_err, crate::store::StoreError::PendingCommit);
-                    {
-                        let mut es = entry.lock();
-                        es.save = SaveStatus::SaveBlocked {
-                            error: store_err.clone(),
-                            commit_id: outbox_req.commit_id.clone(),
-                            material_version: entry.version(&es),
-                        };
-                        es.error = Some(ApplicationError::SaveBlocked(store_err.clone()));
-                        entry.changed();
-                    }
-                    let mut state = self.state.lock().expect("coord lock");
-                    state.save_blocked = Some(store_err);
-                    state.pending_outboxes.push_back(QueuedOutbox {
-                        req: outbox_req,
-                        deferred_before_write,
-                    });
+                Err(store_err) => {
+                    self.block_outbox(
+                        entry,
+                        QueuedOutbox {
+                            req: outbox_req,
+                            deferred_before_write: true,
+                        },
+                        store_err,
+                        false,
+                    );
                 }
-                Err(_) => {}
             }
-        } else if let Some(ev) = &new_event {
+        } else if new_event.is_some() {
             // Transient session: synthesize a unique positive local event_id.
-            let next_id = self.transient_event_seq.fetch_add(1, Ordering::Relaxed);
-            inserted_event = Some(InboxEvent {
-                event_id: next_id,
-                session_id: self.session_id.clone(),
-                target_agent_id: ev.target_agent_id.clone(),
-                priority: ev.priority,
-                source_kind: ev.source_kind,
-                source_id: ev.source_id.clone(),
-                coalesce_key: ev.coalesce_key.clone(),
-                wake_policy: ev.wake_policy,
-                payload_json: ev.payload_json.clone(),
-                state: EventDeliveryState::Pending,
-                claimed_op_id: None,
-                created_at_ms: ev.created_at_ms,
-                delivered_at_ms: None,
-            });
+            inserted_event_ids.push(self.transient_event_seq.fetch_add(1, Ordering::Relaxed));
         }
 
         // Update in-memory agent & operation state, push parent inbox event, and collect child cascade.
-        let (mut cascade_tokens, mut cascade_suppress_ids, op_notify, parent_op_id) = {
+        let (cascade_tokens, cascade_suppress_ids, op_notify, parent_op_id, delivery) = {
+            let entry_state = entry.lock();
             let mut state = self.state.lock().expect("coord lock");
             if let Some(unit) = state.agents.get_mut(target_agent_id) {
                 let has_updated_materials = updated_materials.is_some();
@@ -451,37 +443,8 @@ impl SessionCoordinator {
                 parent_op_id = op.parent_operation_id.clone();
             }
 
-            // Re-check suppression after awaiting commit_outbox in case cancel_all_active,
-            // cancel_agent, or session shutdown raced with the outbox write.
-            let should_suppress_wake = force_suppress_wake
-                || self.shutdown.load(Ordering::SeqCst)
-                || state.operations.get(operation_id).is_some_and(|op| {
-                    op.suppress_wake
-                        || op
-                            .parent_operation_id
-                            .as_deref()
-                            .and_then(|pid| state.operations.get(pid))
-                            .is_some_and(|p| {
-                                p.suppress_wake
-                                    || (p.status.is_terminal()
-                                        && p.status != OperationStatus::Completed)
-                            })
-                });
-            let mut late_suppressed_source = None;
-            if let Some(inbox_ev) = inserted_event.as_mut() {
-                if should_suppress_wake && inbox_ev.wake_policy == WakePolicy::WakeIfIdle {
-                    inbox_ev.wake_policy = WakePolicy::SuppressWake;
-                    late_suppressed_source = Some(operation_id.to_owned());
-                }
-                if let Some(parent_unit) = state.agents.get_mut(&inbox_ev.target_agent_id) {
-                    parent_unit.inbox.enqueue(inbox_ev.clone());
-                    parent_unit.pending_events.push(inbox_ev.clone());
-                }
-            }
-
             // Child cascade (AC07).
-            let (cascade_tokens, mut cascade_suppress_ids) = if status == OperationStatus::Completed
-            {
+            let (cascade_tokens, cascade_suppress_ids) = if status == OperationStatus::Completed {
                 let state_ref = &mut *state;
                 collect_normal_completion_cascade(
                     &mut state_ref.operations,
@@ -505,11 +468,12 @@ impl SessionCoordinator {
                 suppress_in_memory_events_for_sources(&mut state.agents, &subtree);
                 (tokens, subtree)
             };
-            if let Some(source_id) = late_suppressed_source
-                && !cascade_suppress_ids.contains(&source_id)
-            {
-                cascade_suppress_ids.push(source_id);
-            }
+            let delivery = self.stage_inbox_delivery(
+                &entry_state,
+                &mut state,
+                new_event.as_slice(),
+                &inserted_event_ids,
+            );
 
             state.active_tasks.remove(operation_id);
             (
@@ -517,9 +481,9 @@ impl SessionCoordinator {
                 cascade_suppress_ids,
                 op_notify,
                 parent_op_id,
+                delivery,
             )
         };
-        let _ = (&mut cascade_tokens, &mut cascade_suppress_ids);
 
         if execution_mode == OperationExecutionMode::Background {
             let _ = self.background_tasks.transition(operation_id, status);
@@ -537,15 +501,7 @@ impl SessionCoordinator {
             parent_operation_id: parent_op_id,
             status,
         });
-        if let Some(ev) = inserted_event {
-            self.bus.publish(SessionEvent::InboxEventChanged {
-                session_id: self.session_id.clone(),
-                target_agent_id: ev.target_agent_id,
-                event_id: ev.event_id,
-                state: ev.state,
-                wake_policy: ev.wake_policy,
-            });
-        }
+        self.publish_inbox_delivery(delivery);
 
         for token in cascade_tokens {
             token.cancel();
@@ -560,7 +516,15 @@ impl SessionCoordinator {
     }
 
     pub(super) fn suppress_events_sync_best_effort(&self, source_ids: &[String]) {
-        if !self.persistent || source_ids.is_empty() {
+        let sources: Vec<_> = source_ids
+            .iter()
+            .map(|id| (EventSourceKind::AgentOperation, id.clone()))
+            .collect();
+        self.suppress_inbox_sources_sync_best_effort(&sources);
+    }
+
+    pub(super) fn suppress_inbox_sources_sync_best_effort(&self, sources: &[InboxEventSource]) {
+        if !self.persistent || sources.is_empty() {
             return;
         }
         let Some(entry) = self.entry.upgrade() else {
@@ -571,18 +535,15 @@ impl SessionCoordinator {
         };
         // Non-blocking best-effort SQLite wake suppression tracked by utility_tasks so
         // `wait_all_tasks_settled` awaits completion before releasing the writer OS lock.
-        let ids = source_ids.to_vec();
+        let sources = sources.to_vec();
         let gate = self.writer_gate.clone();
         let host = self.host.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let task = handle.spawn(async move {
                 let _g = gate.lock().await;
                 let _ = saving::io(&host, move || {
-                    for id in &ids {
-                        let _ = writer.suppress_pending_wakeups_for_source(
-                            EventSourceKind::AgentOperation,
-                            id,
-                        );
+                    for (kind, id) in &sources {
+                        let _ = writer.suppress_pending_wakeups_for_source(*kind, id);
                     }
                     Ok(())
                 })

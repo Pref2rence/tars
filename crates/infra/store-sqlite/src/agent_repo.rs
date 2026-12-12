@@ -1,7 +1,7 @@
 //! Multi-agent operation admission, reopen reconciliation, wakeup control, and read-only queries.
 
 use crate::codec::MAX_RECORD_BYTES;
-use crate::connection::{SessionStore, Writer};
+use crate::connection::{PendingAdmission, SessionStore, Writer};
 use crate::error::{CommitStage, StoreError};
 use crate::multi_agent_codec::{
     SELECT_AGENT_COLS, SELECT_OPERATION_COLS, decode_agent_row, decode_inbox_event_row,
@@ -16,7 +16,7 @@ use crate::types::{
 };
 use rusqlite::{OptionalExtension, params};
 use tars_execution::events::{
-    EventSourceKind, InboxEvent, MAX_OPERATION_INPUT_BYTES, slice_utf8_page,
+    EventSourceKind, InboxEvent, MAX_OPERATION_INPUT_BYTES, OperationStatus, slice_utf8_page,
 };
 use tars_kernel::time::current_time_ms;
 
@@ -81,18 +81,16 @@ impl Writer {
         let (current_rev, current_last_commit_id) = read_session_header(&conn, self.session_id())?;
 
         if current_last_commit_id == req.commit_id {
-            if let Some((pending_req, _)) = &state.pending_admit
-                && pending_req.commit_id == req.commit_id
-                && pending_req != req
+            if let Some(pending) = &state.pending_admit
+                && pending.request != *req
             {
                 return Err(StoreError::CommitIdentityConflict);
             }
             let outcome = match &state.pending_admit {
-                Some((pending_req, Some(cached)))
-                    if pending_req.commit_id == req.commit_id && pending_req == req =>
-                {
-                    cached.clone()
-                }
+                Some(PendingAdmission {
+                    result: Some(cached),
+                    ..
+                }) => cached.clone(),
                 _ => {
                     let existing_op = verify_admit_matches_db(&conn, self.session_id(), req)?;
                     AdmitOperationOutcome::Admitted {
@@ -108,13 +106,15 @@ impl Writer {
             return Ok(outcome);
         }
 
-        if let Some((pending_req, _)) = &state.pending_admit {
-            if pending_req.commit_id == req.commit_id {
-                if pending_req != req {
-                    return Err(StoreError::CommitIdentityConflict);
-                }
-            } else {
+        if let Some(pending) = &state.pending_admit {
+            if pending.request.commit_id != req.commit_id {
                 return Err(StoreError::PendingCommit);
+            }
+            if pending.request != *req {
+                return Err(StoreError::CommitIdentityConflict);
+            }
+            if pending.base_revision != current_rev || pending.result.is_some() {
+                return Err(StoreError::ConfirmationUnknown);
             }
         }
 
@@ -180,7 +180,11 @@ impl Writer {
         let next_rev_i64 = to_i64(next_rev, "revision")?;
 
         if state.pending_admit.is_none() {
-            state.pending_admit = Some((req.clone(), None));
+            state.pending_admit = Some(PendingAdmission {
+                request: req.clone(),
+                base_revision: current_rev,
+                result: None,
+            });
         }
 
         self.hit(CommitStage::Serialize)?;
@@ -271,13 +275,81 @@ impl Writer {
             session_revision: next_rev,
         };
         state.baseline = None;
-        state.pending_admit = Some((req.clone(), Some(outcome.clone())));
+        state
+            .pending_admit
+            .as_mut()
+            .expect("staged admission")
+            .result = Some(outcome.clone());
         self.record_write_bytes(req.input_json.len() + new_agent_bytes);
         self.hit(CommitStage::Confirm)?;
         self.hit(CommitStage::Reply)?;
         state.pending_admit = None;
 
         Ok(outcome)
+    }
+
+    /// Confirm the exact admission in SQLite without performing it again.
+    /// If its original caller has already received an error, settle a recovered
+    /// operation as interrupted before releasing the writer's admission barrier.
+    pub fn confirm_admission(
+        &self,
+        req: &AdmitOperationRequest,
+        abandoned_at_ms: Option<u64>,
+    ) -> Result<Option<AdmitOperationOutcome>, StoreError> {
+        let (mut state, conn) = self.lock_state_and_conn()?;
+        if state.pending.is_some() || state.pending_outbox.is_some() {
+            return Err(StoreError::PendingCommit);
+        }
+        if let Some(pending) = &state.pending_admit
+            && pending.request != *req
+        {
+            return Err(StoreError::PendingCommit);
+        }
+        self.hit(CommitStage::Confirm)?;
+        let (session_revision, commit_id) = read_session_header(&conn, self.session_id())?;
+        if commit_id != req.commit_id {
+            if let Some(pending) = &state.pending_admit
+                && (pending.base_revision != session_revision || pending.result.is_some())
+            {
+                return Err(StoreError::ConfirmationUnknown);
+            }
+            if read_operation_with_conn(&conn, self.session_id(), &req.operation_id)?.is_some() {
+                return Err(StoreError::ConfirmationUnknown);
+            }
+            state.pending_admit = None;
+            return Ok(None);
+        }
+
+        let mut operation = verify_admit_matches_db(&conn, self.session_id(), req)?;
+        if let Some(finished_at_ms) = abandoned_at_ms {
+            match operation.status {
+                OperationStatus::Interrupted => {}
+                OperationStatus::Creating => {
+                    let tx = ImmediateTx::begin(&conn)?;
+                    conn.execute(
+                        "UPDATE operations SET status = 'interrupted', finished_at_ms = ?3
+                 WHERE session_id = ?1 AND operation_id = ?2 AND status = 'creating'",
+                        params![
+                            self.session_id(),
+                            req.operation_id,
+                            to_i64(finished_at_ms, "finished_at_ms")?
+                        ],
+                    )?;
+                    tx.commit()?;
+                    operation.status = OperationStatus::Interrupted;
+                    operation.finished_at_ms = Some(finished_at_ms);
+                }
+                _ => return Err(StoreError::ConfirmationUnknown),
+            }
+        } else if operation.status != OperationStatus::Creating {
+            return Err(StoreError::ConfirmationUnknown);
+        }
+        state.pending_admit = None;
+        state.baseline = None;
+        Ok(Some(AdmitOperationOutcome::Admitted {
+            operation,
+            session_revision,
+        }))
     }
 
     /// Transition an admitted operation from `creating` to `running`.

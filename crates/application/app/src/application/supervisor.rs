@@ -232,6 +232,18 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             if let Some(coord) = entry.coordinator.get() {
                 coord.wait_all_tasks_settled().await;
             }
+            #[cfg(test)]
+            {
+                let gate = entry
+                    .after_coordinator_shutdown
+                    .lock()
+                    .expect("test hook")
+                    .take();
+                if let Some((entered, release)) = gate {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+            }
             if super::closing::finish(host, entry, policy).await {
                 return;
             }

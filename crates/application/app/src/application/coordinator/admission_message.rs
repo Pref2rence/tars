@@ -57,15 +57,13 @@ impl SessionCoordinator {
 
         // 1. Dedup check BEFORE capacity / busy / SingleWork / repair checks (AC03).
         if let Some(source_block_id) = &req.source_block_id
-            && let Some(outcome) = self
-                .try_replay_dedup(
-                    req.caller_operation_id.as_deref(),
-                    source_block_id,
-                    &fingerprint,
-                    req.execution_mode,
-                )
-                .await?
+            && let Some(receipt) = self.lookup_dedup_receipt(
+                req.caller_operation_id.as_deref(),
+                source_block_id,
+                &fingerprint,
+            )?
         {
+            let outcome = self.await_replay(receipt, req.execution_mode).await?;
             return Ok(AdmittedOutcome::Immediate(outcome));
         }
 
@@ -275,15 +273,14 @@ impl SessionCoordinator {
             let _writer_guard = self.writer_gate.lock().await;
             self.check_open_and_unblocked(&entry)?;
             if let Some(source_block_id) = &req.source_block_id
-                && let Some(outcome) = self
-                    .try_replay_dedup(
-                        req.caller_operation_id.as_deref(),
-                        source_block_id,
-                        &fingerprint,
-                        req.execution_mode,
-                    )
-                    .await?
+                && let Some(receipt) = self.lookup_dedup_receipt(
+                    req.caller_operation_id.as_deref(),
+                    source_block_id,
+                    &fingerprint,
+                )?
             {
+                drop(_writer_guard);
+                let outcome = self.await_replay(receipt, req.execution_mode).await?;
                 return Ok(AdmittedOutcome::Immediate(outcome));
             }
 
@@ -303,7 +300,8 @@ impl SessionCoordinator {
                 new_agent: None,
             };
 
-            let admit_res = saving::io(&self.host, move || writer.admit_operation(&admit_req))
+            let admit_res = self
+                .persist_explicit_admission(&entry, writer, admit_req)
                 .await
                 .map_err(CoordinatorError::from)?;
             match admit_res {
@@ -322,7 +320,7 @@ impl SessionCoordinator {
                 AdmitOperationOutcome::Admitted {
                     session_revision, ..
                 } => {
-                    entry.lock().revision = Some(session_revision);
+                    entry.lock().reflect_writer_revision(session_revision);
                 }
             }
         }
@@ -576,44 +574,42 @@ impl SessionCoordinator {
         Ok((op.to_outcome(), was_active))
     }
 
-    pub(super) async fn try_replay_dedup(
+    pub(super) fn lookup_dedup_receipt(
         &self,
         parent_operation_id: Option<&str>,
         source_block_id: &str,
         fingerprint: &str,
-        execution_mode: OperationExecutionMode,
-    ) -> Result<Option<SpawnAgentOutcome>, CoordinatorError> {
+    ) -> Result<Option<OperationReceipt>, CoordinatorError> {
         let key = (
             parent_operation_id.map(str::to_owned),
             source_block_id.to_owned(),
         );
-        let existing = {
-            let state = self.state.lock().expect("coord lock");
-            state
-                .dedup_index
-                .get(&key)
-                .and_then(|op_id| state.operations.get(op_id))
-                .map(|op| {
-                    (
-                        op.dedup_fingerprint.clone(),
-                        op.operation_id.clone(),
-                        op.to_receipt(true),
-                    )
-                })
-        };
-        let Some((existing_fp, op_id, receipt)) = existing else {
+        let state = self.state.lock().expect("coord lock");
+        let Some(operation) = state
+            .dedup_index
+            .get(&key)
+            .and_then(|id| state.operations.get(id))
+        else {
             return Ok(None);
         };
-        if existing_fp.as_deref() != Some(fingerprint) {
+        if operation.dedup_fingerprint.as_deref() != Some(fingerprint) {
             return Err(CoordinatorError::DedupConflict {
-                existing_operation_id: op_id,
+                existing_operation_id: operation.operation_id.clone(),
             });
         }
+        Ok(Some(operation.to_receipt(true)))
+    }
+
+    pub(super) async fn await_replay(
+        &self,
+        receipt: OperationReceipt,
+        execution_mode: OperationExecutionMode,
+    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
         match execution_mode {
-            OperationExecutionMode::Background => Ok(Some(SpawnAgentOutcome::Background(receipt))),
+            OperationExecutionMode::Background => Ok(SpawnAgentOutcome::Background(receipt)),
             OperationExecutionMode::Sync => {
-                let outcome = self.wait_operation_outcome(&op_id).await?;
-                Ok(Some(SpawnAgentOutcome::Completed(outcome)))
+                let outcome = self.wait_operation_outcome(&receipt.operation_id).await?;
+                Ok(SpawnAgentOutcome::Completed(outcome))
             }
         }
     }
@@ -623,20 +619,16 @@ impl SessionCoordinator {
         row: StoredOperationRow,
         execution_mode: OperationExecutionMode,
     ) -> Result<SpawnAgentOutcome, CoordinatorError> {
-        match execution_mode {
-            OperationExecutionMode::Background => {
-                Ok(SpawnAgentOutcome::Background(OperationReceipt {
-                    agent_id: row.target_agent_id,
-                    operation_id: row.operation_id,
-                    status: row.status,
-                    replayed: true,
-                }))
-            }
-            OperationExecutionMode::Sync => {
-                let outcome = self.wait_operation_outcome(&row.operation_id).await?;
-                Ok(SpawnAgentOutcome::Completed(outcome))
-            }
-        }
+        self.await_replay(
+            OperationReceipt {
+                agent_id: row.target_agent_id,
+                operation_id: row.operation_id,
+                status: row.status,
+                replayed: true,
+            },
+            execution_mode,
+        )
+        .await
     }
 
     pub(super) async fn wait_operation_outcome(

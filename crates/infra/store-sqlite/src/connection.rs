@@ -285,8 +285,14 @@ impl PendingCommitFingerprint {
 pub(crate) struct WriterState {
     pub(crate) baseline: Option<Option<RecordFingerprint>>,
     pub(crate) pending: Option<(PendingCommitFingerprint, Option<RecordFingerprint>)>,
-    pub(crate) pending_admit: Option<(AdmitOperationRequest, Option<AdmitOperationOutcome>)>,
+    pub(crate) pending_admit: Option<PendingAdmission>,
     pub(crate) pending_outbox: Option<(OutboxCommitRequest, Option<OutboxCommitResult>)>,
+}
+
+pub(crate) struct PendingAdmission {
+    pub(crate) request: AdmitOperationRequest,
+    pub(crate) base_revision: u64,
+    pub(crate) result: Option<AdmitOperationOutcome>,
 }
 
 /// Exclusive per-session writer holding the OS advisory lock and a SQLite connection.

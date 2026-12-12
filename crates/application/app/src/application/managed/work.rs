@@ -554,7 +554,7 @@ impl ManagedSession {
 
     /// Wait for this instance's current execution/save barrier to settle.
     pub async fn wait_saved(&self) -> Result<SaveStatus, ApplicationError> {
-        let entry_status = self.wait_entry_saved().await?;
+        self.wait_entry_saved().await?;
         if let Some(coord) = self.entry.coordinator.get() {
             loop {
                 let notified = coord.state_changed.notified();
@@ -569,37 +569,32 @@ impl ManagedSession {
                 notified.await;
             }
         }
-        Ok(entry_status)
+        self.wait_entry_saved().await
     }
-    /// Confirm or retry the same immutable pending commit; concurrent retries join.
+    /// Confirm or retry pending commits, preserving work if the retry waiter is dropped.
     pub async fn retry_save(&self) -> Result<SaveStatus, ApplicationError> {
-        let writer = self.entry.lock().writer.clone();
-        let pending_kind = writer
-            .as_ref()
-            .map_or(crate::store::PendingWriterKind::None, |w| w.pending_kind());
-        let coord = self.entry.coordinator.get().cloned();
+        let session = self.clone();
+        tokio::spawn(async move { session.drive_save_retry().await })
+            .await
+            .map_err(|error| {
+                ApplicationError::Faulted(format!("save retry task failed: {error}"))
+            })?
+    }
 
-        if pending_kind == crate::store::PendingWriterKind::RootCommit {
-            // Order A: Writer holds a retained root commit; settle it first so
-            // WriterState::pending clears before retrying any deferred outboxes.
+    async fn drive_save_retry(&self) -> Result<SaveStatus, ApplicationError> {
+        let retry_guard = self.entry.save_retry_gate.lock().await;
+        if saving::root_precedes_coordinator(&self.entry).await {
             self.trigger_root_retry_save(false)?;
             self.wait_root_commit_settled().await?;
-            if let Some(coord) = &coord
-                && (coord.has_pending_child_saves() || coord.save_blocked_error().is_some())
-            {
-                coord.retry_pending_outboxes(&self.entry).await?;
-            }
-            self.trigger_root_retry_save(true)?;
-            return self.wait_saved().await;
         }
-
-        // Order B / outbox-first: drain pending outboxes first, then retry any pending root commit.
-        if let Some(coord) = &coord
+        if let Some(coord) = self.entry.coordinator.get()
             && (coord.has_pending_child_saves() || coord.save_blocked_error().is_some())
         {
             coord.retry_pending_outboxes(&self.entry).await?;
         }
         self.trigger_root_retry_save(true)?;
+        self.wait_root_commit_settled().await?;
+        drop(retry_guard);
         self.wait_saved().await
     }
 

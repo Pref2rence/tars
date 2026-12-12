@@ -327,6 +327,48 @@ fn body(request: &str) -> Value {
 }
 
 #[test]
+fn reopen_delivers_pending_completion_once_across_cli_processes() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = folder.path().join("store");
+    let fixture = Fixture::new(2);
+    let id = create(&store, &fixture.endpoint, "10");
+    let conn = rusqlite::Connection::open(store.join("tars.db")).unwrap();
+    // Simulate exit after the event commit but before its first delivery.
+    let marker = "durable-completion-719";
+    let payload = json!({
+        "command_id": "cmd-719", "command": "echo done", "status": "exited",
+        "exit_code": 0, "summary_text": marker, "total_bytes": marker.len(), "truncated": false
+    });
+    conn.execute(
+        "INSERT INTO agent_events(session_id,target_agent_id,priority,source_kind,source_id,
+         wake_policy,payload_json,state,created_at_ms) VALUES
+         (?1,?1,'normal','background_command','cmd-719','wake_if_idle',?2,'pending',1)",
+        rusqlite::params![id, payload.to_string()],
+    )
+    .unwrap();
+    for input in ["explicit resume", "continue after delivery"] {
+        fixture.answer("confirmed");
+        let output = finished(spawn(&mut run(&store, &id, input)));
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(report(&output)["saved"], true);
+        let request = body(&fixture.request()).to_string();
+        assert!(request.contains(input));
+        // History retains the original notification. A duplicate would occur twice.
+        assert_eq!(request.matches(marker).count(), 1);
+        let saved = record(&store, &id);
+        assert_eq!(saved["context"].to_string().matches(marker).count(), 1);
+        let state: String = conn
+            .query_row(
+                "SELECT state FROM agent_events WHERE session_id=?1 AND source_id='cmd-719'",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "delivered");
+    }
+}
+
+#[test]
 fn create_t1_close_reopen_t2_preserve_definition_identity_and_block_ids() {
     let folder = tempfile::tempdir().unwrap();
     let store = folder.path().join("store");

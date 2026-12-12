@@ -62,6 +62,7 @@ pub(crate) struct Entry {
     pub store: Option<SessionStore>,
     pub io: Arc<Semaphore>,
     pub writer_gate: Arc<tokio::sync::Mutex<()>>,
+    pub save_retry_gate: tokio::sync::Mutex<()>,
     pub coordinator: OnceLock<Arc<SessionCoordinator>>,
     pub agent_registry: Arc<RwLock<AgentRegistry>>,
     pub model_profiles: Arc<BTreeMap<String, ModelProfile>>,
@@ -73,6 +74,8 @@ pub(crate) struct Entry {
     pub panic_owner: Notify,
     #[cfg(test)]
     pub before_close: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    #[cfg(test)]
+    pub after_coordinator_shutdown: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     pub snapshot_clones: Arc<std::sync::atomic::AtomicU64>,
 }
 pub(crate) struct State {
@@ -158,6 +161,7 @@ impl Entry {
             store,
             io,
             writer_gate: Arc::new(tokio::sync::Mutex::new(())),
+            save_retry_gate: tokio::sync::Mutex::new(()),
             coordinator: OnceLock::new(),
             agent_registry: Arc::new(RwLock::new(AgentRegistry::new())),
             model_profiles: Arc::new(model_profiles),
@@ -226,6 +230,8 @@ impl Entry {
             panic_owner: Notify::new(),
             #[cfg(test)]
             before_close: Mutex::new(None),
+            #[cfg(test)]
+            after_coordinator_shutdown: Mutex::new(None),
         }
     }
     pub fn lock(&self) -> MutexGuard<'_, State> {
@@ -326,6 +332,16 @@ impl Entry {
 }
 
 impl State {
+    pub(crate) fn reflect_writer_revision(&mut self, revision: u64) {
+        self.revision = Some(revision);
+        if let SaveStatus::Saved {
+            revision: saved, ..
+        } = &mut self.save
+        {
+            *saved = revision;
+        }
+    }
+
     /// Whether live title, permission mode, or compaction settings differ from the last
     /// saved/opened snapshot and still need a commit.
     pub fn has_uncommitted_metadata_or_settings(&self) -> bool {
