@@ -1,3 +1,4 @@
+use super::directory::AgentDirectory;
 use super::types::*;
 use crate::application::agent::{AgentSnapshot, AgentUnit};
 use crate::application::entry::Entry;
@@ -93,7 +94,7 @@ pub(super) struct ShellDeliveryState {
 
 pub(super) struct CoordinatorState {
     pub(super) config: CoordinatorConfig,
-    pub(super) agents: HashMap<String, AgentUnit>,
+    pub(super) agents: AgentDirectory,
     pub(super) agent_order: Vec<String>,
     pub(super) operations: HashMap<String, OperationRecord>,
     pub(super) dedup_index: HashMap<(Option<String>, String), String>,
@@ -382,7 +383,7 @@ pub(super) fn collect_root_turn_cascade(
 
 pub(super) fn collect_normal_completion_cascade(
     operations: &mut HashMap<String, OperationRecord>,
-    agents: &mut HashMap<String, AgentUnit>,
+    agents: &mut AgentDirectory,
     parent_operation_id: &str,
 ) -> (Vec<CancellationToken>, Vec<String>) {
     let direct_cancel_children: Vec<String> = operations
@@ -454,13 +455,13 @@ pub(super) fn collect_operation_subtree(
 }
 
 pub(super) fn suppress_in_memory_events_for_sources(
-    agents: &mut HashMap<String, AgentUnit>,
+    agents: &mut AgentDirectory,
     source_ids: &[String],
 ) {
     if source_ids.is_empty() {
         return;
     }
-    for unit in agents.values_mut() {
+    for (_, unit) in agents.initialized_mut() {
         for ev in &mut unit.pending_events {
             if ev.source_kind == EventSourceKind::AgentOperation
                 && source_ids.iter().any(|id| id == &ev.source_id)

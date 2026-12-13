@@ -43,12 +43,12 @@ impl SessionCoordinator {
         restored_agents: Vec<StoredAgentRow>,
         mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
         restored_operations: Vec<StoredOperationRow>,
-        restored_pending_events: HashMap<String, Vec<InboxEvent>>,
+        mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
     ) -> Arc<Self> {
         let store_root = persistent
             .then(|| host.store.as_ref().map(|s| s.root().to_path_buf()))
             .flatten();
-        let mut agents = HashMap::new();
+        let mut agents = super::directory::AgentDirectory::default();
         let mut agent_order = Vec::new();
         let entry_agent_id = entry_unit.descriptor.agent_id.clone();
         agent_order.push(entry_agent_id.clone());
@@ -115,45 +115,19 @@ impl SessionCoordinator {
                 Ok(def) => def,
                 Err(_) => continue,
             };
-            let context =
-                crate::material::decode_stored(row.context_json.as_bytes()).unwrap_or_default();
-            let history: Vec<HistoryRecordEntry> =
-                serde_json::from_str(&row.history_index_json).unwrap_or_default();
             let usage = row
                 .usage_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<crate::store::WireSessionUsage>(raw).ok())
                 .map(|w| w.to_session_usage())
                 .unwrap_or_default();
-            let role_prompt = extract_role_prompt(&context);
+
             let pending_events = restored_pending_events
-                .get(&row.agent_id)
-                .cloned()
+                .remove(&row.agent_id)
                 .unwrap_or_default();
             let confirmed_work_count = op_count_by_agent.get(&row.agent_id).copied().unwrap_or(0);
             let depth = max_depth_by_agent.get(&row.agent_id).copied().unwrap_or(1);
 
-            let descriptor = AgentDescriptor {
-                agent_id: row.agent_id.clone(),
-                name: row.name,
-                preset_name: row.preset_name,
-                interaction: row.interaction,
-                definition,
-                role_prompt,
-                created_at_ms: row.created_at_ms,
-            };
-            let mut unit = AgentUnit::new(
-                &session_id,
-                descriptor,
-                depth,
-                row.material_revision,
-                context,
-                history,
-                usage,
-                pending_events,
-                confirmed_work_count,
-                store_root.as_deref(),
-            );
             let include_workspace =
                 spawn_mcp_inheritance
                     .get(&row.agent_id)
@@ -161,25 +135,73 @@ impl SessionCoordinator {
                         *inherited
                             && parent_id
                                 .as_deref()
-                                .and_then(|pid| agents.get(pid))
-                                .is_some_and(|parent| parent.mcp_scope.includes_workspace())
+                                .is_some_and(|pid| agents.includes_workspace(pid))
                     });
-            unit.mcp_scope = crate::mcp::McpServerScope::new(
-                unit.descriptor
-                    .definition
-                    .mcp_servers
-                    .iter()
-                    .map(|s| s.id.clone()),
-                include_workspace,
-            );
-            if let Some(vault) = restored_child_vaults.remove(&row.agent_id) {
-                if let Some(store) = &unit.history_store {
-                    vault.bind_history_store(store.clone());
+            let id = row.agent_id.clone();
+            agent_order.push(id.clone());
+            let vault = restored_child_vaults.remove(&id);
+            let root = store_root.clone();
+            let initial = pending_events.is_empty().then(|| AgentSnapshot {
+                agent_id: id.clone(),
+                name: row.name.clone(),
+                preset_name: row.preset_name.clone(),
+                interaction: row.interaction,
+                material_revision: row.material_revision,
+                generation: 0,
+                active_operation_id: None,
+                pending_inbox_count: 0,
+                executable: true,
+                assembly_error: None,
+                usage,
+            });
+            let build = move || {
+                let context =
+                    crate::material::decode_stored(row.context_json.as_bytes()).unwrap_or_default();
+                let history: Vec<HistoryRecordEntry> =
+                    serde_json::from_str(&row.history_index_json).unwrap_or_default();
+                let role_prompt = extract_role_prompt(&context);
+                let descriptor = AgentDescriptor {
+                    agent_id: row.agent_id.clone(),
+                    name: row.name,
+                    preset_name: row.preset_name,
+                    interaction: row.interaction,
+                    definition,
+                    role_prompt,
+                    created_at_ms: row.created_at_ms,
+                };
+                let mut unit = AgentUnit::new(
+                    &row.session_id,
+                    descriptor,
+                    depth,
+                    row.material_revision,
+                    context,
+                    history,
+                    usage,
+                    pending_events,
+                    confirmed_work_count,
+                    root.as_deref(),
+                );
+                unit.mcp_scope = crate::mcp::McpServerScope::new(
+                    unit.descriptor
+                        .definition
+                        .mcp_servers
+                        .iter()
+                        .map(|s| s.id.clone()),
+                    include_workspace,
+                );
+                if let Some(vault) = vault {
+                    if let Some(store) = &unit.history_store {
+                        vault.bind_history_store(store.clone());
+                    }
+                    unit.media_vault = vault;
                 }
-                unit.media_vault = vault;
+                unit
+            };
+            if let Some(snapshot) = initial {
+                agents.defer(snapshot, include_workspace, build);
+            } else {
+                agents.insert(id, build());
             }
-            agent_order.push(row.agent_id.clone());
-            agents.insert(row.agent_id, unit);
         }
 
         let coord = Arc::new(Self {
@@ -275,10 +297,9 @@ impl SessionCoordinator {
         state
             .agent_order
             .iter()
-            .filter_map(|id| state.agents.get(id))
-            .map(|unit| {
-                let mut snap = unit.snapshot();
-                if unit.descriptor.agent_id == self.entry_agent_id
+            .filter_map(|id| state.agents.snapshot(id))
+            .map(|mut snap| {
+                if snap.agent_id == self.entry_agent_id
                     && let Some(live) = &entry_live
                 {
                     live.apply_to_snapshot(&mut snap);
@@ -298,7 +319,7 @@ impl SessionCoordinator {
             None
         };
         let state = self.state.lock().expect("coord lock");
-        let mut snap = state.agents.get(agent_id)?.snapshot();
+        let mut snap = state.agents.snapshot(agent_id)?;
         if let Some(live) = entry_live {
             live.apply_to_snapshot(&mut snap);
         }
@@ -344,7 +365,7 @@ impl SessionCoordinator {
             let entry_id = self.entry_agent_id.clone();
             state
                 .agents
-                .iter_mut()
+                .initialized_mut()
                 .filter(|(id, _)| **id != entry_id)
                 .map(|(_, unit)| {
                     if let Some(owner_history) = unit
@@ -364,6 +385,16 @@ impl SessionCoordinator {
                 .collect()
         };
         drop(reclaimed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn initialized_agent_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .initialized_mut()
+            .count()
     }
 
     #[cfg(test)]
@@ -518,7 +549,7 @@ impl SessionCoordinator {
         for shell in state.shell_deliveries.values_mut() {
             shell.suppress_wake = true;
         }
-        for unit in state.agents.values_mut() {
+        for (_, unit) in state.agents.initialized_mut() {
             for ev in &mut unit.pending_events {
                 if ev.wake_policy == WakePolicy::WakeIfIdle {
                     ev.wake_policy = WakePolicy::SuppressWake;
@@ -575,7 +606,7 @@ impl SessionCoordinator {
         let entry_ref = self.entry.upgrade();
         let entry_media = entry_ref.as_deref().map(|e| &*e.media_vault);
         for agent_id in &state.agent_order {
-            let Some(unit) = state.agents.get(agent_id) else {
+            let Some(unit) = state.agents.initialized(agent_id) else {
                 continue;
             };
             if !unit
@@ -649,7 +680,7 @@ impl SessionCoordinator {
                     tokens.push(op.cancel_token.clone());
                 }
             }
-            for unit in state.agents.values_mut() {
+            for (_, unit) in state.agents.initialized_mut() {
                 for event in &mut unit.pending_events {
                     event.wake_policy = WakePolicy::SuppressWake;
                 }

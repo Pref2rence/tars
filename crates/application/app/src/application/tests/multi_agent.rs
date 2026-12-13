@@ -1115,6 +1115,25 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(main_gw2.calls.load(Ordering::SeqCst), 0);
 
+    let coord = reopened.entry.coordinator.get().unwrap();
+    let listed = reopened.list_agents();
+    assert_eq!(listed.len(), 4);
+    let before = reopened.agent_snapshot(&c1_out.agent_id).unwrap();
+    assert!(listed.contains(&before));
+    assert_eq!(coord.initialized_agent_count(), 1);
+    // Competing first reads construct a single child without invoking its gateway.
+    std::thread::scope(|scope| {
+        let read = || reopened.read_agent_materials(&c1_out.agent_id).unwrap();
+        let first = scope.spawn(read);
+        let second = read();
+        let first = first.join().unwrap();
+        assert_eq!(first.version, second.version);
+        assert_eq!(first.context.blocks(), second.context.blocks());
+    });
+    assert_eq!(reopened.agent_snapshot(&c1_out.agent_id).unwrap(), before);
+    assert_eq!(coord.initialized_agent_count(), 2);
+    assert_eq!(c_gw2.calls.load(Ordering::SeqCst), 0);
+
     // 2. Stale `running` operation was reconciled to `interrupted`!
     let stale_read = reopened.read_agent(&stale_op_id, 0, 1024).await.unwrap();
     assert_eq!(stale_read.status, OperationStatus::Interrupted);
@@ -1154,6 +1173,7 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     );
 
     // 5. Missing credentials on Agent B fails B's execution without blocking Agent C or root!
+    assert_eq!(coord.initialized_agent_count(), 2);
     let SpawnAgentOutcome::Completed(b_fail) = reopened
         .message_agent(msg_req(&root_id, &b1_out.agent_id, "should fail cred"))
         .await
@@ -1183,6 +1203,8 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
         .close(&reopened.target(), ClosePolicy::Save)
         .await
         .unwrap();
+    assert_eq!(coord.initialized_agent_count(), 3);
+    assert_eq!(c_gw2.calls.load(Ordering::SeqCst), 1);
 }
 
 // ---------------------------------------------------------------------------

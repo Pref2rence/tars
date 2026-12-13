@@ -605,6 +605,18 @@ fn reopen_downgrade_and_cancel_wake_suppression_update_expected_rows() {
     let downgraded = writer.downgrade_pending_wakeups_on_reopen().unwrap();
     assert_eq!(downgraded, 2);
 
+    let by_agent = store.pending_inbox_by_agent(&session_id).unwrap();
+    assert_eq!(by_agent.len(), 2);
+    let main_ids: Vec<i64> = by_agent[&session_id]
+        .iter()
+        .map(|event| event.event_id)
+        .collect();
+    assert_eq!(
+        main_ids,
+        vec![res.inserted_event_ids[0], res.inserted_event_ids[1]]
+    );
+    assert_eq!(by_agent[&other_agent_id].len(), 1);
+
     let main_pending = store
         .list_pending_inbox_events(&session_id, &session_id)
         .unwrap();

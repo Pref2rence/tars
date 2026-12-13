@@ -657,4 +657,37 @@ impl SessionStore {
         }
         Ok(out)
     }
+
+    /// List all pending `agent_events` in `session_id` grouped by `target_agent_id`
+    /// via a single lock-free WAL snapshot query. Each group is ordered by
+    /// `event_id` ascending; agents without pending events are omitted.
+    pub fn pending_inbox_by_agent(
+        &self,
+        session_id: &str,
+    ) -> Result<std::collections::HashMap<String, Vec<InboxEvent>>, StoreError> {
+        canonical_uuid(session_id)?;
+        let mut by_agent = std::collections::HashMap::new();
+        let Some(conn) = schema::open_read_only(&self.db_path)? else {
+            return Ok(by_agent);
+        };
+        let mut stmt = conn.prepare(
+            "SELECT
+                event_id, session_id, target_agent_id, priority, source_kind,
+                source_id, coalesce_key, wake_policy, payload_json, state,
+                claimed_op_id, created_at_ms, delivered_at_ms
+             FROM agent_events
+             WHERE session_id = ?1
+               AND state = 'pending'
+             ORDER BY target_agent_id ASC, event_id ASC",
+        )?;
+        let mut rows = stmt.query(params![session_id])?;
+        while let Some(row) = rows.next()? {
+            let event = decode_inbox_event_row(row)?;
+            by_agent
+                .entry(event.target_agent_id.clone())
+                .or_default()
+                .push(event);
+        }
+        Ok(by_agent)
+    }
 }

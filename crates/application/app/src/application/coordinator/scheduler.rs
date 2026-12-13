@@ -107,7 +107,7 @@ impl SessionCoordinator {
             let mut overflow_agent = None;
 
             for agent_id in &state.agent_order {
-                let Some(unit) = state.agents.get(agent_id) else {
+                let Some(unit) = state.agents.initialized(agent_id) else {
                     continue;
                 };
                 if !unit

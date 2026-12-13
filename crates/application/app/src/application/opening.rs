@@ -67,12 +67,7 @@ pub(super) async fn initialize(
                         timer.elapsed().as_nanos() as u64,
                         std::sync::atomic::Ordering::Relaxed,
                     );
-                    let mut pending = HashMap::new();
-                    pending.insert(id.clone(), store.list_pending_inbox_events(&id, &id)?);
-                    for agent in &agents {
-                        let events = store.list_pending_inbox_events(&id, &agent.agent_id)?;
-                        pending.insert(agent.agent_id.clone(), events);
-                    }
+                    let pending = store.pending_inbox_by_agent(&id)?;
                     let checkpoints = writer_for_checkpoints.list_checkpoints(&id)?;
                     Ok((agents, operations, pending, checkpoints))
                 })

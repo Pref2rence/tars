@@ -6,6 +6,7 @@ mod admission_storage;
 mod agent_materials;
 mod child_assembly;
 mod delivery;
+mod directory;
 mod engine;
 mod execution;
 mod fingerprint;

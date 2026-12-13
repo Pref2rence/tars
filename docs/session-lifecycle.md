@@ -30,6 +30,8 @@ submit -> Dirty -> WorkResult::Finished -> freeze returned Context -> Saving
 
 ## Multi-agent convergence
 
+- On reopen, TARS restores the main agent and children with pending inbox events immediately. Listing idle children uses saved summaries. TARS builds each idle child on first access. Reopen still reads serialized child data and validates media references.
+
 - Child spawns (`spawn_agent` / `message_agent`) persist via transactional outbox and notify parents through a causal `agent_events` inbox (mid-turn `<task-notification>` injection or 7-guard idle reactive wakeup capped at 16 auto-wakeups per user turn cycle, with 50 ms sibling debounce).
 - If a child result or background command notification could not be saved, resolve the storage problem and retry with `Ctrl-R` in the TUI. After confirmation, the open session can deliver the notification without reopening. Retrying the save does not rerun the completed work. An eligible notification can wake an idle parent and start a new turn.
 - If a child launch already returned an error and a later save retry confirms the launch was recorded, TARS marks that unstarted operation `Interrupted`. The save retry does not start it.
