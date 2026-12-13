@@ -3227,11 +3227,26 @@ fn checkpoint_range_keeps_tied_turns_and_files_separate() {
     assert!(rows[1].files.is_empty());
     assert_eq!(rows[2].files.len(), 1);
     assert_eq!(rows[2].files[0].size_bytes, 99);
+    for (offset, expected) in rows.iter().rev().enumerate() {
+        assert_eq!(
+            writer.checkpoint_page(&sid, 7, offset, 1).unwrap(),
+            (vec![expected.clone()], offset < 2)
+        );
+    }
+    assert_eq!(
+        writer.checkpoint_page(&sid, 6, 0, 1).unwrap(),
+        (vec![], false)
+    );
     db.execute(
         "UPDATE checkpoint_files SET size_bytes=-1 WHERE rel_path='z'",
         [],
     )
     .unwrap();
+    assert!(writer.checkpoint_page(&sid, 7, 0, 2).unwrap().1);
+    assert!(matches!(
+        writer.checkpoint_page(&sid, 7, 2, 1),
+        Err(StoreError::InvalidDatabase(_))
+    ));
     assert!(matches!(
         writer.checkpoints_in_range(&sid, 7, 7),
         Err(StoreError::InvalidDatabase(_))

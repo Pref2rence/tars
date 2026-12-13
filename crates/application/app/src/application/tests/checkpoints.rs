@@ -348,6 +348,14 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
     let reopened = host2.open(conv_id.clone()).await.unwrap();
 
     assert!(reopened.entry.lock().checkpoints.is_empty());
+    let (page, more) = reopened.rewind_page(0, 1).await.unwrap();
+    assert!(more);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].files_changed, ["script.sh", "second.txt"]);
+    assert!(matches!(
+        reopened.rewind_page(1, 1).await,
+        Err(ApplicationError::Store(_))
+    ));
     let keys = reopened.checkpoint_keys().await.unwrap();
     assert_eq!(keys.iter().map(|k| k.1).collect::<Vec<_>>(), vec![2, 1]);
     assert!(matches!(
@@ -365,6 +373,12 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
     )
     .unwrap();
     let points = reopened.list_rewind_points().await.unwrap();
+    assert_eq!(page, points[..1]);
+    assert_eq!(
+        reopened.rewind_page(1, 1).await.unwrap(),
+        (points[1..].to_vec(), false)
+    );
+    assert_eq!(reopened.rewind_page(2, 1).await.unwrap(), (vec![], false));
     assert_eq!(reopened.workspace_diff().await.unwrap().files.len(), 3);
     assert!(reopened.entry.lock().checkpoints.is_empty());
     assert_eq!(points.len(), 2);

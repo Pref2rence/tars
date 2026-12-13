@@ -168,7 +168,24 @@ impl ManagedSession {
 
     /// List turn checkpoints in this open session newest-first without mutating state.
     pub async fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, ApplicationError> {
-        let (end, prefix) = {
+        Ok(self.rewind_window(0, None).await?.0)
+    }
+
+    /// Newest-first window and whether older checkpoints remain.
+    pub async fn rewind_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<RewindPoint>, bool), ApplicationError> {
+        self.rewind_window(offset, Some(limit)).await
+    }
+
+    async fn rewind_window(
+        &self,
+        offset: usize,
+        limit: Option<usize>,
+    ) -> Result<(Vec<RewindPoint>, bool), ApplicationError> {
+        let (end, prefix, live) = {
             let state = self.entry.lock();
             match state.lifecycle {
                 Lifecycle::Closed => return Err(ApplicationError::Closed),
@@ -194,22 +211,45 @@ impl ManagedSession {
                 Lifecycle::Open => {}
             }
 
-            (state.checkpoint_prefix_end, Prefix::snapshot(self, &state)?)
+            (
+                state.checkpoint_prefix_end,
+                Prefix::snapshot(self, &state)?,
+                state.checkpoints.len(),
+            )
         };
-        let mut checkpoints = match prefix {
-            Some(prefix) => saving::io_semaphore(&self.entry.io, move || prefix.load(None)).await?,
-            None => Vec::new(),
+        // The suffix includes saved and unsaved turns since open. Read only
+        // the part of the page that precedes it from the persisted prefix.
+        let hi = live.saturating_sub(offset);
+        let lo = hi.saturating_sub(limit.unwrap_or(usize::MAX));
+        let (mut checkpoints, more) = match prefix {
+            None => (Vec::new(), lo > 0),
+            Some(_) if limit.is_some_and(|size| size <= hi) => (Vec::new(), true),
+            Some(prefix) => {
+                saving::io_semaphore(&self.entry.io, move || match limit {
+                    Some(size) => prefix.page(offset.saturating_sub(live), size - hi),
+                    None => Ok((prefix.load(None)?, false)),
+                })
+                .await?
+            }
         };
         let state = self.entry.lock();
-        if state.lifecycle != Lifecycle::Open || state.checkpoint_prefix_end != end {
+        if state.lifecycle != Lifecycle::Open
+            || state.checkpoint_prefix_end != end
+            || state.checkpoints.len() != live
+        {
             return Err(ApplicationError::StaleMaterial);
         }
-        checkpoints.extend_from_slice(&state.checkpoints);
+        checkpoints.extend_from_slice(&state.checkpoints[lo..hi]);
         let newest_first = checkpoints.into_iter().rev();
         if self.entry.root_active_work().is_some() {
-            return Ok(newest_first
-                .map(|cp| rewind_point(cp, Some("session is busy with an active turn".to_owned())))
-                .collect());
+            return Ok((
+                newest_first
+                    .map(|cp| {
+                        rewind_point(cp, Some("session is busy with an active turn".to_owned()))
+                    })
+                    .collect(),
+                more,
+            ));
         }
 
         self.entry
@@ -218,14 +258,18 @@ impl ManagedSession {
                     return Err(ApplicationError::InstanceGone);
                 }
                 let history = unit.history_entries();
-                Ok(unit.with_context(|context| {
-                    newest_first
-                        .map(|cp| {
-                            let reason = validate_conversation_rewind(&cp, context, &history).err();
-                            rewind_point(cp, reason)
-                        })
-                        .collect()
-                })?)
+                Ok((
+                    unit.with_context(|context| {
+                        newest_first
+                            .map(|cp| {
+                                let reason =
+                                    validate_conversation_rewind(&cp, context, &history).err();
+                                rewind_point(cp, reason)
+                            })
+                            .collect()
+                    })?,
+                    more,
+                ))
             })
             .ok_or(ApplicationError::InstanceGone)?
     }

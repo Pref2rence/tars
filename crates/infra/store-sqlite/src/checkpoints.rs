@@ -81,6 +81,38 @@ impl Writer {
         })
     }
 
+    /// Newest-first headers with all their files and whether older turns remain.
+    /// Reverse rowid breaks ties just as reversing the chronological list does.
+    pub fn checkpoint_page(
+        &self,
+        agent_id: &str,
+        through: u64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<StoredCheckpoint>, bool), StoreError> {
+        canonical_uuid(agent_id)?;
+        let through_i64 = encode_turn_seq(through)?;
+        let offset_i64 = i64::try_from(offset).map_err(|_| {
+            StoreError::InvalidDatabase("checkpoint page offset overflows i64".into())
+        })?;
+        // A page larger than i64::MAX cannot be represented; clamp instead of
+        // failing so oversized requests simply return everything available.
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.with_connection(|conn| {
+            if schema::read_user_version(conn)? < 5 {
+                return Ok((Vec::new(), false));
+            }
+            checkpoint_page_from_conn(
+                conn,
+                self.session_id(),
+                agent_id,
+                through_i64,
+                offset_i64,
+                limit_i64,
+            )
+        })
+    }
+
     /// Return the highest persisted `turn_seq` for `(self.session_id(), agent_id)`.
     ///
     /// Served by `idx_checkpoints_session_turn` with `LIMIT 1`, so SQLite seeks the
@@ -362,6 +394,63 @@ fn checkpoints_from_conn(
          ORDER BY c.turn_seq DESC, c.created_at_ms DESC, c.rowid, f.rel_path",
     )?;
     let mut rows = stmt.query(params![session_id, agent_id, from, through])?;
+    decode_checkpoint_rows(&mut rows, session_id, agent_id)
+}
+
+fn checkpoint_page_from_conn(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    through: i64,
+    offset: i64,
+    limit: i64,
+) -> Result<(Vec<StoredCheckpoint>, bool), StoreError> {
+    // Only cardinality matters for the probe. Skip index entries without
+    // sorting ties or decoding any part of the next checkpoint.
+    let probe_offset = offset.saturating_add(limit);
+    let has_more = conn
+        .query_row(
+            "SELECT 1
+             FROM checkpoints
+             WHERE session_id = ?1 AND agent_id = ?2 AND turn_seq <= ?3
+             LIMIT 1 OFFSET ?4",
+            params![session_id, agent_id, through, probe_offset],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+
+    let mut stmt = conn.prepare(
+        "SELECT c.checkpoint_id, c.turn_seq, c.work_id, c.prompt_preview,
+                c.anchor_block_id, c.context_block_count, c.history_record_count,
+                c.last_history_record_id, c.created_at_ms, c.rowid,
+                f.rel_path, f.existed, f.file_mode, f.pre_sha256,
+                f.post_sha256, f.pre_blob_id, f.size_bytes
+         FROM checkpoints c LEFT JOIN checkpoint_files f ON f.checkpoint_id = c.checkpoint_id
+         WHERE c.rowid IN (
+             SELECT rowid
+             FROM checkpoints
+             WHERE session_id = ?1 AND agent_id = ?2 AND turn_seq <= ?3
+             ORDER BY turn_seq DESC, created_at_ms DESC, rowid DESC
+             LIMIT ?4 OFFSET ?5
+         )
+         ORDER BY c.turn_seq DESC, c.created_at_ms DESC, c.rowid DESC, f.rel_path",
+    )?;
+    let mut rows = stmt.query(params![session_id, agent_id, through, limit, offset])?;
+    let checkpoints = decode_checkpoint_rows(&mut rows, session_id, agent_id)?;
+    Ok((checkpoints, has_more))
+}
+
+/// Decode a `checkpoints`-left-join-`checkpoint_files` row stream newest-first.
+///
+/// Every checkpoint query in this module shares one column layout: the header
+/// occupies columns `0..=9` (with `rowid` at `9`) and each joined file row carries
+/// its `rel_path` in column `10`. Rows must arrive grouped by header `rowid`.
+fn decode_checkpoint_rows(
+    rows: &mut rusqlite::Rows<'_>,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<Vec<StoredCheckpoint>, StoreError> {
     let mut checkpoints = Vec::new();
     let mut previous = None;
     while let Some(row) = rows.next()? {

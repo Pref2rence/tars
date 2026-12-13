@@ -37,7 +37,7 @@ Inline approval, `ask_user`, and `.tars/` trust cards replace the composer while
 ## Diff, rewind, MCP, agents, and shell
 
 - **Shell (`!` / `!!`) & `Ctrl-B`**: `! <cmd>` runs silent workspace shell; `!! <cmd>` attaches output to the next prompt; `Ctrl-B` backgrounds an active foreground `run_command` or `!`/`!!` command into the session's background shell registry.
-- **`/diff` & `/rewind`**: inspects Git or checkpoint diffs and rewinds `Both`, `Conversation only`, or `Files only` (failing closed on disk modification conflicts unless forced; `run_command` effects are not checkpointed).
+- **`/diff` & `/rewind`**: inspects Git or checkpoint diffs and rewinds `Both`, `Conversation only`, or `Files only` (failing closed on disk modification conflicts unless forced; `run_command` effects are not checkpointed). In `/rewind`, checkpoints appear newest first, 20 per page. Use PgDn for older turns, PgUp for newer ones and ↑/↓ or j/k to select within a page. Esc closes the picker even during loading.
 - **`/mcp`**: inspects session/global servers, reconnects (`r`), toggles server activation for the current session only (`Space`), or adds `${VAR}`-clean entries (`a`).
 - **`/agents`**: switches to read-only child agent transcripts live or cancels active child operations (`x`).
 - **Images**: `/image <path>`, drag-dropped image paths, or `Ctrl-V`/`Alt-V` clipboard paste attach PNG/JPEG/GIF/WebP (up to 5 MiB each, 8 per turn).

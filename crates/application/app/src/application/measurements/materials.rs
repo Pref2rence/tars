@@ -208,9 +208,21 @@ async fn sample(path: &Path, id: String, case: Case) {
         .map(|(stage, ms)| (format!("{stage:?}"), *ms))
         .collect();
     let start = Instant::now();
-    let points = session.list_rewind_points().await.unwrap();
+    let total = case.checkpoints + 1;
+    let (points, more) = if std::env::var_os("TARS_MATERIAL_PAGE").is_some() {
+        session.rewind_page(0, 20).await.unwrap()
+    } else {
+        (session.list_rewind_points().await.unwrap(), false)
+    };
     let list_ms = millis(start);
-    assert_eq!(points.len(), case.checkpoints + 1);
+    assert_eq!(
+        more,
+        total > 20 && std::env::var_os("TARS_MATERIAL_PAGE").is_some()
+    );
+    assert_eq!(points.len(), if more { 20 } else { total });
+    for (index, point) in points.iter().enumerate() {
+        assert_eq!(point.turn_seq, (total - index) as u64);
+    }
     assert_eq!(points[0].turn_seq, case.checkpoints as u64 + 1);
     host.close(&session.target(), ClosePolicy::Save)
         .await

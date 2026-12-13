@@ -29,6 +29,19 @@ impl Prefix {
         }))
     }
 
+    pub(super) fn page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<CheckpointRecord>, bool), ApplicationError> {
+        let (mut rows, more) =
+            self.writer
+                .checkpoint_page(&self.agent, self.through, offset, limit)?;
+        // The stable chronological conversion preserves input order for ties.
+        rows.reverse();
+        Ok((load_checkpoints_from_stored(rows), more))
+    }
+
     pub(super) fn load(
         &self,
         target: Option<&str>,

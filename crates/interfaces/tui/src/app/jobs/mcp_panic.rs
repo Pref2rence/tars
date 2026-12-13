@@ -389,7 +389,17 @@ impl App {
                             entry.user_shell_cancel = None;
                             entry.notice = message.clone();
                         }
-                        JobKind::LoadWorkspaceDiff | JobKind::LoadRewindPoints => {
+                        JobKind::LoadRewindPoints(request) => {
+                            if let Some(super::super::Panel::Rewind(panel)) = &mut self.panel
+                                && panel.key == key
+                                && panel.loading.is_some_and(|(pending, _)| pending == request)
+                            {
+                                panel.loading = None;
+                                panel.error = Some(message);
+                            }
+                            return;
+                        }
+                        JobKind::LoadWorkspaceDiff => {
                             if entry.notice == "Loading workspace diff..." {
                                 entry.notice.clear();
                             }

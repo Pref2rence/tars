@@ -3,11 +3,14 @@ use super::{
     jobs::{JobKind, MaterialView, Message},
     state::Key,
 };
+use causa::{kernel::BlockId, runtime::new_block_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tars_app::application::{
     ApplicationError, RewindMode, RewindOutcome, RewindPoint, WorkspaceDiffReport,
     WorkspaceDiffSource, WorkspaceDiffStatus,
 };
+
+pub(crate) const PAGE_SIZE: usize = 20;
 
 pub(crate) enum RewindStep {
     SelectPoint,
@@ -22,6 +25,9 @@ pub(crate) enum RewindStep {
 
 pub(crate) struct RewindPanelState {
     pub(super) key: Key,
+    pub(crate) page: usize,
+    pub(crate) more: bool,
+    pub(crate) loading: Option<(BlockId, usize)>,
     pub(crate) points: Vec<RewindPoint>,
     pub(crate) selected_point: usize,
     pub(crate) step: RewindStep,
@@ -166,64 +172,114 @@ impl App {
                 "Cannot rewind while a turn or shell command is running; cancel it first".into();
             return;
         }
-        let key = entry.key.clone();
-        entry.notice = "Loading checkpoints...".into();
-        self.spawn_job(Some(key.clone()), JobKind::LoadRewindPoints, async move {
-            Message::RewindPointsLoaded(key, session.list_rewind_points().await)
-        });
+        let mut panel = RewindPanelState {
+            key: entry.key.clone(),
+            page: 0,
+            more: false,
+            loading: None,
+            points: Vec::new(),
+            selected_point: 0,
+            step: RewindStep::SelectPoint,
+            busy: false,
+            error: None,
+        };
+        self.clear_session_overlays();
+        self.load_rewind_page(&mut panel, 0);
+        self.panel = Some(Panel::Rewind(Box::new(panel)));
+    }
+
+    fn load_rewind_page(&mut self, panel: &mut RewindPanelState, page: usize) {
+        if self.quitting || !self.capacity() {
+            panel.error = Some("Cannot load checkpoints right now".into());
+            return;
+        }
+        let Some(session) = self
+            .entries
+            .get(self.selected)
+            .filter(|e| {
+                e.key == panel.key
+                    && e.busy.is_none()
+                    && !e.is_turn_or_shell_active()
+                    && e.viewed_agent_id.is_none()
+            })
+            .and_then(|e| e.session.clone())
+        else {
+            panel.error = Some("Session unavailable".into());
+            return;
+        };
+        let request = new_block_id();
+        panel.loading = Some((request, page));
+        panel.error = None;
+        let key = panel.key.clone();
+        self.spawn_job(
+            Some(key.clone()),
+            JobKind::LoadRewindPoints(request),
+            async move {
+                Message::RewindPointsLoaded(
+                    key,
+                    request,
+                    session.rewind_page(page * PAGE_SIZE, PAGE_SIZE).await,
+                )
+            },
+        );
     }
 
     pub(super) fn rewind_points_loaded(
         &mut self,
         key: Key,
-        result: Result<Vec<RewindPoint>, ApplicationError>,
+        request: BlockId,
+        result: Result<(Vec<RewindPoint>, bool), ApplicationError>,
     ) {
-        let selected = self
-            .entries
-            .get(self.selected)
-            .is_some_and(|e| e.key == key);
-        let Some(entry) = self.entries.iter_mut().find(|e| e.key == key) else {
+        let Some(Panel::Rewind(panel)) = &mut self.panel else {
             return;
         };
-        if entry.notice != "Loading checkpoints..." {
+        let Some((pending, page)) = panel.loading else {
+            return;
+        };
+        if pending != request || panel.key != key {
             return;
         }
-        entry.notice.clear();
-        if !selected
-            || self.quitting
-            || self.panel.is_some()
-            || self.confirmation.is_some()
-            || self.folder_trust.is_some()
-            || entry.viewed_agent_id.is_some()
-            || entry.busy.is_some()
-            || entry.is_turn_or_shell_active()
-            || entry.session.is_none()
-        {
+        panel.loading = None;
+        let Some(entry) = self.entries.get_mut(self.selected).filter(|e| {
+            e.key == key
+                && e.viewed_agent_id.is_none()
+                && e.busy.is_none()
+                && !e.is_turn_or_shell_active()
+                && e.session
+                    .as_ref()
+                    .is_some_and(|s| s.status().active_work.is_none())
+        }) else {
+            self.panel = None;
+            return;
+        };
+        if self.quitting || self.confirmation.is_some() || self.folder_trust.is_some() {
+            self.panel = None;
             return;
         }
-        let points = match result {
-            Ok(points) => points,
+        match result {
+            Ok((points, more)) if !points.is_empty() => {
+                panel.points = points;
+                panel.selected_point = 0;
+                panel.page = page;
+                panel.more = more;
+            }
+            Ok(_) => {
+                entry.notice = "No turn checkpoints recorded in this session yet".into();
+                self.panel = None;
+            }
             Err(err) => {
-                entry.notice = format!(
+                let message = format!(
                     "Cannot list checkpoints: {}",
                     tars_app::permission::escape_untrusted_text(&err.to_string())
                 );
-                return;
+                if panel.points.is_empty() {
+                    entry.notice = message;
+                    self.panel = None;
+                } else {
+                    panel.error = Some(message);
+                }
             }
-        };
-        if points.is_empty() {
-            entry.notice = "No turn checkpoints recorded in this session yet".into();
-            return;
         }
-        self.clear_session_overlays();
-        self.panel = Some(Panel::Rewind(Box::new(RewindPanelState {
-            key,
-            points,
-            selected_point: 0,
-            step: RewindStep::SelectPoint,
-            busy: false,
-            error: None,
-        })));
     }
 
     pub(super) fn rewind_key(&mut self, key: KeyEvent) {
@@ -236,7 +292,7 @@ impl App {
         let no_ctrl_alt = !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        if panel.busy {
+        if panel.busy || panel.loading.is_some() {
             if key.code == KeyCode::Esc {
                 return;
             }
@@ -247,6 +303,14 @@ impl App {
         match panel.step {
             RewindStep::SelectPoint => match key.code {
                 KeyCode::Esc => return,
+                KeyCode::PageDown if no_ctrl_alt && panel.more => {
+                    let page = panel.page + 1;
+                    self.load_rewind_page(&mut panel, page);
+                }
+                KeyCode::PageUp if no_ctrl_alt && panel.page > 0 => {
+                    let page = panel.page - 1;
+                    self.load_rewind_page(&mut panel, page);
+                }
                 KeyCode::Up | KeyCode::Char('k') if no_ctrl_alt => {
                     panel.selected_point = panel.selected_point.saturating_sub(1);
                 }

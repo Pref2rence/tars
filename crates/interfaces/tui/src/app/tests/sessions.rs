@@ -183,3 +183,75 @@ async fn opening_the_picker_starts_on_the_current_session_row() {
         Some(Panel::Sessions { selected: 1, .. })
     ));
 }
+
+#[tokio::test]
+async fn rewind_pages_replace_rows_and_ignore_cancelled_requests() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use tars_app::application::ClosePolicy;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let session = app
+        .host
+        .create(PreparedCreate::persistent(
+            test_definition("fixture-model"),
+            Context::new(),
+        ))
+        .await
+        .unwrap();
+    let id = session.target().conversation_id().as_str().to_owned();
+    app.host
+        .close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("store/tars.db")).unwrap();
+    for turn in 1..=21 {
+        db.execute(
+            "INSERT INTO checkpoints(checkpoint_id, session_id, agent_id, turn_seq,
+             prompt_preview, anchor_block_id, context_block_count, history_record_count, created_at_ms)
+             VALUES (?1, ?2, ?2, ?3, 'test', 'anchor', 1, 0, 123)",
+            rusqlite::params![format!("point-{turn}"), id, turn],
+        ).unwrap();
+    }
+    open_in_view(&mut app, &id).await;
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let ready =
+        |app: &crate::app::App| matches!(&app.panel, Some(Panel::Rewind(p)) if p.loading.is_none());
+    app.show_rewind();
+    let Some(Panel::Rewind(p)) = &app.panel else {
+        panic!()
+    };
+    let old = p.loading.unwrap().0;
+    app.panel_key(press(KeyCode::Esc));
+    assert!(app.panel.is_none());
+    app.show_rewind();
+    app.rewind_points_loaded(app.entries[0].key.clone(), old, Ok((vec![], false)));
+    until(&mut app, ready).await;
+    assert!(screen(&app).contains("PgUp/PgDn"));
+    assert!(
+        matches!(&app.panel, Some(Panel::Rewind(p)) if p.points.len()==20 && p.points[0].turn_seq==21 && p.more)
+    );
+    app.panel_key(press(KeyCode::Down));
+    db.execute(
+        "UPDATE checkpoints SET context_block_count=-1 WHERE turn_seq=1",
+        [],
+    )
+    .unwrap();
+    app.panel_key(press(KeyCode::PageDown));
+    until(&mut app, ready).await;
+    assert!(
+        matches!(&app.panel, Some(Panel::Rewind(p)) if p.error.is_some() && p.page==0 && p.selected_point==1)
+    );
+    db.execute(
+        "UPDATE checkpoints SET context_block_count=1 WHERE turn_seq=1",
+        [],
+    )
+    .unwrap();
+    app.panel_key(press(KeyCode::PageDown));
+    until(&mut app, ready).await;
+    assert!(
+        matches!(&app.panel, Some(Panel::Rewind(p)) if p.points.len()==1 && p.points[0].turn_seq==1 && !p.more && p.selected_point==0)
+    );
+    app.panel_key(press(KeyCode::PageUp));
+    until(&mut app, ready).await;
+    assert!(matches!(&app.panel, Some(Panel::Rewind(p)) if p.points.len()==20 && p.page==0));
+}

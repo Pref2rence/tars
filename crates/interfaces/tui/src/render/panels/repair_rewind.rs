@@ -217,7 +217,12 @@ pub(super) fn rewind_panel(
             ])
             .split(area);
             frame.render_widget(
-                Paragraph::new("Rewind to turn checkpoint").style(
+                Paragraph::new(format!(
+                    "Rewind to turn checkpoint · Page {}{}",
+                    panel.page + 1,
+                    if panel.more { " · more ↓" } else { "" }
+                ))
+                .style(
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -291,8 +296,21 @@ pub(super) fn rewind_panel(
                 &mut state,
             );
             frame.render_widget(
-                Paragraph::new("↑↓ / j k select · Enter choose mode · Esc close")
-                    .style(Style::default().fg(theme.muted)),
+                Paragraph::new(
+                    panel
+                        .error
+                        .as_deref()
+                        .unwrap_or(if panel.loading.is_some() {
+                            "Loading checkpoints... · Esc close"
+                        } else {
+                            "↑↓ select · PgUp/PgDn page · Enter choose mode · Esc close"
+                        }),
+                )
+                .style(Style::default().fg(if panel.error.is_some() {
+                    theme.warn
+                } else {
+                    theme.muted
+                })),
                 regions[2],
             );
         }
