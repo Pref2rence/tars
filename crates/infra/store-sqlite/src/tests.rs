@@ -4333,3 +4333,122 @@ fn reopen_cleanup_rolls_back_history_deletion_if_artifact_cleanup_fails() {
         .unwrap();
     assert_eq!(remaining(), (0, 0));
 }
+
+#[test]
+fn archive_refs_recover_from_damage_and_invalidate_before_cleanup() {
+    use tars_kernel::history::{
+        HISTORY_FORMAT, HistoryRecord, HistoryTrigger, RangeReplacement, RewriteKind,
+    };
+    let (_dir, store, id, writer) = setup();
+    let mut record = writer.commit(&op(&id, None, "live")).unwrap();
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    let media = format!("media:sha256:{}", "a".repeat(64));
+    let artifact = Uuid::now_v7().to_string();
+    let doc = HistoryRecord {
+        format: HISTORY_FORMAT.into(),
+        conversation_id: id.clone(),
+        record_id: Uuid::now_v7().to_string(),
+        created_at_ms: 1,
+        trigger: HistoryTrigger::Manual,
+        kind: RewriteKind::Summarize,
+        estimate_before: 100,
+        estimate_after: 10,
+        replacements: vec![RangeReplacement {
+            range: 0..1,
+            inserted_ids: vec![new_block_id()],
+            originals: vec![ContextBlock::new(
+                new_block_id(),
+                BlockContent::Message {
+                    role: causa::kernel::Role::User,
+                    parts: vec![
+                        ContentPart::Media(MediaRef::new("image/png", media.clone())),
+                        ContentPart::Media(MediaRef::new(
+                            "image/png",
+                            format!("artifact:{artifact}"),
+                        )),
+                    ],
+                },
+                BlockMeta::default(),
+            )],
+        }],
+    };
+    record.history.push(doc.index_entry());
+    conn.execute(
+        "INSERT INTO history_records VALUES (?1,?1,?2,1,'summarize','{}',?3)",
+        params![id, doc.record_id, serde_json::to_string(&doc).unwrap()],
+    )
+    .unwrap();
+    for key in [&media, &artifact] {
+        conn.execute(
+            "INSERT INTO artifacts VALUES (?1,?1,?2,x'01')",
+            params![id, key],
+        )
+        .unwrap();
+    }
+    let reopen = || {
+        writer.restore_session_media(&record, &[], |_, blobs| {
+            assert_eq!(blobs, vec![(media.clone(), vec![1])]);
+            Ok(())
+        })
+    };
+    let counts = || {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM archive_refs),(SELECT count(*) FROM artifacts)",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    reopen().unwrap();
+    assert_eq!(counts(), (1, 2));
+    conn.execute_batch("CREATE TRIGGER reject_rebuild BEFORE INSERT ON archive_refs BEGIN SELECT RAISE(ABORT,'unexpected miss'); END;").unwrap();
+    reopen().unwrap();
+    conn.execute("DELETE FROM artifacts WHERE artifact_id=?1", [&media])
+        .unwrap();
+    assert!(matches!(reopen(), Err(StoreError::References(_))));
+    assert_eq!(counts(), (1, 1));
+    conn.execute(
+        "INSERT INTO artifacts VALUES (?1,?1,?2,x'01')",
+        params![id, media],
+    )
+    .unwrap();
+    conn.execute_batch("DROP TRIGGER reject_rebuild;
+        UPDATE archive_refs SET refs_json='{\"media\":{},\"artifacts\":[]}';
+        INSERT INTO artifacts SELECT session_id,agent_id,'orphan',x'00' FROM archive_refs;
+        CREATE TRIGGER fail_delete BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT,'rollback'); END;").unwrap();
+    assert!(reopen().is_err());
+    assert_eq!(counts(), (1, 3));
+    assert!(
+        conn.query_row("SELECT refs_json FROM archive_refs", [], |r| r
+            .get::<_, String>(0))
+            .unwrap()
+            .contains("[]")
+    );
+    conn.execute_batch("DROP TRIGGER fail_delete").unwrap();
+    reopen().unwrap();
+    assert_eq!(counts(), (1, 2));
+    conn.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+        BEGIN; INSERT OR REPLACE INTO history_records SELECT * FROM history_records;",
+    )
+    .unwrap();
+    assert_eq!(counts(), (0, 2));
+    conn.execute_batch("ROLLBACK; BEGIN; DELETE FROM history_records;")
+        .unwrap();
+    assert_eq!(counts(), (0, 2));
+    conn.execute_batch("ROLLBACK; PRAGMA foreign_keys=ON;")
+        .unwrap();
+    conn.execute_batch("BEGIN; UPDATE history_records SET document_json='{';")
+        .unwrap();
+    assert_eq!(counts(), (0, 2));
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(counts(), (1, 2));
+    conn.execute_batch(
+        "DROP TRIGGER archive_refs_update;
+        CREATE TRIGGER archive_refs_unrelated AFTER UPDATE ON history_records BEGIN SELECT 1; END;
+        UPDATE history_records SET document_json='{';",
+    )
+    .unwrap();
+    assert!(matches!(reopen(), Err(StoreError::Json(_))));
+    assert_eq!(counts(), (0, 2));
+}

@@ -115,6 +115,7 @@ pub(crate) fn load_managed_media_blobs_from_conn(
 }
 
 pub(crate) struct MediaScan {
+    pub(crate) pending: crate::archive_refs::Pending,
     pub(crate) blobs: Vec<(String, Vec<u8>)>,
     /// None for read-only callers or when history was incomplete.
     pub(crate) artifacts: Option<HashSet<String>>,
@@ -134,35 +135,64 @@ pub(crate) fn scan_media(
     if let Some(referenced) = cleanup_refs.as_mut() {
         collect_referenced_artifact_ids(context.blocks(), referenced);
     }
+    let mut pending = crate::archive_refs::Pending::default();
     if !history.is_empty() {
+        let mut index = cleanup_refs
+            .as_ref()
+            .map(|_| crate::archive_refs::Index::open(conn, session_id, agent_id))
+            .transpose()?;
         let mut stmt = conn.prepare(
             "SELECT document_json FROM history_records
              WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
         )?;
         for entry in history {
-            let mut rows = stmt.query(params![session_id, agent_id, entry.record_id])?;
-            let Some(row) = rows.next()? else {
-                // A missing document may still own artifacts. Continue checking
-                // the remaining media but never infer orphans from this subset.
-                cleanup_refs = None;
-                continue;
+            let cached = match index.as_mut() {
+                Some(index) => index.lookup(&entry.record_id)?,
+                None => None,
             };
-            let document_json = row
-                .get_ref(0)?
-                .as_str()
-                .map_err(|_| StoreError::InvalidDatabase("invalid history document text".into()))?;
-            if document_json.len() > MAX_HISTORY_BYTES {
-                return Err(StoreError::HistoryTooLarge {
-                    limit: MAX_HISTORY_BYTES,
-                });
-            }
-            let doc: HistoryRecord = serde_json::from_str(document_json)?;
-            validate_history_record(&doc, session_id, &entry.record_id)?;
-            for replacement in &doc.replacements {
-                collect_blocks_managed_media_block_ids(&replacement.originals, &mut refs);
-                if let Some(referenced) = cleanup_refs.as_mut() {
-                    collect_referenced_artifact_ids(&replacement.originals, referenced);
+            let record_refs = if let Some(hit) = cached {
+                hit
+            } else {
+                let mut rows = stmt.query(params![session_id, agent_id, entry.record_id])?;
+                let Some(row) = rows.next()? else {
+                    // A missing document may still own artifacts. Continue checking
+                    // the remaining media but never infer orphans from this subset.
+                    cleanup_refs = None;
+                    continue;
+                };
+                let document_json = row.get_ref(0)?.as_str().map_err(|_| {
+                    StoreError::InvalidDatabase("invalid history document text".into())
+                })?;
+                if document_json.len() > MAX_HISTORY_BYTES {
+                    return Err(StoreError::HistoryTooLarge {
+                        limit: MAX_HISTORY_BYTES,
+                    });
                 }
+                let doc: HistoryRecord = serde_json::from_str(document_json)?;
+                validate_history_record(&doc, session_id, &entry.record_id)?;
+                let mut found = crate::archive_refs::References::default();
+                for replacement in &doc.replacements {
+                    collect_blocks_managed_media_block_ids(
+                        &replacement.originals,
+                        &mut found.media,
+                    );
+                    if cleanup_refs.is_some() {
+                        collect_referenced_artifact_ids(
+                            &replacement.originals,
+                            &mut found.artifacts,
+                        );
+                    }
+                }
+                if cleanup_refs.is_some() {
+                    pending.add(&entry.record_id, &found)?;
+                }
+                found
+            };
+            for (key, block) in record_refs.media {
+                refs.entry(key).or_insert(block);
+            }
+            if let Some(keep) = cleanup_refs.as_mut() {
+                keep.extend(record_refs.artifacts);
             }
         }
     }
@@ -182,6 +212,7 @@ pub(crate) fn scan_media(
         blobs.push((reference, bytes));
     }
     Ok(MediaScan {
+        pending,
         blobs,
         artifacts: cleanup_refs,
     })

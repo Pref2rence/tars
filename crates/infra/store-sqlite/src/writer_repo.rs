@@ -73,7 +73,11 @@ impl Writer {
                 let entries = history.unwrap_or_default();
                 validate_index(entries)?;
                 canonical_uuid(agent_id)?;
-                let crate::media::MediaScan { blobs, artifacts } = {
+                let crate::media::MediaScan {
+                    blobs,
+                    artifacts,
+                    pending,
+                } = {
                     let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
                     crate::media::scan_media(
                         &conn,
@@ -89,6 +93,7 @@ impl Writer {
                 }
                 if let (Some(records), Some(artifacts)) = (history, artifacts) {
                     retained.push(Retained {
+                        pending,
                         agent_id: agent_id.to_owned(),
                         records: records.iter().map(|r| r.record_id.clone()).collect(),
                         artifacts,

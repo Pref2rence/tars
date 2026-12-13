@@ -1,5 +1,6 @@
 //! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
 
+pub(crate) mod archive_index;
 pub(crate) mod operation_indexes;
 
 use crate::error::StoreError;

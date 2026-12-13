@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 mod agent_repo;
+mod archive_refs;
 mod checkpoints;
 mod codec;
 mod connection;

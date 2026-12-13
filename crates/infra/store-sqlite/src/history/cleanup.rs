@@ -100,6 +100,7 @@ pub(crate) fn collect_referenced_artifact_ids(blocks: &[ContextBlock], into: &mu
 }
 
 pub(crate) struct Retained {
+    pub(crate) pending: crate::archive_refs::Pending,
     pub(crate) agent_id: String,
     pub(crate) records: HashSet<String>,
     pub(crate) artifacts: HashSet<String>,
@@ -112,6 +113,7 @@ pub(crate) fn cleanup_reopened(
 ) -> Result<(), StoreError> {
     let tx = schema::ImmediateTx::begin(conn)?;
     for keep in retained {
+        keep.pending.persist(conn, session_id, &keep.agent_id)?;
         remove_orphan_records(conn, session_id, &keep.agent_id, &keep.records)?;
         let mut stmt = conn
             .prepare("SELECT artifact_id FROM artifacts WHERE session_id = ?1 AND agent_id = ?2")?;
