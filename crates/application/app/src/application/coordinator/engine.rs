@@ -57,9 +57,7 @@ impl SessionCoordinator {
 
         let RestoredOperations {
             mut by_agent,
-            operations,
-            cold_roots,
-            dedup_index,
+            has_operation_history,
         } = restored_operations;
 
         for row in restored_agents {
@@ -160,7 +158,7 @@ impl SessionCoordinator {
             session_id,
             entry_agent_id,
             persistent,
-            cold_roots,
+            has_operation_history,
             host,
             entry,
             bus: Arc::new(SessionBus::default()),
@@ -176,8 +174,8 @@ impl SessionCoordinator {
                 config,
                 agents,
                 agent_order,
-                operations,
-                dedup_index,
+                operations: HashMap::new(),
+                dedup_index: HashMap::new(),
                 active_root_turn: None,
                 auto_wakeup_turns: HashSet::new(),
                 save_blocked: None,
@@ -316,6 +314,11 @@ impl SessionCoordinator {
                 .collect()
         };
         drop(reclaimed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resident_operation_count(&self) -> usize {
+        self.state.lock().expect("coord lock").operations.len()
     }
 
     #[cfg(test)]

@@ -242,7 +242,7 @@ pub(super) enum AdmittedOutcome {
 pub(crate) struct SessionCoordinator {
     pub(super) session_id: String,
     pub(super) entry_agent_id: String,
-    pub(super) cold_roots: bool,
+    pub(super) has_operation_history: bool,
     pub(super) persistent: bool,
     pub(in crate::application) host: Arc<HostInner>,
     pub(super) entry: Weak<Entry>,

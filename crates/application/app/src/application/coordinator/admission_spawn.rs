@@ -199,7 +199,7 @@ impl SessionCoordinator {
         let fingerprint = fingerprint_spawn(&req)?;
 
         // 2. Dedup check BEFORE capacity / busy / repair checks (AC03).
-        self.load_root(
+        self.load_for_admission(
             req.caller_operation_id.as_deref(),
             req.source_block_id.as_deref(),
         )

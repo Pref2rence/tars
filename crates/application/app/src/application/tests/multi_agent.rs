@@ -24,6 +24,7 @@ use tokio::sync::Barrier;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod governance_sync;
+mod history_reopen;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_lifecycle;
 mod recovery;

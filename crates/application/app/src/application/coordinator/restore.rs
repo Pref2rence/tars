@@ -1,5 +1,4 @@
-//! Fold the SQLite snapshot directly into coordinator indexes. No operation
-//! rows are retained alongside the indexes during media and session assembly.
+//! Reopen validates and summarizes history without retaining the operation graph.
 use super::fingerprint::{parse_error_from_outcome_json, parse_spawn_mcp_inherited};
 use super::state::{OperationOutput, OperationRecord, OperationRuntime, SessionCoordinator};
 use super::types::CoordinatorError;
@@ -10,9 +9,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(in crate::application) struct RestoredOperations {
     pub(super) by_agent: HashMap<String, AgentHistory>,
-    pub(super) cold_roots: bool,
-    pub(super) operations: HashMap<String, OperationRecord>,
-    pub(super) dedup_index: HashMap<(Option<String>, String), String>,
+    pub(super) has_operation_history: bool,
 }
 
 #[derive(Default)]
@@ -38,37 +35,15 @@ impl AgentHistory {
 impl RestoredOperations {
     pub(in crate::application) fn load(store: &SessionStore, id: &str) -> Result<Self, StoreError> {
         let mut indexes = Self::default();
-        store.visit_operations_for_reopen(id, |row, children| indexes.insert(row, children))?;
+        store.visit_operations_for_reopen(id, |row| {
+            indexes.has_operation_history = true;
+            indexes
+                .by_agent
+                .entry(row.target_agent_id)
+                .or_default()
+                .observe(row.depth, &row.input_json, row.parent_agent_id.as_deref());
+        })?;
         Ok(indexes)
-    }
-
-    fn insert(&mut self, mut row: StoredOperationRow, children: bool) {
-        self.by_agent
-            .entry(row.target_agent_id.clone())
-            .or_default()
-            .observe(row.depth, &row.input_json, row.parent_agent_id.as_deref());
-
-        // Keep the entire linked graph for cycle checks and cancellation. Isolated
-        // terminal roots need only the per-agent summaries until first use.
-        if row.status.is_terminal() && row.parent_operation_id.is_none() && !children {
-            self.cold_roots = true;
-            return;
-        }
-        // Root source keys may repeat (NULL parent). Resolve all of them in
-        // database order so a resident linked root cannot shadow a later one.
-        if row.parent_operation_id.is_none() && row.source_block_id.is_some() {
-            self.cold_roots = true;
-        }
-        if row.parent_operation_id.is_some()
-            && let Some(source_block_id) = row.source_block_id.take()
-        {
-            self.dedup_index.insert(
-                (row.parent_operation_id.clone(), source_block_id),
-                row.operation_id.clone(),
-            );
-        }
-        self.operations
-            .insert(row.operation_id.clone(), OperationRecord::restored(row));
     }
 }
 
@@ -100,50 +75,105 @@ impl OperationRecord {
 }
 
 impl SessionCoordinator {
-    // Resolve a cold root before entering admission/cancellation critical sections.
-    // Never replace an operation that settled in memory while SQLite was reading.
-    pub(super) async fn load_root(
+    // Admission needs the caller chain for cycle/depth checks and at most one
+    // matching child for replay. A source key is scoped to its exact parent.
+    pub(super) async fn load_for_admission(
         &self,
-        id: Option<&str>,
+        caller: Option<&str>,
         source: Option<&str>,
     ) -> Result<(), CoordinatorError> {
-        let source = source.filter(|_| id.is_none());
-        if !self.cold_roots || (id.is_none() && source.is_none()) {
+        if !self.has_operation_history {
             return Ok(());
         }
-        {
+        let parent = caller.map(str::to_owned);
+        let (need_chain, key) = {
             let state = self.state.lock().expect("coord lock");
-            if id.is_some_and(|id| state.operations.contains_key(id))
-                || source.is_some_and(|key| state.dedup_index.contains_key(&(None, key.to_owned())))
-            {
+            let current = caller.and_then(|id| state.operations.get(id));
+            // A parent admitted since reopen cannot have historical children.
+            if current.is_some_and(|op| matches!(op.output, OperationOutput::Resident(_))) {
                 return Ok(());
             }
+            let need_chain = caller.is_some() && current.is_none();
+            let key = source.map(str::to_owned).filter(|key| {
+                !state
+                    .dedup_index
+                    .contains_key(&(parent.clone(), key.clone()))
+            });
+            (need_chain, key)
+        };
+        if !need_chain && key.is_none() {
+            return Ok(());
         }
         let Some(store) = self.host.store.clone() else {
             return Ok(());
         };
         let session = self.session_id.clone();
-        let id = id.map(str::to_owned);
-        let key = source.map(str::to_owned);
-        let row = saving::io_semaphore(&self.entry_io_or_host(), move || match id {
-            Some(id) => store.read_root_operation_metadata(&session, &id),
-            None => store.read_root_operation_by_source(&session, key.as_deref().expect("source")),
+        let (chain, replay) = saving::io_semaphore(&self.entry_io_or_host(), move || {
+            let chain = match parent.as_deref() {
+                Some(id) if need_chain => store.read_operation_lineage(&session, id)?,
+                _ => Vec::new(),
+            };
+            let replay = match key {
+                Some(key) => store.read_operation_by_source(&session, parent.as_deref(), &key)?,
+                None => None,
+            };
+            Ok::<_, StoreError>((chain, replay))
         })
         .await?;
-        if let Some(row) = row.filter(|r| r.status.is_terminal()) {
-            let mut state = self.state.lock().expect("coord lock");
-            if let Some(source) = source {
-                state
-                    .dedup_index
-                    .entry((None, source.to_owned()))
-                    .or_insert_with(|| row.operation_id.clone());
-            }
+        self.cache_history(chain, replay);
+        Ok(())
+    }
+
+    // Include finished descendants: their pending notifications must also
+    // be suppressed, even when none of them has been replayed since reopen.
+    pub(super) async fn load_for_cancel(&self, id: &str) -> Result<(), CoordinatorError> {
+        if !self.has_operation_history {
+            return Ok(());
+        }
+        if self
+            .state
+            .lock()
+            .expect("coord lock")
+            .operations
+            .get(id)
+            .is_some_and(|op| matches!(op.output, OperationOutput::Resident(_)))
+        {
+            return Ok(());
+        }
+        let Some(store) = self.host.store.clone() else {
+            return Ok(());
+        };
+        let session = self.session_id.clone();
+        let id = id.to_owned();
+        let rows = saving::io_semaphore(&self.entry_io_or_host(), move || {
+            store.read_operation_branch(&session, &id)
+        })
+        .await?;
+        self.cache_history(rows, None);
+        Ok(())
+    }
+
+    fn cache_history(&self, rows: Vec<StoredOperationRow>, replay: Option<StoredOperationRow>) {
+        let mut state = self.state.lock().expect("coord lock");
+        if let Some(row) = replay.as_ref().filter(|row| row.status.is_terminal())
+            && let Some(source) = &row.source_block_id
+        {
+            state
+                .dedup_index
+                .entry((row.parent_operation_id.clone(), source.clone()))
+                .or_insert_with(|| row.operation_id.clone());
+        }
+        // A concurrent save or SaveBlocked outcome always wins over SQLite.
+        for row in rows
+            .into_iter()
+            .chain(replay)
+            .filter(|row| row.status.is_terminal())
+        {
             state
                 .operations
                 .entry(row.operation_id.clone())
                 .or_insert_with(|| OperationRecord::restored(row));
         }
-        Ok(())
     }
 }
 

@@ -56,7 +56,7 @@ impl SessionCoordinator {
         let fingerprint = fingerprint_message(&req)?;
 
         // 1. Dedup check BEFORE capacity / busy / SingleWork / repair checks (AC03).
-        self.load_root(
+        self.load_for_admission(
             req.caller_operation_id.as_deref(),
             req.source_block_id.as_deref(),
         )
@@ -555,7 +555,7 @@ impl SessionCoordinator {
         &self,
         operation_id: &str,
     ) -> Result<(OperationOutcome, bool), CoordinatorError> {
-        self.load_root(Some(operation_id), None).await?;
+        self.load_for_cancel(operation_id).await?;
         let (was_active, wait_ids, tokens, suppress_ids) = {
             let mut state = self.state.lock().expect("coord lock");
             let was_active = state

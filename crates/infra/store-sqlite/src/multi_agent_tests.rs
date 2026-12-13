@@ -275,7 +275,7 @@ fn reopen_projection_omits_only_terminal_result_text() {
         }
         let mut rows = Vec::new();
         store
-            .visit_operations_for_reopen(&session_id, |row, _| rows.push(row))
+            .visit_operations_for_reopen(&session_id, |row| rows.push(row))
             .unwrap();
         assert_eq!(rows, [full]);
     }
@@ -330,20 +330,13 @@ fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
         })
         .unwrap();
 
-    let mut links = Vec::new();
+    let mut reopen_order = Vec::new();
     store
-        .visit_operations_for_reopen(&session_id, |row, children| {
-            links.push((row.operation_id, children));
+        .visit_operations_for_reopen(&session_id, |row| {
+            reopen_order.push(row.operation_id);
         })
         .unwrap();
-    assert_eq!(links, [(op2.clone(), false), (op1.clone(), true)]);
-    assert!(
-        store
-            .read_root_operation_metadata(&session_id, &op2)
-            .unwrap()
-            .is_none()
-    );
-
+    assert_eq!(reopen_order, [op2.clone(), op1.clone()]);
     writer
         .commit_outbox(&OutboxCommitRequest {
             commit_id: Uuid::now_v7().to_string(),
@@ -1343,8 +1336,9 @@ fn reopened_writer_retries_late_terminal_outbox_with_same_or_newer_timestamp() {
 }
 
 #[test]
-fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when_missing() {
+fn read_operation_by_source_matches_exact_parent_and_keeps_newest_root() {
     let (_dir, store, session_id, _writer) = setup_session();
+    let (other_session, _other_writer) = create_session(&store);
     let source = "shared-root-source";
 
     // Fixed ids make the `operation_id DESC` tie-break deterministic.
@@ -1352,6 +1346,7 @@ fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when
     let op_tie_low = "00000000-0000-4000-8000-000000000002";
     let op_tie_high = "00000000-0000-4000-8000-000000000004";
     let op_child = "00000000-0000-4000-8000-000000000008";
+    let op_grandchild = "00000000-0000-4000-8000-000000000006";
 
     // Legacy duplicate root keys are possible because NULL parents are distinct.
     let conn = schema::open_read_write(store.db_path()).unwrap();
@@ -1360,6 +1355,7 @@ fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when
         (op_tie_high, 6000, None),
         (op_tie_low, 6000, None),
         (op_child, 9000, Some(op_old)),
+        (op_grandchild, 9500, Some(op_child)),
     ] {
         conn.execute(
             "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
@@ -1370,14 +1366,26 @@ fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when
         )
         .unwrap();
     }
+    // A newer root in another session reusing the same source never leaks in.
+    conn.execute(
+        "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
+         source_block_id,execution_mode,on_parent_complete,depth,status,input_json,result_text,
+         result_bytes,created_at_ms) VALUES (?1,?2,?2,NULL,?3,'sync','continue',1,
+         'completed','{}','terminal',8,20000)",
+        params![Uuid::now_v7().to_string(), other_session, source],
+    )
+    .unwrap();
 
     let mut newest_first = Vec::new();
     store
-        .visit_operations_for_reopen(&session_id, |row, _| {
+        .visit_operations_for_reopen(&session_id, |row| {
             newest_first.push(row.operation_id);
         })
         .unwrap();
-    assert_eq!(newest_first, [op_child, op_tie_high, op_tie_low, op_old]);
+    assert_eq!(
+        newest_first,
+        [op_grandchild, op_child, op_tie_high, op_tie_low, op_old]
+    );
     let chronological = store.list_operations(&session_id).unwrap();
     assert!(
         chronological
@@ -1387,26 +1395,183 @@ fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when
     );
 
     // created_at_ms DESC wins over the larger operation id; then operation_id
-    // DESC breaks the equal-timestamp tie. The newer child row is ignored.
+    // DESC breaks the equal-timestamp tie. Newer descendant rows are ignored.
     let row = store
-        .read_root_operation_by_source(&session_id, source)
+        .read_operation_by_source(&session_id, None, source)
         .unwrap()
         .unwrap();
     assert_eq!(row.operation_id, op_tie_high);
     assert_eq!(row.status, OperationStatus::Completed);
     assert_eq!(row.result_text, None);
 
-    // Unknown source and unknown session both yield None.
+    // Any non-root lookup matches the parent exactly instead of the whole chain.
+    assert_eq!(
+        store
+            .read_operation_by_source(&session_id, Some(op_old), source)
+            .unwrap()
+            .unwrap()
+            .operation_id,
+        op_child
+    );
+    assert_eq!(
+        store
+            .read_operation_by_source(&session_id, Some(op_child), source)
+            .unwrap()
+            .unwrap()
+            .operation_id,
+        op_grandchild
+    );
+
+    // Unmatched parents and unknown keys all yield None.
     assert!(
         store
-            .read_root_operation_by_source(&session_id, "missing-source")
+            .read_operation_by_source(&session_id, Some(op_tie_high), source)
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .read_root_operation_by_source(&Uuid::now_v7().to_string(), source)
+            .read_operation_by_source(&session_id, None, "missing-source")
             .unwrap()
             .is_none()
+    );
+    assert!(
+        store
+            .read_operation_by_source(&Uuid::now_v7().to_string(), None, source)
+            .unwrap()
+            .is_none()
+    );
+}
+
+fn sorted_operation_ids(rows: &[StoredOperationRow]) -> Vec<&str> {
+    let mut ids: Vec<_> = rows.iter().map(|row| row.operation_id.as_str()).collect();
+    ids.sort_unstable();
+    ids
+}
+
+#[test]
+fn read_operation_lineage_walks_self_and_every_ancestor_inside_one_session() {
+    let (_dir, store, session_id, _writer) = setup_session();
+    let (other_session, _other_writer) = create_session(&store);
+
+    let root = "00000000-0000-4000-8000-0000000000a1";
+    let child = "00000000-0000-4000-8000-0000000000a2";
+    let grandchild = "00000000-0000-4000-8000-0000000000a3";
+    let sibling = "00000000-0000-4000-8000-0000000000a4";
+
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    for (id, parent) in [
+        (root, None),
+        (child, Some(root)),
+        (grandchild, Some(child)),
+        (sibling, Some(root)),
+    ] {
+        conn.execute(
+            "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
+             execution_mode,on_parent_complete,depth,status,input_json,result_text,result_bytes,
+             created_at_ms) VALUES (?1,?2,?2,?3,'sync','continue',1,'completed','{}','terminal',8,1000)",
+            params![id, session_id, parent],
+        )
+        .unwrap();
+    }
+    // A cross-session parent link is data, not ancestry: recursion stays local.
+    let foreign = Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
+         execution_mode,on_parent_complete,depth,status,input_json,created_at_ms)
+         VALUES (?1,?2,?2,?3,'sync','continue',1,'creating','{}',1000)",
+        params![foreign, other_session, grandchild],
+    )
+    .unwrap();
+
+    let deepest = store
+        .read_operation_lineage(&session_id, grandchild)
+        .unwrap();
+    assert_eq!(sorted_operation_ids(&deepest), [root, child, grandchild]);
+    assert_eq!(
+        sorted_operation_ids(&store.read_operation_branch(&session_id, child).unwrap()),
+        [root, child, grandchild]
+    );
+    // Terminal rows keep the reopen projection: no finished result text.
+    assert!(deepest.iter().all(|row| row.result_text.is_none()));
+    assert_eq!(
+        sorted_operation_ids(&store.read_operation_lineage(&session_id, root).unwrap()),
+        [root]
+    );
+    assert_eq!(
+        sorted_operation_ids(&store.read_operation_lineage(&session_id, sibling).unwrap()),
+        [root, sibling]
+    );
+    // The foreign row only reaches itself; unknown ids and sessions stay empty.
+    assert_eq!(
+        sorted_operation_ids(
+            &store
+                .read_operation_lineage(&other_session, &foreign)
+                .unwrap()
+        ),
+        [foreign.as_str()]
+    );
+    assert!(
+        store
+            .read_operation_lineage(&session_id, &Uuid::now_v7().to_string())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .read_operation_lineage(&Uuid::now_v7().to_string(), grandchild)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn read_operation_lineage_truncates_corrupt_parent_cycles() {
+    let (_dir, store, session_id, _writer) = setup_session();
+    let cycle_a = "00000000-0000-4000-8000-0000000000b1";
+    let cycle_b = "00000000-0000-4000-8000-0000000000b2";
+    let self_cycle = "00000000-0000-4000-8000-0000000000b3";
+
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    for (id, parent) in [
+        (cycle_a, None),
+        (cycle_b, Some(cycle_a)),
+        (self_cycle, None),
+    ] {
+        conn.execute(
+            "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
+             execution_mode,on_parent_complete,depth,status,input_json,created_at_ms)
+             VALUES (?1,?2,?2,?3,'sync','continue',1,'creating','{}',1000)",
+            params![id, session_id, parent],
+        )
+        .unwrap();
+    }
+    // Parent links are plain foreign keys, so a corrupt store can hold cycles.
+    conn.execute(
+        "UPDATE operations SET parent_operation_id = ?1 WHERE operation_id = ?2",
+        params![cycle_b, cycle_a],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE operations SET parent_operation_id = ?1 WHERE operation_id = ?1",
+        params![self_cycle],
+    )
+    .unwrap();
+
+    assert_eq!(
+        sorted_operation_ids(&store.read_operation_lineage(&session_id, cycle_a).unwrap()),
+        [cycle_a, cycle_b]
+    );
+    assert_eq!(
+        sorted_operation_ids(&store.read_operation_branch(&session_id, cycle_b).unwrap()),
+        [cycle_a, cycle_b]
+    );
+    assert_eq!(
+        sorted_operation_ids(
+            &store
+                .read_operation_lineage(&session_id, self_cycle)
+                .unwrap()
+        ),
+        [self_cycle]
     );
 }
