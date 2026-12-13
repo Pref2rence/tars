@@ -8,13 +8,14 @@ use crate::connection::{
     CommitResolution, PendingCommitFingerprint, RecordFingerprint, RecordMeasurement, Writer,
 };
 use crate::error::{CommitStage, StoreError};
-use crate::history::HistoryRecordEntry;
+use crate::history::{HistoryRecordEntry, Retained, cleanup_reopened, validate_index};
 use crate::media::{load_managed_media_blobs_from_conn, persist_and_verify_media_in_tx};
 use crate::multi_agent_codec::{mark_events_consumed_in_tx, validate_event_ownership};
 use crate::record::{PreparedCommit, SavedSessionRecord, canonical_uuid};
 use crate::schema::ImmediateTx;
 use crate::types::NewCheckpointCommit;
 use causa::kernel::Context;
+use std::collections::HashSet;
 use std::sync::{Arc, atomic::Ordering};
 
 impl Writer {
@@ -50,6 +51,66 @@ impl Writer {
         canonical_uuid(agent_id)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         load_managed_media_blobs_from_conn(&conn, &self.id, agent_id, context, history)
+    }
+
+    /// Verify media for all agents before removing any orphaned rows. The
+    /// caller holds the session writer throughout reopen. No SQLite write
+    /// transaction is held during document decoding or blob verification.
+    pub fn restore_session_media(
+        &self,
+        record: &SavedSessionRecord,
+        children: &[crate::StoredAgentRow],
+        mut verify: impl FnMut(&str, Vec<(String, Vec<u8>)>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        if record.conversation_id != self.id {
+            return Err(StoreError::InvalidDatabase(
+                "reopen session mismatch".into(),
+            ));
+        }
+        let mut retained = Vec::new();
+        let mut scan =
+            |agent_id: &str, context: &Context, history: Option<&[HistoryRecordEntry]>| {
+                let entries = history.unwrap_or_default();
+                validate_index(entries)?;
+                canonical_uuid(agent_id)?;
+                let crate::media::MediaScan { blobs, artifacts } = {
+                    let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
+                    crate::media::scan_media(
+                        &conn,
+                        &self.id,
+                        agent_id,
+                        context,
+                        entries,
+                        Some(HashSet::new()),
+                    )?
+                };
+                if !blobs.is_empty() {
+                    verify(agent_id, blobs)?;
+                }
+                if let (Some(records), Some(artifacts)) = (history, artifacts) {
+                    retained.push(Retained {
+                        agent_id: agent_id.to_owned(),
+                        records: records.iter().map(|r| r.record_id.clone()).collect(),
+                        artifacts,
+                    });
+                }
+                Ok::<_, StoreError>(())
+            };
+        for child in children {
+            if child.session_id != self.id || child.agent_id == self.id {
+                return Err(StoreError::InvalidDatabase("reopen child mismatch".into()));
+            }
+            // Preserve best-effort child recovery. A failed decode cannot
+            // establish that a history record or artifact is unreferenced.
+            if let Ok(ctx) = tars_context::material::decode_stored(child.context_json.as_bytes()) {
+                let history =
+                    serde_json::from_str::<Vec<HistoryRecordEntry>>(&child.history_index_json).ok();
+                scan(&child.agent_id, &ctx, history.as_deref())?;
+            }
+        }
+        scan(&self.id, &record.context, Some(&record.history))?;
+        let (_state, conn) = self.lock_state_and_conn()?;
+        cleanup_reopened(&conn, &self.id, retained)
     }
 
     /// Commit `operation` without consumed inbox events, media blobs, or checkpoints.

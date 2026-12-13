@@ -4153,3 +4153,91 @@ fn list_child_agents_omits_entry_agent_and_orders_children() {
         vec![child1_id.as_str(), child2_id.as_str()]
     );
 }
+
+#[test]
+fn incomplete_reopen_history_never_authorizes_orphan_removal() {
+    let (_dir, store, id, writer) = setup();
+    let mut record = writer.commit(&op(&id, None, "live")).unwrap();
+    let key = Uuid::now_v7().to_string();
+    record.history.push(history::HistoryRecordEntry {
+        record_id: key.clone(),
+        created_at_ms: 1,
+        trigger: tars_kernel::history::HistoryTrigger::Manual,
+        kind: tars_kernel::history::RewriteKind::Summarize,
+        removed_block_count: 1,
+        inserted_block_ids: vec![new_block_id()],
+    });
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO artifacts VALUES (?1, ?1, 'unresolved', x'00')",
+        [&id],
+    )
+    .unwrap();
+    let retained = || {
+        conn.query_row(
+            "SELECT count(*) FROM artifacts WHERE session_id = ?1",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let reopen = || writer.restore_session_media(&record, &[], |_, _| Ok(()));
+    // Missing history is reported on expansion. Its references are unknown.
+    reopen().unwrap();
+    assert_eq!(retained(), 1);
+    conn.execute(
+        "INSERT INTO history_records VALUES (?1, ?1, ?2, 1, 'summarize', '{}', '{')",
+        params![id, key],
+    )
+    .unwrap();
+    assert!(reopen().is_err());
+    assert_eq!(retained(), 1);
+    conn.execute(
+        "UPDATE history_records SET document_json = CAST(zeroblob(?1) AS TEXT)",
+        [i64::try_from(history::MAX_HISTORY_BYTES + 1).unwrap()],
+    )
+    .unwrap();
+    assert!(matches!(reopen(), Err(StoreError::HistoryTooLarge { .. })));
+    assert_eq!(retained(), 1);
+}
+
+#[test]
+fn reopen_cleanup_rolls_back_history_deletion_if_artifact_cleanup_fails() {
+    let (_dir, store, id, writer) = setup();
+    let record = writer.commit(&op(&id, None, "live")).unwrap();
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO history_records VALUES (?1, ?1, ?2, 1, 'summarize', '{}', '{}')",
+        params![id, Uuid::now_v7().to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO artifacts VALUES (?1, ?1, 'orphan', x'00')",
+        [&id],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER fail_cleanup BEFORE DELETE ON artifacts
+                        BEGIN SELECT RAISE(ABORT, 'injected cleanup failure'); END;",
+    )
+    .unwrap();
+    let remaining = || {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM history_records), (SELECT count(*) FROM artifacts)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert!(
+        writer
+            .restore_session_media(&record, &[], |_, _| Ok(()))
+            .is_err()
+    );
+    assert_eq!(remaining(), (1, 1));
+    conn.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
+    writer
+        .restore_session_media(&record, &[], |_, _| Ok(()))
+        .unwrap();
+    assert_eq!(remaining(), (0, 0));
+}

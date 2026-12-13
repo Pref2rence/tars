@@ -2,13 +2,14 @@
 
 use crate::error::StoreError;
 use crate::history::{
-    HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, validate_history_record,
+    HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, collect_referenced_artifact_ids,
+    validate_history_record,
 };
 use crate::record::SavedSessionRecord;
 use crate::schema::{ImmediateTx, open_read_only, open_read_write};
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -110,36 +111,60 @@ pub(crate) fn load_managed_media_blobs_from_conn(
     context: &Context,
     history: &[HistoryRecordEntry],
 ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+    Ok(scan_media(conn, session_id, agent_id, context, history, None)?.blobs)
+}
+
+pub(crate) struct MediaScan {
+    pub(crate) blobs: Vec<(String, Vec<u8>)>,
+    /// None for read-only callers or when history was incomplete.
+    pub(crate) artifacts: Option<HashSet<String>>,
+}
+
+pub(crate) fn scan_media(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    context: &Context,
+    history: &[HistoryRecordEntry],
+    mut cleanup_refs: Option<HashSet<String>>,
+) -> Result<MediaScan, StoreError> {
     let mut refs = BTreeMap::new();
     collect_blocks_managed_media_block_ids(context.blocks(), &mut refs);
-    for entry in history {
-        let row: Option<(i64, String)> = conn
-            .query_row(
-                "SELECT length(CAST(document_json AS BLOB)), document_json
-                 FROM history_records
-                 WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
-                params![session_id, agent_id, &entry.record_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((len_i64, document_json)) = row {
-            let len = u64::try_from(len_i64).map_err(|_| {
-                StoreError::InvalidDatabase("negative history record length".into())
-            })?;
-            if len > MAX_HISTORY_BYTES as u64 {
+
+    if let Some(referenced) = cleanup_refs.as_mut() {
+        collect_referenced_artifact_ids(context.blocks(), referenced);
+    }
+    if !history.is_empty() {
+        let mut stmt = conn.prepare(
+            "SELECT document_json FROM history_records
+             WHERE session_id = ?1 AND agent_id = ?2 AND record_id = ?3",
+        )?;
+        for entry in history {
+            let mut rows = stmt.query(params![session_id, agent_id, entry.record_id])?;
+            let Some(row) = rows.next()? else {
+                // A missing document may still own artifacts. Continue checking
+                // the remaining media but never infer orphans from this subset.
+                cleanup_refs = None;
+                continue;
+            };
+            let document_json = row
+                .get_ref(0)?
+                .as_str()
+                .map_err(|_| StoreError::InvalidDatabase("invalid history document text".into()))?;
+            if document_json.len() > MAX_HISTORY_BYTES {
                 return Err(StoreError::HistoryTooLarge {
                     limit: MAX_HISTORY_BYTES,
                 });
             }
-            let doc: HistoryRecord = serde_json::from_str(&document_json)?;
+            let doc: HistoryRecord = serde_json::from_str(document_json)?;
             validate_history_record(&doc, session_id, &entry.record_id)?;
             for replacement in &doc.replacements {
                 collect_blocks_managed_media_block_ids(&replacement.originals, &mut refs);
+                if let Some(referenced) = cleanup_refs.as_mut() {
+                    collect_referenced_artifact_ids(&replacement.originals, referenced);
+                }
             }
         }
-    }
-    if refs.is_empty() {
-        return Ok(Vec::new());
     }
     let mut blobs = Vec::with_capacity(refs.len());
     for (reference, block_id) in refs {
@@ -156,7 +181,10 @@ pub(crate) fn load_managed_media_blobs_from_conn(
         };
         blobs.push((reference, bytes));
     }
-    Ok(blobs)
+    Ok(MediaScan {
+        blobs,
+        artifacts: cleanup_refs,
+    })
 }
 
 /// SQLite-backed implementation of [`MediaBlobRepository`] for a `(session_id, agent_id)` scope.

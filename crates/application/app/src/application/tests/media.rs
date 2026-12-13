@@ -225,7 +225,11 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     let mut initial_blocks = earlier_conversation().blocks().to_vec();
     initial_blocks.insert(
         0,
-        crate::media::multimodal_input(Some("inspect this image"), &[img_a.media_ref()]).unwrap(),
+        crate::media::multimodal_input(
+            Some("inspect this image"),
+            &[img_a.media_ref(), img_a.media_ref()],
+        )
+        .unwrap(),
     );
     let initial_ctx = Context::from_blocks(initial_blocks).unwrap();
     let mut initial_blobs = BTreeMap::new();
@@ -267,7 +271,7 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     assert!(artifact_row_exists(root.path(), &id_str, &img_a.reference));
     assert!(artifact_row_exists(root.path(), &id_str, &img_b.reference));
 
-    // Close and reopen: opening runs cleanup_artifacts + load_managed_media_blobs across both context and history_records.
+    // Reopen scans both live and archived references before collecting orphans.
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
@@ -289,6 +293,23 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
         &id_str,
         &orphan_img.reference
     ));
+
+    // A bad archived blob must abort reopen before cleanup, even though the
+    // scan has already identified the orphan.
+    let set_blob = |bytes: &[u8]| {
+        open_db(root.path()).execute(
+            "UPDATE artifacts SET content = ?3 WHERE session_id = ?1 AND agent_id = ?1 AND artifact_id = ?2",
+            rusqlite::params![&id_str, &img_a.reference, bytes],
+        ).unwrap();
+    };
+    set_blob(b"bad image");
+    assert!(host.open(id.clone()).await.is_err());
+    assert!(artifact_row_exists(
+        root.path(),
+        &id_str,
+        &orphan_img.reference
+    ));
+    set_blob(img_a.bytes.as_ref());
 
     let reopened = host.open(id).await.unwrap();
     assert!(artifact_row_exists(root.path(), &id_str, &img_a.reference));

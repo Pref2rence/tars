@@ -80,29 +80,9 @@ pub(super) async fn initialize(
             } else {
                 (Vec::new(), Vec::new(), HashMap::new(), Vec::new())
             };
-        // Under the write lock, drop record files the record does not
-        // reference: an interrupted compaction leaves an orphan behind.
-        let store = host
-            .store
-            .clone()
-            .ok_or(ApplicationError::StoreUnavailable)?;
-        let id = entry.target.conversation_id.as_str().to_owned();
-        let extra_cleanups: Vec<(
-            String,
-            Vec<crate::compact::HistoryRecordEntry>,
-            Option<causa::kernel::Context>,
-        )> = restored_agents
-            .iter()
-            .filter(|a| a.agent_id != id)
-            .map(|a| {
-                let hist = serde_json::from_str(&a.history_index_json).unwrap_or_default();
-                let ctx = crate::material::decode_stored(a.context_json.as_bytes()).ok();
-                (a.agent_id.clone(), hist, ctx)
-            })
-            .collect();
         let media_vault = entry.media_vault.clone();
         let writer_for_media = writer.clone();
-        let (record, restored_child_vaults) = saving::io(host, move || {
+        let (record, restored_agents, restored_child_vaults) = saving::io(host, move || {
             let map_media_err = |err: crate::media::MediaError| {
                 crate::store::StoreError::References(Arc::new(
                     crate::material::MaterialError::ReferenceUnavailable {
@@ -114,51 +94,25 @@ pub(super) async fn initialize(
                     },
                 ))
             };
-            let history = record
-                .as_ref()
-                .map(|record| record.history.as_slice())
-                .unwrap_or(&[]);
-            let saved_context = record.as_ref().map(|record| &record.context);
-            crate::store::history::cleanup_records(store.root(), &id, history)?;
-            crate::store::history::cleanup_artifacts(store.root(), &id, history, saved_context)?;
             let mut child_vaults = HashMap::new();
-            for (agent_id, hist, ctx) in &extra_cleanups {
-                crate::store::history::cleanup_records_for_agent(
-                    store.root(),
-                    &id,
-                    agent_id,
-                    hist,
-                )?;
-                crate::store::history::cleanup_artifacts_for_agent(
-                    store.root(),
-                    &id,
-                    agent_id,
-                    hist,
-                    ctx.as_ref(),
-                )?;
-                if let Some(ctx) = ctx {
-                    let blobs =
-                        writer_for_media.load_agent_managed_media_blobs(agent_id, ctx, hist)?;
-                    if !blobs.is_empty() {
-                        let child_vault = Arc::new(crate::media::MediaVault::new());
-                        for (reference, bytes) in blobs {
-                            child_vault
-                                .load_verified_blob(&reference, bytes)
-                                .map_err(map_media_err)?;
-                        }
-                        child_vaults.insert(agent_id.clone(), child_vault);
-                    }
-                }
-            }
             if let Some(rec) = &record {
-                let blobs = writer_for_media.load_managed_media_blobs(rec)?;
-                for (reference, bytes) in blobs {
-                    media_vault
-                        .load_verified_blob(&reference, bytes)
-                        .map_err(map_media_err)?;
-                }
+                writer_for_media.restore_session_media(rec, &restored_agents, |agent, blobs| {
+                    let vault = if agent == rec.conversation_id {
+                        &media_vault
+                    } else {
+                        child_vaults
+                            .entry(agent.to_owned())
+                            .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
+                    };
+                    for (reference, bytes) in blobs {
+                        vault
+                            .load_verified_blob(&reference, bytes)
+                            .map_err(map_media_err)?;
+                    }
+                    Ok(())
+                })?;
             }
-            Ok((record, child_vaults))
+            Ok((record, restored_agents, child_vaults))
         })
         .await?;
         (

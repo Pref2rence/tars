@@ -24,6 +24,7 @@ submit -> Dirty -> WorkResult::Finished -> freeze returned Context -> Saving
 
 - **WAL + exclusive write lock**: Persistent state lives in `<store>/tars.db` (SQLite v3 WAL, 12 normalized tables covering sessions, agents, operations, outbox events, compaction `history_records`, content-addressed media & spilled `artifacts`, trust layers, `prompt_history`, and turn `checkpoints`). Open/mutating sessions hold `<store>/locks/<uuid>.lock` via OS advisory locks (`BEGIN IMMEDIATE` transactions) and refuse to degrade to unlocked writes.
 - **Lock-free read-only queries**: `session list`, `show`, `history`, `export-markdown`, and `read_agent` read WAL snapshots without acquiring `<uuid>.lock` or resolving credentials.
+- **Archive cleanup**. Reopening checks archived references and verifies managed media before removing orphaned history and artifacts in one transaction. If an indexed document is missing, TARS skips cleanup for that agent. Expanding missing history can still fail.
 - **Legacy import**: Older `tars-session-v2.4` JSON files are never auto-rewritten; use `tars session import-legacy` to import explicitly or `tars session export-materials` to extract detached Context + `.media/` sidecars.
 - **Rename / fork / delete**: Operations acquire the session lock (unless open via `SessionHost`); `fork` clones definition, Context, history, and media under a fresh UUIDv7 without child operational history; `delete` cascades across agent/history/artifact rows while keeping `trusted_workspaces` and `workspace_trust`.
 

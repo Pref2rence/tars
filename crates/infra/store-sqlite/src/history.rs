@@ -13,9 +13,8 @@ mod helpers;
 mod repo;
 mod store;
 
-pub use self::cleanup::{
-    cleanup_artifacts, cleanup_artifacts_for_agent, cleanup_records, cleanup_records_for_agent,
-};
+pub(crate) use self::cleanup::{Retained, cleanup_reopened, collect_referenced_artifact_ids};
+pub use self::cleanup::{cleanup_records, cleanup_records_for_agent};
 pub use self::helpers::{
     context_error_to_store, new_record_id, now_ms, store_error_to_context, validate_history_record,
     validate_index,
