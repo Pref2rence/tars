@@ -137,7 +137,7 @@ async fn indexed_idle_child_context_is_loaded_on_demand_and_failure_is_retryable
     .await;
 }
 
-async fn idle_child_context_reopen_scenario(before_warm_open: impl FnOnce(&std::path::Path)) {
+async fn idle_child_context_reopen_scenario(before_first_open: impl FnOnce(&std::path::Path)) {
     let root = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(root.path().into()));
     let gateway = ScriptedGateway::simple("child response");
@@ -159,10 +159,24 @@ async fn idle_child_context_reopen_scenario(before_warm_open: impl FnOnce(&std::
     let id = child.agent_id;
     let expected = session.read_agent_materials(&id).unwrap().context;
     host.close(&target, ClosePolicy::Save).await.unwrap();
-    before_warm_open(root.path());
+    before_first_open(root.path());
+    // Check before opening so a fallback scan cannot mask a missing marker.
+    let saved = rusqlite::Connection::open_with_flags(
+        root.path().join("tars.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let marked: bool = saved
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents JOIN plain_agents
+                 USING(session_id,agent_id,material_revision) WHERE session_id=?1 AND agent_id=?2)",
+            rusqlite::params![target.conversation_id().as_str(), id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(marked);
+    drop(saved);
     let open = || host.open(target.conversation_id().clone());
-    let warm = open().await.unwrap();
-    host.close(&warm.target(), ClosePolicy::Save).await.unwrap();
     let session = open().await.unwrap();
     let coord = session.entry.coordinator.get().unwrap();
     let db = rusqlite::Connection::open(root.path().join("tars.db")).unwrap();

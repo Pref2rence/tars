@@ -454,6 +454,11 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
     writer.set_fault_hook(None);
 
     // Nothing was partially written
+    assert!(
+        writer.reopen_children(|_| false).unwrap()[0]
+            .context_json
+            .is_some()
+    );
     assert_eq!(
         store
             .read_agent_row(&session_id, &child_id)
@@ -479,6 +484,15 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
 
     // Real commit succeeds atomically
     let res = writer.commit_outbox(&outbox_req).unwrap();
+    let updated = writer.reopen_children(|_| false).unwrap().remove(0);
+    assert!(updated.context_json.is_none());
+    assert_eq!(updated.material_revision, 1);
+    assert_eq!(updated.updated_at_ms, 3000);
+    assert!(writer.idle_materials(&child_id, 0).is_err());
+    assert_eq!(
+        serde_json::to_string(&writer.idle_materials(&child_id, 1).unwrap().0).unwrap(),
+        updated_ctx_json
+    );
     assert_eq!(res.session_revision, 3);
     assert_eq!(res.agent_material_revision, Some(1));
     assert!(res.operation_updated);
@@ -538,6 +552,12 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
         delivered_event_ids: Vec::new(),
         dropped_event_ids: Vec::new(),
     };
+    // A failed replacement must restore both the previous marker and its materials.
+    writer.set_fault_hook(Some(fail_at(CommitStage::Replace)));
+    assert!(writer.commit_outbox(&late_req).is_err());
+    writer.set_fault_hook(None);
+    assert_eq!(writer.reopen_children(|_| false).unwrap()[0], updated);
+    assert!(writer.idle_materials(&child_id, 1).is_ok());
     let late_res = writer.commit_outbox(&late_req).unwrap();
     assert_eq!(late_res.session_revision, 4);
     assert_eq!(late_res.agent_material_revision, Some(2));
@@ -1716,4 +1736,85 @@ fn operation_totals_tracks_appends_edits_deletes_and_rollbacks_per_session() {
         other_writer.operation_totals().unwrap(),
         [(other.clone(), 1usize, 1u32)]
     );
+}
+
+#[test]
+fn saved_child_summaries_exclude_history_media_and_spilled_references() {
+    use causa::kernel::{ContentPart, MediaRef};
+    use tars_kernel::history::{HistoryRecordEntry, HistoryTrigger, RewriteKind};
+    let (_dir, store, session, writer) = setup_session();
+    let child = Uuid::now_v7().to_string();
+    let db = schema::open_read_write(store.db_path()).unwrap();
+    db.execute(
+        "INSERT INTO agents(session_id,agent_id,name,interaction,definition_json,material_revision,
+            context_json,created_at_ms,updated_at_ms)
+         SELECT session_id,?2,'child','reusable',definition_json,0,context_json,1,5000
+         FROM agents WHERE session_id=?1 AND agent_id=?1",
+        params![session, child],
+    )
+    .unwrap();
+    let save = |rev: u64, context: Context, history: Vec<HistoryRecordEntry>, media_blobs| {
+        writer
+            .commit_outbox(&OutboxCommitRequest {
+                commit_id: Uuid::now_v7().to_string(),
+                expected_session_revision: rev + 1,
+                updated_at_ms: 3000,
+                agent_update: Some(AgentMaterialUpdate {
+                    agent_id: child.clone(),
+                    expected_material_revision: rev,
+                    context_json: serde_json::to_string(&context).unwrap(),
+                    history_index_json: serde_json::to_string(&history).unwrap(),
+                    usage_json: None,
+                    media_blobs,
+                }),
+                operation_update: None,
+                new_events: vec![],
+                delivered_event_ids: vec![],
+                dropped_event_ids: vec![],
+            })
+            .unwrap();
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM plain_agents WHERE session_id=?1 AND agent_id=?2)",
+            params![session, child],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    let media = |reference: String| {
+        Context::from_blocks(vec![ContextBlock::new(
+            new_block_id(),
+            BlockContent::Message {
+                role: Role::User,
+                parts: vec![ContentPart::Media(MediaRef::new("image/png", reference))],
+            },
+            BlockMeta::default(),
+        )])
+        .unwrap()
+    };
+    assert!(save(0, Context::new(), vec![], vec![]));
+    let projected = writer.reopen_children(|_| false).unwrap();
+    assert_eq!(projected[0].updated_at_ms, 5000);
+    assert!(projected[0].context_json.is_none());
+    let entry = HistoryRecordEntry {
+        record_id: Uuid::now_v7().to_string(),
+        created_at_ms: 1,
+        trigger: HistoryTrigger::Manual,
+        kind: RewriteKind::Summarize,
+        removed_block_count: 1,
+        inserted_block_ids: vec![new_block_id()],
+    };
+    assert!(!save(1, Context::new(), vec![entry], vec![]));
+    assert!(!save(
+        2,
+        media(format!("artifact:{}", Uuid::now_v7())),
+        vec![],
+        vec![]
+    ));
+    let key = format!("media:sha256:{}", "a".repeat(64));
+    assert!(!save(
+        3,
+        media(key.clone()),
+        vec![],
+        vec![(key, Arc::from(&b"invalid"[..]))]
+    ));
 }

@@ -62,12 +62,17 @@ pub(crate) fn from_i64_usize(value: i64, field: &str) -> Result<usize, StoreErro
     usize::try_from(value).map_err(|_| StoreError::InvalidDatabase(format!("negative {field}")))
 }
 
+pub(crate) struct ValidatedMaterials {
+    pub(crate) context: Context,
+    pub(crate) has_history: bool,
+}
+
 pub(crate) fn validate_agent_materials(
     definition_json: Option<&str>,
     context_json: &str,
     history_index_json: &str,
     usage_json: Option<&str>,
-) -> Result<Context, StoreError> {
+) -> Result<ValidatedMaterials, StoreError> {
     if let Some(def_json) = definition_json {
         let definition: SessionDefinition = serde_json::from_str(def_json)?;
         definition
@@ -83,7 +88,10 @@ pub(crate) fn validate_agent_materials(
         let usage: WireSessionUsage = serde_json::from_str(usage_raw)?;
         usage.validate()?;
     }
-    Ok(context)
+    Ok(ValidatedMaterials {
+        context,
+        has_history: !history.is_empty(),
+    })
 }
 
 pub(crate) fn decode_agent_row<C: rusqlite::types::FromSql>(

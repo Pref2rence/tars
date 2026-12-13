@@ -35,9 +35,8 @@ pub(crate) fn remember(
 
 /// Install the cache and its eviction triggers, rebuilding when incomplete.
 ///
-/// The caller must be in autocommit mode: a healthy database costs one read of
-/// `sqlite_master` and no write lock. Any missing object means writes may have
-/// skipped eviction, so every entry is discarded before the repair.
+/// Reuse the outbox transaction when present. On reopen a
+/// healthy database needs only a read. Missing triggers invalidate all entries.
 pub(crate) fn ensure(conn: &Connection) -> Result<(), StoreError> {
     let objects: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE (type='table' AND name='plain_agents')
@@ -49,7 +48,10 @@ pub(crate) fn ensure(conn: &Connection) -> Result<(), StoreError> {
     if objects == 4 {
         return Ok(());
     }
-    let tx = super::ImmediateTx::begin(conn)?;
+    let tx = conn
+        .is_autocommit()
+        .then(|| super::ImmediateTx::begin(conn))
+        .transpose()?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS plain_agents (
             session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
@@ -74,5 +76,8 @@ pub(crate) fn ensure(conn: &Connection) -> Result<(), StoreError> {
                 AND agent_id=OLD.agent_id;
         END;",
     )?;
-    tx.commit()
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
+    Ok(())
 }

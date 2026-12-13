@@ -32,7 +32,7 @@ impl Writer {
         }
 
         let mut total_bytes = 0usize;
-        let parsed_agent_context = if let Some(agent_upd) = &req.agent_update {
+        let validated_update = if let Some(agent_upd) = &req.agent_update {
             canonical_uuid(&agent_upd.agent_id)?;
             let agent_bytes = agent_upd.context_json.len()
                 + agent_upd.history_index_json.len()
@@ -42,14 +42,16 @@ impl Writer {
                     limit: MAX_RECORD_BYTES,
                 });
             }
-            let ctx = validate_agent_materials(
+            let materials = validate_agent_materials(
                 None,
                 &agent_upd.context_json,
                 &agent_upd.history_index_json,
                 agent_upd.usage_json.as_deref(),
             )?;
             total_bytes += agent_bytes;
-            Some(ctx)
+            let plain_child =
+                agent_upd.agent_id != self.session_id() && crate::idle_agents::eligible(&materials);
+            Some((materials.context, plain_child))
         } else {
             None
         };
@@ -233,7 +235,7 @@ impl Writer {
                         actual: None,
                     });
                 }
-                if let Some(ctx) = &parsed_agent_context {
+                if let Some((ctx, plain_child)) = &validated_update {
                     persist_and_verify_media_in_tx(
                         &conn,
                         self.session_id(),
@@ -241,6 +243,13 @@ impl Writer {
                         ctx,
                         &upd.media_blobs,
                     )?;
+                    if *plain_child {
+                        crate::idle_agents::remember_written(
+                            &conn,
+                            self.session_id(),
+                            &upd.agent_id,
+                        )?;
+                    }
                 }
                 Some(next_mat)
             } else {

@@ -1,7 +1,7 @@
 //! Verified idle children need only their listing metadata until first access.
 use crate::connection::Writer;
 use crate::error::StoreError;
-use crate::multi_agent_codec::{SELECT_AGENT_COLS, decode_agent_row};
+use crate::multi_agent_codec::{SELECT_AGENT_COLS, ValidatedMaterials, decode_agent_row};
 use crate::schema;
 use crate::schema::idle_agents::stamp;
 use crate::types::StoredAgentRow;
@@ -29,6 +29,40 @@ struct Summary {
     usage: Option<String>,
     created: u64,
     updated: u64,
+}
+
+// Use the same reference rules as reopen cleanup. A child can have a
+// reference even when its artifact is missing from the database.
+pub(crate) fn eligible(materials: &ValidatedMaterials) -> bool {
+    if materials.has_history {
+        return false;
+    }
+    let mut refs = std::collections::HashSet::new();
+    crate::history::collect_referenced_artifact_ids(materials.context.blocks(), &mut refs);
+    refs.is_empty()
+}
+
+// Run after the agent write has evicted its previous marker. Read back the
+// stored header values (including MAX(updated_at_ms, ...)), never the Context.
+pub(crate) fn remember_written(
+    conn: &rusqlite::Connection,
+    session: &str,
+    agent: &str,
+) -> Result<(), StoreError> {
+    schema::idle_agents::ensure(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT session_id,agent_id,name,preset_name,interaction,
+                definition_json,material_revision,NULL,'[]',usage_json,created_at_ms,updated_at_ms
+         FROM agents WHERE session_id=?1 AND agent_id=?2",
+    )?;
+    let mut rows = stmt.query(params![session, agent])?;
+    let row = rows
+        .next()?
+        .ok_or_else(|| StoreError::NotFound(agent.to_owned()))?;
+    if let Some((revision, tail)) = summary(&decode_agent_row(row)?)? {
+        schema::idle_agents::remember(conn, session, agent, revision, &tail)?;
+    }
+    Ok(())
 }
 
 // A malformed definition is skipped by the coordinator. Never promote such a
