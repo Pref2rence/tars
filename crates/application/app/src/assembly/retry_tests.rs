@@ -912,7 +912,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         .with_test_gateway(gateway)
         .with_extra_tools(vec![spy_tool]);
 
-    let mut assembled = assemble(
+    let assembled = assemble(
         &definition,
         "conv-retry-e2e".into(),
         Context::default(),
@@ -923,7 +923,8 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
     )
     .unwrap();
 
-    let handle = assembled.session.handle();
+    let mut engine = assembled.engine;
+    let handle = engine.handle();
     let mut progress_rx = handle.subscribe_progress();
     let receipt = handle
         .submit(SubmitRequest {
@@ -952,7 +953,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
     assert_eq!(tool_executions.load(Ordering::SeqCst), 1);
 
     // UsageHub counted Round 0 (1 ok) + Round 1 attempt 1 (1 fail) + Round 1 attempt 2 (1 ok).
-    let usage = assembled.session.session_usage();
+    let usage = engine.session_usage();
     assert_eq!(usage.conversation.calls.succeeded, 2);
     assert_eq!(usage.conversation.calls.failed, 1);
     assert_eq!(usage.conversation.calls.total(), 3);
@@ -960,8 +961,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
     assert_eq!(usage.conversation.tokens.output_tokens, 30);
 
     // Context committed ONLY the authoritative Round 1 Attempt 2 output.
-    assembled
-        .session
+    engine
         .with_context(|ctx| {
             let texts: Vec<&str> = ctx
                 .blocks()
@@ -1027,5 +1027,5 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         ]
     );
 
-    assembled.session.shutdown().await;
+    engine.shutdown().await;
 }

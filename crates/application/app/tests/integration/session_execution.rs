@@ -22,7 +22,7 @@ impl std::error::Error for AssemblyError {}
 async fn assembly_failure_retains_original_error_input_and_receipt() {
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {
@@ -56,7 +56,7 @@ async fn cancellation_during_assembly_recovers_context_and_never_calls_model() {
     let notice = entered.clone();
     let gateway = Gateway::new(vec![]);
     let model = runner(gateway.clone(), vec![]);
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, control| {
@@ -96,7 +96,7 @@ async fn cancellation_during_assembly_recovers_context_and_never_calls_model() {
 
 #[tokio::test]
 async fn control_wins_when_assembly_cancels_and_returns_an_error() {
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         |_, control| async move {
@@ -118,7 +118,7 @@ async fn control_wins_when_assembly_cancels_and_returns_an_error() {
 async fn zero_deadline_is_accepted_and_stops_before_model() {
     let gateway = Gateway::new(vec![]);
     let model = runner(gateway.clone(), vec![]);
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {
@@ -173,7 +173,7 @@ async fn shutdown_and_owner_drop_allow_handles_to_observe_normal_material_return
             }),
             vec![],
         );
-        let mut session = Session::new(
+        let mut session = TurnEngine::new(
             "conversation".into(),
             Context::new(),
             move |_, _| {
@@ -253,7 +253,7 @@ async fn completed_result_stays_stable_and_old_cancel_does_not_stop_new_work() {
 
 #[tokio::test]
 async fn worker_panic_faults_without_inventing_context_and_replay_still_works() {
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         |_, _| async {
@@ -311,7 +311,7 @@ impl ContextPreparer for EditingFailure {
 async fn runner_failures_retain_typed_values_and_successful_prepare_edits() {
     let gateway = Gateway::new(vec![]);
     let model = runner(gateway.clone(), vec![]);
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {
@@ -392,7 +392,7 @@ async fn malformed_output_is_returned_as_raw_typed_failure_without_material_comm
 async fn deadline_covers_a_pending_assembly_and_returns_accepted_input() {
     let entered = Arc::new(Notify::new());
     let notice = entered.clone();
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, control| {
@@ -470,7 +470,7 @@ async fn tool_commit_failure_keeps_raw_edit_input_and_owned_batch() {
             .unwrap(),
         ),
     ));
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::from_blocks(vec![existing.clone()]).unwrap(),
         move |_, _| {
@@ -549,7 +549,7 @@ async fn unknown_tool_outcome_commits_result_without_leaving_a_second_batch() {
         Gateway::new(vec![tool_output(&["unknown"])]),
         vec![Arc::new(UnknownResultTool)],
     );
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {
@@ -615,7 +615,7 @@ async fn assembly_and_actual_model_receive_the_same_absolute_deadline() {
         }),
         vec![],
     );
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, control| {

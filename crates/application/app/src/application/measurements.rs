@@ -7,7 +7,7 @@ use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
 use crate::definition::SessionDefinitionRuntimeExt;
 use crate::definition::{ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition};
 use crate::events::{AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus};
-use crate::session::{Session, SubmitRequest, WorkResult, WorkState};
+use crate::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Context, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
@@ -78,7 +78,7 @@ fn fixture(host: &SessionHost, calls: Arc<AtomicU64>, assemblies: Arc<AtomicU64>
             Arc::new(ToolExecutor::new(vec![], Default::default()).unwrap()),
         ));
         let options = definition.run_options();
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {

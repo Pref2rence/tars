@@ -183,6 +183,22 @@ impl TurnEngine {
         ))
     }
 
+    /// Read idle materials under the admission lock without mutating [`Context`].
+    pub fn inspect_context<R>(&self, f: impl FnOnce(&Context) -> R) -> Result<R, SessionError> {
+        let state = self.shared.lock();
+        if let Some(work) = &state.active {
+            return Err(SessionError::Busy { work: work.clone() });
+        }
+        let context = state
+            .context
+            .as_ref()
+            .ok_or(SessionError::ContextUnavailable)?;
+        if self.shared.state.is_poisoned() {
+            return Err(SessionError::Faulted);
+        }
+        Ok(f(context))
+    }
+
     /// Access idle materials under the admission lock.
     ///
     /// The callback must be short, synchronous, and non-reentrant. Successful edits

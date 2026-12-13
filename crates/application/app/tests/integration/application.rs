@@ -12,7 +12,7 @@ async fn application_cancellation_waits_for_assembly_cleanup_and_retains_typed_r
     let notify = started.clone();
     let initial = text_input("initial");
     let input = text_input("submitted");
-    let session = Session::new(
+    let session = TurnEngine::new(
         "app".into(),
         Context::from_blocks(vec![initial.clone()]).unwrap(),
         move |_, _| {

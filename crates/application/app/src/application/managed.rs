@@ -27,27 +27,30 @@ impl ManagedSession {
     /// For instances assembled without permission state (such as test fixtures),
     /// this returns `None`.
     pub fn permission_mode(&self) -> Option<(crate::permission::PermissionMode, u64)> {
-        let state = self.entry.lock();
-        state.permissions.as_ref().map(|p| p.get())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.get()))
+            .flatten()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn workspace_tools(&self) -> Option<Arc<crate::tools::WorkspaceTools>> {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.workspace_tools())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.workspace_tools()))
+            .flatten()
     }
 
     /// Replace command approval rules on the instance's permission hub during test runs.
     #[cfg(test)]
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub(crate) fn set_command_rules(&self, rules: crate::permission::CommandRuleSet) {
-        let state = self.entry.lock();
-        if let Some(permissions) = &state.permissions {
-            permissions.set_rules(rules);
-        }
+        let _state = self.entry.lock();
+        self.entry.with_root_unit(|unit| {
+            if let Some(permissions) = &unit.permissions {
+                permissions.set_rules(rules);
+            }
+        });
     }
 
     /// Append an extra before processor after the permission processor during test runs.
@@ -57,20 +60,24 @@ impl ManagedSession {
         &self,
         processor: Arc<dyn causa::kernel::ToolBatchProcessor>,
     ) {
-        let state = self.entry.lock();
-        if let Some(owner) = &state.owner {
-            owner.add_test_before_processor(processor);
-        }
+        let _state = self.entry.lock();
+        self.entry.with_root_unit(|unit| {
+            if let Some(resources) = &unit.resources {
+                resources.add_test_before_processor(processor);
+            }
+        });
     }
 
     /// Register a test hook invoked after `prepare` and before live re-decision in `ToolPolicyProcessor`.
     #[cfg(test)]
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn set_test_after_prepare_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        let state = self.entry.lock();
-        if let Some(owner) = &state.owner {
-            owner.set_test_after_prepare_hook(hook);
-        }
+        let _state = self.entry.lock();
+        self.entry.with_root_unit(|unit| {
+            if let Some(resources) = &unit.resources {
+                resources.set_test_after_prepare_hook(hook);
+            }
+        });
     }
 
     /// Register a test hook invoked after `prepare` on an already-assembled child agent.
@@ -90,10 +97,9 @@ impl ManagedSession {
     /// 128 observations, each text fragment at most 16 KiB. `Lagged` does not
     /// affect reliable work results, cancellation, material return or saving.
     pub fn subscribe_progress(&self) -> tokio::sync::broadcast::Receiver<Arc<WorkProgress>> {
+        let _state = self.entry.lock();
         self.entry
-            .lock()
-            .handle
-            .as_ref()
+            .root_handle()
             .expect("published handle")
             .subscribe_progress()
     }
@@ -120,8 +126,10 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        state.owner.as_ref()?;
-        state.effective_definition()
+        self.entry
+            .with_root_unit(|unit| unit.engine.as_ref().map(|_| ()))
+            .flatten()?;
+        self.entry.effective_definition(&state)
     }
 
     /// Name of the active model profile when switched to a named profile, or `None`.
@@ -130,8 +138,12 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        state.owner.as_ref()?;
-        state.current_model_override().and_then(|cfg| cfg.profile)
+        self.entry
+            .with_root_unit(|unit| unit.engine.as_ref().map(|_| ()))
+            .flatten()?;
+        self.entry
+            .current_model_override(&state)
+            .and_then(|cfg| cfg.profile)
     }
 
     /// Switch the active model, profile, protocol, gateway, or generation settings
@@ -169,12 +181,16 @@ impl ManagedSession {
                 .definition
                 .clone()
                 .ok_or(ApplicationError::InstanceGone)?;
-            let _ = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-            let slot = state
-                .runtime_model_slot
-                .as_ref()
-                .ok_or(ApplicationError::InstanceGone)?
-                .clone();
+            let slot = self
+                .entry
+                .with_root_unit(|unit| {
+                    unit.engine
+                        .as_ref()
+                        .and(unit.runtime_model_slot.as_ref())
+                        .cloned()
+                })
+                .flatten()
+                .ok_or(ApplicationError::InstanceGone)?;
             let current_override = slot.model_override();
             let current_effective_def = slot.effective_definition();
             let current_effective_override = SessionModelOverride::from_definition(
@@ -197,13 +213,14 @@ impl ManagedSession {
                 .get()
                 .map(|coord| coord.host.credentials_path())
                 .unwrap_or_else(|| slot.credentials_path());
+            let initial_generation = self.entry.version(&state).generation;
             (
                 base_def,
                 current_override,
                 current_effective_def,
                 slot,
                 credentials_path,
-                state.generation,
+                initial_generation,
             )
         };
 
@@ -217,7 +234,9 @@ impl ManagedSession {
         if state.closing.is_some() {
             return Err(ApplicationError::Closing);
         }
-        if state.generation != initial_generation || slot.model_override() != current_override {
+        if self.entry.version(&state).generation != initial_generation
+            || slot.model_override() != current_override
+        {
             return Err(ApplicationError::StaleMaterial);
         }
 
@@ -230,14 +249,15 @@ impl ManagedSession {
         let normalized_override = target.normalized_against(&base_def);
 
         let (candidate_to_commit, stripped_sealed_blocks) = if cross_model {
-            let mut candidate = state
-                .owner
-                .as_mut()
-                .expect("published owner")
-                .with_context(|context| {
-                    self.entry.cloned_snapshot();
-                    context.clone()
-                })?;
+            let mut candidate = self
+                .entry
+                .with_root_unit_mut(|unit| {
+                    unit.with_context(|context| {
+                        self.entry.cloned_snapshot();
+                        context.clone()
+                    })
+                })
+                .ok_or(ApplicationError::InstanceGone)??;
             let blocks = candidate.blocks();
             let stripped_count = blocks
                 .iter()
@@ -268,25 +288,27 @@ impl ManagedSession {
             (None, 0)
         };
 
-        let owner = state.owner.as_ref().expect("published owner");
-        if identity_changed {
-            *owner
-                .reasoning_effort_override()
-                .write()
-                .expect("reasoning_effort lock") = None;
-        }
-        slot.update(
-            normalized_override,
-            effective_def.clone(),
-            gateways.main,
-            gateways.summary.clone(),
-        );
-        if let Some(compaction) = owner.compaction() {
-            compaction.update_model_config(&effective_def, gateways.summary);
-        }
-        if cross_model || stripped_sealed_blocks > 0 {
-            owner.reset_prompt_usage();
-        }
+        self.entry.with_root_unit(|unit| {
+            let resources = unit.resources.as_ref().expect("published resources");
+            if identity_changed {
+                *resources
+                    .reasoning_effort_override()
+                    .write()
+                    .expect("reasoning_effort lock") = None;
+            }
+            slot.update(
+                normalized_override,
+                effective_def.clone(),
+                gateways.main,
+                gateways.summary.clone(),
+            );
+            if let Some(compaction) = resources.compaction() {
+                compaction.update_model_config(&effective_def, gateways.summary);
+            }
+            if cross_model || stripped_sealed_blocks > 0 {
+                resources.reset_prompt_usage();
+            }
+        });
 
         if let Some(candidate) = candidate_to_commit {
             self.commit_materials(&mut state, candidate)?;
@@ -342,7 +364,11 @@ impl ManagedSession {
                 .clone()
                 .unwrap_or_else(|| ApplicationError::Faulted("session is faulted".into())));
         }
-        if state.owner.is_none() {
+        if self
+            .entry
+            .with_root_unit(|unit| unit.engine.is_none())
+            .unwrap_or(true)
+        {
             return Err(ApplicationError::InstanceGone);
         }
         if state.forking > 0 {
@@ -357,7 +383,8 @@ impl ManagedSession {
         state.desired_title = Some(validated.clone());
         if prev_title != validated
             && state.persistent
-            && state.active.is_none()
+            && !self.entry.root_is_saving_work()
+            && self.entry.root_active_work().is_none()
             && state.pending.is_none()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
@@ -395,21 +422,24 @@ impl ManagedSession {
     /// Retained-work capacity and current use, for status displays.
     pub fn work_capacity(&self) -> Option<WorkCapacity> {
         let state = self.entry.lock();
-        let owner = state.owner.as_ref()?;
+        let used = self
+            .entry
+            .with_root_unit(|unit| unit.engine.as_ref().map(|e| e.retained_count()))
+            .flatten()?;
         let capacity = state
             .definition
             .as_ref()
             .map(|definition| definition.retained_work_capacity)?;
-        Some(WorkCapacity {
-            used: owner.retained_count(),
-            capacity,
-        })
+        Some(WorkCapacity { used, capacity })
     }
 
     /// Running compaction settings, when this session keeps history.
     pub fn compaction_settings(&self) -> Option<CompactionSettings> {
-        let state = self.entry.lock();
-        let runtime = state.owner.as_ref().and_then(|owner| owner.compaction())?;
+        let _state = self.entry.lock();
+        let runtime = self
+            .entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+            .flatten()?;
         let (auto_compact, compact_threshold) = runtime.settings();
         Some(CompactionSettings {
             auto_compact,
@@ -420,17 +450,24 @@ impl ManagedSession {
 
     /// Sorted snapshot of skills currently available in this open session.
     ///
-    /// Returns an empty vector after the session closes or if the owner is absent.
+    /// Returns an empty vector after the session closes or if the engine is absent.
     pub fn available_skills(&self) -> Vec<crate::skills::SkillEntry> {
         let state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Vec::new();
         }
-        let Some(owner) = state.owner.as_ref() else {
+        let has_engine = self
+            .entry
+            .with_root_unit(|unit| unit.engine.is_some())
+            .unwrap_or(false);
+        if !has_engine {
             return Vec::new();
-        };
-        let registry = owner.skill_registry();
-        let guard = registry.read().expect("skill registry lock");
+        }
+        let guard = self
+            .entry
+            .skill_registry
+            .read()
+            .expect("skill registry lock");
         guard.iter().cloned().collect()
     }
 

@@ -183,7 +183,7 @@ async fn all_resource_resolution_waiters_can_leave_and_original_opening_is_still
         while !*released {
             released = original.release.wait(released).unwrap();
         }
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             |_, _| async {
@@ -293,7 +293,7 @@ async fn concurrent_openers_share_assembly_and_conflicting_create_does_not_repla
         while !*released {
             released = original.release.wait(released).unwrap();
         }
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             |_, _| async {
@@ -355,7 +355,7 @@ async fn abandoned_persistent_open_reuses_original_instance_and_holds_writer() {
         while !*released {
             released = original.release.wait(released).unwrap();
         }
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             |_, _| async {
@@ -398,7 +398,7 @@ async fn opening_discard_before_initial_write_reports_not_submitted() {
         while !*released {
             released = original.release.wait(released).unwrap();
         }
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             |_, _| async {

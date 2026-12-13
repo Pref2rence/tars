@@ -11,7 +11,7 @@ fn install(host: &SessionHost, gateway: ScriptGateway, observer: Option<Arc<RunO
         let runner = runner.clone();
         let mut options = definition.run_options();
         options.observer = observer.clone();
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {

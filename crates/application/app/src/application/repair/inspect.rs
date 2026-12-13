@@ -288,10 +288,10 @@ pub(crate) fn admission_check_with_media(
 }
 
 pub(in crate::application) fn inspect_original_batch(
-    owner: &crate::session::Session,
+    engine: &crate::session::TurnEngine,
     work: &WorkRef,
 ) -> Result<OriginalBatchPreview, ApplicationError> {
-    Ok(owner.inspect_uncommitted(work, |standard, result, batch| {
+    Ok(engine.inspect_uncommitted(work, |standard, result, batch| {
         let adoption_error = super::plan::source_check(standard, result, batch).err();
         let warned = |entry: &causa::kernel::ToolCallEntry| {
             let (_, result) = entry.result()?;
@@ -477,22 +477,31 @@ impl ManagedSession {
         &self,
         work: Option<&WorkRef>,
     ) -> Result<RepairInspection, ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         if state.lifecycle == crate::application::Lifecycle::Closed {
             return Err(ApplicationError::Closed);
         }
         let version = self.entry.version(&state);
-        let definition = state.effective_definition().expect("published definition");
-        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
-        let history = owner.history_entries();
-        let artifacts = owner.compaction().and_then(|c| c.history());
-        let context = owner.with_context(|context| {
-            self.entry.cloned_snapshot();
-            context.clone()
-        })?;
-        let original = work
-            .map(|work| inspect_original_batch(owner, work))
-            .transpose()?;
+        let definition = self
+            .entry
+            .effective_definition(&state)
+            .expect("published definition");
+        let (context, history, artifacts, original) = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                let history = unit.history_entries();
+                let artifacts = unit.effective_history_store();
+                let context = unit.with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    context.clone()
+                })?;
+                let engine = unit.engine.as_ref().ok_or(ApplicationError::InstanceGone)?;
+                let original = work
+                    .map(|work| inspect_original_batch(engine, work))
+                    .transpose()?;
+                Ok::<_, ApplicationError>((context, history, artifacts, original))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         drop(state);
         let diagnosis = diagnose_with_media(
             &context,

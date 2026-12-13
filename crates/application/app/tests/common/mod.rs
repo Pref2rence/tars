@@ -91,9 +91,9 @@ pub fn runner(gateway: Arc<dyn ModelGateway>, tools: Vec<Arc<dyn Tool>>) -> Arc<
         Arc::new(ToolExecutor::new(tools, ToolExecutorOptions::default()).unwrap()),
     ))
 }
-pub fn simple_session(context: Context, capacity: usize, gateway: Arc<Gateway>) -> Session {
+pub fn simple_session(context: Context, capacity: usize, gateway: Arc<Gateway>) -> TurnEngine {
     let runner = runner(gateway, vec![]);
-    Session::new(
+    TurnEngine::new(
         "conversation".into(),
         context,
         move |_, _| {
@@ -120,7 +120,7 @@ pub fn completed(result: &WorkResult, text: &str) {
     };
     assert_eq!(final_output.response.text(), text);
 }
-pub fn context(session: &mut Session) -> Vec<ContextBlock> {
+pub fn context(session: &mut TurnEngine) -> Vec<ContextBlock> {
     session
         .with_context(|context| context.blocks().to_vec())
         .unwrap()

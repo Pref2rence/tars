@@ -20,7 +20,7 @@ async fn managed_session_reports_an_injected_unavailable_command_status() {
     *host.inner.assemble.lock().unwrap() = Some(Arc::new(move |definition, id, context| {
         let runner = runner.clone();
         let options = definition.run_options();
-        let session = Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {
@@ -29,19 +29,24 @@ async fn managed_session_reports_an_injected_unavailable_command_status() {
                 async move { Ok((runner, options)) }
             },
             definition.session_config(),
-        );
-        Ok(session.with_command_status(SandboxStatus::Unavailable(
-            tars_sandbox::test_support::unavailable(
-                BackendId::UNAVAILABLE,
-                "no backend for this platform",
-            ),
-        )))
+        ))
     }));
 
     let session = host
         .create(PreparedCreate::transient(definition(), Context::default()))
         .await
         .unwrap();
+    session.entry.with_root_unit_mut(|unit| {
+        unit.resources = Some(crate::assembly::AssembledAgentResources {
+            command_status: Some(SandboxStatus::Unavailable(
+                tars_sandbox::test_support::unavailable(
+                    BackendId::UNAVAILABLE,
+                    "no backend for this platform",
+                ),
+            )),
+            ..Default::default()
+        });
+    });
     let status = session.command_status().expect("command status");
     assert!(!status.is_available());
     assert_eq!(status.to_string(), "no backend for this platform");

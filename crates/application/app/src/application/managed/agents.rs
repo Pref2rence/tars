@@ -96,7 +96,11 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing {
                 return Err(ApplicationError::Closing);
             }
-            if state.owner.is_none() {
+            if !self
+                .entry
+                .with_root_unit(|unit| unit.engine.is_some())
+                .unwrap_or(false)
+            {
                 return Err(ApplicationError::InstanceGone);
             }
             self.entry

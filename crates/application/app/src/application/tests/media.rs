@@ -372,14 +372,11 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
 
     // Persist an MCP artifact:<uuid> into the session's HistoryStore and verify inspect succeeds with it.
     let history_store_for_check = {
-        let state = session.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .unwrap()
-            .compaction()
-            .unwrap()
-            .history()
+        let _state = session.entry.lock();
+        session
+            .entry
+            .with_root_unit(|unit| unit.effective_history_store())
+            .flatten()
             .unwrap()
     };
     let artifacts =

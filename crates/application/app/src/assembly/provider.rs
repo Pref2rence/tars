@@ -1,5 +1,6 @@
 //! Assemble frozen [`SessionDefinition`] and [`SessionResources`] into an [`AssembledSession`].
 
+use super::agent_resources::{AgentLifecycleSlots, AssembledAgentResources};
 pub(super) use super::gateway::AssemblyError;
 use super::gateway::build_protocol_gateways;
 #[cfg(test)]
@@ -11,15 +12,16 @@ use super::workspace_binding::{BoundWorkspaceTools, bind_workspace_tools};
 use crate::compact::estimate::UsageTracker;
 use crate::compact::{CompactionRuntime, ProtectedInputs};
 use crate::definition::{SessionDefinition, SessionDefinitionRuntimeExt};
-use crate::session::Session;
+use crate::session::TurnEngine;
 use causa::kernel::{Context, ToolBatchProcessor};
 use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnRunner};
 use std::sync::Arc;
 use tars_kernel::ids::ConversationId;
 
-/// Assembled session owner paired with its application-level permission hub and model slot.
+/// Assembled single-agent turn engine paired with its runtime resources, permission hub, and model slot.
 pub(crate) struct AssembledSession {
-    pub(crate) session: Session,
+    pub(crate) engine: TurnEngine,
+    pub(crate) resources: AssembledAgentResources,
     pub(crate) permissions: Arc<crate::permission::PermissionHub>,
     pub(crate) runtime_model_slot: Arc<RuntimeModelSlot>,
 }
@@ -328,7 +330,14 @@ pub(crate) fn assemble(
         Some(effective_agent_id),
     ));
     let reminder_for_work = reminder_runtime.clone();
-    let session = Session::new_with_tools(
+    let lifecycle_slots = Arc::new(AgentLifecycleSlots::default());
+    lifecycle_slots.set_reminder_runtime(reminder_runtime);
+    if let Some(runtime) = &compaction {
+        lifecycle_slots.set_compaction(runtime.clone());
+    } else if let Some(protected) = transient_protected {
+        lifecycle_slots.set_protected_inputs(protected);
+    }
+    let engine = TurnEngine::new_with_tools(
         conversation_id,
         context,
         move |work, _control, reporter| {
@@ -556,44 +565,29 @@ pub(crate) fn assemble(
         definition.session_config(),
     )
     .allow_builtin_repair()
-    .with_approval_origin_slot(approval_origin_slot)
+    .with_lifecycle_hook(lifecycle_slots.clone())
     .with_preview_reset_slot(preview_reset_slot)
-    .with_skills(skill_registry, loaded_skills)
-    .with_discovered_instruction_dirs(discovered_instruction_dirs)
-    .with_reasoning_effort_override(reasoning_effort_slot)
-    .with_reminder_runtime(reminder_runtime)
-    .with_usage_tracker(usage);
-    let session = match mcp {
-        Some(mcp) => session.with_mcp(mcp),
-        None => session,
-    };
-    let session = match command_status {
-        Some(status) => session.with_command_status(status),
-        None => session,
-    };
-    let session = match command_runtime_for_session {
-        Some(runtime) => session.with_command_runtime(runtime),
-        None => session,
-    };
-    let session = match compaction {
-        Some(runtime) => session.with_compaction(runtime),
-        None => match transient_protected {
-            Some(protected) => session.with_protected_inputs(protected),
-            None => session,
-        },
-    };
-    let session = session.with_usage(usage_hub);
+    .with_usage(usage_hub);
 
-    let mut session = session;
-    session.workspace_tools = tools_for_session;
-    #[cfg(test)]
-    {
-        session.test_before_processors = test_processors;
-        session.test_after_prepare_hook = test_after_prepare_hook;
-    }
+    let resources = AssembledAgentResources {
+        lifecycle_slots,
+        mcp,
+        command_status,
+        command_runtime: command_runtime_for_session,
+        loaded_skills,
+        reasoning_effort_override: reasoning_effort_slot,
+        usage_tracker: Some(usage),
+        approval_origin_slot: Some(approval_origin_slot),
+        workspace_tools: tools_for_session,
+        #[cfg(test)]
+        test_before_processors: test_processors,
+        #[cfg(test)]
+        test_after_prepare_hook,
+    };
 
     Ok(AssembledSession {
-        session,
+        engine,
+        resources,
         permissions,
         runtime_model_slot,
     })

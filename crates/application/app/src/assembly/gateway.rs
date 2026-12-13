@@ -126,11 +126,11 @@ pub(crate) fn build_protocol_gateways(
 ) -> Result<ProtocolGateways, AssemblyError> {
     #[cfg(test)]
     let (main_innermost_gateway, summary_innermost_gateway) = if let Some(gateway) =
-        gateway_override
+        test_gateway_resolver.and_then(|resolver| resolver(definition))
     {
-        (gateway.clone(), gateway.clone())
-    } else if let Some(gateway) = test_gateway_resolver.and_then(|resolver| resolver(definition)) {
         (gateway.clone(), gateway)
+    } else if let Some(gateway) = gateway_override {
+        (gateway.clone(), gateway.clone())
     } else {
         let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
             Arc::new(crate::media::MediaVaultResolver((*vault).clone())) as Arc<dyn MediaResolver>
@@ -303,11 +303,11 @@ pub(crate) fn assemble_with_runner(
     conversation_id: tars_kernel::ids::ConversationId,
     context: causa::kernel::Context,
     runner: Arc<TurnRunner>,
-) -> crate::session::Session {
+) -> crate::session::TurnEngine {
     use crate::definition::SessionDefinitionRuntimeExt;
 
     let options = definition.run_options();
-    crate::session::Session::new(
+    crate::session::TurnEngine::new(
         conversation_id,
         context,
         move |_, _| {

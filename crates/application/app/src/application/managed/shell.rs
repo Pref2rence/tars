@@ -65,18 +65,29 @@ impl ManagedSession {
             if state.closing.is_some() {
                 return Err(ApplicationError::Closing);
             }
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            let existing = self
+                .entry
+                .with_root_unit(|unit| {
+                    unit.engine.as_ref()?;
+                    Some(
+                        unit.resources
+                            .as_ref()
+                            .and_then(|r| r.command_runtime())
+                            .or_else(|| {
+                                self.entry
+                                    .on_demand_command_runtime
+                                    .lock()
+                                    .expect("on-demand command runtime lock")
+                                    .clone()
+                            }),
+                    )
+                })
+                .flatten()
+                .ok_or(ApplicationError::InstanceGone)?;
             let definition = state
                 .definition
                 .clone()
                 .ok_or(ApplicationError::InstanceGone)?;
-            let existing = owner.command_runtime().or_else(|| {
-                self.entry
-                    .on_demand_command_runtime
-                    .lock()
-                    .expect("on-demand command runtime lock")
-                    .clone()
-            });
             let storage = self
                 .entry
                 .store
@@ -304,14 +315,25 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing || state.closing.is_some() {
                 return Err(ApplicationError::Closing);
             }
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-            let runtime = owner.command_runtime().or_else(|| {
-                self.entry
-                    .on_demand_command_runtime
-                    .lock()
-                    .expect("on-demand command runtime lock")
-                    .clone()
-            });
+            let runtime = self
+                .entry
+                .with_root_unit(|unit| {
+                    unit.engine.as_ref()?;
+                    Some(
+                        unit.resources
+                            .as_ref()
+                            .and_then(|r| r.command_runtime())
+                            .or_else(|| {
+                                self.entry
+                                    .on_demand_command_runtime
+                                    .lock()
+                                    .expect("on-demand command runtime lock")
+                                    .clone()
+                            }),
+                    )
+                })
+                .flatten()
+                .ok_or(ApplicationError::InstanceGone)?;
             (runtime, self.entry.background_shells.clone())
         };
         let Some(runtime) = runtime else {
@@ -328,7 +350,11 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed);
         }
-        if state.owner.is_none() {
+        if !self
+            .entry
+            .with_root_unit(|unit| unit.engine.is_some())
+            .unwrap_or(false)
+        {
             return Err(ApplicationError::InstanceGone);
         }
         Ok(self.entry.background_shells.list())
@@ -347,7 +373,11 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing || state.closing.is_some() {
                 return Err(ApplicationError::Closing);
             }
-            if state.owner.is_none() {
+            if !self
+                .entry
+                .with_root_unit(|unit| unit.engine.is_some())
+                .unwrap_or(false)
+            {
                 return Err(ApplicationError::InstanceGone);
             }
             self.entry.background_shells.clone()
@@ -386,9 +416,9 @@ impl ManagedSession {
     /// suppressing pending idle wakeups to prevent zombie turns.
     pub fn cancel_all_active(&self) {
         let (handle, active, coord_cancel) = {
-            let entry_state = self.entry.lock();
-            let handle = entry_state.handle.clone();
-            let active = entry_state.active.clone();
+            let _entry_state = self.entry.lock();
+            let handle = self.entry.root_handle();
+            let active = self.entry.root_active_work();
             let coord_cancel = self
                 .entry
                 .coordinator
@@ -408,17 +438,11 @@ impl ManagedSession {
     /// in-flight admission, or eligible idle wakeup is still active (as opposed to only
     /// persistence/saving remaining).
     pub fn has_active_execution(&self) -> bool {
-        let mut entry_state = self.entry.lock();
-        if entry_state.active.is_some()
-            && entry_state.pending.is_none()
-            && entry_state.fault.is_none()
-        {
-            return true;
-        }
+        let entry_state = self.entry.lock();
         self.entry
             .coordinator
             .get()
-            .is_some_and(|coord| coord.has_active_execution_with_entry(&mut entry_state))
+            .is_some_and(|coord| coord.has_active_execution_with_entry(&entry_state))
     }
 
     /// Wait with zero polling until root execution, persistence, all `Finite` background
@@ -431,7 +455,10 @@ impl ManagedSession {
     pub async fn wait_settled(&self) -> Result<Option<WorkRef>, ApplicationError> {
         let (start_seq, had_initial_active) = {
             let entry_state = self.entry.lock();
-            (entry_state.root_work_seq, entry_state.active.is_some())
+            (
+                entry_state.root_work_seq,
+                self.entry.root_active_work().is_some(),
+            )
         };
         self.wait_settled_with(|entry_state| {
             if entry_state.root_work_seq > start_seq || had_initial_active {
@@ -479,18 +506,16 @@ impl ManagedSession {
             }
 
             {
-                let mut entry_state = self.entry.lock();
+                let entry_state = self.entry.lock();
                 if let Some(error) = &entry_state.fault {
                     return Err(error.clone());
                 }
                 if let SaveStatus::SaveBlocked { error, .. } = &entry_state.save {
                     return Err(ApplicationError::SaveBlocked(error.clone()));
                 }
-                let root_settled = entry_state.active.is_none()
-                    && entry_state.pending.is_none()
-                    && !entry_state.save_requested;
+                let root_settled = entry_state.pending.is_none() && !entry_state.save_requested;
                 let coord_settled = match coord {
-                    Some(c) => c.check_settled_with_entry(&mut entry_state)?,
+                    Some(c) => c.check_settled_with_entry(&entry_state)?,
                     None => true,
                 };
                 if matches!(

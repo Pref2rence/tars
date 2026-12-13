@@ -4,7 +4,7 @@ use causa::kernel::{Context, ContextBlock, ToolBatch};
 use std::sync::Arc;
 use std::time::Duration;
 use tars_app::session::{
-    Session, SessionError, SubmitRejection, SubmitRequest, WorkRef, WorkResult, WorkState,
+    SessionError, SubmitRejection, SubmitRequest, TurnEngine, WorkRef, WorkResult, WorkState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -26,7 +26,7 @@ pub struct RunReport {
 /// Other handles must not submit work concurrently; multi-work entry points should
 /// drive Session directly. Materials are the snapshot taken after shutdown.
 pub async fn run_once(
-    mut session: Session,
+    mut session: TurnEngine,
     blocks: Vec<ContextBlock>,
     cancellation: CancellationToken,
 ) -> Result<RunReport, SubmitRejection> {

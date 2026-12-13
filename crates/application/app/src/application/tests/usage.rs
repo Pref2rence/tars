@@ -298,7 +298,7 @@ fn assembly_held_for_second_work(host: &SessionHost, entered: Arc<Notify>) {
         let entered = entered.clone();
         let options = definition.run_options();
         let works = Arc::new(AtomicUsize::new(0));
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {

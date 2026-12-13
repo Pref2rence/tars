@@ -309,7 +309,7 @@ fn a_failed_probe_binds_the_session_with_an_unavailable_status() {
     let error = crate::sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
     let resources = crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
         .with_test_command_sandbox(Err(error));
-    let session = assemble(
+    let resources = assemble(
         &chosen,
         "id".into(),
         Context::default(),
@@ -319,8 +319,8 @@ fn a_failed_probe_binds_the_session_with_an_unavailable_status() {
         false,
     )
     .expect("a failed probe binds the tool with the session still open")
-    .session;
-    let status = session.command_status().expect("command status");
+    .resources;
+    let status = resources.command_status().expect("command status");
     assert!(!status.is_available(), "{status}");
     assert!(status.to_string().contains("probe failed"), "{status}");
     assert!(
@@ -377,7 +377,7 @@ async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
     let error = crate::sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
     let resources = crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
         .with_test_search_sandbox(Err(error));
-    let session = assemble(
+    let resources = assemble(
         &chosen,
         "id".into(),
         Context::default(),
@@ -387,8 +387,8 @@ async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
         false,
     )
     .expect("a failed search probe must not close the session")
-    .session;
-    let shared = session.workspace_tools().expect("workspace tools");
+    .resources;
+    let shared = resources.workspace_tools().expect("workspace tools");
     let invocation = search_call(serde_json::json!({"path": ".", "query": "needle"}));
     let tool = shared
         .bind_for_test(

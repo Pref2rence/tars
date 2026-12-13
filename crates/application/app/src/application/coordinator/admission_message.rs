@@ -76,10 +76,10 @@ impl SessionCoordinator {
         let counts_as_child = req.target_agent_id != self.entry_agent_id;
         let (depth, root_turn_id, effective_timeout_secs, created_at_ms) = {
             let entry_state = entry.lock();
-            let entry_live_mode = entry_state
-                .permissions
-                .as_ref()
-                .map(|p| p.get().0)
+            let mut state = self.state.lock().expect("coord lock");
+            let entry_unit = state.agents.get(&self.entry_agent_id);
+            let entry_live_mode = entry_unit
+                .and_then(|u| u.permissions.as_ref().map(|p| p.get().0))
                 .or_else(|| {
                     entry_state
                         .definition
@@ -87,7 +87,22 @@ impl SessionCoordinator {
                         .map(|d| d.initial_permission_mode())
                 })
                 .unwrap_or(PermissionMode::Ask);
-            let mut state = self.state.lock().expect("coord lock");
+            let entry_effective_def = entry_unit
+                .and_then(|u| {
+                    u.runtime_model_slot
+                        .as_ref()
+                        .map(|s| s.effective_definition())
+                })
+                .or_else(|| {
+                    entry_state.definition.as_ref().map(|def| {
+                        def.with_model_override(
+                            entry_state
+                                .saved_model_override
+                                .as_ref()
+                                .and_then(|o| o.as_ref()),
+                        )
+                    })
+                });
 
             // Ancestor cycle detection.
             if req.target_agent_id == self.entry_agent_id {
@@ -179,9 +194,7 @@ impl SessionCoordinator {
 
             // Capability compatibility check: caller's capabilities must cover target's.
             let caller_def = if req.caller_agent_id == self.entry_agent_id {
-                entry_state
-                    .effective_definition()
-                    .unwrap_or_else(|| caller_unit.descriptor.definition.clone())
+                entry_effective_def.unwrap_or_else(|| caller_unit.descriptor.definition.clone())
             } else {
                 caller_unit.descriptor.definition.clone()
             };

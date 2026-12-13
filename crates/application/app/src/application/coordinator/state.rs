@@ -1,9 +1,8 @@
 use super::directory::AgentDirectory;
 use super::types::*;
-use crate::application::agent::{AgentSnapshot, AgentUnit};
+use crate::application::agent::AgentUnit;
 use crate::application::entry::Entry;
 use crate::application::host::HostInner;
-use crate::application::repair;
 use crate::events::{
     BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
     OnParentComplete, OperationExecutionMode, OperationStatus, SessionBus, WakePolicy,
@@ -11,7 +10,6 @@ use crate::events::{
 use crate::permission::ApprovalsHub;
 use crate::store::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
 use crate::tools::BackgroundShellRegistry;
-use crate::usage::SessionUsage;
 use causa::kernel::{CancellationToken, TurnId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicBool;
@@ -261,72 +259,23 @@ pub(crate) struct SessionCoordinator {
 
 pub(super) type InboxDrainHandleSnapshot = crate::events::InboxDrainHandle;
 
-pub(super) struct EntryLiveSummary {
-    generation: u64,
-    material_revision: Option<u64>,
-    active_operation_id: Option<String>,
-    usage: Option<SessionUsage>,
-}
-
-impl EntryLiveSummary {
-    pub(super) fn from_state(state: &crate::application::entry::State) -> Self {
-        Self {
-            generation: state.generation,
-            material_revision: state.revision,
-            active_operation_id: state.active.as_ref().map(|w| w.turn_id.0.clone()),
-            usage: state.owner.as_ref().map(|o| o.session_usage()),
-        }
-    }
-
-    pub(super) fn apply_to_snapshot(&self, snap: &mut AgentSnapshot) {
-        snap.generation = self.generation;
-        if let Some(rev) = self.material_revision {
-            snap.material_revision = rev;
-        }
-        if let Some(active_id) = &self.active_operation_id {
-            snap.active_operation_id = Some(active_id.clone());
-        }
-        if let Some(usage) = &self.usage {
-            snap.usage = *usage;
-        }
-    }
-}
-
 pub(super) fn passes_agent_guards(
     agent_id: &str,
     entry_agent_id: &str,
     unit: &AgentUnit,
-    entry_state: &mut crate::application::entry::State,
-    entry_media_vault: Option<&crate::media::MediaVault>,
+    entry_state: &crate::application::entry::State,
 ) -> bool {
     if !unit.is_idle_for_wakeup() || unit.assembly_error.is_some() {
         return false;
     }
-    if agent_id == entry_agent_id {
-        if entry_state.active.is_some()
+    if agent_id == entry_agent_id
+        && (unit.engine.is_none()
             || entry_state.pending.is_some()
             || entry_state.save_requested
             || entry_state.compacting
-            || entry_state.forking > 0
-        {
-            return false;
-        }
-        let Some(owner) = entry_state.owner.as_mut() else {
-            return false;
-        };
-        let history = owner.history_entries();
-        let artifacts = owner.compaction().and_then(|c| c.history());
-        let ready = owner
-            .with_context(|ctx| {
-                repair::admission_check_with_media(
-                    ctx,
-                    &history,
-                    artifacts.as_deref(),
-                    entry_media_vault,
-                )
-            })
-            .is_ok_and(|res| res.is_ok());
-        return ready;
+            || entry_state.forking > 0)
+    {
+        return false;
     }
     !unit.needs_repair()
 }

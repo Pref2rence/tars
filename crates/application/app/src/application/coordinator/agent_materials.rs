@@ -39,11 +39,8 @@ impl SessionCoordinator {
             };
             let snap = managed.read_materials()?;
             let history_store = entry
-                .lock()
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
-                .and_then(|runtime| runtime.history());
+                .with_root_unit(|unit| unit.effective_history_store())
+                .flatten();
             return Ok((
                 AgentMaterialSnapshot {
                     version: AgentMaterialVersion {
@@ -73,12 +70,7 @@ impl SessionCoordinator {
                 active_operation_id: active_op.clone(),
             });
         }
-        let owner_history = unit
-            .owner
-            .as_ref()
-            .and_then(|o| o.compaction())
-            .and_then(|c| c.history());
-        let history_store = owner_history.or_else(|| unit.history_store.clone());
+        let history_store = unit.effective_history_store();
         Ok((
             AgentMaterialSnapshot {
                 version: AgentMaterialVersion {
@@ -162,8 +154,8 @@ impl SessionCoordinator {
                 .generation
                 .checked_add(1)
                 .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
-            if let Some(owner) = &mut unit.owner {
-                owner.with_context(|ctx| *ctx = candidate.clone())?;
+            if let Some(engine) = &mut unit.engine {
+                engine.with_context(|ctx| *ctx = candidate.clone())?;
             }
             unit.context = candidate.clone();
             unit.generation = next_gen;
@@ -253,20 +245,15 @@ impl SessionCoordinator {
             agent_id: agent_id.to_owned(),
             generation: unit.generation,
         };
-        let original = match (work, &unit.owner) {
-            (Some(work), Some(owner)) => Some(repair::inspect_original_batch(owner, work)?),
+        let original = match (work, &unit.engine) {
+            (Some(work), Some(engine)) => Some(repair::inspect_original_batch(engine, work)?),
             _ => None,
         };
-        let owner_history = unit
-            .owner
-            .as_ref()
-            .and_then(|o| o.compaction())
-            .and_then(|c| c.history());
-        let artifacts = owner_history.as_deref().or(unit.history_store.as_deref());
+        let artifacts = unit.effective_history_store();
         let diagnosis = repair::diagnose_with_media(
             &unit.context,
             &unit.history,
-            artifacts,
+            artifacts.as_deref(),
             Some(&unit.media_vault),
             &unit.descriptor.definition,
         );
@@ -328,20 +315,15 @@ impl SessionCoordinator {
             agent_id: agent_id.to_owned(),
             generation: unit.generation,
         };
-        let claims_revision = unit.owner.as_ref().map_or(0, |o| o.claims_revision());
-        let owner_history = unit
-            .owner
-            .as_ref()
-            .and_then(|o| o.compaction())
-            .and_then(|c| c.history());
-        let artifacts = owner_history.as_deref().or(unit.history_store.as_deref());
+        let claims_revision = unit.engine.as_ref().map_or(0, |e| e.claims_revision());
+        let artifacts = unit.effective_history_store();
         let built = repair::build_repair_plan(
             &unit.context,
             &unit.history,
-            artifacts,
+            artifacts.as_deref(),
             Some(&unit.media_vault),
             &unit.descriptor.definition,
-            unit.owner.as_ref(),
+            unit.engine.as_ref(),
             &mode,
         )?;
         Ok(AgentRepairPlan::new(
@@ -410,16 +392,16 @@ impl SessionCoordinator {
                     active_operation_id: "saving_or_compacting".to_owned(),
                 });
             }
-            let claims_rev = unit.owner.as_ref().map_or(0, |o| o.claims_revision());
+            let claims_rev = unit.engine.as_ref().map_or(0, |e| e.claims_revision());
             if plan.claims_revision != claims_rev {
                 return Err(crate::application::RepairError::StaleEvidence.into());
             }
             if let RepairMode::AdoptOriginal(work) = &plan.mode {
-                let owner = unit
-                    .owner
+                let engine = unit
+                    .engine
                     .as_ref()
                     .ok_or(crate::application::RepairError::OriginalUnavailable)?;
-                owner.inspect_uncommitted(work, repair::source_check)??;
+                engine.inspect_uncommitted(work, repair::source_check)??;
             }
             let next_gen = unit
                 .generation
@@ -431,8 +413,8 @@ impl SessionCoordinator {
                 .media_vault
                 .snapshot_blobs_for_refs(&media_refs)
                 .map_err(ApplicationError::from)?;
-            if let Some(owner) = &mut unit.owner {
-                owner.with_context(|ctx| *ctx = candidate.clone())?;
+            if let Some(engine) = &mut unit.engine {
+                engine.with_context(|ctx| *ctx = candidate.clone())?;
             }
             unit.context = candidate.clone();
             unit.generation = next_gen;

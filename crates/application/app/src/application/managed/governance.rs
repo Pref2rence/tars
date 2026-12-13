@@ -9,11 +9,14 @@ impl ManagedSession {
     /// Returns an empty list for instances without an MCP runtime and for an
     /// instance whose session is already closed.
     pub fn mcp_status(&self) -> Vec<crate::McpServerStatus> {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .map_or_else(Vec::new, |owner| owner.mcp_status())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.mcp_status())
+            })
+            .unwrap_or_default()
     }
 
     /// Reconnect one configured or trusted workspace MCP server in this open session
@@ -30,10 +33,22 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing {
                 return Err(ApplicationError::Closing);
             }
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-            let mcp = owner.mcp().ok_or_else(|| {
-                ApplicationError::Mcp("MCP runtime is not available for this session".into())
-            })?;
+            let mcp = self
+                .entry
+                .with_root_unit(|unit| {
+                    if unit.engine.is_none() {
+                        return Err(ApplicationError::InstanceGone);
+                    }
+                    unit.resources
+                        .as_ref()
+                        .and_then(|r| r.mcp())
+                        .ok_or_else(|| {
+                            ApplicationError::Mcp(
+                                "MCP runtime is not available for this session".into(),
+                            )
+                        })
+                })
+                .ok_or(ApplicationError::InstanceGone)??;
             let workspace_root = state
                 .definition
                 .as_ref()
@@ -60,10 +75,22 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing {
                 return Err(ApplicationError::Closing);
             }
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-            let mcp = owner.mcp().ok_or_else(|| {
-                ApplicationError::Mcp("MCP runtime is not available for this session".into())
-            })?;
+            let mcp = self
+                .entry
+                .with_root_unit(|unit| {
+                    if unit.engine.is_none() {
+                        return Err(ApplicationError::InstanceGone);
+                    }
+                    unit.resources
+                        .as_ref()
+                        .and_then(|r| r.mcp())
+                        .ok_or_else(|| {
+                            ApplicationError::Mcp(
+                                "MCP runtime is not available for this session".into(),
+                            )
+                        })
+                })
+                .ok_or(ApplicationError::InstanceGone)??;
             let workspace_root = state
                 .definition
                 .as_ref()
@@ -81,11 +108,10 @@ impl ManagedSession {
     /// whose session is already closed, and for test fixtures. The status is
     /// frozen at assembly; it does not change while the instance stays open.
     pub fn command_status(&self) -> Option<crate::sandbox::SandboxStatus> {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.command_status())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.command_status()))
+            .flatten()
     }
 
     /// Change the instance's active permission mode, incrementing revision on actual change.
@@ -109,23 +135,29 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closing {
             return Err(ApplicationError::Closing);
         }
-        if state.owner.is_none() {
-            return Err(ApplicationError::InstanceGone);
-        }
-        if state.forking > 0 {
-            return Err(ApplicationError::ForkNotReady(
-                "session is currently being forked".into(),
-            ));
-        }
-        let permissions = state
-            .permissions
-            .as_ref()
-            .ok_or(ApplicationError::PermissionUnavailable)?;
-        let prev_mode = permissions.get().0;
-        let (new_mode, rev) = permissions.set(mode);
+        let (prev_mode, new_mode, rev, has_active_work) = self
+            .entry
+            .with_root_unit(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                if state.forking > 0 {
+                    return Err(ApplicationError::ForkNotReady(
+                        "session is currently being forked".into(),
+                    ));
+                }
+                let permissions = unit
+                    .permissions
+                    .as_ref()
+                    .ok_or(ApplicationError::PermissionUnavailable)?;
+                let prev_mode = permissions.get().0;
+                let (new_mode, rev) = permissions.set(mode);
+                Ok((prev_mode, new_mode, rev, unit.active_work.is_some()))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         if prev_mode != new_mode
             && state.persistent
-            && state.active.is_none()
+            && !has_active_work
             && state.pending.is_none()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
@@ -143,14 +175,14 @@ impl ManagedSession {
     /// any previously connected receiver. For instances assembled without permission
     /// state (such as test fixtures), this returns an immediately closed receiver.
     pub fn connect_approvals(&self) -> crate::permission::ApprovalReceiver {
-        let state = self.entry.lock();
-        state.permissions.as_ref().map_or_else(
-            || {
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.connect_approvals()))
+            .flatten()
+            .unwrap_or_else(|| {
                 let (_, rx) = tokio::sync::mpsc::channel(1);
                 rx
-            },
-            |p| p.connect_approvals(),
-        )
+            })
     }
 
     /// Connect the instance's clarification channel receiver for `ask_user` prompts.
@@ -159,14 +191,18 @@ impl ManagedSession {
     /// any previously connected receiver. For instances assembled without permission
     /// state (such as test fixtures), this returns an immediately closed receiver.
     pub fn connect_clarifications(&self) -> crate::permission::ClarificationReceiver {
-        let state = self.entry.lock();
-        state.permissions.as_ref().map_or_else(
-            || {
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.permissions
+                    .as_ref()
+                    .map(|p| p.connect_clarifications())
+            })
+            .flatten()
+            .unwrap_or_else(|| {
                 let (_, rx) = tokio::sync::mpsc::channel(1);
                 rx
-            },
-            |p| p.connect_clarifications(),
-        )
+            })
     }
 
     /// Whether the workspace `.tars/permissions.toml` file is trusted (also `true`
@@ -203,13 +239,11 @@ impl ManagedSession {
 
     /// Snapshot of the currently active three-layer command permission rules.
     pub fn command_rules_snapshot(&self) -> crate::permission::CommandRuleSet {
-        let state = self.entry.lock();
-        state
-            .permissions
-            .as_ref()
-            .map_or_else(crate::permission::CommandRuleSet::new, |p| {
-                p.command_rules()
-            })
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.command_rules()))
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// Remove an in-memory session command rule by 0-based index.
@@ -224,14 +258,18 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closing {
             return Err(ApplicationError::Closing);
         }
-        if state.owner.is_none() {
-            return Err(ApplicationError::InstanceGone);
-        }
-        let permissions = state
-            .permissions
-            .as_ref()
-            .ok_or(ApplicationError::PermissionUnavailable)?;
-        Ok(permissions.remove_session_rule(index))
+        self.entry
+            .with_root_unit(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let permissions = unit
+                    .permissions
+                    .as_ref()
+                    .ok_or(ApplicationError::PermissionUnavailable)?;
+                Ok(permissions.remove_session_rule(index))
+            })
+            .ok_or(ApplicationError::InstanceGone)?
     }
 
     /// Clear all in-memory session command rules, returning the number of rules cleared.
@@ -243,14 +281,18 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closing {
             return Err(ApplicationError::Closing);
         }
-        if state.owner.is_none() {
-            return Err(ApplicationError::InstanceGone);
-        }
-        let permissions = state
-            .permissions
-            .as_ref()
-            .ok_or(ApplicationError::PermissionUnavailable)?;
-        Ok(permissions.clear_session_rules())
+        self.entry
+            .with_root_unit(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let permissions = unit
+                    .permissions
+                    .as_ref()
+                    .ok_or(ApplicationError::PermissionUnavailable)?;
+                Ok(permissions.clear_session_rules())
+            })
+            .ok_or(ApplicationError::InstanceGone)?
     }
 
     /// Trust the workspace `.tars/permissions.toml` snapshot captured when this
@@ -299,17 +341,22 @@ impl ManagedSession {
         if state.open_report.workspace_rules.trusted {
             return Ok(0);
         }
-        if state.owner.is_none() {
-            return Err(ApplicationError::InstanceGone);
-        }
         let activated = snapshot
             .rules
             .iter()
             .filter(|rule| rule.decision == crate::permission::RuleDecision::Allow)
             .count();
-        if let Some(permissions) = &state.permissions {
-            permissions.trust_workspace_rules(snapshot.rules, snapshot.raw_text);
-        }
+        self.entry
+            .with_root_unit(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                if let Some(permissions) = &unit.permissions {
+                    permissions.trust_workspace_rules(snapshot.rules, snapshot.raw_text);
+                }
+                Ok(())
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         state.open_report.workspace_rules.allow_rules.clear();
         state.open_report.workspace_rules.previous_trusted_text = None;
         state.open_report.workspace_rules.diff = None;
@@ -363,7 +410,11 @@ impl ManagedSession {
         if state.open_report.workspace_agents.trusted {
             return Ok(0);
         }
-        if state.owner.is_none() {
+        if !self
+            .entry
+            .with_root_unit(|unit| unit.engine.is_some())
+            .unwrap_or(false)
+        {
             return Err(ApplicationError::InstanceGone);
         }
         let activated = snapshot.presets.len();
@@ -408,7 +459,13 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closing {
                 return Err(ApplicationError::Closing);
             }
-            let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
+            if !self
+                .entry
+                .with_root_unit(|unit| unit.engine.is_some())
+                .unwrap_or(false)
+            {
+                return Err(ApplicationError::InstanceGone);
+            }
             if !accept {
                 state.pending_workspace_mcp_prompt = None;
                 state.workspace_mcp_snapshot = None;
@@ -425,7 +482,10 @@ impl ManagedSession {
                 return Ok(Vec::new());
             }
             let snapshot = state.workspace_mcp_snapshot.clone();
-            let mcp = owner.mcp();
+            let mcp = self
+                .entry
+                .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.mcp()))
+                .flatten();
             (store, self.entry.io.clone(), snapshot, mcp)
         };
         let Some(snapshot) = snapshot else {
@@ -462,7 +522,11 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closing {
             return Err(ApplicationError::Closing);
         }
-        if state.owner.is_none() {
+        if !self
+            .entry
+            .with_root_unit(|unit| unit.engine.is_some())
+            .unwrap_or(false)
+        {
             return Err(ApplicationError::InstanceGone);
         }
         state.open_report.workspace_mcp.trusted = true;

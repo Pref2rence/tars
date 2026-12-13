@@ -129,7 +129,7 @@ async fn public_consumer_runs_tools_summarizes_replays_and_rebuilds_only_materia
             }
         }
     };
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::from_blocks(initial.clone()).unwrap(),
         assemble.clone(),
@@ -213,7 +213,7 @@ async fn public_consumer_runs_tools_summarizes_replays_and_rebuilds_only_materia
     material::save(&path, &saved).unwrap();
     let restored = material::load(&path).unwrap();
     assert_eq!(restored.blocks(), saved.blocks());
-    let mut rebuilt = Session::new("conversation".into(), restored, assemble, config(1));
+    let mut rebuilt = TurnEngine::new("conversation".into(), restored, assemble, config(1));
     let rebuilt_handle = rebuilt.handle();
     assert_eq!(context(&mut rebuilt), saved.blocks());
     for work in [&first.work, &second.work] {
@@ -312,7 +312,7 @@ async fn cancelled_batch_preserves_completed_unknown_pending_and_owner_takes_it_
     )
     .unwrap();
     let model = Arc::new(TurnRunner::new(gateway.clone(), Arc::new(executor)));
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {
@@ -388,7 +388,7 @@ async fn cancelled_batch_preserves_completed_unknown_pending_and_owner_takes_it_
 async fn forget_discards_unclaimed_batch_and_preserves_material_and_old_result() {
     let gateway = Gateway::new(vec![tool_output(&["echo"])]);
     let model = runner(gateway, vec![]);
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         move |_, _| {

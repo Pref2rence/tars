@@ -3,7 +3,7 @@ use super::types::*;
 use crate::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
 use crate::definition::{SessionDefinition, SessionModelOverride};
 use crate::events::ConsumedInboxEvents;
-use crate::session::{Session, SessionHandle, WorkRef};
+use crate::session::{SessionHandle, WorkRef};
 use crate::store::{PreparedCommit, SessionStore, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -65,6 +65,7 @@ pub(crate) struct Entry {
     pub save_retry_gate: tokio::sync::Mutex<()>,
     pub coordinator: OnceLock<Arc<SessionCoordinator>>,
     pub agent_registry: Arc<RwLock<AgentRegistry>>,
+    pub skill_registry: Arc<RwLock<crate::skills::SkillRegistry>>,
     pub model_profiles: Arc<BTreeMap<String, ModelProfile>>,
     pub media_vault: Arc<crate::media::MediaVault>,
     pub discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
@@ -82,18 +83,12 @@ pub(crate) struct State {
     pub prepared: Option<PreparedCreate>,
     pub definition: Option<SessionDefinition>,
     pub persistent: bool,
-    pub owner: Option<Session>,
-    pub permissions: Option<Arc<crate::permission::PermissionHub>>,
-    pub runtime_model_slot: Option<Arc<crate::assembly::RuntimeModelSlot>>,
-    pub handle: Option<SessionHandle>,
     pub writer: Option<Arc<Writer>>,
     pub revision: Option<u64>,
-    pub generation: u64,
     pub lifecycle: Lifecycle,
     pub save: SaveStatus,
     pub error: Option<ApplicationError>,
     pub fault: Option<ApplicationError>,
-    pub active: Option<WorkRef>,
     /// Monotonically incremented whenever a root work (user or reactive wakeup) is submitted.
     pub root_work_seq: u64,
     /// Most recent root [`WorkRef`] submitted to this session.
@@ -164,6 +159,7 @@ impl Entry {
             save_retry_gate: tokio::sync::Mutex::new(()),
             coordinator: OnceLock::new(),
             agent_registry: Arc::new(RwLock::new(AgentRegistry::new())),
+            skill_registry: Arc::new(RwLock::new(crate::skills::SkillRegistry::new())),
             model_profiles: Arc::new(model_profiles),
             media_vault: Arc::new(crate::media::MediaVault::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
@@ -174,13 +170,8 @@ impl Entry {
                 definition: prepared.as_ref().map(|p| p.definition.clone()),
                 prepared,
                 persistent,
-                owner: None,
-                permissions: None,
-                runtime_model_slot: None,
-                handle: None,
                 writer: None,
                 revision: None,
-                generation: 0,
                 lifecycle: Lifecycle::Opening,
                 save: if persistent {
                     SaveStatus::Dirty {
@@ -192,7 +183,6 @@ impl Entry {
                 },
                 error: None,
                 fault: None,
-                active: None,
                 root_work_seq: 0,
                 last_root_work: None,
                 compacting: false,
@@ -249,19 +239,67 @@ impl Entry {
             }
         }
     }
-    pub fn version(&self, state: &State) -> MaterialVersion {
+    /// Access the authoritative root [`AgentUnit`](super::agent::AgentUnit) under `Coordinator::state`.
+    ///
+    /// Callers holding `Entry::state` may invoke this safely (`Entry -> Coordinator` lock order).
+    pub(crate) fn with_root_unit<R>(
+        &self,
+        f: impl FnOnce(&super::agent::AgentUnit) -> R,
+    ) -> Option<R> {
+        self.coordinator
+            .get()
+            .and_then(|coord| coord.with_entry_unit(f))
+    }
+
+    /// Mutate the authoritative root [`AgentUnit`](super::agent::AgentUnit) under `Coordinator::state`.
+    ///
+    /// Callers holding `Entry::state` may invoke this safely (`Entry -> Coordinator` lock order).
+    pub(crate) fn with_root_unit_mut<R>(
+        &self,
+        f: impl FnOnce(&mut super::agent::AgentUnit) -> R,
+    ) -> Option<R> {
+        self.coordinator
+            .get()
+            .and_then(|coord| coord.with_entry_unit_mut(f))
+    }
+
+    pub(crate) fn root_handle(&self) -> Option<SessionHandle> {
+        self.with_root_unit(|unit| unit.handle.clone()).flatten()
+    }
+
+    pub(crate) fn root_active_work(&self) -> Option<WorkRef> {
+        self.with_root_unit(|unit| unit.active_work.clone())
+            .flatten()
+    }
+
+    pub(crate) fn root_is_saving_work(&self) -> bool {
+        self.with_root_unit(|unit| unit.saving).unwrap_or(false)
+    }
+
+    pub fn version(&self, _state: &State) -> MaterialVersion {
         MaterialVersion {
             target: self.target.clone(),
-            generation: state.generation,
+            generation: self.with_root_unit(|unit| unit.generation).unwrap_or(0),
         }
     }
     pub fn status(&self) -> SessionStatus {
         let state = self.lock();
+        let active_work = self
+            .with_root_unit(|unit| {
+                if unit.active_work.is_some() {
+                    unit.active_work.clone()
+                } else if unit.saving && state.pending.is_some() {
+                    state.last_root_work.clone()
+                } else {
+                    None
+                }
+            })
+            .flatten();
         SessionStatus {
             target: self.target.clone(),
             lifecycle: state.lifecycle,
             save: state.save.clone(),
-            active_work: state.active.clone(),
+            active_work,
             error: state.error.clone(),
         }
     }
@@ -297,11 +335,14 @@ impl Entry {
             }
             Lifecycle::Open => {}
         }
+        let (active_work, handle) = self
+            .with_root_unit(|unit| (unit.active_work.clone(), unit.handle.clone()))
+            .unwrap_or((None, None));
         match &state.save {
             SaveStatus::SaveBlocked { error, .. } => {
                 return Err(ApplicationError::SaveBlocked(error.clone()));
             }
-            SaveStatus::Saving { .. } | SaveStatus::Dirty { .. } if state.active.is_none() => {
+            SaveStatus::Saving { .. } | SaveStatus::Dirty { .. } if active_work.is_none() => {
                 return Err(ApplicationError::Saving);
             }
             _ => {}
@@ -319,15 +360,116 @@ impl Entry {
                 "session is currently being forked".into(),
             ));
         }
-        if let Some(work) = &state.active {
+        if let Some(work) = &active_work {
             // The application barrier deliberately survives low Finished.
-            let handle = state.handle.as_ref().expect("active owner");
+            let handle = handle.as_ref().expect("active handle");
             return match handle.observe(work)?.state {
                 crate::session::WorkState::Finished(_) => Err(ApplicationError::Saving),
                 _ => Err(crate::session::SessionError::Busy { work: work.clone() }.into()),
             };
         }
         Ok(())
+    }
+
+    /// Whether live title, permission mode, or compaction settings differ from the last
+    /// saved/opened snapshot and still need a commit.
+    pub fn has_uncommitted_metadata_or_settings(&self, state: &State) -> bool {
+        if state
+            .desired_title
+            .as_ref()
+            .is_some_and(|desired| desired != &state.saved.title)
+        {
+            return true;
+        }
+        let unit_flags = self.with_root_unit(|unit| {
+            let mode_changed = match (&unit.permissions, state.saved_effective_mode) {
+                (Some(permissions), Some(saved_mode)) => permissions.get().0 != saved_mode,
+                _ => false,
+            };
+            let comp_changed = match (
+                unit.resources.as_ref().and_then(|r| r.compaction()),
+                state.saved_compaction_settings,
+            ) {
+                (Some(runtime), Some(saved_comp)) => runtime.settings() != saved_comp,
+                _ => false,
+            };
+            mode_changed || comp_changed
+        });
+        if unit_flags.unwrap_or(false) {
+            return true;
+        }
+        if let Some(saved_effort) = &state.saved_reasoning_effort
+            && &self.current_reasoning_effort(state) != saved_effort
+        {
+            return true;
+        }
+        if let Some(saved_model) = &state.saved_model_override
+            && &self.current_model_override(state) != saved_model
+        {
+            return true;
+        }
+        false
+    }
+
+    /// Current live runtime model/profile override if set on the runtime slot.
+    pub fn current_model_override(&self, state: &State) -> Option<SessionModelOverride> {
+        if let Some(Some(slot)) =
+            self.with_root_unit(|unit| unit.runtime_model_slot.as_ref().map(|s| s.model_override()))
+        {
+            return slot;
+        }
+        state.saved_model_override.clone().flatten()
+    }
+
+    /// Current effective definition with any active [`SessionModelOverride`] overlaid.
+    pub fn effective_definition(&self, state: &State) -> Option<SessionDefinition> {
+        if let Some(Some(def)) = self.with_root_unit(|unit| {
+            unit.runtime_model_slot
+                .as_ref()
+                .map(|slot| slot.effective_definition())
+        }) {
+            return Some(def);
+        }
+        state.definition.as_ref().map(|def| {
+            def.with_model_override(state.saved_model_override.as_ref().and_then(|o| o.as_ref()))
+        })
+    }
+
+    /// Current effective `reasoning_effort` (runtime override or effective definition default).
+    pub fn current_reasoning_effort(&self, state: &State) -> Option<String> {
+        let runtime = self
+            .with_root_unit(|unit| {
+                unit.resources.as_ref().and_then(|r| {
+                    r.reasoning_effort_override()
+                        .read()
+                        .expect("reasoning_effort lock")
+                        .clone()
+                })
+            })
+            .flatten();
+        runtime.or_else(|| {
+            self.effective_definition(state)
+                .and_then(|def| def.reasoning_effort)
+        })
+    }
+
+    /// Runtime `reasoning_effort` override to store in [`SavedSessionRecord`], omitted
+    /// when `None` or identical to the effective definition default.
+    pub fn reasoning_effort_record_override(&self, state: &State) -> Option<String> {
+        let runtime = self
+            .with_root_unit(|unit| {
+                unit.resources.as_ref().and_then(|r| {
+                    r.reasoning_effort_override()
+                        .read()
+                        .expect("reasoning_effort lock")
+                        .clone()
+                })
+            })
+            .flatten()?;
+        let def_effort = self
+            .effective_definition(state)
+            .and_then(|def| def.reasoning_effort);
+        (Some(runtime.as_str()) != def_effort.as_deref()).then_some(runtime)
     }
 }
 
@@ -340,90 +482,5 @@ impl State {
         {
             *saved = revision;
         }
-    }
-
-    /// Whether live title, permission mode, or compaction settings differ from the last
-    /// saved/opened snapshot and still need a commit.
-    pub fn has_uncommitted_metadata_or_settings(&self) -> bool {
-        if self
-            .desired_title
-            .as_ref()
-            .is_some_and(|desired| desired != &self.saved.title)
-        {
-            return true;
-        }
-        if let (Some(permissions), Some(saved_mode)) =
-            (&self.permissions, self.saved_effective_mode)
-            && permissions.get().0 != saved_mode
-        {
-            return true;
-        }
-        if let (Some(runtime), Some(saved_comp)) = (
-            self.owner.as_ref().and_then(|owner| owner.compaction()),
-            self.saved_compaction_settings,
-        ) && runtime.settings() != saved_comp
-        {
-            return true;
-        }
-        if let Some(saved_effort) = &self.saved_reasoning_effort
-            && &self.current_reasoning_effort() != saved_effort
-        {
-            return true;
-        }
-        if let Some(saved_model) = &self.saved_model_override
-            && &self.current_model_override() != saved_model
-        {
-            return true;
-        }
-        false
-    }
-
-    /// Current live runtime model/profile override if set on the runtime slot.
-    pub fn current_model_override(&self) -> Option<SessionModelOverride> {
-        if let Some(slot) = &self.runtime_model_slot {
-            return slot.model_override();
-        }
-        self.saved_model_override.clone().flatten()
-    }
-
-    /// Current effective definition with any active [`SessionModelOverride`] overlaid.
-    pub fn effective_definition(&self) -> Option<SessionDefinition> {
-        if let Some(slot) = &self.runtime_model_slot {
-            return Some(slot.effective_definition());
-        }
-        self.definition.as_ref().map(|def| {
-            def.with_model_override(self.saved_model_override.as_ref().and_then(|o| o.as_ref()))
-        })
-    }
-
-    /// Current effective `reasoning_effort` (runtime override or effective definition default).
-    pub fn current_reasoning_effort(&self) -> Option<String> {
-        let runtime = self.owner.as_ref().and_then(|owner| {
-            owner
-                .reasoning_effort_override()
-                .read()
-                .expect("reasoning_effort lock")
-                .clone()
-        });
-        runtime.or_else(|| {
-            self.effective_definition()
-                .and_then(|def| def.reasoning_effort)
-        })
-    }
-
-    /// Runtime `reasoning_effort` override to store in [`SavedSessionRecord`], omitted
-    /// when `None` or identical to the effective definition default.
-    pub fn reasoning_effort_record_override(&self) -> Option<String> {
-        let runtime = self.owner.as_ref().and_then(|owner| {
-            owner
-                .reasoning_effort_override()
-                .read()
-                .expect("reasoning_effort lock")
-                .clone()
-        })?;
-        let def_effort = self
-            .effective_definition()
-            .and_then(|def| def.reasoning_effort);
-        (Some(runtime.as_str()) != def_effort.as_deref()).then_some(runtime)
     }
 }

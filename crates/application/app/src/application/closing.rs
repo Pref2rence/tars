@@ -59,16 +59,17 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         if state.forking > 0 {
             return false;
         }
+        let root_active = entry.root_active_work();
         if policy == ClosePolicy::Save
             && state.persistent
             && state.fault.is_none()
             && child_save_blocked.is_none()
             && state.pending.is_none()
-            && state.active.is_none()
+            && root_active.is_none()
             && !state.compacting
             && !state.save_in_flight
             && matches!(state.save, SaveStatus::Saved { .. })
-            && state.has_uncommitted_metadata_or_settings()
+            && entry.has_uncommitted_metadata_or_settings(&state)
         {
             match saving::prepare(entry, &mut state) {
                 Ok(()) => {
@@ -97,10 +98,9 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
                     ))
                 })
             } else {
-                state
-                    .owner
-                    .as_mut()
-                    .and_then(|owner| owner.with_context(|_| ()).err())
+                entry
+                    .with_root_unit_mut(|unit| unit.with_context(|_| ()).err())
+                    .flatten()
                     .map(Into::into)
             };
             if let Some(error) = error {
@@ -110,7 +110,9 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
                 return false;
             }
         }
-        let mcp = state.owner.as_mut().and_then(|owner| owner.take_mcp());
+        let mcp = entry
+            .with_root_unit_mut(|unit| unit.resources.as_mut().and_then(|r| r.take_mcp()))
+            .flatten();
         drop(state);
         drop(entries);
         if let Some(coord) = entry.coordinator.get() {
@@ -151,13 +153,12 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     });
     state.lifecycle = Lifecycle::Closed;
     state.close_in_flight = false;
-    state.active = None;
     state.pending = None;
     state.save_requested = false;
-    state.owner = None;
-    state.permissions = None;
-    state.runtime_model_slot = None;
     state.writer = None;
+    if let Some(coord) = entry.coordinator.get() {
+        coord.release_entry_runtime_on_close();
+    }
     // Publish terminal state and remove the old routing slot under the same
     // directory -> entry lock order as close/claim/register. Successful close
     // therefore permits an immediate reopen without joining the old Closed slot.

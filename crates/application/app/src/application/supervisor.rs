@@ -52,9 +52,8 @@ async fn isolate(entry: &Entry, message: &str) {
         state.fault = state.error.clone();
         state.close_in_flight = state.closing == Some(ClosePolicy::DiscardLocal);
         state.save_requested = false;
-        state
-            .handle
-            .clone()
+        entry
+            .root_handle()
             .and_then(|handle| handle.begin_shutdown().map(|work| (handle, work)))
     };
     entry.changed();
@@ -76,10 +75,10 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                 && state.lifecycle != Lifecycle::Faulted
                 && state.pending.is_none()
             {
-                state
-                    .active
-                    .clone()
-                    .map(|work| (state.handle.clone().expect("active handle"), work))
+                entry
+                    .with_root_unit(|unit| unit.active_work.clone().zip(unit.handle.clone()))
+                    .flatten()
+                    .map(|(work, handle)| (handle, work))
             } else {
                 None
             }
@@ -95,36 +94,37 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             let observation = handle.peek_observation(&work).ok();
             let mut sync_info = None;
             let mut cancel_root_children = false;
-            let mut clear_transient_active = false;
             {
                 let mut state = entry.lock();
                 let captured = result.map_err(ApplicationError::from).and_then(|_| {
-                    let owner = state.owner.as_mut().expect("active owner");
-                    let staged_files = owner
-                        .workspace_tools()
-                        .map(|wt| wt.take_staged_checkpoint_files())
-                        .unwrap_or_default();
-                    let history = owner.history_entries();
-                    let usage = owner.session_usage();
-                    // Even transient instances verify actual material return.
-                    let context = owner
-                        .with_context(|ctx| ctx.clone())
-                        .map_err(ApplicationError::from)?;
-                    Ok((context, history, usage, staged_files))
+                    entry
+                        .with_root_unit_mut(|unit| {
+                            let staged_files = unit
+                                .resources
+                                .as_ref()
+                                .and_then(|r| r.workspace_tools())
+                                .map(|wt| wt.take_staged_checkpoint_files())
+                                .unwrap_or_default();
+                            // Even transient instances verify actual material return.
+                            unit.with_context(|_| ()).map_err(ApplicationError::from)?;
+                            Ok(staged_files)
+                        })
+                        .ok_or(ApplicationError::InstanceGone)?
                 });
                 match captured {
-                    Ok((context, history, usage, staged_files)) => {
+                    Ok(staged_files) => {
                         super::checkpoints::finalize_turn_checkpoint(
                             entry,
                             &mut state,
                             &work,
                             staged_files,
                         );
-                        state.generation = state
-                            .generation
-                            .checked_add(1)
-                            .expect("material generation exhausted");
-                        let generation = state.generation;
+                        entry.with_root_unit_mut(|unit| {
+                            unit.generation = unit
+                                .generation
+                                .checked_add(1)
+                                .expect("material generation exhausted");
+                        });
                         let persistent = state.persistent;
                         if persistent {
                             if let Err(error) = saving::prepare(entry, &mut state) {
@@ -133,19 +133,14 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                                 state.fault = state.error.clone();
                                 state.close_in_flight =
                                     state.closing == Some(ClosePolicy::DiscardLocal);
+                            } else {
+                                entry.with_root_unit_mut(|unit| unit.saving = true);
                             }
-                        } else {
-                            // Keep `state.active` set until `sync_entry_after_work_finished`
-                            // clears `unit.active_work`, so `wait_settled` cannot observe
-                            // `active == None` while the coordinator still treats the entry
-                            // agent as non-idle for pending wakeup admission.
-                            clear_transient_active = true;
                         }
                         if let Some(obs) = observation
                             && let crate::session::WorkState::Finished(work_res) = obs.state
                         {
-                            sync_info =
-                                Some((work_res, context, history, usage, generation, persistent));
+                            sync_info = Some((work_res, persistent));
                         }
                     }
                     Err(error) => {
@@ -158,29 +153,16 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                 }
             }
             if let Some(coord) = entry.coordinator.get() {
-                if let Some((work_res, context, history, usage, generation, persistent)) = sync_info
-                {
+                if let Some((work_res, persistent)) = sync_info {
                     let consumed = if persistent {
                         Default::default()
                     } else {
                         coord.entry_inbox().take_consumed()
                     };
-                    coord.sync_entry_after_work_finished(
-                        &work, &work_res, context, history, usage, generation, None, &consumed,
-                    );
+                    coord.on_entry_work_finished(&work, &work_res, &consumed);
                 } else if cancel_root_children {
                     coord.cancel_children_of_root_work(&work);
                 }
-            }
-            if clear_transient_active {
-                let mut state = entry.lock();
-                if state.active.as_ref() == Some(&work) {
-                    state.active = None;
-                }
-            }
-            if clear_transient_active && let Some(coord) = entry.coordinator.get() {
-                coord.wakeup_notify.notify_one();
-                coord.state_changed.notify_waiters();
             }
             entry.changed();
             continue;
@@ -220,10 +202,9 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             // If an owner fault occurred, begin_shutdown still confirms its real
             // worker stopped before the write guard can ever be released.
             let active = {
-                let state = entry.lock();
-                state
-                    .handle
-                    .clone()
+                let _state = entry.lock();
+                entry
+                    .root_handle()
                     .and_then(|handle| handle.begin_shutdown().map(|work| (handle, work)))
             };
             if let Some((handle, work)) = active {

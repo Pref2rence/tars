@@ -27,13 +27,17 @@ fn root_goes_first(writer_pending: PendingWriterKind, root_attempted: bool) -> b
 
 /// Running compaction values and history index for the next record.
 pub(super) fn compaction_record(
+    entry: &Entry,
     state: &State,
 ) -> (
     Option<bool>,
     Option<u8>,
     Vec<crate::compact::HistoryRecordEntry>,
 ) {
-    let Some(runtime) = state.owner.as_ref().and_then(|owner| owner.compaction()) else {
+    let Some(runtime) = entry
+        .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+        .flatten()
+    else {
         return (None, None, Vec::new());
     };
     let history = runtime.entries();
@@ -67,12 +71,20 @@ pub(super) fn build_record(
     state: &State,
     context: causa::kernel::Context,
 ) -> Result<SavedSessionRecord, ApplicationError> {
-    let current_mode = state.permissions.as_ref().map(|p| p.get().0);
-    let (auto_compact, compact_threshold, history) = compaction_record(state);
-    let model_override = state.current_model_override();
-    let reasoning_effort_override = state.reasoning_effort_record_override();
-    let usage = state.owner.as_ref().map(|o| o.session_usage());
-    let prompt_anchor = state.owner.as_ref().and_then(|o| o.prompt_usage_anchor());
+    let (current_mode, usage, prompt_anchor) = entry
+        .with_root_unit(|unit| {
+            (
+                unit.permissions.as_ref().map(|p| p.get().0),
+                unit.engine.as_ref().map(|e| e.session_usage()),
+                unit.resources
+                    .as_ref()
+                    .and_then(|r| r.prompt_usage_anchor()),
+            )
+        })
+        .unwrap_or((None, None, None));
+    let (auto_compact, compact_threshold, history) = compaction_record(entry, state);
+    let model_override = entry.current_model_override(state);
+    let reasoning_effort_override = entry.reasoning_effort_record_override(state);
     let (title, updated_at_ms) = next_metadata(state, &context);
     let record = SavedSessionRecord::new_with_compaction(
         entry.target.conversation_id.as_str().to_owned(),
@@ -95,14 +107,14 @@ pub(super) fn build_record(
 }
 
 pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), ApplicationError> {
-    let context = state
-        .owner
-        .as_mut()
-        .expect("assembled owner")
-        .with_context(|context| {
-            entry.cloned_snapshot();
-            context.clone()
-        })?;
+    let context = entry
+        .with_root_unit_mut(|unit| {
+            unit.with_context(|context| {
+                entry.cloned_snapshot();
+                context.clone()
+            })
+        })
+        .ok_or(ApplicationError::InstanceGone)??;
     let record = build_record(entry, state, context)?;
     state.pending = Some(Arc::new(PreparedCommit::new(state.revision, record)?));
     if let Some(coord) = entry.coordinator.get() {
@@ -181,11 +193,9 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             };
         }
         entry.changed();
-        let history_store = state
-            .owner
-            .as_ref()
-            .and_then(|o| o.compaction())
-            .and_then(|c| c.history());
+        let history_store = entry
+            .with_root_unit(|unit| unit.effective_history_store())
+            .flatten();
         (
             state.writer.clone().expect("persistent writer"),
             pending,
@@ -293,7 +303,6 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     };
                     state.error = None;
                 }
-                state.active = None;
                 state.initialized = true;
                 if state.closing.is_none() {
                     state.lifecycle = Lifecycle::Open;
@@ -301,19 +310,16 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                         just_opened = true;
                     }
                 }
-                let session_usage = record.session_usage();
-                sync_after_save = Some((
-                    Some(record.revision),
-                    state.generation,
-                    record.context,
-                    record.history,
-                    session_usage,
-                    committed_consumed,
-                ));
+                sync_after_save = Some((Some(record.revision), committed_consumed));
+                entry.with_root_unit_mut(|unit| {
+                    unit.material_revision = record.revision;
+                    unit.saving = false;
+                });
                 if state.persistent
-                    && state.active.is_none()
+                    && !entry.root_is_saving_work()
+                    && entry.root_active_work().is_none()
                     && state.closing != Some(ClosePolicy::DiscardLocal)
-                    && state.has_uncommitted_metadata_or_settings()
+                    && entry.has_uncommitted_metadata_or_settings(&state)
                 {
                     if let Err(error) = prepare(entry, &mut state) {
                         state.lifecycle = Lifecycle::Faulted;
@@ -351,17 +357,10 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             }
         }
     }
-    if let Some((rev, gen_id, ctx, hist, usage, committed_consumed)) = sync_after_save
+    if let Some((rev, committed_consumed)) = sync_after_save
         && let Some(coord) = entry.coordinator.get()
     {
-        coord.sync_entry_materials_after_save(
-            rev,
-            gen_id,
-            Some(ctx),
-            Some(hist),
-            Some(usage),
-            &committed_consumed,
-        );
+        coord.note_entry_save_completed(rev, &committed_consumed);
         if just_opened {
             coord.publish_lifecycle(Lifecycle::Open);
         }

@@ -20,8 +20,10 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        state.owner.as_ref()?;
-        state.current_reasoning_effort()
+        self.entry
+            .with_root_unit(|unit| unit.engine.as_ref().map(|_| ()))
+            .flatten()?;
+        self.entry.current_reasoning_effort(&state)
     }
 
     /// Enabled standard thinking/reasoning effort levels for the active model.
@@ -30,8 +32,9 @@ impl ManagedSession {
     /// when unrestricted, or the configured subset (including empty when disabled).
     pub fn enabled_reasoning_efforts(&self) -> Vec<String> {
         let state = self.entry.lock();
-        let restricted = state
-            .effective_definition()
+        let restricted = self
+            .entry
+            .effective_definition(&state)
             .and_then(|def| def.enabled_reasoning_efforts);
         crate::definition::canonical_reasoning_efforts(restricted.as_deref())
     }
@@ -40,8 +43,8 @@ impl ManagedSession {
     /// or `None` when unrestricted.
     pub fn restricted_reasoning_efforts(&self) -> Option<Vec<String>> {
         let state = self.entry.lock();
-        state
-            .effective_definition()
+        self.entry
+            .effective_definition(&state)
             .and_then(|def| def.enabled_reasoning_efforts)
     }
 
@@ -70,8 +73,9 @@ impl ManagedSession {
                 "session is currently being forked".into(),
             ));
         }
-        let effective_def = state
-            .effective_definition()
+        let effective_def = self
+            .entry
+            .effective_definition(&state)
             .ok_or(ApplicationError::InstanceGone)?;
         let normalized_input = match effort {
             Some(raw) => Some(crate::definition::validate_effort_for_model(
@@ -81,20 +85,26 @@ impl ManagedSession {
             None => None,
         };
         let def_effort = effective_def.reasoning_effort;
-        let owner = state.owner.as_ref().ok_or(ApplicationError::InstanceGone)?;
-        let prev_effective = state.current_reasoning_effort();
+        let slot = self
+            .entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .map(|r| r.reasoning_effort_override())
+            })
+            .flatten()
+            .ok_or(ApplicationError::InstanceGone)?;
+        let prev_effective = self.entry.current_reasoning_effort(&state);
         let next_override = match normalized_input {
             Some(val) if Some(val.as_str()) != def_effort.as_deref() => Some(val),
             _ => None,
         };
-        *owner
-            .reasoning_effort_override()
-            .write()
-            .expect("reasoning_effort lock") = next_override;
-        let new_effective = state.current_reasoning_effort();
+        *slot.write().expect("reasoning_effort lock") = next_override;
+        let new_effective = self.entry.current_reasoning_effort(&state);
         if prev_effective != new_effective
             && state.persistent
-            && state.active.is_none()
+            && !self.entry.root_is_saving_work()
+            && self.entry.root_active_work().is_none()
             && state.pending.is_none()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
@@ -153,16 +163,17 @@ impl ManagedSession {
                 "session is currently being forked".into(),
             ));
         }
-        let runtime = state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
+        let runtime = self
+            .entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+            .flatten()
             .ok_or(ApplicationError::CompactionUnavailable)?;
         if !apply(&runtime) {
             return Ok(());
         }
         if state.persistent
-            && state.active.is_none()
+            && !self.entry.root_is_saving_work()
+            && self.entry.root_active_work().is_none()
             && state.pending.is_none()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
@@ -180,34 +191,37 @@ impl ManagedSession {
     /// added since that request. Returns `None` for a session without
     /// compaction history or after it closed.
     pub fn context_usage(&self) -> Option<ContextUsage> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        let owner = state.owner.as_mut()?;
-        let runtime = owner.compaction()?;
-        let bytes = owner
-            .with_context(|context| {
-                self.entry.cloned_snapshot();
-                crate::compact::estimate::context_bytes(context)
+        self.entry
+            .with_root_unit_mut(|unit| {
+                let runtime = unit.resources.as_ref()?.compaction()?;
+                let bytes = unit
+                    .with_context(|context| {
+                        self.entry.cloned_snapshot();
+                        crate::compact::estimate::context_bytes(context)
+                    })
+                    .ok()?;
+                let (auto_compact, compact_threshold) = runtime.settings();
+                Some(ContextUsage {
+                    estimate_tokens: runtime.usage().estimate(bytes),
+                    context_window: runtime.window(),
+                    auto_compact,
+                    compact_threshold,
+                })
             })
-            .ok()?;
-        let (auto_compact, compact_threshold) = runtime.settings();
-        Some(ContextUsage {
-            estimate_tokens: runtime.usage().estimate(bytes),
-            context_window: runtime.window(),
-            auto_compact,
-            compact_threshold,
-        })
+            .flatten()
     }
 
     /// Detailed category-by-category token breakdown for `/context`.
     ///
     /// Returns [`ApplicationError::Closed`] after close, [`ApplicationError::Closing`]
-    /// while closing, [`ApplicationError::InstanceGone`] if the owner is absent, and
+    /// while closing, [`ApplicationError::InstanceGone`] if the engine is absent, and
     /// `ApplicationError::Session(SessionError::Busy { .. })` while a turn is active.
     pub fn context_breakdown(&self) -> Result<crate::compact::ContextBreakdown, ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         match state.lifecycle {
             Lifecycle::Closed => return Err(ApplicationError::Closed),
             Lifecycle::Closing => return Err(ApplicationError::Closing),
@@ -228,39 +242,46 @@ impl ManagedSession {
             }
             Lifecycle::Open => {}
         }
-        let definition = state
-            .effective_definition()
+        let definition = self
+            .entry
+            .effective_definition(&state)
             .ok_or(ApplicationError::InstanceGone)?;
-        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
-        let runtime = owner.compaction();
-        let (upstream_prompt_tokens, context_window, auto_compact, compact_threshold) =
-            if let Some(runtime) = &runtime {
-                let (auto_compact, compact_threshold) = runtime.settings();
-                (
-                    runtime.usage().last_prompt_tokens(),
-                    runtime.window(),
-                    auto_compact,
-                    compact_threshold,
-                )
-            } else {
-                (
-                    None,
-                    definition.context_window,
-                    definition.auto_compact,
-                    definition.compact_threshold,
-                )
-            };
-        let breakdown = owner.with_context(|context| {
-            self.entry.cloned_snapshot();
-            crate::compact::estimate_context_breakdown(
-                context,
-                upstream_prompt_tokens,
-                context_window,
-                auto_compact,
-                compact_threshold,
-            )
-        })?;
-        Ok(breakdown)
+        self.entry
+            .with_root_unit_mut(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let runtime = unit.resources.as_ref().and_then(|r| r.compaction());
+                let (upstream_prompt_tokens, context_window, auto_compact, compact_threshold) =
+                    if let Some(runtime) = &runtime {
+                        let (auto_compact, compact_threshold) = runtime.settings();
+                        (
+                            runtime.usage().last_prompt_tokens(),
+                            runtime.window(),
+                            auto_compact,
+                            compact_threshold,
+                        )
+                    } else {
+                        (
+                            None,
+                            definition.context_window,
+                            definition.auto_compact,
+                            definition.compact_threshold,
+                        )
+                    };
+                let breakdown = unit.with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    crate::compact::estimate_context_breakdown(
+                        context,
+                        upstream_prompt_tokens,
+                        context_window,
+                        auto_compact,
+                        compact_threshold,
+                    )
+                })?;
+                Ok::<_, ApplicationError>(breakdown)
+            })
+            .ok_or(ApplicationError::InstanceGone)?
     }
 
     /// Cumulative model usage across this open session instance.
@@ -271,7 +292,7 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        let handle = state.handle.as_ref()?;
+        let handle = self.entry.root_handle()?;
         Some(handle.session_usage())
     }
 
@@ -284,18 +305,15 @@ impl ManagedSession {
         if state.lifecycle == Lifecycle::Closed {
             return None;
         }
-        let handle = state.handle.as_ref()?;
+        let handle = self.entry.root_handle()?;
         handle.work_usage(work)
     }
 
     /// Index of the rewrite records, in creation order.
     pub fn history(&self) -> Vec<HistoryRecordEntry> {
+        let _state = self.entry.lock();
         self.entry
-            .lock()
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .map(|runtime| runtime.entries())
+            .with_root_unit(|unit| unit.history_entries())
             .unwrap_or_default()
     }
 
@@ -305,11 +323,11 @@ impl ManagedSession {
         record_id: &str,
     ) -> Result<crate::compact::HistoryRecord, ApplicationError> {
         let (history, cached) = {
-            let state = self.entry.lock();
-            let runtime = state
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
+            let _state = self.entry.lock();
+            let runtime = self
+                .entry
+                .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+                .flatten()
                 .ok_or(ApplicationError::CompactionUnavailable)?;
             let history = runtime
                 .history()
@@ -330,12 +348,15 @@ impl ManagedSession {
     /// Artifact store backed by this session's rewrite records and `.artifacts/` directory.
     #[cfg(test)]
     pub(crate) fn artifacts(&self) -> Option<crate::compact::HistoryArtifacts> {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .and_then(|runtime| runtime.artifacts())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .and_then(|r| r.compaction())
+                    .and_then(|runtime| runtime.artifacts())
+            })
+            .flatten()
     }
 
     /// Read the UTF-8 text of one spilled tool-output artifact (`artifact:<id>` or `<id>`) for display.
@@ -346,10 +367,10 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closed {
                 return Err(ApplicationError::Closed);
             }
-            let runtime = state
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
+            let runtime = self
+                .entry
+                .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+                .flatten()
                 .ok_or(ApplicationError::CompactionUnavailable)?;
             runtime
                 .history()
@@ -377,10 +398,10 @@ impl ManagedSession {
             if state.lifecycle == Lifecycle::Closed {
                 return Err(ApplicationError::Closed);
             }
-            let runtime = state
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
+            let runtime = self
+                .entry
+                .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+                .flatten()
                 .ok_or(ApplicationError::CompactionUnavailable)?;
             runtime
                 .artifacts()
@@ -401,47 +422,60 @@ impl ManagedSession {
     /// Override the compaction runtime's wall-clock source for deterministic tests.
     #[cfg(test)]
     pub(crate) fn set_compaction_clock_for_test(&self, clock: Arc<dyn Fn() -> u64 + Send + Sync>) {
-        let state = self.entry.lock();
-        if let Some(runtime) = state.owner.as_ref().and_then(|owner| owner.compaction()) {
+        let _state = self.entry.lock();
+        if let Some(runtime) = self
+            .entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
+            .flatten()
+        {
             runtime.set_clock(clock);
         }
     }
 
     /// History rewrite records written by this session in this process.
     pub fn written_history_records(&self) -> Vec<Arc<crate::compact::HistoryRecord>> {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .and_then(|runtime| runtime.history())
-            .map(|history| history.written_records())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .and_then(|r| r.compaction())
+                    .and_then(|runtime| runtime.history())
+                    .map(|history| history.written_records())
+            })
+            .flatten()
             .unwrap_or_default()
     }
 
     /// Number of record files this session has read.
     #[cfg(test)]
     pub(crate) fn record_reads(&self) -> usize {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .and_then(|runtime| runtime.history())
-            .map(|history| history.read_count())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .and_then(|r| r.compaction())
+                    .and_then(|runtime| runtime.history())
+                    .map(|history| history.read_count())
+            })
+            .flatten()
             .unwrap_or(0)
     }
 
     /// Number of spilled artifact files this session has read.
     #[cfg(test)]
     pub(crate) fn artifact_reads(&self) -> usize {
-        let state = self.entry.lock();
-        state
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .and_then(|runtime| runtime.history())
-            .map(|history| history.artifact_read_count())
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .and_then(|r| r.compaction())
+                    .and_then(|runtime| runtime.history())
+                    .map(|history| history.artifact_read_count())
+            })
+            .flatten()
             .unwrap_or(0)
     }
 
@@ -456,12 +490,10 @@ impl ManagedSession {
     ) -> Result<crate::compact::ExpandedConversation, ApplicationError> {
         let snapshot = self.read_materials()?;
         let history = {
-            let state = self.entry.lock();
-            state
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
-                .and_then(|runtime| runtime.history())
+            let _state = self.entry.lock();
+            self.entry
+                .with_root_unit(|unit| unit.effective_history_store())
+                .flatten()
         };
         Ok(expand_snapshot_with_history(
             snapshot.context.blocks(),
@@ -527,34 +559,35 @@ impl ManagedSession {
                 return Err(ApplicationError::Closing);
             }
             self.entry.new_mutation(&state)?;
-            let runtime = state
-                .owner
-                .as_ref()
-                .and_then(|owner| owner.compaction())
-                .ok_or(ApplicationError::CompactionUnavailable)?;
-            let owner = state.owner.as_mut().expect("published owner");
-            let history = owner.history_entries();
-            let artifacts = owner.compaction().and_then(|c| c.history());
-            let readiness = owner.with_context(|context| {
-                self.entry.cloned_snapshot();
-                repair::admission_check_with_media(
-                    context,
-                    &history,
-                    artifacts.as_deref(),
-                    Some(&self.entry.media_vault),
-                )
-            });
-            match readiness {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => return Err(error.into()),
-                Err(error) => return Err(error.into()),
-            }
+            let (runtime, context) = self
+                .entry
+                .with_root_unit_mut(|unit| {
+                    let runtime = unit
+                        .resources
+                        .as_ref()
+                        .and_then(|r| r.compaction())
+                        .ok_or(ApplicationError::CompactionUnavailable)?;
+                    let history = unit.history_entries();
+                    let artifacts = runtime.history();
+                    let readiness = unit.with_context(|context| {
+                        self.entry.cloned_snapshot();
+                        repair::admission_check_with_media(
+                            context,
+                            &history,
+                            artifacts.as_deref(),
+                            Some(&self.entry.media_vault),
+                        )
+                    });
+                    match readiness {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => return Err(error.into()),
+                        Err(error) => return Err(error.into()),
+                    }
+                    let context = unit.with_context(|context| context.clone())?;
+                    Ok::<_, ApplicationError>((runtime, context))
+                })
+                .ok_or(ApplicationError::InstanceGone)??;
             let version = self.entry.version(&state);
-            let context = state
-                .owner
-                .as_mut()
-                .expect("published owner")
-                .with_context(|context| context.clone())?;
             state.compacting = true;
             self.entry.changed();
             (runtime, version, context)
@@ -611,7 +644,11 @@ impl ManagedSession {
             runtime.rollback_record(&record.record_id);
             return Err(error);
         }
-        if let Some(reminder) = state.owner.as_ref().and_then(|o| o.reminder_runtime()) {
+        if let Some(reminder) = self
+            .entry
+            .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.reminder_runtime()))
+            .flatten()
+        {
             reminder.note_full_compaction();
         }
         drop(state);
@@ -628,18 +665,23 @@ impl ManagedSession {
 
     /// Forget a terminal record after its associated persistence barrier is handled.
     pub fn forget(&self, work: &WorkRef) -> Result<(), ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed);
         }
-        if state.active.as_ref() == Some(work) {
+        if self.entry.root_active_work().as_ref() == Some(work) || self.entry.root_is_saving_work()
+        {
             return Err(ApplicationError::SavePending);
         }
-        state
-            .owner
-            .as_mut()
-            .ok_or(ApplicationError::InstanceGone)?
-            .forget(work)?;
+        self.entry
+            .with_root_unit_mut(|unit| {
+                unit.engine
+                    .as_mut()
+                    .ok_or(ApplicationError::InstanceGone)?
+                    .forget(work)
+                    .map_err(ApplicationError::from)
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         Ok(())
     }
 }
@@ -654,14 +696,15 @@ impl Drop for CompactingGuard<'_> {
         let mut state = self.entry.lock();
         state.compacting = false;
         if state.persistent
-            && state.active.is_none()
+            && !self.entry.root_is_saving_work()
+            && self.entry.root_active_work().is_none()
             && state.pending.is_none()
             && !state.save_in_flight
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
             && (state.lifecycle == Lifecycle::Open || state.closing == Some(ClosePolicy::Save))
             && state.closing != Some(ClosePolicy::DiscardLocal)
             && state.forking == 0
-            && state.has_uncommitted_metadata_or_settings()
+            && self.entry.has_uncommitted_metadata_or_settings(&state)
         {
             if let Err(error) = saving::prepare(self.entry, &mut state) {
                 state.lifecycle = Lifecycle::Faulted;

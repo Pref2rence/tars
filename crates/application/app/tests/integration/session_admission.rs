@@ -17,7 +17,7 @@ fn construction_preserves_partial_tool_material_and_has_no_execution() {
     let blocks = vec![block("I"), old_call, block("B")];
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::from_blocks(blocks.clone()).unwrap(),
         move |_, _| {
@@ -116,7 +116,7 @@ async fn exact_replay_precedes_busy_edit_validation_and_conflict_checks_every_fi
     let release = Arc::new(Semaphore::new(0));
     let count = Arc::new(AtomicUsize::new(0));
     let runner = runner(Gateway::new(vec![final_output("done")]), vec![]);
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         {
@@ -325,7 +325,7 @@ async fn registered_waiter_keeps_original_terminal_after_forget_and_key_reuse() 
         Gateway::new(vec![final_output("first"), final_output("second")]),
         vec![],
     );
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         {
@@ -413,7 +413,7 @@ async fn deleted_input_replays_while_next_work_is_busy_and_new_key_can_reintrodu
     let calls = Arc::new(AtomicUsize::new(0));
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
-    let mut session = Session::new(
+    let mut session = TurnEngine::new(
         "conversation".into(),
         Context::new(),
         {

@@ -88,7 +88,7 @@ impl SessionCoordinator {
     async fn find_wakeup_candidate(&self) -> Option<String> {
         let entry = self.entry.upgrade()?;
         let overflowed = {
-            let mut entry_state = entry.lock();
+            let entry_state = entry.lock();
             if entry_state.lifecycle != Lifecycle::Open
                 || entry_state.closing.is_some()
                 || matches!(entry_state.save, SaveStatus::SaveBlocked { .. })
@@ -116,13 +116,7 @@ impl SessionCoordinator {
                 {
                     continue;
                 }
-                if !passes_agent_guards(
-                    agent_id,
-                    &self.entry_agent_id,
-                    unit,
-                    &mut entry_state,
-                    Some(&entry.media_vault),
-                ) {
+                if !passes_agent_guards(agent_id, &self.entry_agent_id, unit, &entry_state) {
                     continue;
                 }
                 if unit.auto_wakeups_in_cycle >= max_auto {
@@ -239,13 +233,7 @@ impl SessionCoordinator {
                 {
                     return;
                 }
-                if !passes_agent_guards(
-                    target_agent_id,
-                    &self.entry_agent_id,
-                    unit,
-                    &mut entry_state,
-                    Some(&entry.media_vault),
-                ) {
+                if !passes_agent_guards(target_agent_id, &self.entry_agent_id, unit, &entry_state) {
                     return;
                 }
                 unit.auto_wakeups_in_cycle >= max_auto
@@ -254,73 +242,70 @@ impl SessionCoordinator {
                 overflow_max = Some(max_auto);
                 None
             } else if target_agent_id == self.entry_agent_id {
-                let Some(handle) = entry_state.handle.clone() else {
-                    return;
-                };
                 let capacity = entry_state
                     .definition
                     .as_ref()
                     .map(|d| d.retained_work_capacity);
-                if let (Some(capacity), Some(owner)) = (capacity, entry_state.owner.as_mut()) {
-                    while owner.retained_count() >= capacity {
-                        if let Some(candidate) = owner
-                            .retained()
-                            .into_iter()
-                            .find(|w| w.finished && w.read && !w.uncommitted)
-                            .map(|w| w.work)
-                        {
-                            if owner.forget(&candidate).is_err() {
-                                break;
-                            }
-                            state.auto_wakeup_turns.remove(&candidate.turn_id);
-                            continue;
-                        }
-                        if let Some(wakeup_candidate) = owner
-                            .retained()
-                            .into_iter()
-                            .find(|w| {
-                                w.finished
-                                    && !w.uncommitted
-                                    && state.auto_wakeup_turns.contains(&w.work.turn_id)
-                            })
-                            .map(|w| w.work)
-                        {
-                            let _ = handle.observe(&wakeup_candidate);
-                            if owner.forget(&wakeup_candidate).is_err() {
-                                break;
-                            }
-                            state.auto_wakeup_turns.remove(&wakeup_candidate.turn_id);
-                            continue;
-                        }
-                        break;
-                    }
-                }
-                let drained = {
-                    let Some(unit) = state.agents.get_mut(target_agent_id) else {
+                let (handle, pre_turn_block_count, pre_turn_history, drained) = {
+                    let state_ref = &mut *state;
+                    let agents = &mut state_ref.agents;
+                    let auto_wakeup_turns = &mut state_ref.auto_wakeup_turns;
+                    let Some(unit) = agents.get_mut(target_agent_id) else {
                         return;
                     };
+                    let Some(handle) = unit.handle.clone() else {
+                        return;
+                    };
+                    if let (Some(capacity), Some(engine)) = (capacity, unit.engine.as_mut()) {
+                        while engine.retained_count() >= capacity {
+                            if let Some(candidate) = engine
+                                .retained()
+                                .into_iter()
+                                .find(|w| w.finished && w.read && !w.uncommitted)
+                                .map(|w| w.work)
+                            {
+                                if engine.forget(&candidate).is_err() {
+                                    break;
+                                }
+                                auto_wakeup_turns.remove(&candidate.turn_id);
+                                continue;
+                            }
+                            if let Some(wakeup_candidate) = engine
+                                .retained()
+                                .into_iter()
+                                .find(|w| {
+                                    w.finished
+                                        && !w.uncommitted
+                                        && auto_wakeup_turns.contains(&w.work.turn_id)
+                                })
+                                .map(|w| w.work)
+                            {
+                                let _ = handle.observe(&wakeup_candidate);
+                                if engine.forget(&wakeup_candidate).is_err() {
+                                    break;
+                                }
+                                auto_wakeup_turns.remove(&wakeup_candidate.turn_id);
+                                continue;
+                            }
+                            break;
+                        }
+                    }
                     let Some(drained) = unit.inbox.drain_notification_detailed() else {
                         return;
                     };
                     unit.auto_wakeups_in_cycle += 1;
-                    drained
+                    if let Some(wt) = unit.resources.as_ref().and_then(|r| r.workspace_tools()) {
+                        let _ = wt.take_staged_checkpoint_files();
+                    }
+                    let count = unit.inspect_context(|ctx| ctx.blocks().len()).unwrap_or(0);
+                    let history = unit.history_entries();
+                    (handle, count, history, drained)
                 };
                 let block = ContextBlock::new(
                     new_block_id(),
                     BlockContent::text(Role::User, drained.rendered.clone()),
                     BlockMeta::from_source(TASK_NOTIFICATION_SOURCE),
                 );
-                let (pre_turn_block_count, pre_turn_history) =
-                    if let Some(owner) = entry_state.owner.as_mut() {
-                        if let Some(wt) = owner.workspace_tools() {
-                            let _ = wt.take_staged_checkpoint_files();
-                        }
-                        let count = owner.with_context(|ctx| ctx.blocks().len()).unwrap_or(0);
-                        let history = owner.history_entries();
-                        (count, history)
-                    } else {
-                        (0, Vec::new())
-                    };
                 let anchor_blocks = [block.clone()];
                 match handle.submit(SubmitRequest {
                     request_key: uuid::Uuid::now_v7().to_string(),
@@ -330,6 +315,7 @@ impl SessionCoordinator {
                         submitted_root_op_id = Some(receipt.work.turn_id.0.clone());
                         if let Some(unit) = state.agents.get_mut(target_agent_id) {
                             unit.active_work = Some(receipt.work.clone());
+                            unit.active_operation_id = Some(receipt.work.turn_id.0.clone());
                         }
                         state.active_root_turn = Some(receipt.work.turn_id.clone());
                         state.auto_wakeup_turns.insert(receipt.work.turn_id.clone());
@@ -349,13 +335,18 @@ impl SessionCoordinator {
                                 pre_turn_block_count,
                                 &pre_turn_history,
                             ));
-                        entry_state.active = Some(receipt.work.clone());
                         entry_state.root_work_seq = entry_state.root_work_seq.saturating_add(1);
                         entry_state.last_root_work = Some(receipt.work);
                         if entry_state.persistent {
                             entry_state.save = SaveStatus::Dirty {
                                 base_revision: entry_state.revision,
-                                material_version: entry.version(&entry_state),
+                                material_version: crate::application::MaterialVersion {
+                                    target: entry.target.clone(),
+                                    generation: state
+                                        .agents
+                                        .get(target_agent_id)
+                                        .map_or(0, |u| u.generation),
+                                },
                             };
                         }
                         entry.notify();

@@ -202,7 +202,7 @@ pub(in crate::application) fn build_repair_plan(
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
     definition: &SessionDefinition,
-    owner: Option<&crate::session::Session>,
+    engine: Option<&crate::session::TurnEngine>,
     mode: &RepairMode,
 ) -> Result<BuiltRepairPlan, ApplicationError> {
     let scan = scan_with_media(context, history, artifacts, media_vault);
@@ -219,8 +219,8 @@ pub(in crate::application) fn build_repair_plan(
     let results = match mode {
         RepairMode::RemoveUnpaired => HashMap::new(),
         RepairMode::AdoptOriginal(work) => {
-            let owner = owner.ok_or(RepairError::OriginalUnavailable)?;
-            owner.inspect_uncommitted(work, |standard, result, batch| {
+            let engine = engine.ok_or(RepairError::OriginalUnavailable)?;
+            engine.inspect_uncommitted(work, |standard, result, batch| {
                 source_check(standard, result, batch)?;
                 let batch = batch.expect("checked original");
                 validate_original(context, definition, batch, &scan.unpaired)?;
@@ -364,29 +364,39 @@ impl ManagedSession {
     /// Prepare an immutable, locally validated candidate without consuming a batch.
     /// This copies materials and may render them; call off the interactive draw path.
     pub fn plan_repair(&self, mode: RepairMode) -> Result<RepairPlan, ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         self.entry.new_mutation(&state)?;
         let base = self.entry.version(&state);
-        let definition = state.effective_definition().expect("published definition");
-        let owner = state.owner.as_mut().expect("published owner");
-        let claims_revision = owner.claims_revision();
-        let history = owner.history_entries();
-        let artifacts = owner.compaction().and_then(|c| c.history());
-        let context = owner.with_context(|context| {
-            self.entry.cloned_snapshot();
-            context.clone()
-        })?;
-        // Prepare local plan from a cloned snapshot; inspect_uncommitted needs owner
-        // only when adopting original results.
-        let built = build_repair_plan(
-            &context,
-            &history,
-            artifacts.as_deref(),
-            Some(&self.entry.media_vault),
-            &definition,
-            Some(owner),
-            &mode,
-        )?;
+        let definition = self
+            .entry
+            .effective_definition(&state)
+            .expect("published definition");
+        let (claims_revision, built) = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                let history = unit.history_entries();
+                let artifacts = unit.effective_history_store();
+                let media_vault = unit.media_vault.clone();
+                let engine = unit.engine.as_mut().expect("published owner");
+                let claims_revision = engine.claims_revision();
+                let context = engine.with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    context.clone()
+                })?;
+                // Prepare local plan from a cloned snapshot; inspect_uncommitted needs engine
+                // only when adopting original results.
+                let built = build_repair_plan(
+                    &context,
+                    &history,
+                    artifacts.as_deref(),
+                    Some(&media_vault),
+                    &definition,
+                    Some(engine),
+                    &mode,
+                )?;
+                Ok::<_, ApplicationError>((claims_revision, built))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         drop(state);
         Ok(RepairPlan {
             base,
@@ -438,18 +448,23 @@ impl ManagedSession {
             return Err(ApplicationError::StaleMaterial);
         }
         self.entry.new_mutation(&state)?;
-        let owner = state.owner.as_mut().expect("published owner");
-        if plan.claims_revision != owner.claims_revision() {
-            return Err(RepairError::StaleEvidence.into());
-        }
-        if let RepairMode::AdoptOriginal(work) = &plan.mode {
-            // The original batch is immutable until claimed; the revision above
-            // also makes any successful claim/forget invalidate every old plan.
-            owner.inspect_uncommitted(work, source_check)??;
-        }
+        let workspace_tools = self
+            .entry
+            .with_root_unit(|unit| {
+                let engine = unit.engine.as_ref().expect("published owner");
+                if plan.claims_revision != engine.claims_revision() {
+                    return Err(ApplicationError::from(RepairError::StaleEvidence));
+                }
+                if let RepairMode::AdoptOriginal(work) = &plan.mode {
+                    // The original batch is immutable until claimed; the revision above
+                    // also makes any successful claim/forget invalidate every old plan.
+                    engine.inspect_uncommitted(work, source_check)??;
+                }
+                Ok::<_, ApplicationError>(unit.resources.as_ref().and_then(|r| r.workspace_tools()))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         let file_write_warnings = plan.summary.write_warnings_count
             > plan.summary.external_warnings_count + plan.summary.command_warnings_count;
-        let workspace_tools = owner.workspace_tools();
         // Both the validated candidate and this instance's protocol definition
         // are immutable. No repeat rendering is needed while holding the gate.
         self.entry.cloned_snapshot();

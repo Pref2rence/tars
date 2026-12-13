@@ -1,9 +1,9 @@
 use super::port_impl::EntryCollaborationBackend;
 use super::state::*;
+use crate::application::agent::{AgentAssemblyParams, assemble_agent};
 use crate::application::entry::Entry;
-use crate::assembly::{SessionResources, assemble};
 use crate::definition::permission_mode_rank;
-use crate::permission::ApprovalOrigin;
+use crate::permission::{ApprovalOrigin, CommandRuleSet};
 use crate::policy::PermissionMode;
 use crate::session::ConversationId;
 use std::sync::Arc;
@@ -29,14 +29,21 @@ impl SessionCoordinator {
             active_op_slot,
             media_vault,
         ) = {
-            let entry_state = entry.lock();
-            let entry_permissions = entry_state.permissions.clone();
-            let entry_mcp = entry_state.owner.as_ref().and_then(|owner| owner.mcp());
+            let state = self.state.lock().expect("coord lock");
+            let (entry_permissions, entry_mcp) = state
+                .agents
+                .get(&self.entry_agent_id)
+                .map(|root| {
+                    (
+                        root.permissions.clone(),
+                        root.resources.as_ref().and_then(|r| r.mcp()),
+                    )
+                })
+                .unwrap_or((None, None));
             let entry_mode = entry_permissions
                 .as_ref()
                 .map(|p| p.get().0)
                 .unwrap_or(PermissionMode::Ask);
-            let state = self.state.lock().expect("coord lock");
             let unit = state
                 .agents
                 .get(agent_id)
@@ -81,88 +88,60 @@ impl SessionCoordinator {
             )
         };
 
-        let storage = self.host.store.as_ref().map(|s| s.root().to_path_buf());
-        let mut resources = SessionResources::new(self.host.tool_resources.clone())
-            .with_agent_id(agent_id.to_owned())
-            .with_inbox(inbox)
-            .with_approval_origin(ApprovalOrigin::new(agent_id, &agent_name, operation_id))
-            .with_shared_approvals(self.approvals.clone())
-            .with_background_shells(self.background_shells.clone())
-            .with_background_tasks(self.background_tasks.clone())
-            .with_storage(storage)
-            .with_credentials_path(self.host.credentials_path())
-            .with_compaction(history, None, None)
-            .with_usage(Some(usage))
-            .with_media_vault(media_vault.clone())
-            .with_ask_user_enabled(self.agent_permits_ask_user(entry, agent_id))
-            .persistent(self.persistent);
-        if let Some(perms) = derived_permissions {
-            resources = resources.with_permissions(perms);
-        }
-        if let Some(mcp_view) = scoped_mcp {
-            resources = resources.with_scoped_mcp(mcp_view);
-        }
-        if let Some(tools) = self.host.external_tools.clone() {
-            resources = resources.with_external_tools(tools);
-        }
-        if let Some(sandbox) = self.host.shared_sandbox.clone() {
-            resources = resources.with_shared_sandbox(sandbox);
-        }
-        if can_delegate {
-            let extra = crate::collaboration::collaboration_tools(
+        let extra_tools = if can_delegate {
+            crate::collaboration::collaboration_tools(
                 crate::collaboration::CollaborationContext::for_child(
                     Arc::new(EntryCollaborationBackend::new(self.entry.clone())),
                     agent_id.to_owned(),
                     active_op_slot,
                 ),
-            );
-            resources = resources.with_extra_tools(extra);
-        }
-        #[cfg(test)]
-        {
-            let per_agent_gw = self
-                .host
-                .agent_gateway_override
-                .lock()
-                .expect("test agent gateway")
-                .as_ref()
-                .and_then(|f| f(&agent_name, &definition));
-            let gw = per_agent_gw.or_else(|| {
-                self.host
-                    .gateway_override
-                    .lock()
-                    .expect("test gateway")
-                    .clone()
-            });
-            if let Some(gw) = gw {
-                resources = resources.with_test_gateway(gw);
-            }
-        }
+            )
+        } else {
+            Vec::new()
+        };
 
         let conv_id: ConversationId = self.session_id.clone().into();
-        match assemble(
-            &definition,
-            conv_id,
+        let ask_user_enabled = self.agent_permits_ask_user(entry, agent_id);
+        let approval_origin = ApprovalOrigin::new(agent_id, &agent_name, operation_id);
+        match assemble_agent(AgentAssemblyParams {
+            host: &self.host,
+            definition: &definition,
+            conversation_id: conv_id,
+            agent_id: agent_id.to_owned(),
+            agent_name,
             context,
-            resources,
-            effective_mode,
-            None,
-            true,
-        ) {
+            current_mode: effective_mode,
+            persistent: self.persistent,
+            allow_unavailable_command: true,
+            take_test_command_sandbox: false,
+            use_agent_gateway_override: true,
+            history,
+            auto_compact: None,
+            compact_threshold: None,
+            usage: Some(usage),
+            prompt_anchor: None,
+            reasoning_effort: None,
+            model_override: None,
+            skill_registry: Some(entry.skill_registry.clone()),
+            command_rules: CommandRuleSet::new(),
+            workspace_rules_backend: None,
+            permissions: derived_permissions,
+            approval_origin: Some(approval_origin),
+            inbox,
+            shared_approvals: self.approvals.clone(),
+            mcp: None,
+            scoped_mcp,
+            extra_tools,
+            media_vault,
+            discovered_instruction_dirs: entry.discovered_instruction_dirs.clone(),
+            background_shells: self.background_shells.clone(),
+            background_tasks: self.background_tasks.clone(),
+            ask_user_enabled,
+        }) {
             Ok(assembled) => {
-                let history_store = assembled.session.compaction().and_then(|c| c.history());
-                if let Some(ref hs) = history_store {
-                    media_vault.bind_history_store(hs.clone());
-                }
                 let mut state = self.state.lock().expect("coord lock");
                 if let Some(unit) = state.agents.get_mut(agent_id) {
-                    if let Some(hs) = history_store {
-                        unit.history_store = Some(hs);
-                    }
-                    unit.handle = Some(assembled.session.handle());
-                    unit.owner = Some(assembled.session);
-                    unit.permissions = Some(assembled.permissions);
-                    unit.assembly_error = None;
+                    unit.attach_assembled(assembled);
                 }
                 Ok(())
             }

@@ -5,15 +5,16 @@ use super::entry::Entry;
 use super::host::HostInner;
 use super::saving;
 use super::types::*;
-use crate::application::agent::{AgentDescriptor, AgentUnit};
-use crate::events::{AgentInteraction, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle};
+use crate::application::agent::{AgentAssemblyParams, AgentDescriptor, AgentUnit, assemble_agent};
+use crate::events::{
+    AgentInteraction, BackgroundTaskRegistry, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
+    InboxDrainHandle,
+};
 use crate::permission::ApprovalsHub;
 use crate::store::{PreparedCommit, SavedSessionRecord};
 use std::collections::HashMap;
 use std::sync::Arc;
-use workspace_loads::{
-    assembled, load_command_rules, load_workspace_agents, load_workspace_mcp, start_mcp,
-};
+use workspace_loads::{load_command_rules, load_workspace_agents, load_workspace_mcp, start_mcp};
 
 pub(super) async fn initialize(
     host: &Arc<HostInner>,
@@ -297,10 +298,24 @@ pub(super) async fn initialize(
         entry_pending_events.clone(),
         DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
     ));
+    let initial_skill_registry = match prepared.as_ref().and_then(|p| p.skill_registry.clone()) {
+        Some(registry) => registry,
+        None if definition.prelude.skills_enabled => {
+            let dirs = definition.prelude.skill_dirs.clone();
+            let ws = definition.workspace_root.clone();
+            let include_ws = definition.prelude.include_workspace_skills;
+            saving::io_semaphore(&host.io, move || {
+                Ok::<_, ApplicationError>(
+                    crate::skills::SkillDiscovery::discover(&dirs, ws.as_deref(), include_ws)
+                        .registry,
+                )
+            })
+            .await?
+        }
+        None => crate::skills::SkillRegistry::new(),
+    };
+    *entry.skill_registry.write().expect("skill registry lock") = initial_skill_registry;
     let shared_approvals = Arc::new(ApprovalsHub::new());
-    let entry_context_snapshot = context.clone();
-    let entry_history_snapshot = history.clone();
-    let entry_usage_snapshot = usage.unwrap_or_default();
     let extra_tools = if definition.prelude.agents_enabled {
         crate::collaboration::collaboration_tools(
             crate::collaboration::CollaborationContext::for_entry(
@@ -315,88 +330,7 @@ pub(super) async fn initialize(
     } else {
         Vec::new()
     };
-
-    #[cfg(test)]
-    let (owner, permissions, runtime_model_slot) = if let Some(assemble) = fixture {
-        (
-            assemble(&definition, entry.target.conversation_id.clone(), context)?,
-            None,
-            None,
-        )
-    } else {
-        let assembled_session = assembled(
-            host,
-            &definition,
-            entry.target.conversation_id.clone(),
-            context,
-            current_mode,
-            mcp,
-            // Creating must fail closed without a backend; reopening may keep
-            // the saved command tool and reject each call at runtime.
-            prepared.is_none(),
-            persistent,
-            history,
-            auto_compact,
-            compact_threshold,
-            reasoning_effort.clone(),
-            model_override.clone(),
-            usage,
-            prompt_anchor,
-            prepared.as_ref().and_then(|p| p.skill_registry.clone()),
-            command_rules,
-            workspace_rules_backend.clone(),
-            Some(entry_inbox.clone()),
-            Some(shared_approvals.clone()),
-            extra_tools.clone(),
-            Some(entry.media_vault.clone()),
-            Some(entry.discovered_instruction_dirs.clone()),
-            Some(entry.background_shells.clone()),
-        )
-        .await?;
-        (
-            assembled_session.session,
-            Some(assembled_session.permissions),
-            Some(assembled_session.runtime_model_slot),
-        )
-    };
-    #[cfg(not(test))]
-    let (owner, permissions, runtime_model_slot) = {
-        let assembled_session = assembled(
-            host,
-            &definition,
-            entry.target.conversation_id.clone(),
-            context,
-            current_mode,
-            mcp,
-            prepared.is_none(),
-            persistent,
-            history,
-            auto_compact,
-            compact_threshold,
-            reasoning_effort.clone(),
-            model_override.clone(),
-            usage,
-            prompt_anchor,
-            prepared.as_ref().and_then(|p| p.skill_registry.clone()),
-            command_rules,
-            workspace_rules_backend,
-            Some(entry_inbox.clone()),
-            Some(shared_approvals.clone()),
-            extra_tools,
-            Some(entry.media_vault.clone()),
-            Some(entry.discovered_instruction_dirs.clone()),
-            Some(entry.background_shells.clone()),
-        )
-        .await?;
-        (
-            assembled_session.session,
-            Some(assembled_session.permissions),
-            Some(assembled_session.runtime_model_slot),
-        )
-    };
-    if let Some(history_store) = owner.compaction().and_then(|c| c.history()) {
-        entry.media_vault.bind_history_store(history_store);
-    }
+    let background_tasks = Arc::new(BackgroundTaskRegistry::new());
 
     let created_at_ms = crate::time::created_at_from_id(&entry_id).unwrap_or(saved.updated_at_ms);
     let entry_descriptor = AgentDescriptor {
@@ -416,16 +350,125 @@ pub(super) async fn initialize(
         entry_descriptor,
         0,
         revision.unwrap_or(0),
-        entry_context_snapshot,
-        entry_history_snapshot,
-        entry_usage_snapshot,
+        causa::kernel::Context::default(),
+        Vec::new(),
+        crate::usage::SessionUsage::default(),
         entry_pending_events,
         0,
         store_root.as_deref(),
     );
-    entry_unit.inbox = entry_inbox;
-    entry_unit.permissions = permissions.clone();
+    entry_unit.inbox = entry_inbox.clone();
+    entry_unit.media_vault = entry.media_vault.clone();
     entry_unit.mcp_scope = crate::mcp::McpServerScope::unrestricted();
+
+    #[cfg(test)]
+    if let Some(assemble) = fixture {
+        let engine = assemble(&definition, entry.target.conversation_id.clone(), context)?;
+        entry_unit.attach_engine_only(engine);
+    } else {
+        let mcp_for_cleanup = mcp.clone();
+        match assemble_agent(AgentAssemblyParams {
+            host,
+            definition: &definition,
+            conversation_id: entry.target.conversation_id.clone(),
+            agent_id: entry_id.clone(),
+            agent_name: "main".to_owned(),
+            context,
+            current_mode,
+            persistent,
+            // Creating must fail closed without a backend; reopening may keep
+            // the saved command tool and reject each call at runtime.
+            allow_unavailable_command: prepared.is_none(),
+            take_test_command_sandbox: true,
+            use_agent_gateway_override: false,
+            history,
+            auto_compact,
+            compact_threshold,
+            usage,
+            prompt_anchor,
+            reasoning_effort: reasoning_effort.clone(),
+            model_override: model_override.clone(),
+            skill_registry: Some(entry.skill_registry.clone()),
+            command_rules,
+            workspace_rules_backend: workspace_rules_backend.clone(),
+            permissions: None,
+            approval_origin: None,
+            inbox: entry_inbox,
+            shared_approvals: shared_approvals.clone(),
+            mcp,
+            scoped_mcp: None,
+            extra_tools,
+            media_vault: entry.media_vault.clone(),
+            discovered_instruction_dirs: entry.discovered_instruction_dirs.clone(),
+            background_shells: entry.background_shells.clone(),
+            background_tasks: background_tasks.clone(),
+            ask_user_enabled: host.options.ask_user_enabled,
+        }) {
+            Ok(assembled) => entry_unit.attach_assembled(assembled),
+            Err(error) => {
+                if let Some(mcp) = mcp_for_cleanup {
+                    mcp.close().await;
+                }
+                return Err(ApplicationError::Assembly(error));
+            }
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let mcp_for_cleanup = mcp.clone();
+        match assemble_agent(AgentAssemblyParams {
+            host,
+            definition: &definition,
+            conversation_id: entry.target.conversation_id.clone(),
+            agent_id: entry_id.clone(),
+            agent_name: "main".to_owned(),
+            context,
+            current_mode,
+            persistent,
+            allow_unavailable_command: prepared.is_none(),
+            take_test_command_sandbox: true,
+            use_agent_gateway_override: false,
+            history,
+            auto_compact,
+            compact_threshold,
+            usage,
+            prompt_anchor,
+            reasoning_effort: reasoning_effort.clone(),
+            model_override: model_override.clone(),
+            skill_registry: Some(entry.skill_registry.clone()),
+            command_rules,
+            workspace_rules_backend: workspace_rules_backend.clone(),
+            permissions: None,
+            approval_origin: None,
+            inbox: entry_inbox,
+            shared_approvals: shared_approvals.clone(),
+            mcp,
+            scoped_mcp: None,
+            extra_tools,
+            media_vault: entry.media_vault.clone(),
+            discovered_instruction_dirs: entry.discovered_instruction_dirs.clone(),
+            background_shells: entry.background_shells.clone(),
+            background_tasks: background_tasks.clone(),
+            ask_user_enabled: host.options.ask_user_enabled,
+        }) {
+            Ok(assembled) => entry_unit.attach_assembled(assembled),
+            Err(error) => {
+                if let Some(mcp) = mcp_for_cleanup {
+                    mcp.close().await;
+                }
+                return Err(ApplicationError::Assembly(error));
+            }
+        }
+    }
+    if let Some(reminder) = entry_unit
+        .resources
+        .as_ref()
+        .and_then(|r| r.reminder_runtime())
+    {
+        reminder.attach_background_tasks(Arc::new(crate::reminder::ActiveTasksAdapter(
+            background_tasks.clone(),
+        )));
+    }
 
     #[cfg(all(test, unix))]
     let timer = std::time::Instant::now();
@@ -436,6 +479,7 @@ pub(super) async fn initialize(
         host.clone(),
         Arc::downgrade(entry),
         shared_approvals,
+        background_tasks,
         entry.writer_gate.clone(),
         entry.background_shells.clone(),
         entry_unit,
@@ -449,21 +493,12 @@ pub(super) async fn initialize(
         timer.elapsed().as_nanos() as u64,
         std::sync::atomic::Ordering::Relaxed,
     );
-    if let Some(reminder) = owner.reminder_runtime() {
-        reminder.attach_background_tasks(Arc::new(crate::reminder::ActiveTasksAdapter(
-            coordinator.background_tasks(),
-        )));
-    }
     let _ = entry.coordinator.set(coordinator.clone());
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         coordinator.start_scheduler(&runtime);
     }
 
     let mut state = entry.lock();
-    state.handle = Some(owner.handle());
-    state.owner = Some(owner);
-    state.permissions = permissions;
-    state.runtime_model_slot = runtime_model_slot;
     let effective_def = definition.with_model_override(model_override.as_ref());
     state.definition = Some(definition);
     state.revision = revision;
@@ -484,11 +519,9 @@ pub(super) async fn initialize(
     state.saved_reasoning_effort = Some(reasoning_effort.or(effective_def.reasoning_effort));
     state.saved_model_override = Some(model_override);
     if state.closing.is_some() {
-        state
-            .handle
-            .as_ref()
-            .expect("assembled handle")
-            .begin_shutdown();
+        if let Some(handle) = entry.root_handle() {
+            handle.begin_shutdown();
+        }
         coordinator.begin_session_shutdown();
     }
     if state.pending.is_some() {

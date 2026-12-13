@@ -2268,3 +2268,279 @@ impl ModelGateway for CountingGateway {
         self.inner.invoke(request, control).await
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_agent_shares_skill_registry_gating_and_instruction_dirs() {
+    use crate::skills::LOAD_SKILL_TOOL_NAME;
+    use causa::kernel::current_tools;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store_dir = temp.path().join("store");
+    let ws = temp.path().join("ws");
+    let skills_dir = temp.path().join("skills");
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::create_dir_all(ws.join("sub2")).unwrap();
+    std::fs::create_dir_all(skills_dir.join("alpha")).unwrap();
+    std::fs::write(ws.join("sub/AGENTS.md"), "SUB_RULES\n").unwrap();
+    std::fs::write(ws.join("sub/file.txt"), "hello sub\n").unwrap();
+    std::fs::write(ws.join("sub2/AGENTS.md"), "SUB2_RULES\n").unwrap();
+    std::fs::write(ws.join("sub2/file.txt"), "hello sub2\n").unwrap();
+    std::fs::write(
+        skills_dir.join("alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Alpha skill\n---\nALPHA_CHILD_BODY\n",
+    )
+    .unwrap();
+    let ws_canon = ws.canonicalize().unwrap();
+    let skills_canon = skills_dir.canonicalize().unwrap();
+
+    // Case A (`skills_enabled = true`): child inherits session `skill_registry` for `load_skill`
+    // and deduplicates `discovered_instruction_dirs` with the entry agent.
+    {
+        let host = SessionHost::new(Some(store_dir.join("a")));
+        let root_gw = ScriptedGateway::new(
+            vec![
+                ScriptedStep::tool("read_file", serde_json::json!({ "path": "sub/file.txt" })),
+                ScriptedStep::text("root read sub"),
+            ],
+            "root fallback",
+        );
+        let child_captured = Arc::new(Mutex::new(Vec::<ContextBlock>::new()));
+        let child_gw = ScriptedGateway::new(
+            vec![
+                ScriptedStep::tool("load_skill", serde_json::json!({ "name": "alpha" })),
+                ScriptedStep::tool("read_file", serde_json::json!({ "path": "sub/file.txt" })),
+                ScriptedStep::tool("read_file", serde_json::json!({ "path": "sub2/file.txt" })),
+                ScriptedStep {
+                    entered: None,
+                    release: None,
+                    response_text: Some("child done".into()),
+                    tool_calls: Vec::new(),
+                    capture_blocks: Some(child_captured.clone()),
+                    wait_for_cancel: false,
+                },
+            ],
+            "child fallback",
+        );
+        host.set_test_gateway(Some(root_gw));
+        host.set_test_agent_gateway(Some(Arc::new(move |name, _| match name {
+            "worker" => Some(child_gw.clone()),
+            _ => None,
+        })));
+
+        let mut def = definition();
+        def.workspace_root = Some(ws_canon.clone());
+        def.tools = vec![WorkspaceTool::ReadFile];
+        def.permission_mode = Some(PermissionMode::FullAccess);
+        def.max_model_rounds = Some(6);
+        def.max_tool_calls = Some(6);
+        def.prelude.skills_enabled = true;
+        def.prelude.include_workspace_skills = false;
+        def.prelude.skill_dirs = vec![skills_canon.clone()];
+
+        let session = host
+            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+            .await
+            .unwrap();
+        let root_id = entry_id(&session);
+
+        // Root discovers `sub/AGENTS.md` first.
+        let r = session.submit(request("read sub/file.txt")).unwrap();
+        finished(&session, &r.work).await;
+        session.wait_saved().await.unwrap();
+
+        let SpawnAgentOutcome::Background(child) = session
+            .spawn_agent(spawn_req(&root_id, "worker", "inspect alpha skill"))
+            .await
+            .unwrap()
+        else {
+            panic!("expected background child");
+        };
+        until(|| {
+            session
+                .agent_snapshot(&child.agent_id)
+                .is_some_and(|s| s.active_operation_id.is_none())
+        })
+        .await;
+
+        let captured = child_captured.lock().unwrap().clone();
+        assert!(
+            current_tools(&captured)
+                .iter()
+                .any(|t| t.name == LOAD_SKILL_TOOL_NAME),
+            "child must expose load_skill when skills_enabled=true"
+        );
+        let serialized = format!("{captured:?}");
+        assert!(
+            serialized.contains("ALPHA_CHILD_BODY"),
+            "child load_skill must load session skill body: {serialized}"
+        );
+        assert!(
+            !serialized.contains("SUB_RULES"),
+            "child must not re-inject sub/AGENTS.md already discovered by root: {serialized}"
+        );
+        assert!(
+            serialized.contains("SUB2_RULES"),
+            "child must inject newly touched sub2/AGENTS.md: {serialized}"
+        );
+        assert!(
+            session
+                .entry
+                .discovered_instruction_dirs
+                .lock()
+                .unwrap()
+                .contains(std::path::Path::new("sub2")),
+            "child discovery must record sub2 in shared entry discovered_instruction_dirs"
+        );
+
+        host.close(&session.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+    }
+
+    // Case B (`skills_enabled = false`): child must NOT inherit `skill_registry` or `load_skill`.
+    {
+        let host = SessionHost::new(Some(store_dir.join("b")));
+        let child_captured = Arc::new(Mutex::new(Vec::<ContextBlock>::new()));
+        let child_gw = ScriptedGateway::new(
+            vec![ScriptedStep {
+                entered: None,
+                release: None,
+                response_text: Some("no skills".into()),
+                tool_calls: Vec::new(),
+                capture_blocks: Some(child_captured.clone()),
+                wait_for_cancel: false,
+            }],
+            "child fallback",
+        );
+        host.set_test_gateway(Some(ScriptedGateway::simple("root ok")));
+        host.set_test_agent_gateway(Some(Arc::new(move |name, _| match name {
+            "disabled-worker" => Some(child_gw.clone()),
+            _ => None,
+        })));
+
+        let mut def = definition();
+        def.workspace_root = Some(ws_canon);
+        def.prelude.skills_enabled = false;
+        def.prelude.include_workspace_skills = false;
+        def.prelude.skill_dirs = vec![skills_canon];
+
+        let session = host
+            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+            .await
+            .unwrap();
+        let root_id = entry_id(&session);
+
+        let SpawnAgentOutcome::Background(child) = session
+            .spawn_agent(spawn_req(&root_id, "disabled-worker", "check tools"))
+            .await
+            .unwrap()
+        else {
+            panic!("expected background child");
+        };
+        until(|| {
+            session
+                .agent_snapshot(&child.agent_id)
+                .is_some_and(|s| s.active_operation_id.is_none())
+        })
+        .await;
+
+        let captured = child_captured.lock().unwrap().clone();
+        assert!(
+            !current_tools(&captured)
+                .iter()
+                .any(|t| t.name == LOAD_SKILL_TOOL_NAME),
+            "child must not expose load_skill when skills_enabled=false"
+        );
+
+        host.close(&session.target(), ClosePolicy::Save)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn root_agent_snapshot_reads_single_source_entry_unit() {
+    use causa::kernel::ModelUsage;
+
+    struct UsageGateGateway {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    #[async_trait::async_trait]
+    impl ModelGateway for UsageGateGateway {
+        async fn invoke(
+            &self,
+            _: &ModelRequest,
+            control: &CallControl,
+        ) -> Result<ModelOutput, ModelInvokeError> {
+            self.entered.notify_one();
+            tokio::select! {
+                _ = self.release.notified() => {}
+                _ = control.cancellation_token().cancelled() => {
+                    return Err(ModelInvokeError::new(
+                        ModelInvokeErrorKind::Cancelled,
+                        "cancelled",
+                    ));
+                }
+            }
+            let mut out = ModelOutput::new(
+                ModelResponse {
+                    items: vec![ModelItem::text("usage ok")],
+                },
+                ModelStopReason::EndTurn,
+            );
+            out.usage = Some(ModelUsage::new(42, 18));
+            Ok(out)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(root.path().into()));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    host.set_test_gateway(Some(Arc::new(UsageGateGateway {
+        entered: entered.clone(),
+        release: release.clone(),
+    })));
+
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    let root_id = entry_id(&session);
+
+    let initial = session.agent_snapshot(&root_id).expect("root snapshot");
+    assert_eq!(initial.material_revision, 1);
+    assert_eq!(initial.generation, 0);
+    assert_eq!(initial.active_operation_id, None);
+    assert_eq!(initial.usage.conversation.calls.total(), 0);
+    assert_eq!(session.list_agents(), vec![initial]);
+
+    let receipt = session.submit(request("track root")).unwrap();
+    entered.notified().await;
+
+    let during = session.agent_snapshot(&root_id).expect("root snapshot");
+    assert_eq!(
+        during.active_operation_id.as_deref(),
+        Some(receipt.work.turn_id.0.as_str())
+    );
+    assert_eq!(session.list_agents(), vec![during]);
+
+    release.notify_one();
+    finished(&session, &receipt.work).await;
+    session.wait_saved().await.unwrap();
+
+    let after = session.agent_snapshot(&root_id).expect("root snapshot");
+    assert_eq!(after.active_operation_id, None);
+    assert_eq!(after.material_revision, 2);
+    assert_eq!(after.generation, 1);
+    assert_eq!(after.usage.conversation.calls.succeeded, 1);
+    assert_eq!(after.usage.conversation.tokens.input_tokens, 42);
+    assert_eq!(after.usage.conversation.tokens.output_tokens, 18);
+    assert_eq!(session.list_agents(), vec![after]);
+
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}

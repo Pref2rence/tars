@@ -170,7 +170,7 @@ async fn interrupted(
     *host.inner.assemble.lock().unwrap() = Some(Arc::new(move |definition, id, context| {
         let runner = runner.clone();
         let options = definition.run_options();
-        let owner = Session::new(
+        let engine = TurnEngine::new(
             id,
             context,
             move |_, control| {
@@ -187,9 +187,9 @@ async fn interrupted(
             definition.session_config(),
         );
         Ok(if standard {
-            owner.allow_builtin_repair()
+            engine.allow_builtin_repair()
         } else {
-            owner
+            engine
         })
     }));
     let mut def = definition();
@@ -275,24 +275,29 @@ async fn repair_original_pending_mixed_complete_and_unknown_keep_exact_facts_and
         let plan = session
             .plan_repair(RepairMode::AdoptOriginal(work.clone()))
             .unwrap();
-        let expected: Vec<_> = session
-            .entry
-            .lock()
-            .owner
-            .as_ref()
-            .unwrap()
-            .inspect_uncommitted(&work, |_, _, batch| {
-                batch
-                    .unwrap()
-                    .results()
-                    .iter()
-                    .map(|entry| {
-                        let (id, payload) = entry.result().unwrap();
-                        (*id, payload.clone())
-                    })
-                    .collect()
-            })
-            .unwrap();
+        let expected: Vec<_> = {
+            let _state = session.entry.lock();
+            session
+                .entry
+                .with_root_unit(|unit| {
+                    unit.engine
+                        .as_ref()
+                        .unwrap()
+                        .inspect_uncommitted(&work, |_, _, batch| {
+                            batch
+                                .unwrap()
+                                .results()
+                                .iter()
+                                .map(|entry| {
+                                    let (id, payload) = entry.result().unwrap();
+                                    (*id, payload.clone())
+                                })
+                                .collect()
+                        })
+                        .unwrap()
+                })
+                .unwrap()
+        };
         let retained: Vec<_> = before
             .context
             .blocks()
@@ -492,7 +497,7 @@ async fn repair_processor_failures_and_commit_collisions_cannot_be_adopted_as_co
         *host.inner.assemble.lock().unwrap() = Some(Arc::new(move |definition, id, context| {
             let runner = runner.clone();
             let options = definition.run_options();
-            Ok(Session::new(
+            Ok(TurnEngine::new(
                 id,
                 context,
                 move |_, _| {

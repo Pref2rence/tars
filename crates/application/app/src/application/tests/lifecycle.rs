@@ -188,7 +188,7 @@ async fn owner_panic_cancels_but_holds_writer_until_real_tool_stops() {
         .unwrap();
     let selected = Arc::new(Notify::new());
     let publish = Arc::new(Notify::new());
-    session.entry.lock().handle.as_ref().unwrap().hold_terminal(
+    session.entry.root_handle().unwrap().hold_terminal(
         &receipt.work,
         selected.clone(),
         publish.clone(),

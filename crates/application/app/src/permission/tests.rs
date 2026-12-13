@@ -1439,7 +1439,7 @@ async fn session_without_permissions_behavior() {
     let dir = tempfile::tempdir().unwrap();
     let host = SessionHost::new(None);
     host.set_test_assemble(Some(Arc::new(|definition, id, context| {
-        Ok(crate::session::Session::new(
+        Ok(crate::session::TurnEngine::new(
             id,
             context,
             move |_work, _control| async {

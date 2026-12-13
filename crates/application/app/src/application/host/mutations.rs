@@ -61,7 +61,7 @@ impl SessionHost {
             let should_wait = {
                 let state = entry.lock();
                 state.persistent
-                    && state.active.is_none()
+                    && entry.root_active_work().is_none()
                     && !state.compacting
                     && (state.save_requested || state.save_in_flight)
             };
@@ -150,11 +150,17 @@ impl SessionHost {
             let (context, history, artifacts) = {
                 let mut state = entry.lock();
                 verify_fork_ready(&entry, &mut state, &source_id)?;
-                let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
-                let history = owner.history_entries();
-                let artifacts = owner.compaction().and_then(|c| c.history());
-                let context = owner.with_context(|ctx| ctx.clone())?;
-                (context, history, artifacts)
+                entry
+                    .with_root_unit_mut(|unit| {
+                        if unit.engine.is_none() {
+                            return Err(ApplicationError::InstanceGone);
+                        }
+                        let history = unit.history_entries();
+                        let artifacts = unit.effective_history_store();
+                        let context = unit.with_context(|ctx| ctx.clone())?;
+                        Ok((context, history, artifacts))
+                    })
+                    .ok_or(ApplicationError::InstanceGone)??
             };
             repair::admission_check_with_media(
                 &context,
@@ -246,7 +252,7 @@ fn verify_fork_ready(
     {
         return Err(ApplicationError::SaveBlocked(err));
     }
-    if state.active.is_some() {
+    if entry.root_active_work().is_some() {
         return Err(ApplicationError::ForkNotReady(
             "session has active work in progress".into(),
         ));
@@ -275,7 +281,7 @@ fn verify_fork_ready(
             "session has unsaved changes or a save in flight".into(),
         ));
     }
-    if state.has_uncommitted_metadata_or_settings() {
+    if entry.has_uncommitted_metadata_or_settings(state) {
         return Err(ApplicationError::ForkNotReady(
             "session has uncommitted title or settings changes".into(),
         ));

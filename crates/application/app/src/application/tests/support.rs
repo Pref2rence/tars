@@ -2,7 +2,7 @@ pub(super) use super::super::*;
 pub(super) use crate::definition::{
     CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt,
 };
-pub(super) use crate::session::{Session, SubmitRequest, WorkResult, WorkState};
+pub(super) use crate::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
 pub(super) use crate::store::{CommitStage, FaultAction, FaultHook};
 pub(super) use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock};
 pub(super) use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnRunner};
@@ -98,7 +98,7 @@ pub(super) fn fixture(host: &SessionHost, gateway: Gateway) -> Arc<AtomicUsize> 
         count.fetch_add(1, Ordering::SeqCst);
         let runner = runner.clone();
         let options = definition.run_options();
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {
@@ -239,7 +239,7 @@ pub(super) fn custom_runner(host: &SessionHost, runner: Arc<TurnRunner>) {
     *host.inner.assemble.lock().unwrap() = Some(Arc::new(move |definition, id, context| {
         let runner = runner.clone();
         let options = definition.run_options();
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {

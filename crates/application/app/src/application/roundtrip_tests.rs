@@ -1,6 +1,6 @@
 use super::{ClosePolicy, PreparedCreate, SaveStatus, SessionHost, text_input};
 use crate::definition::{CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt};
-use crate::session::{Session, SessionError, SubmitRequest, WorkResult, WorkState};
+use crate::session::{SessionError, SubmitRequest, TurnEngine, WorkResult, WorkState};
 use async_trait::async_trait;
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, Context, ContextBlock, ModelGateway, ModelInvokeError,
@@ -113,7 +113,7 @@ async fn managed_reopen_preserves_definition_material_identity_and_restores_no_w
         assembly_count.fetch_add(1, Ordering::SeqCst);
         let runner = runner.clone();
         let options = definition.run_options();
-        Ok(Session::new(
+        Ok(TurnEngine::new(
             id,
             context,
             move |_, _| {

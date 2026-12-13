@@ -1,10 +1,11 @@
 //! Homogeneous in-memory execution unit (`AgentUnit`) for any agent in a session.
 
 use super::types::{AgentDescriptor, AgentSnapshot};
+use crate::assembly::{AssembledAgentResources, AssembledSession, RuntimeModelSlot};
 use crate::compact::HistoryRecordEntry;
 use crate::events::{DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle, InboxEvent};
 use crate::permission::{ApprovalOrigin, PermissionHub};
-use crate::session::{Session, SessionHandle, WorkRef};
+use crate::session::{SessionError, SessionHandle, TurnEngine, WorkRef};
 use crate::store::history::HistoryStore;
 use crate::usage::SessionUsage;
 use causa::kernel::Context;
@@ -12,19 +13,30 @@ use std::path::Path;
 use std::sync::Arc;
 use tars_context::ports::HistoryArchiveRepository;
 
+/// Heavy runtime handles reclaimed from an [`AgentUnit`] outside locks.
+pub(crate) struct ReleasedAgentRuntime {
+    pub(crate) _handle: Option<SessionHandle>,
+    pub(crate) _engine: Option<TurnEngine>,
+    pub(crate) _resources: Option<AssembledAgentResources>,
+    pub(crate) _permissions: Option<Arc<PermissionHub>>,
+    pub(crate) _runtime_model_slot: Option<Arc<RuntimeModelSlot>>,
+}
+
 /// Homogeneous runtime state for any agent (entry or child) managed by `SessionCoordinator`.
 pub(crate) struct AgentUnit {
     pub(crate) descriptor: AgentDescriptor,
     pub(crate) depth: u32,
     pub(crate) material_revision: u64,
     pub(crate) generation: u64,
-    /// Idle authoritative Context snapshot; always readable even when `owner` is `None`.
+    /// Idle authoritative Context snapshot when `engine` is `None` (unopened/reclaimed child).
     pub(crate) context: Context,
     pub(crate) history: Vec<HistoryRecordEntry>,
     pub(crate) usage: SessionUsage,
-    pub(crate) owner: Option<Session>,
+    pub(crate) engine: Option<TurnEngine>,
+    pub(crate) resources: Option<AssembledAgentResources>,
     pub(crate) handle: Option<SessionHandle>,
     pub(crate) permissions: Option<Arc<PermissionHub>>,
+    pub(crate) runtime_model_slot: Option<Arc<RuntimeModelSlot>>,
     pub(crate) mcp_scope: crate::mcp::McpServerScope,
     pub(crate) assembly_error: Option<String>,
     pub(crate) inbox: Arc<InboxDrainHandle>,
@@ -86,9 +98,11 @@ impl AgentUnit {
             context,
             history,
             usage,
-            owner: None,
+            engine: None,
+            resources: None,
             handle: None,
             permissions: None,
+            runtime_model_slot: None,
             mcp_scope,
             assembly_error: None,
             inbox,
@@ -103,6 +117,106 @@ impl AgentUnit {
             history_store,
             media_vault,
         }
+    }
+
+    /// Attach a fully assembled runtime (`TurnEngine` + subsystem handles + permissions + model slot).
+    pub(crate) fn attach_assembled(&mut self, assembled: AssembledSession) {
+        if let Some(hs) = assembled.resources.compaction().and_then(|c| c.history()) {
+            self.media_vault.bind_history_store(hs.clone());
+            self.history_store = Some(hs);
+        }
+        self.handle = Some(assembled.engine.handle());
+        self.engine = Some(assembled.engine);
+        self.resources = Some(assembled.resources);
+        self.permissions = Some(assembled.permissions);
+        self.runtime_model_slot = Some(assembled.runtime_model_slot);
+        self.assembly_error = None;
+    }
+
+    /// Attach a bare `TurnEngine` injected by a test fixture.
+    #[cfg(test)]
+    pub(crate) fn attach_engine_only(&mut self, engine: TurnEngine) {
+        self.handle = Some(engine.handle());
+        self.engine = Some(engine);
+        self.resources = None;
+        self.permissions = None;
+        self.runtime_model_slot = None;
+        self.assembly_error = None;
+    }
+
+    /// Reclaim all heavy runtime handles (used for `SingleWork` child completion and shutdown).
+    pub(crate) fn release_runtime(&mut self) -> ReleasedAgentRuntime {
+        if let Some(hs) = self
+            .resources
+            .as_ref()
+            .and_then(|r| r.compaction())
+            .and_then(|c| c.history())
+        {
+            self.history_store = Some(hs);
+        }
+        ReleasedAgentRuntime {
+            _handle: self.handle.take(),
+            _engine: self.engine.take(),
+            _resources: self.resources.take(),
+            _permissions: self.permissions.take(),
+            _runtime_model_slot: self.runtime_model_slot.take(),
+        }
+    }
+
+    /// Drop entry runtime resources on session close while keeping `handle` for post-close queries.
+    pub(crate) fn release_on_close(&mut self) {
+        self.engine = None;
+        self.resources = None;
+        self.permissions = None;
+        self.runtime_model_slot = None;
+    }
+
+    /// Read idle Context without mutating it, delegating to `TurnEngine` when assembled.
+    pub(crate) fn inspect_context<R>(
+        &self,
+        f: impl FnOnce(&Context) -> R,
+    ) -> Result<R, SessionError> {
+        match &self.engine {
+            Some(engine) => engine.inspect_context(f),
+            None => Ok(f(&self.context)),
+        }
+    }
+
+    /// Access or mutate idle Context, delegating to `TurnEngine` when assembled.
+    pub(crate) fn with_context<R>(
+        &mut self,
+        f: impl FnOnce(&mut Context) -> R,
+    ) -> Result<R, SessionError> {
+        match &mut self.engine {
+            Some(engine) => engine.with_context(f),
+            None => Ok(f(&mut self.context)),
+        }
+    }
+
+    /// Live rewrite record index from `CompactionRuntime` when assembled, else stored `history`.
+    pub(crate) fn history_entries(&self) -> Vec<HistoryRecordEntry> {
+        self.resources
+            .as_ref()
+            .and_then(|res| res.compaction())
+            .map(|runtime| runtime.entries())
+            .unwrap_or_else(|| self.history.clone())
+    }
+
+    /// Cumulative model usage from live `TurnEngine` when assembled, else stored `usage`.
+    pub(crate) fn session_usage(&self) -> SessionUsage {
+        self.engine
+            .as_ref()
+            .map(|engine| engine.session_usage())
+            .unwrap_or(self.usage)
+    }
+
+    /// Effective history archive store (`CompactionRuntime` store when assembled, else `history_store`).
+    pub(crate) fn effective_history_store(&self) -> Option<Arc<dyn HistoryArchiveRepository>> {
+        self.resources
+            .as_ref()
+            .and_then(|r| r.compaction())
+            .and_then(|c| c.history())
+            .or_else(|| self.history_store.clone())
     }
 
     /// Whether this agent is currently idle and eligible for reactive wakeup evaluation.
@@ -126,31 +240,32 @@ impl AgentUnit {
             pending_inbox_count: self.pending_events.len(),
             executable: self.assembly_error.is_none(),
             assembly_error: self.assembly_error.clone(),
-            usage: self.usage,
+            usage: self.session_usage(),
         }
     }
 
     /// Check whether this agent's idle materials require repair before admitting new work.
     pub(crate) fn needs_repair(&self) -> bool {
-        let owner_history = self
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.compaction())
-            .and_then(|runtime| runtime.history());
-        let artifacts = owner_history.as_deref().or(self.history_store.as_deref());
-        super::super::repair::admission_check_with_media(
-            &self.context,
-            &self.history,
-            artifacts,
-            Some(&self.media_vault),
+        let history = self.history_entries();
+        let artifacts = self.effective_history_store();
+        let media_vault = &self.media_vault;
+        !matches!(
+            self.inspect_context(|ctx| {
+                super::super::repair::admission_check_with_media(
+                    ctx,
+                    &history,
+                    artifacts.as_deref(),
+                    Some(media_vault),
+                )
+            }),
+            Ok(Ok(()))
         )
-        .is_err()
     }
 
-    /// Update the live approval origin on the assembled [`Session`] when starting an operation.
+    /// Update the live approval origin on the assembled resources when starting an operation.
     pub(crate) fn set_approval_origin(&self, operation_id: &str) {
-        if let Some(owner) = &self.owner {
-            owner.set_approval_origin(ApprovalOrigin::new(
+        if let Some(resources) = &self.resources {
+            resources.set_approval_origin(ApprovalOrigin::new(
                 &self.descriptor.agent_id,
                 &self.descriptor.name,
                 operation_id,

@@ -430,19 +430,7 @@ impl SessionCoordinator {
                     remove_consumed_from_pending(&mut unit.pending_events, &consumed);
                 }
                 if unit.descriptor.interaction == crate::events::AgentInteraction::SingleWork {
-                    if let Some(owner_history) = unit
-                        .owner
-                        .as_ref()
-                        .and_then(|o| o.compaction())
-                        .and_then(|c| c.history())
-                    {
-                        unit.history_store = Some(owner_history);
-                    }
-                    reclaimed_single_work = Some((
-                        unit.handle.take(),
-                        unit.owner.take(),
-                        unit.permissions.take(),
-                    ));
+                    reclaimed_single_work = Some(unit.release_runtime());
                 }
             }
 

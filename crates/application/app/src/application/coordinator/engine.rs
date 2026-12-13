@@ -20,8 +20,7 @@ use crate::permission::ApprovalsHub;
 use crate::session::{WorkRef, WorkResult};
 use crate::store::{StoreError, StoredAgentRow};
 use crate::tools::BackgroundShellRegistry;
-use crate::usage::SessionUsage;
-use causa::kernel::{CancellationToken, Context};
+use causa::kernel::CancellationToken;
 use causa::runtime::TurnResult;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +37,7 @@ impl SessionCoordinator {
         host: Arc<HostInner>,
         entry: Weak<Entry>,
         approvals: Arc<ApprovalsHub>,
+        background_tasks: Arc<BackgroundTaskRegistry>,
         writer_gate: Arc<tokio::sync::Mutex<()>>,
         background_shells: Arc<BackgroundShellRegistry>,
         entry_unit: AgentUnit,
@@ -167,7 +167,7 @@ impl SessionCoordinator {
             host,
             entry,
             bus: Arc::new(SessionBus::default()),
-            background_tasks: Arc::new(BackgroundTaskRegistry::new()),
+            background_tasks,
             background_shells: background_shells.clone(),
             approvals,
             writer_gate,
@@ -244,50 +244,42 @@ impl SessionCoordinator {
             .clone()
     }
 
+    pub(crate) fn with_entry_unit<R>(&self, f: impl FnOnce(&AgentUnit) -> R) -> Option<R> {
+        let state = self.state.lock().expect("coord lock");
+        state.agents.get(&self.entry_agent_id).map(f)
+    }
+
+    pub(crate) fn with_entry_unit_mut<R>(&self, f: impl FnOnce(&mut AgentUnit) -> R) -> Option<R> {
+        let mut state = self.state.lock().expect("coord lock");
+        state.agents.get_mut(&self.entry_agent_id).map(f)
+    }
+
+    pub(crate) fn release_entry_runtime_on_close(&self) {
+        let mut state = self.state.lock().expect("coord lock");
+        if let Some(unit) = state.agents.get_mut(&self.entry_agent_id) {
+            unit.active_work = None;
+            unit.active_operation_id = None;
+            unit.saving = false;
+            unit.release_on_close();
+        }
+    }
+
     pub(crate) fn list_agents(&self) -> Vec<AgentSnapshot> {
-        let entry_live = self.entry.upgrade().map(|entry| {
-            let s = entry.lock();
-            EntryLiveSummary::from_state(&s)
-        });
         let state = self.state.lock().expect("coord lock");
         state
             .agent_order
             .iter()
             .filter_map(|id| state.agents.snapshot(id))
-            .map(|mut snap| {
-                if snap.agent_id == self.entry_agent_id
-                    && let Some(live) = &entry_live
-                {
-                    live.apply_to_snapshot(&mut snap);
-                }
-                snap
-            })
             .collect()
     }
 
     pub(crate) fn agent_snapshot(&self, agent_id: &str) -> Option<AgentSnapshot> {
-        let entry_live = if agent_id == self.entry_agent_id {
-            self.entry.upgrade().map(|entry| {
-                let s = entry.lock();
-                EntryLiveSummary::from_state(&s)
-            })
-        } else {
-            None
-        };
         let state = self.state.lock().expect("coord lock");
-        let mut snap = state.agents.snapshot(agent_id)?;
-        if let Some(live) = entry_live {
-            live.apply_to_snapshot(&mut snap);
-        }
-        Some(snap)
+        state.agents.snapshot(agent_id)
     }
 
     pub(crate) fn active_finite_background_tasks(&self) -> usize {
         self.background_tasks.active_finite_count()
-    }
-
-    pub(crate) fn background_tasks(&self) -> Arc<BackgroundTaskRegistry> {
-        self.background_tasks.clone()
     }
 
     pub(crate) fn active_background_tasks(&self) -> usize {
@@ -323,21 +315,7 @@ impl SessionCoordinator {
                 .agents
                 .initialized_mut()
                 .filter(|(id, _)| **id != entry_id)
-                .map(|(_, unit)| {
-                    if let Some(owner_history) = unit
-                        .owner
-                        .as_ref()
-                        .and_then(|o| o.compaction())
-                        .and_then(|c| c.history())
-                    {
-                        unit.history_store = Some(owner_history);
-                    }
-                    (
-                        unit.handle.take(),
-                        unit.owner.take(),
-                        unit.permissions.take(),
-                    )
-                })
+                .map(|(_, unit)| unit.release_runtime())
                 .collect()
         };
         drop(reclaimed);
@@ -364,7 +342,7 @@ impl SessionCoordinator {
     pub(crate) fn agent_has_live_runtime_for_test(&self, agent_id: &str) -> Option<(bool, bool)> {
         let state = self.state.lock().expect("coord lock");
         let unit = state.agents.get(agent_id)?;
-        Some((unit.owner.is_some(), unit.handle.is_some()))
+        Some((unit.engine.is_some(), unit.handle.is_some()))
     }
 
     #[cfg(test)]
@@ -376,9 +354,9 @@ impl SessionCoordinator {
     ) {
         let state = self.state.lock().expect("coord lock");
         if let Some(unit) = state.agents.get(agent_id)
-            && let Some(owner) = &unit.owner
+            && let Some(resources) = &unit.resources
         {
-            owner.set_test_after_prepare_hook(hook);
+            resources.set_test_after_prepare_hook(hook);
         }
     }
 
@@ -388,34 +366,23 @@ impl SessionCoordinator {
         if let Some(unit) = state.agents.get_mut(&self.entry_agent_id) {
             unit.auto_wakeups_in_cycle = 0;
             unit.active_work = Some(work.clone());
+            unit.active_operation_id = Some(work.turn_id.0.clone());
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sync_entry_after_work_finished(
+    pub(crate) fn on_entry_work_finished(
         &self,
         work: &WorkRef,
         result: &WorkResult,
-        context: Context,
-        history: Vec<HistoryRecordEntry>,
-        usage: SessionUsage,
-        generation: u64,
-        material_revision: Option<u64>,
         consumed: &ConsumedInboxEvents,
     ) {
         let turn_completed = matches!(result, WorkResult::Run(TurnResult::Completed { .. }));
         let (to_cancel_tokens, to_suppress_ids, to_cancel_ops) = {
             let mut state = self.state.lock().expect("coord lock");
             if let Some(unit) = state.agents.get_mut(&self.entry_agent_id) {
-                unit.context = context;
-                unit.history = history;
-                unit.usage = usage;
-                unit.generation = generation;
-                if let Some(rev) = material_revision {
-                    unit.material_revision = rev;
-                }
                 if unit.active_work.as_ref() == Some(work) {
                     unit.active_work = None;
+                    unit.active_operation_id = None;
                 }
                 remove_consumed_from_pending(&mut unit.pending_events, consumed);
                 if turn_completed {
@@ -445,29 +412,15 @@ impl SessionCoordinator {
         self.state_changed.notify_waiters();
     }
 
-    pub(crate) fn sync_entry_materials_after_save(
+    pub(crate) fn note_entry_save_completed(
         &self,
         material_revision: Option<u64>,
-        generation: u64,
-        context: Option<Context>,
-        history: Option<Vec<HistoryRecordEntry>>,
-        usage: Option<SessionUsage>,
         consumed: &ConsumedInboxEvents,
     ) {
         let mut state = self.state.lock().expect("coord lock");
         if let Some(unit) = state.agents.get_mut(&self.entry_agent_id) {
             if let Some(rev) = material_revision {
                 unit.material_revision = rev;
-            }
-            unit.generation = generation;
-            if let Some(ctx) = context {
-                unit.context = ctx;
-            }
-            if let Some(hist) = history {
-                unit.history = hist;
-            }
-            if let Some(u) = usage {
-                unit.usage = u;
             }
             unit.saving = false;
             remove_consumed_from_pending(&mut unit.pending_events, consumed);
@@ -555,7 +508,7 @@ impl SessionCoordinator {
     pub(super) fn has_ready_wakeup_candidate_locked(
         &self,
         state: &CoordinatorState,
-        entry_state: &mut crate::application::entry::State,
+        entry_state: &crate::application::entry::State,
     ) -> bool {
         if entry_state.lifecycle != Lifecycle::Open
             || entry_state.closing.is_some()
@@ -566,8 +519,6 @@ impl SessionCoordinator {
         {
             return false;
         }
-        let entry_ref = self.entry.upgrade();
-        let entry_media = entry_ref.as_deref().map(|e| &*e.media_vault);
         for agent_id in &state.agent_order {
             let Some(unit) = state.agents.initialized(agent_id) else {
                 continue;
@@ -579,13 +530,7 @@ impl SessionCoordinator {
             {
                 continue;
             }
-            if passes_agent_guards(
-                agent_id,
-                &self.entry_agent_id,
-                unit,
-                entry_state,
-                entry_media,
-            ) {
+            if passes_agent_guards(agent_id, &self.entry_agent_id, unit, entry_state) {
                 return true;
             }
         }
@@ -595,17 +540,22 @@ impl SessionCoordinator {
     /// Check coordinator settlement conditions while the caller already holds `Entry::state`.
     ///
     /// Returns `Err(ApplicationError::SaveBlocked(..))` if a child save/outbox is blocked,
-    /// or `Ok(true)` when all finite background tasks, child saves, outboxes, admissions,
-    /// active operation tasks, and ready idle-wakeup candidates have settled.
+    /// or `Ok(true)` when root work, all finite background tasks, child saves, outboxes,
+    /// admissions, active operation tasks, and ready idle-wakeup candidates have settled.
     pub(crate) fn check_settled_with_entry(
         &self,
-        entry_state: &mut crate::application::entry::State,
+        entry_state: &crate::application::entry::State,
     ) -> Result<bool, ApplicationError> {
         let state = self.state.lock().expect("coord lock");
         if let Some(error) = &state.save_blocked {
             return Err(ApplicationError::SaveBlocked(error.clone()));
         }
-        Ok(self.active_finite_background_tasks() == 0
+        let root_settled = state
+            .agents
+            .get(&self.entry_agent_id)
+            .is_none_or(|unit| unit.active_work.is_none() && !unit.saving);
+        Ok(root_settled
+            && self.active_finite_background_tasks() == 0
             && state.child_saves_in_flight == 0
             && !state.has_shell_delivery_in_flight()
             && state.pending_admits.is_empty()
@@ -616,15 +566,22 @@ impl SessionCoordinator {
             && !self.has_ready_wakeup_candidate_locked(&state, entry_state))
     }
 
-    /// Return `true` when any finite background task, in-flight admission, active
-    /// operation task, or eligible idle wakeup still requires execution (excluding pure
+    /// Return `true` when root execution, any finite background task, in-flight admission,
+    /// active operation task, or eligible idle wakeup still requires execution (excluding pure
     /// persistence/saving waits).
     pub(crate) fn has_active_execution_with_entry(
         &self,
-        entry_state: &mut crate::application::entry::State,
+        entry_state: &crate::application::entry::State,
     ) -> bool {
         let state = self.state.lock().expect("coord lock");
-        self.active_finite_background_tasks() > 0
+        let root_executing = entry_state.pending.is_none()
+            && entry_state.fault.is_none()
+            && state
+                .agents
+                .get(&self.entry_agent_id)
+                .is_some_and(|unit| unit.active_work.is_some());
+        root_executing
+            || self.active_finite_background_tasks() > 0
             || state.admissions_in_flight > 0
             || !state.active_tasks.is_empty()
             || state.operations.values().any(|op| op.status.is_active())

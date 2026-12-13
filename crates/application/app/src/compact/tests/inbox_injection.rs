@@ -4,13 +4,14 @@ use super::super::estimate::{UsageTracker, UsageTrackingGateway};
 use super::super::summary;
 use super::super::trim::ProtectedInputs;
 use super::{ToolThenDone, big_block, definition, message_text, tool_change};
+use crate::assembly::AgentLifecycleSlots;
 use crate::assembly::preparer::{CompactionPreparer, TransientTrimPreparer};
 use crate::events::{
     AgentNotificationPayload, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventDeliveryState,
     EventPriority, EventSourceKind, InboxDrainHandle, InboxEvent, OperationStatus,
     TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
-use crate::session::{Session, SessionConfig, SubmitRequest, WorkResult, WorkState};
+use crate::session::{SessionConfig, SubmitRequest, TurnEngine, WorkResult, WorkState};
 use causa::kernel::{
     ArtifactStore, BlockContent, BlockId, CallControl, Context, ContextBlock, ModelGateway, Role,
     Tool, ToolCallContext, ToolDefinition, ToolOutput, ToolResultPayload, ToolResultStatus,
@@ -117,7 +118,7 @@ async fn compaction_preparer_injects_task_notification_after_compaction_and_neve
     let runtime_for_work = runtime.clone();
     let inbox_for_work = inbox.clone();
 
-    let mut session = Session::new_with_tools(
+    let mut session = TurnEngine::new_with_tools(
         "conversation".into(),
         context,
         move |_work, _control, reporter| {
@@ -138,7 +139,7 @@ async fn compaction_preparer_injects_task_notification_after_compaction_and_neve
             work_timeout: None,
         },
     )
-    .with_compaction(runtime.clone());
+    .with_lifecycle_hook(AgentLifecycleSlots::for_compaction(runtime.clone()));
 
     let handle = session.handle();
     let receipt = handle
@@ -293,7 +294,7 @@ async fn transient_trim_preparer_injects_late_arriving_event_between_rounds() {
     let protected = Arc::new(ProtectedInputs::default());
     let inbox_for_work = inbox.clone();
 
-    let mut session = Session::new_with_tools(
+    let mut session = TurnEngine::new_with_tools(
         "transient".into(),
         context,
         move |_work, _control, reporter| {

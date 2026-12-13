@@ -1,7 +1,6 @@
 use super::super::types::*;
 use super::super::{checkpoints, repair, saving};
 use super::ManagedSession;
-use crate::events::ConsumedInboxEvents;
 use crate::session::{SessionError, SubmitRequest, WorkObservation, WorkReceipt, WorkRef};
 use crate::store::PreparedCommit;
 use causa::kernel::{Context, ContextBlock};
@@ -64,7 +63,7 @@ impl ManagedSession {
         images_to_admit: Option<&[crate::media::PreparedImage]>,
     ) -> Result<WorkReceipt, ManagedSubmitRejection> {
         let mut state = self.entry.lock();
-        let handle = state.handle.as_ref().expect("published handle").clone();
+        let handle = self.entry.root_handle().expect("published handle");
         if let Some(result) = handle.inspect_request(&request) {
             return result.map_err(|reason| ManagedSubmitRejection {
                 reason: reason.into(),
@@ -74,17 +73,22 @@ impl ManagedSession {
         if let Err(reason) = self.entry.new_mutation(&state) {
             return Err(ManagedSubmitRejection { reason, request });
         }
-        let owner = state.owner.as_mut().expect("published owner");
-        let history = owner.history_entries();
-        let artifacts = owner.compaction().and_then(|c| c.history());
-        let readiness = owner.with_context(|context| {
-            repair::admission_check_with_media(
-                context,
-                &history,
-                artifacts.as_deref(),
-                Some(&self.entry.media_vault),
-            )
-        });
+        let (readiness, artifacts) = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                let history = unit.history_entries();
+                let artifacts = unit.effective_history_store();
+                let readiness = unit.with_context(|context| {
+                    repair::admission_check_with_media(
+                        context,
+                        &history,
+                        artifacts.as_deref(),
+                        Some(&self.entry.media_vault),
+                    )
+                });
+                (readiness, artifacts)
+            })
+            .expect("published root unit");
         let readiness = readiness
             .map_err(ApplicationError::from)
             .and_then(|result| result.map_err(Into::into));
@@ -108,86 +112,105 @@ impl ManagedSession {
             .as_ref()
             .expect("published definition")
             .retained_work_capacity;
-        let owner = state.owner.as_mut().expect("published owner");
-        loop {
-            if owner.retained_count() < capacity {
-                break;
-            }
-            let candidate = owner
-                .retained()
-                .into_iter()
-                .find(|work| work.finished && work.read && !work.uncommitted)
-                .map(|work| work.work);
-            let Some(candidate) = candidate else {
-                break;
-            };
-            if let Err(error) = owner.forget(&candidate) {
-                return Err(ManagedSubmitRejection {
-                    reason: error.into(),
-                    request,
-                });
-            }
+        let forget_res = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                let engine = unit.engine.as_mut().expect("published engine");
+                loop {
+                    if engine.retained_count() < capacity {
+                        break;
+                    }
+                    let candidate = engine
+                        .retained()
+                        .into_iter()
+                        .find(|work| work.finished && work.read && !work.uncommitted)
+                        .map(|work| work.work);
+                    let Some(candidate) = candidate else {
+                        break;
+                    };
+                    engine.forget(&candidate)?;
+                }
+                Ok::<(), SessionError>(())
+            })
+            .expect("published root unit");
+        if let Err(error) = forget_res {
+            return Err(ManagedSubmitRejection {
+                reason: error.into(),
+                request,
+            });
         }
         let persistent = state.persistent;
-        let definition = state.effective_definition().expect("published definition");
-        let current_mode = state
-            .permissions
-            .as_ref()
-            .map(|p| p.get().0)
+        let definition = self
+            .entry
+            .effective_definition(&state)
+            .expect("published definition");
+        let current_mode = self
+            .entry
+            .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.get().0))
+            .flatten()
             .unwrap_or_else(|| definition.initial_permission_mode());
         let trusted_workspace_agents = state.trusted_workspace_agents.clone();
         let model_profiles = self.entry.model_profiles.clone();
-        let owner = state.owner.as_mut().expect("published owner");
-        let skill_registry = owner.skill_registry();
-        let loaded_skills = owner.loaded_skills();
-        let discovered_instruction_dirs = owner.discovered_instruction_dirs();
-        let prelude_evaluation = owner.with_context(|context| {
-            let blocks = context.blocks();
-            loaded_skills.sync_from_context(blocks);
-            if !crate::prelude::has_prelude(blocks) {
-                return None;
-            }
-            let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
-                &definition,
-                current_mode,
-                persistent,
-            );
-            runtime_state.discovered_instruction_dirs = discovered_instruction_dirs
-                .lock()
-                .expect("discovered instruction dirs lock")
-                .clone();
-            let (discovered_registry, mut diagnostics) =
-                crate::prelude::discover_skills_for_prelude(&definition.prelude, &runtime_state);
-            let agent_registry = if definition.prelude.agents_enabled {
-                let discovery = crate::agents::AgentDiscovery::discover(
-                    definition.prelude.config_dir.as_deref(),
-                    &definition.prelude.agent_dirs,
-                    &trusted_workspace_agents,
-                );
-                diagnostics.extend(
-                    discovery
-                        .diagnostics
-                        .into_iter()
-                        .map(crate::prelude::PreludeDiagnostic::from),
-                );
-                discovery.registry
-            } else {
-                crate::agents::AgentRegistry::new()
-            };
-            let include_load_skill =
-                definition.prelude.skills_enabled && !discovered_registry.is_empty();
-            let budget = prelude_budget_config(&definition, persistent, include_load_skill);
-            Some(crate::prelude::evaluate_dynamic_updates_with_registries(
-                blocks,
-                &definition.prelude,
-                &runtime_state,
-                &budget,
-                discovered_registry,
-                agent_registry,
-                &model_profiles,
-                diagnostics,
-            ))
-        });
+        let skill_registry = self.entry.skill_registry.clone();
+        let discovered_instruction_dirs = self.entry.discovered_instruction_dirs.clone();
+        let prelude_evaluation = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                let loaded_skills = unit.resources.as_ref().map(|r| r.loaded_skills.clone());
+                unit.with_context(|context| {
+                    let blocks = context.blocks();
+                    if let Some(loaded_skills) = loaded_skills {
+                        loaded_skills.sync_from_context(blocks);
+                    }
+                    if !crate::prelude::has_prelude(blocks) {
+                        return None;
+                    }
+                    let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
+                        &definition,
+                        current_mode,
+                        persistent,
+                    );
+                    runtime_state.discovered_instruction_dirs = discovered_instruction_dirs
+                        .lock()
+                        .expect("discovered instruction dirs lock")
+                        .clone();
+                    let (discovered_registry, mut diagnostics) =
+                        crate::prelude::discover_skills_for_prelude(
+                            &definition.prelude,
+                            &runtime_state,
+                        );
+                    let agent_registry = if definition.prelude.agents_enabled {
+                        let discovery = crate::agents::AgentDiscovery::discover(
+                            definition.prelude.config_dir.as_deref(),
+                            &definition.prelude.agent_dirs,
+                            &trusted_workspace_agents,
+                        );
+                        diagnostics.extend(
+                            discovery
+                                .diagnostics
+                                .into_iter()
+                                .map(crate::prelude::PreludeDiagnostic::from),
+                        );
+                        discovery.registry
+                    } else {
+                        crate::agents::AgentRegistry::new()
+                    };
+                    let include_load_skill =
+                        definition.prelude.skills_enabled && !discovered_registry.is_empty();
+                    let budget = prelude_budget_config(&definition, persistent, include_load_skill);
+                    Some(crate::prelude::evaluate_dynamic_updates_with_registries(
+                        blocks,
+                        &definition.prelude,
+                        &runtime_state,
+                        &budget,
+                        discovered_registry,
+                        agent_registry,
+                        &model_profiles,
+                        diagnostics,
+                    ))
+                })
+            })
+            .expect("published root unit");
         let (prelude_updates, update_diagnostics, next_registry, next_agent_registry) =
             match prelude_evaluation {
                 Ok(Some(update)) => (
@@ -227,12 +250,19 @@ impl ManagedSession {
                 .write()
                 .expect("agent registry lock") = next_agent_registry;
         }
-        let owner = state.owner.as_mut().expect("published owner");
-        if let Some(wt) = owner.workspace_tools() {
-            let _ = wt.take_staged_checkpoint_files();
-        }
-        let pre_turn_block_count = match owner.with_context(|context| context.blocks().len()) {
-            Ok(count) => count,
+        let pre_turn_res = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                if let Some(wt) = unit.resources.as_ref().and_then(|r| r.workspace_tools()) {
+                    let _ = wt.take_staged_checkpoint_files();
+                }
+                let count = unit.with_context(|context| context.blocks().len())?;
+                let history = unit.history_entries();
+                Ok::<_, SessionError>((count, history))
+            })
+            .expect("published root unit");
+        let (pre_turn_block_count, pre_turn_history) = match pre_turn_res {
+            Ok(pair) => pair,
             Err(error) => {
                 return Err(ManagedSubmitRejection {
                     reason: error.into(),
@@ -240,7 +270,6 @@ impl ManagedSession {
                 });
             }
         };
-        let pre_turn_history = owner.history_entries();
         let pre_turn_anchor_blocks = request.blocks.clone();
         let pre_turn_prelude_updates = prelude_updates.clone();
         let receipt = match handle.submit_with_prelude_updates(request, prelude_updates) {
@@ -271,7 +300,6 @@ impl ManagedSession {
         state.prelude_diagnostics = update_diagnostics;
         // The supervisor already exists. This synchronous registration holds the
         // application gate until it captures and confirms this work's materials.
-        state.active = Some(receipt.work.clone());
         state.root_work_seq = state.root_work_seq.saturating_add(1);
         state.last_root_work = Some(receipt.work.clone());
         if state.persistent {
@@ -288,10 +316,9 @@ impl ManagedSession {
     }
     /// Read the original low-level result without synthesizing persistence outcomes.
     pub fn observe(&self, work: &WorkRef) -> Result<WorkObservation, SessionError> {
+        let _state = self.entry.lock();
         self.entry
-            .lock()
-            .handle
-            .as_ref()
+            .root_handle()
             .expect("published handle")
             .observe(work)
     }
@@ -301,24 +328,18 @@ impl ManagedSession {
         work: &WorkRef,
         timeout: Duration,
     ) -> Result<WorkObservation, SessionError> {
-        let handle = self
-            .entry
-            .lock()
-            .handle
-            .as_ref()
-            .expect("published handle")
-            .clone();
+        let handle = {
+            let _state = self.entry.lock();
+            self.entry.root_handle().expect("published handle")
+        };
         handle.wait(work, timeout).await
     }
     /// Request cooperative cancellation without changing a finished result.
     pub fn cancel(&self, work: &WorkRef) -> Result<(), SessionError> {
-        let handle = self
-            .entry
-            .lock()
-            .handle
-            .as_ref()
-            .expect("published handle")
-            .clone();
+        let handle = {
+            let _state = self.entry.lock();
+            self.entry.root_handle().expect("published handle")
+        };
         handle.cancel(work)?;
         if let Some(coord) = self.entry.coordinator.get() {
             coord.cancel_children_of_root_work(work);
@@ -327,25 +348,33 @@ impl ManagedSession {
     }
     /// Copy actual idle materials, including while save is blocked, for recovery/export.
     pub fn read_materials(&self) -> Result<MaterialSnapshot, ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed);
         }
-        if state.active.is_some() && state.pending.is_none() && state.fault.is_none() {
-            return Err(SessionError::Busy {
-                work: state.active.clone().expect("active"),
-            }
-            .into());
+        if let Some(work) = self.entry.root_active_work()
+            && state.pending.is_none()
+            && state.fault.is_none()
+        {
+            return Err(SessionError::Busy { work }.into());
         }
         let version = self.entry.version(&state);
-        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
         // Read together under the entry lock: with no work running, no rewrite
         // can land between the Context and its index.
-        let history = owner.history_entries();
-        let context = owner.with_context(|context| {
-            self.entry.cloned_snapshot();
-            context.clone()
-        })?;
+        let (history, context) = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let history = unit.history_entries();
+                let context = unit.with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    context.clone()
+                })?;
+                Ok::<_, ApplicationError>((history, context))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         Ok(MaterialSnapshot {
             version,
             context,
@@ -368,15 +397,16 @@ impl ManagedSession {
         }
         self.entry.new_mutation(&state)?;
         // Validate the complete replacement and persistent snapshot before
-        // mutating the owner. Every ordinary rejection leaves materials intact.
-        let mut candidate = state
-            .owner
-            .as_mut()
-            .expect("published owner")
-            .with_context(|context| {
-                self.entry.cloned_snapshot();
-                context.clone()
-            })?;
+        // mutating the engine. Every ordinary rejection leaves materials intact.
+        let mut candidate = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                unit.with_context(|context| {
+                    self.entry.cloned_snapshot();
+                    context.clone()
+                })
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         let len = candidate.blocks().len();
         candidate
             .edit()
@@ -393,8 +423,10 @@ impl ManagedSession {
         state: &mut super::super::entry::State,
         candidate: Context,
     ) -> Result<MaterialVersion, ApplicationError> {
-        let next = state
-            .generation
+        let next = self
+            .entry
+            .with_root_unit(|unit| unit.generation)
+            .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
         let pending = if state.persistent {
@@ -404,23 +436,13 @@ impl ManagedSession {
         } else {
             None
         };
-        let persistent = state.persistent;
-        let transient_sync = if !persistent {
-            let owner = state.owner.as_ref().expect("published owner");
-            Some((
-                candidate.clone(),
-                owner.history_entries(),
-                owner.session_usage(),
-            ))
-        } else {
-            None
-        };
-        state
-            .owner
-            .as_mut()
-            .expect("published owner")
-            .with_context(|context| *context = candidate)?;
-        state.generation = next;
+        self.entry
+            .with_root_unit_mut(|unit| {
+                unit.with_context(|context| *context = candidate)?;
+                unit.generation = next;
+                Ok::<_, SessionError>(())
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         if let Some(pending) = pending {
             state.pending = Some(pending);
             state.pending_attempted = false;
@@ -431,20 +453,7 @@ impl ManagedSession {
             };
         }
         self.entry.notify();
-        let version = self.entry.version(state);
-        if let Some((ctx, hist, usage)) = transient_sync
-            && let Some(coord) = self.entry.coordinator.get()
-        {
-            coord.sync_entry_materials_after_save(
-                None,
-                next,
-                Some(ctx),
-                Some(hist),
-                Some(usage),
-                &ConsumedInboxEvents::default(),
-            );
-        }
-        Ok(version)
+        Ok(self.entry.version(state))
     }
     /// Wait for the entry root commit/save barrier without checking child outboxes.
     pub(super) async fn wait_entry_saved(&self) -> Result<SaveStatus, ApplicationError> {
@@ -461,7 +470,8 @@ impl ManagedSession {
                     if let SaveStatus::SaveBlocked { error, .. } = &state.save {
                         return Err(ApplicationError::SaveBlocked(error.clone()));
                     }
-                    if state.active.is_none()
+                    if self.entry.root_active_work().is_none()
+                        && !self.entry.root_is_saving_work()
                         && matches!(
                             state.save,
                             SaveStatus::Saved { .. } | SaveStatus::NotTracked
@@ -521,7 +531,8 @@ impl ManagedSession {
                 .desired_title
                 .as_ref()
                 .is_some_and(|desired| desired != &state.saved.title)
-                && state.active.is_none()
+                && !self.entry.root_is_saving_work()
+                && self.entry.root_active_work().is_none()
                 && state.lifecycle == Lifecycle::Open
             {
                 saving::prepare(&self.entry, &mut state)?;

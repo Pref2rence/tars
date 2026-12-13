@@ -307,13 +307,13 @@ impl SessionCoordinator {
             return;
         }
 
-        // Step C: Lazy assembly for child agent if `owner` is `None`.
+        // Step C: Lazy assembly for child agent if `engine` is `None`.
         let needs_assembly = {
             let state = self.state.lock().expect("coord lock");
             state
                 .agents
                 .get(&target_agent_id)
-                .is_some_and(|u| u.owner.is_none())
+                .is_some_and(|u| u.engine.is_none())
         };
         if needs_assembly
             && let Err(err_msg) = self
@@ -360,7 +360,7 @@ impl SessionCoordinator {
                 }
                 return;
             };
-            let start_block_len = unit.context.blocks().len();
+            let start_block_len = unit.inspect_context(|ctx| ctx.blocks().len()).unwrap_or(0);
             let block = if pre_drained.is_none() {
                 ContextBlock::new(
                     new_block_id(),
@@ -489,15 +489,15 @@ impl SessionCoordinator {
             consumed.delivered_ids.extend(extra.delivered_ids);
             consumed.dropped_ids.extend(extra.dropped_ids);
 
-            let owner = unit.owner.as_mut().expect("assembled child owner");
-            let captured = owner.with_context(|ctx| {
+            let history = unit.history_entries();
+            let usage = unit.session_usage();
+            let engine = unit.engine.as_mut().expect("assembled child engine");
+            let captured = engine.with_context(|ctx| {
                 (
                     ctx.clone(),
                     extract_turn_assistant_text(ctx, start_block_len),
                 )
             });
-            let history = owner.history_entries();
-            let usage = owner.session_usage();
             let work_res = observation.and_then(|obs| match obs.state {
                 WorkState::Finished(res) => Some(res),
                 _ => None,
@@ -575,8 +575,9 @@ impl SessionCoordinator {
             };
             // Evict oldest read finished work if retained sheet reached capacity.
             let capacity = unit.descriptor.definition.retained_work_capacity;
-            while owner.retained_count() >= capacity {
-                let candidate = owner
+            let engine = unit.engine.as_mut().expect("assembled child engine");
+            while engine.retained_count() >= capacity {
+                let candidate = engine
                     .retained()
                     .into_iter()
                     .find(|w| w.finished && w.read && !w.uncommitted)
@@ -584,7 +585,7 @@ impl SessionCoordinator {
                 let Some(candidate) = candidate else {
                     break;
                 };
-                if owner.forget(&candidate).is_err() {
+                if engine.forget(&candidate).is_err() {
                     break;
                 }
             }

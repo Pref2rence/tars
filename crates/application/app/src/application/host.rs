@@ -62,7 +62,7 @@ pub(super) type TestAssembly = dyn Fn(
         &crate::definition::SessionDefinition,
         ConversationId,
         causa::kernel::Context,
-    ) -> Result<crate::session::Session, ApplicationError>
+    ) -> Result<crate::session::TurnEngine, ApplicationError>
     + Send
     + Sync;
 
@@ -423,16 +423,19 @@ impl SessionHost {
             .lock()
             .expect("directory has no callbacks");
         let entry = self.inner.resolve(&entries, target)?;
-        let mut state = entry.lock();
+        let state = entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::InstanceGone);
         }
-        state
-            .owner
-            .as_mut()
+        entry
+            .with_root_unit_mut(|unit| {
+                unit.engine
+                    .as_mut()
+                    .ok_or(ApplicationError::Saving)?
+                    .take_uncommitted_tool_batch(work)
+                    .map_err(ApplicationError::from)
+            })
             .ok_or(ApplicationError::Saving)?
-            .take_uncommitted_tool_batch(work)
-            .map_err(Into::into)
     }
     /// Stop new admission and supervise cancellation, persistence and lock release.
     /// A dropped wait does not abandon the close. Same-policy concurrent calls join.
@@ -474,7 +477,7 @@ impl SessionHost {
                 state.close_in_flight = true;
                 state.lifecycle = Lifecycle::Closing;
                 state.error = None;
-                if let Some(handle) = &state.handle {
+                if let Some(handle) = entry.root_handle() {
                     handle.begin_shutdown();
                 }
                 if policy == ClosePolicy::Save && state.pending.is_some() {
@@ -569,7 +572,7 @@ impl Drop for SessionHost {
             state.closing = Some(ClosePolicy::DiscardLocal);
             state.close_in_flight = true;
             state.lifecycle = Lifecycle::Closing;
-            if let Some(handle) = &state.handle {
+            if let Some(handle) = entry.root_handle() {
                 handle.begin_shutdown();
             }
             entry.notify();

@@ -138,7 +138,7 @@ impl ManagedSession {
 
     /// List turn checkpoints in this open session newest-first without mutating state.
     pub fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, ApplicationError> {
-        let mut state = self.entry.lock();
+        let state = self.entry.lock();
         match state.lifecycle {
             Lifecycle::Closed => return Err(ApplicationError::Closed),
             Lifecycle::Closing => return Err(ApplicationError::Closing),
@@ -162,7 +162,7 @@ impl ManagedSession {
         }
 
         let checkpoints = state.checkpoints.clone();
-        if state.active.is_some() {
+        if self.entry.root_active_work().is_some() {
             return Ok(checkpoints
                 .iter()
                 .rev()
@@ -185,33 +185,41 @@ impl ManagedSession {
                 .collect());
         }
 
-        let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
-        let history = owner.history_entries();
-        let points = owner.with_context(|context| {
-            checkpoints
-                .iter()
-                .rev()
-                .map(|cp| {
-                    let mut files_changed: Vec<String> =
-                        cp.files.iter().map(|f| f.rel_path.clone()).collect();
-                    files_changed.sort();
-                    let (can_rewind_conversation, conversation_block_reason) =
-                        match validate_conversation_rewind(cp, context, &history) {
-                            Ok(_) => (true, None),
-                            Err(reason) => (false, Some(reason)),
-                        };
-                    RewindPoint {
-                        checkpoint_id: cp.checkpoint_id.clone(),
-                        turn_seq: cp.turn_seq,
-                        prompt_preview: cp.prompt_preview.clone(),
-                        files_changed,
-                        can_rewind_conversation,
-                        conversation_block_reason,
-                        created_at_ms: cp.created_at_ms,
-                    }
-                })
-                .collect::<Vec<_>>()
-        })?;
+        let points = self
+            .entry
+            .with_root_unit_mut(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let history = unit.history_entries();
+                let points = unit.with_context(|context| {
+                    checkpoints
+                        .iter()
+                        .rev()
+                        .map(|cp| {
+                            let mut files_changed: Vec<String> =
+                                cp.files.iter().map(|f| f.rel_path.clone()).collect();
+                            files_changed.sort();
+                            let (can_rewind_conversation, conversation_block_reason) =
+                                match validate_conversation_rewind(cp, context, &history) {
+                                    Ok(_) => (true, None),
+                                    Err(reason) => (false, Some(reason)),
+                                };
+                            RewindPoint {
+                                checkpoint_id: cp.checkpoint_id.clone(),
+                                turn_seq: cp.turn_seq,
+                                prompt_preview: cp.prompt_preview.clone(),
+                                files_changed,
+                                can_rewind_conversation,
+                                conversation_block_reason,
+                                created_at_ms: cp.created_at_ms,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })?;
+                Ok::<_, ApplicationError>(points)
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
         Ok(points)
     }
 
@@ -267,23 +275,34 @@ impl ManagedSession {
                 .write_limits
                 .unwrap_or_default()
                 .max_edit_file_bytes;
-            let owner = state.owner.as_mut().ok_or(ApplicationError::InstanceGone)?;
-            let history = owner.history_entries();
-            let workspace_tools = owner.workspace_tools();
-            let (truncated_blocks, blocks_removed) =
-                if matches!(mode, RewindMode::ConversationOnly | RewindMode::Both) {
-                    let (cut_index, blocks_removed, prefix) = owner.with_context(|context| {
-                        let cut_index = validate_conversation_rewind(&target_cp, context, &history)
-                            .map_err(ApplicationError::RewindBlocked)?;
-                        let blocks_removed = context.blocks().len().saturating_sub(cut_index);
-                        let prefix = context.blocks()[..cut_index].to_vec();
-                        Ok::<_, ApplicationError>((cut_index, blocks_removed, prefix))
-                    })??;
-                    let _ = cut_index;
-                    (Some(prefix), blocks_removed)
-                } else {
-                    (None, 0)
-                };
+            let (workspace_tools, truncated_blocks, blocks_removed) = self
+                .entry
+                .with_root_unit_mut(|unit| {
+                    if unit.engine.is_none() {
+                        return Err(ApplicationError::InstanceGone);
+                    }
+                    let history = unit.history_entries();
+                    let workspace_tools = unit.resources.as_ref().and_then(|r| r.workspace_tools());
+                    let (truncated_blocks, blocks_removed) =
+                        if matches!(mode, RewindMode::ConversationOnly | RewindMode::Both) {
+                            let (cut_index, blocks_removed, prefix) =
+                                unit.with_context(|context| {
+                                    let cut_index =
+                                        validate_conversation_rewind(&target_cp, context, &history)
+                                            .map_err(ApplicationError::RewindBlocked)?;
+                                    let blocks_removed =
+                                        context.blocks().len().saturating_sub(cut_index);
+                                    let prefix = context.blocks()[..cut_index].to_vec();
+                                    Ok::<_, ApplicationError>((cut_index, blocks_removed, prefix))
+                                })??;
+                            let _ = cut_index;
+                            (Some(prefix), blocks_removed)
+                        } else {
+                            (None, 0)
+                        };
+                    Ok::<_, ApplicationError>((workspace_tools, truncated_blocks, blocks_removed))
+                })
+                .ok_or(ApplicationError::InstanceGone)??;
             state.rewinding = true;
             self.entry.changed();
             (
@@ -417,23 +436,28 @@ impl ManagedSession {
                         _ => unreachable!(),
                     }));
                 }
-                let mut candidate = state
-                    .owner
-                    .as_mut()
-                    .ok_or(ApplicationError::InstanceGone)?
-                    .with_context(|context| {
-                        self.entry.cloned_snapshot();
-                        context.clone()
-                    })?;
+                let mut candidate = self
+                    .entry
+                    .with_root_unit_mut(|unit| {
+                        if unit.engine.is_none() {
+                            return Err(ApplicationError::InstanceGone);
+                        }
+                        if let Some(resources) = &unit.resources {
+                            resources.reset_prompt_usage();
+                        }
+                        let context = unit.with_context(|context| {
+                            self.entry.cloned_snapshot();
+                            context.clone()
+                        })?;
+                        Ok::<_, ApplicationError>(context)
+                    })
+                    .ok_or(ApplicationError::InstanceGone)??;
                 let len = candidate.blocks().len();
                 candidate
                     .edit()
                     .replace(0..len, prefix_blocks)
                     .commit()
                     .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
-                if let Some(owner) = state.owner.as_ref() {
-                    owner.reset_prompt_usage();
-                }
                 self.commit_materials(&mut state, candidate)?;
             }
 

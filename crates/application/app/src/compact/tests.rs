@@ -3,12 +3,12 @@
 use super::estimate::{UsageTracker, UsageTrackingGateway, context_bytes, estimate_bytes};
 use super::segment;
 use super::summary;
-use crate::assembly::preparer::CompactionPreparer;
+use crate::assembly::{AgentLifecycleSlots, preparer::CompactionPreparer};
 use crate::compact::{
     CompactionRuntime, HistoryRecordEntry, HistoryTrigger, RangeReplacement, RewriteKind,
 };
 use crate::definition::{CredentialRef, Provider, SessionDefinition};
-use crate::session::{Session, SessionConfig, SubmitRequest, ToolReporter, WorkRef, WorkState};
+use crate::session::{SessionConfig, SubmitRequest, ToolReporter, TurnEngine, WorkRef, WorkState};
 use crate::store::history::{HISTORY_FORMAT, HistoryRecord, HistoryStore, validate_index};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, CancellationToken, ContentPart, Context,
@@ -294,7 +294,7 @@ fn build_session(
     context: Context,
     gateway: Arc<dyn ModelGateway>,
     tracker: Arc<UsageTracker>,
-) -> (Session, Arc<CompactionRuntime>) {
+) -> (TurnEngine, Arc<CompactionRuntime>) {
     build_session_with_tool(
         directory,
         definition,
@@ -312,7 +312,7 @@ fn build_session_with_tool(
     gateway: Arc<dyn ModelGateway>,
     tracker: Arc<UsageTracker>,
     tool: Arc<dyn causa::kernel::Tool>,
-) -> (Session, Arc<CompactionRuntime>) {
+) -> (TurnEngine, Arc<CompactionRuntime>) {
     let tracked: Arc<dyn ModelGateway> =
         Arc::new(UsageTrackingGateway::new(gateway, tracker.clone()));
     let runtime = new_test_compaction_runtime(
@@ -329,7 +329,7 @@ fn build_session_with_tool(
     let executor = Arc::new(ToolExecutor::new(vec![tool], ToolExecutorOptions::default()).unwrap());
     let runner = Arc::new(TurnRunner::new(tracked, executor));
     let runtime_for_work = runtime.clone();
-    let session = Session::new_with_tools(
+    let session = TurnEngine::new_with_tools(
         "conversation".into(),
         context,
         move |_work, _control, reporter| {
@@ -347,7 +347,7 @@ fn build_session_with_tool(
             work_timeout: None,
         },
     )
-    .with_compaction(runtime.clone());
+    .with_lifecycle_hook(AgentLifecycleSlots::for_compaction(runtime.clone()));
     (session, runtime)
 }
 

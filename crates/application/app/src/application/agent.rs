@@ -5,9 +5,11 @@
 //! [`SessionDefinition`](crate::definition::SessionDefinition), and
 //! `AgentUnit` execution model.
 
+mod assembly;
 mod types;
 mod unit;
 
+pub(in crate::application) use assembly::{AgentAssemblyParams, assemble_agent};
 pub use types::{
     AgentDescriptor, AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection,
     AgentRepairPlan, AgentSnapshot,
