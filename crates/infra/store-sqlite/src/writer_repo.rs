@@ -72,6 +72,7 @@ impl Writer {
             ));
         }
         let mut retained = Vec::new();
+        let mut upgrades = Vec::new();
         let mut scan =
             |agent_id: &str,
              context: &Context,
@@ -106,14 +107,7 @@ impl Writer {
                             && records.is_empty()
                             && artifacts.is_empty()
                         {
-                            Some((
-                                row.material_revision,
-                                serde_json::to_string(&(
-                                    &row.usage_json,
-                                    row.created_at_ms,
-                                    row.updated_at_ms,
-                                ))?,
-                            ))
+                            crate::idle_agents::summary(row)?
                         } else {
                             None
                         },
@@ -130,6 +124,13 @@ impl Writer {
             if child.session_id != self.id || child.agent_id == self.id {
                 return Err(StoreError::InvalidDatabase("reopen child mismatch".into()));
             }
+            // Old verified markers provide the tail but lack display metadata.
+            // Upgrade only those rows without scanning their Context again.
+            if child.context_json.is_none()
+                && let Some((revision, tail)) = crate::idle_agents::summary(child)?
+            {
+                upgrades.push((child.agent_id.as_str(), revision, tail));
+            }
             // Preserve best-effort child recovery. A failed decode cannot
             // establish that a history record or artifact is unreferenced.
             if let Some(raw) = &child.context_json
@@ -142,7 +143,7 @@ impl Writer {
         }
         scan(&self.id, &record.context, Some(&record.history), None)?;
         let (_state, conn) = self.lock_state_and_conn()?;
-        cleanup_reopened(&conn, &self.id, retained)
+        cleanup_reopened(&conn, &self.id, retained, upgrades)
     }
 
     /// Commit `operation` without consumed inbox events, media blobs, or checkpoints.

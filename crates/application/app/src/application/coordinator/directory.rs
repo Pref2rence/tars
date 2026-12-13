@@ -1,11 +1,13 @@
 //! Agent lookup under the coordinator mutex. A restored agent with no pending
 //! events needs no inbox or execution unit until it is explicitly accessed.
 use crate::application::agent::{AgentSnapshot, AgentUnit};
+use crate::definition::SessionDefinition;
 use causa::kernel::Context;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+pub(super) type IdleMaterials = (Context, SessionDefinition);
 type DeferredUnit = LazyCell<Box<AgentUnit>, Box<dyn FnOnce() -> Box<AgentUnit> + Send>>;
 
 enum Slot {
@@ -14,7 +16,7 @@ enum Slot {
         initial: Box<AgentSnapshot>,
         workspace: bool,
         gate: Arc<Mutex<()>>,
-        build: Box<dyn FnOnce(Context) -> AgentUnit + Send>,
+        build: Box<dyn FnOnce(IdleMaterials) -> AgentUnit + Send>,
     },
     Deferred {
         initial: Box<AgentSnapshot>,
@@ -70,7 +72,7 @@ impl AgentDirectory {
         &mut self,
         initial: AgentSnapshot,
         workspace: bool,
-        build: impl FnOnce(Context) -> AgentUnit + Send + 'static,
+        build: impl FnOnce(IdleMaterials) -> AgentUnit + Send + 'static,
     ) {
         self.0.insert(
             initial.agent_id.clone(),
@@ -90,11 +92,11 @@ impl AgentDirectory {
         }
     }
 
-    pub(super) fn install(&mut self, id: &str, context: Context) {
+    pub(super) fn install(&mut self, id: &str, materials: IdleMaterials) {
         if matches!(self.0.get(id), Some(Slot::Stored { .. }))
             && let Some(Slot::Stored { build, .. }) = self.0.remove(id)
         {
-            self.insert(id.to_owned(), build(context));
+            self.insert(id.to_owned(), build(materials));
         }
     }
 

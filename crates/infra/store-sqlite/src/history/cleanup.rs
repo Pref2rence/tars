@@ -112,8 +112,23 @@ pub(crate) fn cleanup_reopened(
     conn: &Connection,
     session_id: &str,
     retained: Vec<Retained>,
+    upgrades: Vec<(&str, u64, String)>,
 ) -> Result<(), StoreError> {
     let tx = schema::ImmediateTx::begin(conn)?;
+    for (id, revision, tail) in upgrades {
+        // Do not resurrect a marker evicted since the header scan.
+        conn.execute(
+            "UPDATE plain_agents SET tail=?4,checksum=?5
+             WHERE session_id=?1 AND agent_id=?2 AND material_revision=?3",
+            params![
+                session_id,
+                id,
+                crate::multi_agent_codec::to_i64(revision, "material_revision")?,
+                tail,
+                schema::idle_agents::stamp(session_id, id, revision, &tail)
+            ],
+        )?;
+    }
     for keep in retained {
         if let Some((rev, tail)) = keep.plain {
             schema::idle_agents::remember(conn, session_id, &keep.agent_id, rev, &tail)?;

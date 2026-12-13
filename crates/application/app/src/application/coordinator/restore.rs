@@ -199,7 +199,7 @@ impl SessionCoordinator {
             .writer
             .clone()
             .ok_or(ApplicationError::Closed)?;
-        let context = writer.idle_context(id, revision)?;
+        let materials = writer.idle_materials(id, revision)?;
         let state = entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed);
@@ -208,7 +208,7 @@ impl SessionCoordinator {
             .lock()
             .expect("coord lock")
             .agents
-            .install(id, context);
+            .install(id, materials);
         Ok(())
     }
 

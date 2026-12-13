@@ -27,7 +27,7 @@ pub struct StoredAgentRow<C = String> {
     /// Lifecycle interaction contract for this agent.
     pub interaction: AgentInteraction,
     /// JSON-serialized [`tars_kernel::definition::SessionDefinition`] for this agent.
-    pub definition_json: String,
+    pub definition_json: C,
     /// Monotonic optimistic-concurrency revision for the agent's persisted materials.
     pub material_revision: u64,
     /// JSON-serialized Causa `Context`.

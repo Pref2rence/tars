@@ -64,9 +64,18 @@ impl SessionCoordinator {
             if row.agent_id == entry_agent_id {
                 continue;
             }
-            let definition = match serde_json::from_str::<SessionDefinition>(&row.definition_json) {
-                Ok(def) => def,
-                Err(_) => continue,
+            let materials = match row.context_json {
+                Some(raw) => {
+                    let Some(definition) = row
+                        .definition_json
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<SessionDefinition>(raw).ok())
+                    else {
+                        continue;
+                    };
+                    Some((raw, definition))
+                }
+                None => None,
             };
             let usage = row
                 .usage_json
@@ -104,8 +113,7 @@ impl SessionCoordinator {
                 assembly_error: None,
                 usage,
             });
-            let raw = row.context_json;
-            let build = move |context: causa::kernel::Context| {
+            let build = move |(context, definition): super::directory::IdleMaterials| {
                 let history: Vec<HistoryRecordEntry> =
                     serde_json::from_str(&row.history_index_json).unwrap_or_default();
                 let role_prompt = extract_role_prompt(&context);
@@ -146,11 +154,14 @@ impl SessionCoordinator {
                 }
                 unit
             };
-            match (initial, raw) {
+            match (initial, materials) {
                 (Some(snapshot), None) => agents.store(snapshot, include_workspace, build),
-                (initial, Some(raw)) => {
+                (initial, Some((raw, definition))) => {
                     let restore = move || {
-                        build(crate::material::decode_stored(raw.as_bytes()).unwrap_or_default())
+                        build((
+                            crate::material::decode_stored(raw.as_bytes()).unwrap_or_default(),
+                            definition,
+                        ))
                     };
                     if let Some(snapshot) = initial {
                         agents.defer(snapshot, include_workspace, restore);

@@ -4499,11 +4499,21 @@ fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
     let projected = children();
     let mut expected = first[0].clone();
     expected.context_json = None;
+    expected.definition_json = None;
     assert_eq!(projected[0], expected);
-    // Pre-index stores keep their verified markers without a global rebuild.
-    db.execute_batch("DROP INDEX idx_agents_child_headers")
+    // Upgrade a v9 tuple in the cleanup transaction without reading Context.
+    schema::idle_agents::remember(&db, &id, &child, 7, "[null,1,1]").unwrap();
+    let legacy = children();
+    assert!(legacy[0].context_json.is_none());
+    assert_eq!(legacy[0].definition_json, first[0].definition_json);
+    writer
+        .restore_session_media(&record, &legacy, |_, _, _| Ok(()))
         .unwrap();
     assert_eq!(children(), projected);
+    assert_eq!(
+        writer.idle_materials(&child, 7).unwrap().1,
+        record.definition
+    );
     let installed: bool = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='idx_agents_child_headers')",
@@ -4518,10 +4528,10 @@ fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
             .is_some()
     );
     assert_eq!(
-        writer.idle_context(&child, 7).unwrap().blocks(),
+        writer.idle_materials(&child, 7).unwrap().0.blocks(),
         record.context.blocks()
     );
-    assert!(writer.idle_context(&child, 6).is_err());
+    assert!(writer.idle_materials(&child, 6).is_err());
     db.execute(
         "INSERT INTO artifacts VALUES(?1,?2,'orphan',x'00')",
         params![id, child],
@@ -4544,7 +4554,7 @@ fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
         [&child],
     )
     .unwrap();
-    assert!(writer.idle_context(&child, 7).is_err());
+    assert!(writer.idle_materials(&child, 7).is_err());
     assert!(children()[0].context_json.is_some());
     writer
         .restore_session_media(&record, &children(), |_, _, _| Ok(()))
@@ -4571,7 +4581,66 @@ fn new_store_covers_child_headers_without_reading_agent_rows() {
     assert!(
         steps
             .iter()
-            .any(|step| step.contains("COVERING INDEX idx_agents_child_headers")),
+            .any(|step| step.contains("COVERING INDEX sqlite_autoindex_agents_1")),
         "{steps:?}"
     );
+}
+
+#[test]
+fn legacy_child_upgrade_is_session_local_and_cannot_restore_invalidated_markers() {
+    let (_dir, store, id, writer) = setup();
+    let record = writer.commit(&op(&id, None, "main")).unwrap();
+    let other = Uuid::now_v7().to_string();
+    let second = store.acquire_writer(&other).unwrap();
+    second.commit(&op(&other, None, "other")).unwrap();
+    let db = schema::open_read_write(store.db_path()).unwrap();
+    schema::idle_agents::ensure(&db).unwrap();
+    let child = Uuid::now_v7().to_string();
+    let old = "[null,1,1]";
+    for session in [&id, &other] {
+        db.execute("INSERT INTO agents(session_id,agent_id,name,interaction,definition_json,material_revision,context_json,created_at_ms,updated_at_ms)
+            SELECT session_id,?2,'child','reusable',definition_json,7,context_json,1,1 FROM agents WHERE session_id=?1 AND agent_id=?1",
+            params![session,child]).unwrap();
+        schema::idle_agents::remember(&db, session, &child, 7, old).unwrap();
+    }
+    let children = || writer.reopen_children(|_| false).unwrap();
+    let legacy = children();
+    writer
+        .restore_session_media(&record, &legacy, |_, _, _| Ok(()))
+        .unwrap();
+    assert!(children()[0].definition_json.is_none());
+    let tail: String = db
+        .query_row(
+            "SELECT tail FROM plain_agents WHERE session_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let altered = tail.replace("reusable", "single_work");
+    assert_ne!(altered, tail);
+    schema::idle_agents::remember(&db, &id, &child, 7, &altered).unwrap();
+    assert!(writer.idle_materials(&child, 7).is_err());
+    let other_tail: String = db
+        .query_row(
+            "SELECT tail FROM plain_agents WHERE session_id=?1",
+            [&other],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_tail, old);
+    db.execute(
+        "UPDATE agents SET definition_json='{' WHERE session_id=?1 AND agent_id=?2",
+        params![id, child],
+    )
+    .unwrap();
+    writer
+        .restore_session_media(&record, &legacy, |_, _, _| Ok(()))
+        .unwrap();
+    assert!(writer.idle_materials(&child, 7).is_err());
+    let invalid = children();
+    assert!(invalid[0].context_json.is_some());
+    writer
+        .restore_session_media(&record, &invalid, |_, _, _| Ok(()))
+        .unwrap();
+    assert!(children()[0].context_json.is_some());
 }

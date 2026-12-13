@@ -119,6 +119,25 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_child_context_is_loaded_on_demand_and_failure_is_retryable() {
+    idle_child_context_reopen_scenario(|_| {}).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indexed_idle_child_context_is_loaded_on_demand_and_failure_is_retryable() {
+    idle_child_context_reopen_scenario(|root| {
+        // Existing databases may still have the optional child-header index.
+        let db = rusqlite::Connection::open(root.join("tars.db")).unwrap();
+        db.execute_batch(
+            "CREATE INDEX idx_agents_child_headers ON agents (
+                session_id, agent_id, name, preset_name, interaction, definition_json, material_revision
+            ) WHERE agent_id <> session_id;"
+        )
+            .unwrap();
+    })
+    .await;
+}
+
+async fn idle_child_context_reopen_scenario(before_warm_open: impl FnOnce(&std::path::Path)) {
     let root = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(root.path().into()));
     let gateway = ScriptedGateway::simple("child response");
@@ -140,6 +159,7 @@ async fn idle_child_context_is_loaded_on_demand_and_failure_is_retryable() {
     let id = child.agent_id;
     let expected = session.read_agent_materials(&id).unwrap().context;
     host.close(&target, ClosePolicy::Save).await.unwrap();
+    before_warm_open(root.path());
     let open = || host.open(target.conversation_id().clone());
     let warm = open().await.unwrap();
     host.close(&warm.target(), ClosePolicy::Save).await.unwrap();
