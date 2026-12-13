@@ -30,6 +30,18 @@ pub(crate) const SELECT_OPERATION_COLS: &str = "
     created_at_ms, finished_at_ms
 ";
 
+/// Same column order as [`SELECT_OPERATION_COLS`], but terminal operations project
+/// `NULL AS result_text` so reopen reconciliation never loads finished payloads.
+/// Active statuses keep their `result_text`; every other column is untouched.
+pub(crate) const SELECT_OPERATION_REOPEN_COLS: &str = "
+    operation_id, session_id, target_agent_id, parent_operation_id, parent_agent_id,
+    source_block_id, dedup_fingerprint, execution_mode, on_parent_complete,
+    depth, status, input_json, outcome_json,
+    CASE WHEN status IN ('completed', 'cancelled', 'failed', 'deadline', 'faulted', 'interrupted')
+         THEN NULL ELSE result_text END AS result_text,
+    result_bytes, created_at_ms, finished_at_ms
+";
+
 pub(crate) fn to_i64(value: u64, field: &str) -> Result<i64, StoreError> {
     i64::try_from(value).map_err(|_| StoreError::InvalidDatabase(format!("{field} overflows i64")))
 }

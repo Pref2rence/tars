@@ -5,6 +5,7 @@
 - **Frozen `SessionDefinition`**: Creation validates and saves model profile, endpoint, credential reference (never plaintext keys), workspace root, bound tools, limits, `prompt_cache`, `code_execution`, and initial `permission_mode`. Neither creating nor reopening sends a model request.
 - **Runtime overrides**: Reopening always restores the saved `SessionDefinition` (and fails closed if the bound workspace directory is missing). Runtime `/model` switches, `/effort` overrides, `permission_mode` changes (with runtime `full-access` downgrading to `ask` unless `full-access` was the initial mode), and `auto_compact` toggles persist separately without mutating the original definition.
 - **Zero auto-replay on reopen**: Reopening never restores old in-flight work tables or re-runs uncommitted tool calls; stale active multi-agent operations reconcile to `Interrupted`, and pending idle wakeups downgrade to wait for the next explicit user turn.
+- **Historical agent results**. Reopening restores operation metadata for the whole session, including the identifiers used to prevent duplicate work. Completed and other terminal operations keep their result text in SQLite. Reading a result, replaying a synchronous request, or cancelling an already finished operation loads the requested result on demand.
 
 ## Execution vs. persistence
 

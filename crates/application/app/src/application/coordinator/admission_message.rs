@@ -344,7 +344,7 @@ impl SessionCoordinator {
             on_parent_complete: req.on_parent_complete,
             depth,
             status: OperationStatus::Creating,
-            result_text: None,
+            output: OperationOutput::Resident(None),
             error: None,
             finished_at_ms: None,
             cancel_token: cancel_token.clone(),
@@ -441,13 +441,16 @@ impl SessionCoordinator {
         // Check in-memory first for active/queued operations (including SaveBlocked settled ops).
         let in_mem = {
             let state = self.state.lock().expect("coord lock");
-            state.operations.get(operation_id).map(|op| {
-                (
+            state.operations.get(operation_id).and_then(|op| {
+                let OperationOutput::Resident(text) = &op.output else {
+                    return None;
+                };
+                Some((
                     op.target_agent_id.clone(),
                     op.status,
-                    op.result_text.clone(),
+                    text.clone(),
                     op.error.clone(),
-                )
+                ))
             })
         };
 
@@ -572,12 +575,7 @@ impl SessionCoordinator {
         for id in wait_ids {
             let _ = self.wait_operation_outcome(&id).await;
         }
-        let state = self.state.lock().expect("coord lock");
-        let op = state
-            .operations
-            .get(operation_id)
-            .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
-        Ok((op.to_outcome(), was_active))
+        Ok((self.wait_operation_outcome(operation_id).await?, was_active))
     }
 
     pub(super) fn lookup_dedup_receipt(
@@ -647,10 +645,16 @@ impl SessionCoordinator {
                 .operations
                 .get(operation_id)
                 .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
-            if op.status.is_terminal() {
-                return Ok(op.to_outcome());
+            match &op.output {
+                OperationOutput::Stored => None,
+                OperationOutput::Resident(text) if op.status.is_terminal() => {
+                    return Ok(op.to_outcome(text.clone()));
+                }
+                OperationOutput::Resident(_) => Some(op.completion_notify.clone()),
             }
-            op.completion_notify.clone()
+        };
+        let Some(notify) = notify else {
+            return self.stored_outcome(operation_id).await;
         };
         loop {
             let notified = notify.notified();
@@ -662,11 +666,45 @@ impl SessionCoordinator {
                     .operations
                     .get(operation_id)
                     .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
-                if op.status.is_terminal() {
-                    return Ok(op.to_outcome());
+                if op.status.is_terminal()
+                    && let OperationOutput::Resident(text) = &op.output
+                {
+                    return Ok(op.to_outcome(text.clone()));
                 }
             }
             notified.await;
         }
+    }
+
+    // Replayed sync calls and cancellation need the full result. Never hold the
+    // coordinator lock during SQLite I/O or cache the payload after returning.
+    async fn stored_outcome(
+        &self,
+        operation_id: &str,
+    ) -> Result<OperationOutcome, CoordinatorError> {
+        let store = self
+            .host
+            .store
+            .clone()
+            .ok_or(ApplicationError::StoreUnavailable)?;
+        let session = self.session_id.clone();
+        let id = operation_id.to_owned();
+        let row = saving::io_semaphore(&self.entry_io_or_host(), move || {
+            store.read_operation(&session, &id)
+        })
+        .await?
+        .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
+        let state = self.state.lock().expect("coord lock");
+        let op = state
+            .operations
+            .get(operation_id)
+            .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
+        if row.status != op.status || row.target_agent_id != op.target_agent_id {
+            return Err(Arc::new(crate::store::StoreError::InvalidDatabase(
+                "restored operation changed".into(),
+            ))
+            .into());
+        }
+        Ok(op.to_outcome(row.result_text))
     }
 }

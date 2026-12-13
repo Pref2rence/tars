@@ -482,7 +482,7 @@ impl SessionCoordinator {
             on_parent_complete: req.on_parent_complete,
             depth,
             status: OperationStatus::Creating,
-            result_text: None,
+            output: OperationOutput::Resident(None),
             error: None,
             finished_at_ms: None,
             cancel_token: cancel_token.clone(),

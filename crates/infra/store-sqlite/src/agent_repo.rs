@@ -4,9 +4,10 @@ use crate::codec::MAX_RECORD_BYTES;
 use crate::connection::{PendingAdmission, SessionStore, Writer};
 use crate::error::{CommitStage, StoreError};
 use crate::multi_agent_codec::{
-    SELECT_AGENT_COLS, SELECT_OPERATION_COLS, decode_agent_row, decode_inbox_event_row,
-    decode_operation_row, find_dedup_operation, read_agent_with_conn, read_operation_with_conn,
-    read_session_header, to_i64, validate_agent_materials, verify_admit_matches_db,
+    SELECT_AGENT_COLS, SELECT_OPERATION_COLS, SELECT_OPERATION_REOPEN_COLS, decode_agent_row,
+    decode_inbox_event_row, decode_operation_row, find_dedup_operation, read_agent_with_conn,
+    read_operation_with_conn, read_session_header, to_i64, validate_agent_materials,
+    verify_admit_matches_db,
 };
 use crate::record::canonical_uuid;
 use crate::schema::{self, ImmediateTx};
@@ -571,12 +572,33 @@ impl SessionStore {
 
     /// List all operations belonging to `session_id` via a lock-free WAL snapshot.
     pub fn list_operations(&self, session_id: &str) -> Result<Vec<StoredOperationRow>, StoreError> {
+        self.list_operations_with_cols(session_id, SELECT_OPERATION_COLS)
+    }
+
+    /// List all operations belonging to `session_id` for reopen reconciliation.
+    ///
+    /// Same row order and decoding validation as [`Self::list_operations`], but terminal
+    /// operations project `NULL AS result_text`; `result_bytes` and the `result_text` of
+    /// still-active operations are preserved. Read-only callers must use
+    /// [`Self::read_operation`] to fetch a finished payload.
+    pub fn list_operations_for_reopen(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<StoredOperationRow>, StoreError> {
+        self.list_operations_with_cols(session_id, SELECT_OPERATION_REOPEN_COLS)
+    }
+
+    fn list_operations_with_cols(
+        &self,
+        session_id: &str,
+        columns: &str,
+    ) -> Result<Vec<StoredOperationRow>, StoreError> {
         canonical_uuid(session_id)?;
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(Vec::new());
         };
         let sql = format!(
-            "SELECT {SELECT_OPERATION_COLS}
+            "SELECT {columns}
              FROM operations
              WHERE session_id = ?1
              ORDER BY created_at_ms ASC, operation_id ASC"

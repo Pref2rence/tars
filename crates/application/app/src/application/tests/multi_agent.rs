@@ -1145,6 +1145,13 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
         offset = page.page.next_offset_bytes;
     }
     assert_eq!(collected, multibyte_text);
+    let restored = reopened.cancel_agent(&b1_out.operation_id).await.unwrap();
+    assert_eq!(restored.status, OperationStatus::Completed);
+    assert_eq!(restored.result_bytes, multibyte_text.len());
+    assert_eq!(
+        restored.result_text.as_deref(),
+        Some(multibyte_text.as_str())
+    );
 
     // 5. Missing credentials on Agent B fails B's execution without blocking Agent C or root!
     let SpawnAgentOutcome::Completed(b_fail) = reopened

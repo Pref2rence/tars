@@ -20,6 +20,13 @@ use tokio::task::JoinHandle;
 
 pub(super) const ROLE_PROMPT_SOURCE: &str = "tars:agent-role";
 
+/// A restored result is distinct from a live operation with no output.
+#[derive(Clone)]
+pub(super) enum OperationOutput {
+    Resident(Option<String>),
+    Stored,
+}
+
 #[derive(Clone)]
 pub(super) struct OperationRecord {
     pub(super) operation_id: String,
@@ -32,7 +39,7 @@ pub(super) struct OperationRecord {
     pub(super) on_parent_complete: OnParentComplete,
     pub(super) depth: u32,
     pub(super) status: OperationStatus,
-    pub(super) result_text: Option<String>,
+    pub(super) output: OperationOutput,
     pub(super) error: Option<String>,
     pub(super) finished_at_ms: Option<u64>,
     pub(super) cancel_token: CancellationToken,
@@ -50,13 +57,13 @@ impl OperationRecord {
         }
     }
 
-    pub(super) fn to_outcome(&self) -> OperationOutcome {
-        let result_bytes = self.result_text.as_deref().map_or(0, str::len);
+    pub(super) fn to_outcome(&self, result_text: Option<String>) -> OperationOutcome {
+        let result_bytes = result_text.as_deref().map_or(0, str::len);
         OperationOutcome {
             agent_id: self.target_agent_id.clone(),
             operation_id: self.operation_id.clone(),
             status: self.status,
-            result_text: self.result_text.clone(),
+            result_text,
             result_bytes,
             error: self.error.clone(),
         }

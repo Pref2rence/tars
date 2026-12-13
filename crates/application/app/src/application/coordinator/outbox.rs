@@ -451,7 +451,7 @@ impl SessionCoordinator {
             if let Some(op) = state.operations.get_mut(operation_id) {
                 if !op.status.is_terminal() {
                     op.status = status;
-                    op.result_text = result_text;
+                    op.output = OperationOutput::Resident(result_text);
                     op.error = error;
                     op.finished_at_ms = Some(finished_at_ms);
                 }

@@ -93,7 +93,11 @@ impl SessionCoordinator {
                 on_parent_complete: row.on_parent_complete,
                 depth: row.depth,
                 status: row.status,
-                result_text: row.result_text,
+                output: if row.status.is_terminal() {
+                    OperationOutput::Stored
+                } else {
+                    OperationOutput::Resident(row.result_text)
+                },
                 error,
                 finished_at_ms: row.finished_at_ms,
                 cancel_token: CancellationToken::new(),

@@ -1,5 +1,5 @@
 use super::fingerprint::extract_role_prompt;
-use super::state::{OperationRecord, SessionCoordinator};
+use super::state::{OperationOutput, OperationRecord, SessionCoordinator};
 use crate::application::agent::{AgentDescriptor, AgentUnit};
 use crate::application::entry::Entry;
 use crate::application::saving;
@@ -171,7 +171,7 @@ impl SessionCoordinator {
                     on_parent_complete: operation.on_parent_complete,
                     depth: operation.depth,
                     status: operation.status,
-                    result_text: operation.result_text,
+                    output: OperationOutput::Resident(operation.result_text),
                     error: None,
                     finished_at_ms: operation.finished_at_ms,
                     cancel_token: CancellationToken::new(),

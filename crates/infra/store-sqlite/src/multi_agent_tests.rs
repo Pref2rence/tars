@@ -184,6 +184,56 @@ fn admit_operation_creates_agent_and_enforces_source_block_dedup_including_null_
 }
 
 #[test]
+fn reopen_projection_omits_only_terminal_result_text() {
+    let (_dir, store, session_id, writer) = setup_session();
+    let child_id = Uuid::now_v7().to_string();
+    let op1 = Uuid::now_v7().to_string();
+    let def = definition();
+
+    writer
+        .admit_operation(&AdmitOperationRequest {
+            commit_id: Uuid::now_v7().to_string(),
+            operation_id: op1.clone(),
+            target_agent_id: child_id.clone(),
+            parent_operation_id: None,
+            parent_agent_id: Some(session_id.clone()),
+            source_block_id: None,
+            dedup_fingerprint: None,
+            execution_mode: OperationExecutionMode::Background,
+            on_parent_complete: OnParentComplete::Continue,
+            depth: 1,
+            input_json: "{}".into(),
+            created_at_ms: 2_000,
+            new_agent: Some(new_agent_row(&child_id, "explore-1", &def)),
+        })
+        .unwrap();
+
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    for status in [
+        OperationStatus::Creating,
+        OperationStatus::Running,
+        OperationStatus::Completed,
+        OperationStatus::Cancelled,
+        OperationStatus::Failed,
+        OperationStatus::Deadline,
+        OperationStatus::Faulted,
+        OperationStatus::Interrupted,
+    ] {
+        conn.execute("UPDATE operations SET status=?1, result_text='文', result_bytes=3 WHERE operation_id=?2", params![status.as_str(), &op1]).unwrap();
+        let mut full = store.read_operation(&session_id, &op1).unwrap().unwrap();
+        assert_eq!(full.result_text.as_deref(), Some("文"));
+        assert_eq!(store.list_operations(&session_id).unwrap(), [full.clone()]);
+        if status.is_terminal() {
+            full.result_text = None;
+        }
+        assert_eq!(
+            store.list_operations_for_reopen(&session_id).unwrap(),
+            [full]
+        );
+    }
+}
+
+#[test]
 fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
     let (_dir, store, session_id, writer) = setup_session();
     let child_id = Uuid::now_v7().to_string();

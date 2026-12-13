@@ -168,6 +168,8 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             panic!()
         };
         assert_eq!(replay.operation_id, first);
+        assert_eq!(replay.result_text, Some("x".repeat(bytes)));
+        assert_eq!(replay.result_bytes, bytes);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     session.set_coordinator_config(CoordinatorConfig {

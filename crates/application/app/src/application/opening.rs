@@ -61,7 +61,7 @@ pub(super) async fn initialize(
                     let agents = store.list_child_agents(&id)?;
                     #[cfg(all(test, unix))]
                     let timer = std::time::Instant::now();
-                    let operations = store.list_operations(&id)?;
+                    let operations = store.list_operations_for_reopen(&id)?;
                     #[cfg(all(test, unix))]
                     super::measurements::long_session::READ.store(
                         timer.elapsed().as_nanos() as u64,
