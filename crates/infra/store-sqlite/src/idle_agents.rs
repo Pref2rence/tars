@@ -8,6 +8,19 @@ use crate::schema::idle_agents::stamp;
 use crate::types::StoredAgentRow;
 use rusqlite::{OptionalExtension, params};
 
+// Match the partial index predicate exactly. Older stores can execute the
+// same query using the primary key without building a database-wide index.
+pub(crate) const CHILD_HEADERS: &str = "
+    SELECT a.session_id,a.agent_id,a.name,a.preset_name,a.interaction,
+           a.definition_json,a.material_revision,NULL,'[]',
+           NULL,0,0,p.tail,p.checksum
+    FROM agents a LEFT JOIN plain_agents p
+    ON p.session_id=a.session_id AND p.agent_id=a.agent_id
+       AND p.material_revision=a.material_revision
+       AND NOT EXISTS(SELECT 1 FROM artifacts WHERE session_id=a.session_id AND agent_id=a.agent_id)
+       AND NOT EXISTS(SELECT 1 FROM history_records WHERE session_id=a.session_id AND agent_id=a.agent_id)
+    WHERE a.session_id=?1 AND a.agent_id<>a.session_id";
+
 impl Writer {
     /// Project child metadata in creation order. A missing Context denotes
     /// a verified idle child whose version must be checked on first access.
@@ -28,16 +41,7 @@ impl Writer {
         // Even projecting columns after context_json can walk its overflow
         // pages. Read the small tail from the marker. Definition and identity
         // always come directly from the authoritative agents row.
-        let mut headers = conn.prepare(
-            "SELECT a.session_id,a.agent_id,a.name,a.preset_name,a.interaction,
-                    a.definition_json,a.material_revision,NULL,'[]',
-                    NULL,0,0,p.tail,p.checksum
-             FROM agents a LEFT JOIN plain_agents p
-             ON p.session_id=a.session_id AND p.agent_id=a.agent_id
-                AND p.material_revision=a.material_revision
-                AND NOT EXISTS(SELECT 1 FROM artifacts WHERE session_id=a.session_id AND agent_id=a.agent_id)
-                AND NOT EXISTS(SELECT 1 FROM history_records WHERE session_id=a.session_id AND agent_id=a.agent_id)
-             WHERE a.session_id=?1 AND a.agent_id<>?1")?;
+        let mut headers = conn.prepare(CHILD_HEADERS)?;
         let mut full = conn.prepare(&format!(
             "SELECT {SELECT_AGENT_COLS} FROM agents WHERE session_id=?1 AND agent_id=?2"
         ))?;

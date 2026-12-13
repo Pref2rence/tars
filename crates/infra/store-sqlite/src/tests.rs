@@ -4500,6 +4500,18 @@ fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
     let mut expected = first[0].clone();
     expected.context_json = None;
     assert_eq!(projected[0], expected);
+    // Pre-index stores keep their verified markers without a global rebuild.
+    db.execute_batch("DROP INDEX idx_agents_child_headers")
+        .unwrap();
+    assert_eq!(children(), projected);
+    let installed: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='idx_agents_child_headers')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!installed);
     assert!(
         writer.reopen_children(|key| key == child).unwrap()[0]
             .context_json
@@ -4541,4 +4553,25 @@ fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
     db.execute_batch("DROP TRIGGER plain_agents_update;")
         .unwrap();
     assert!(children()[0].context_json.is_some());
+}
+
+#[test]
+fn new_store_covers_child_headers_without_reading_agent_rows() {
+    let (_dir, store, id, _writer) = setup();
+    let db = schema::open_read_write(store.db_path()).unwrap();
+    schema::idle_agents::ensure(&db).unwrap();
+    let sql = format!("EXPLAIN QUERY PLAN {}", crate::idle_agents::CHILD_HEADERS);
+    let steps = db
+        .prepare(&sql)
+        .unwrap()
+        .query_map([&id], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.contains("COVERING INDEX idx_agents_child_headers")),
+        "{steps:?}"
+    );
 }

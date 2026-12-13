@@ -115,6 +115,12 @@ CREATE TABLE IF NOT EXISTS agents (
     PRIMARY KEY (session_id, agent_id)
 );
 
+-- Keep child headers readable without fetching large Context rows. Only
+-- install on new stores so opening one session never indexes unrelated agents.
+CREATE INDEX IF NOT EXISTS idx_agents_child_headers ON agents (
+    session_id, agent_id, name, preset_name, interaction, definition_json, material_revision
+) WHERE agent_id <> session_id;
+
 CREATE TABLE IF NOT EXISTS operations (
     operation_id        TEXT PRIMARY KEY,
     session_id          TEXT NOT NULL,
