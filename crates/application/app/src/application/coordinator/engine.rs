@@ -113,9 +113,7 @@ impl SessionCoordinator {
                 assembly_error: None,
                 usage,
             });
-            let build = move |(context, definition): super::directory::IdleMaterials| {
-                let history: Vec<HistoryRecordEntry> =
-                    serde_json::from_str(&row.history_index_json).unwrap_or_default();
+            let build = move |(context, definition, history): super::directory::IdleMaterials| {
                 let role_prompt = extract_role_prompt(&context);
                 let descriptor = AgentDescriptor {
                     agent_id: row.agent_id.clone(),
@@ -161,6 +159,10 @@ impl SessionCoordinator {
                         build((
                             crate::material::decode_stored(raw.as_bytes()).unwrap_or_default(),
                             definition,
+                            serde_json::from_str::<Vec<HistoryRecordEntry>>(
+                                &row.history_index_json,
+                            )
+                            .unwrap_or_default(),
                         ))
                     };
                     if let Some(snapshot) = initial {

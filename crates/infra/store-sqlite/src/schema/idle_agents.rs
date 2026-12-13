@@ -1,4 +1,4 @@
-//! Rebuildable checksum cache for agents with no media or history. `REPLACE` may bypass
+//! Rebuildable summaries for verified idle agents. `REPLACE` may bypass
 //! the delete trigger when recursive triggers are off, so evict on INSERT too.
 use crate::error::StoreError;
 use rusqlite::{Connection, params};
@@ -79,5 +79,60 @@ pub(crate) fn ensure(conn: &Connection) -> Result<(), StoreError> {
     if let Some(tx) = tx {
         tx.commit()?;
     }
+    Ok(())
+}
+
+/// Install the triggers that evict cached markers when history or artifacts change.
+///
+/// Call only after [`ensure`] has completed and the connection is in autocommit mode.
+/// A healthy database needs only a catalog read. Missing triggers mean entries written
+/// under the previous dependency set may be stale, so `v2:` tails are dropped while
+/// older summaries are preserved.
+pub(crate) fn ensure_dependencies(conn: &Connection) -> Result<(), StoreError> {
+    const SOURCES: [&str; 2] = ["history_records", "artifacts"];
+
+    let mut missing = false;
+    for source in SOURCES {
+        let present: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name=?1
+             AND name IN (?2,?3,?4)",
+            params![
+                source,
+                format!("plain_agents_{source}_insert"),
+                format!("plain_agents_{source}_update"),
+                format!("plain_agents_{source}_delete")
+            ],
+            |row| row.get(0),
+        )?;
+        missing |= present != 3;
+    }
+    if !missing {
+        return Ok(());
+    }
+
+    let tx = super::ImmediateTx::begin(conn)?;
+    conn.execute("DELETE FROM plain_agents WHERE substr(tail,1,3)='v2:'", [])?;
+    for source in SOURCES {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS plain_agents_{source}_insert
+                AFTER INSERT ON {source} BEGIN
+                    DELETE FROM plain_agents
+                        WHERE session_id=NEW.session_id AND agent_id=NEW.agent_id;
+                END;
+             CREATE TRIGGER IF NOT EXISTS plain_agents_{source}_update
+                AFTER UPDATE ON {source} BEGIN
+                    DELETE FROM plain_agents
+                        WHERE session_id=OLD.session_id AND agent_id=OLD.agent_id;
+                    DELETE FROM plain_agents
+                        WHERE session_id=NEW.session_id AND agent_id=NEW.agent_id;
+                END;
+             CREATE TRIGGER IF NOT EXISTS plain_agents_{source}_delete
+                AFTER DELETE ON {source} BEGIN
+                    DELETE FROM plain_agents
+                        WHERE session_id=OLD.session_id AND agent_id=OLD.agent_id;
+                END;"
+        ))?;
+    }
+    tx.commit()?;
     Ok(())
 }

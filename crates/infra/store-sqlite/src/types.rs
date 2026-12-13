@@ -34,6 +34,8 @@ pub struct StoredAgentRow<C = String> {
     pub context_json: C,
     /// JSON-serialized [`Vec<tars_kernel::history::HistoryRecordEntry>`].
     pub history_index_json: String,
+    /// Verified media to register on reopen without reading their bytes.
+    pub(crate) deferred_media: Vec<(String, usize)>,
     /// Optional JSON-serialized usage snapshot (`WireSessionUsage`).
     pub usage_json: Option<String>,
     /// Creation timestamp in Unix epoch milliseconds.

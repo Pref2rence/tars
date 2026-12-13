@@ -4644,3 +4644,128 @@ fn legacy_child_upgrade_is_session_local_and_cannot_restore_invalidated_markers(
         .unwrap();
     assert!(children()[0].context_json.is_some());
 }
+
+#[test]
+fn complex_child_marker_requires_complete_scan_and_tracks_dependencies() {
+    use tars_kernel::history::{
+        HISTORY_FORMAT, HistoryRecord, HistoryTrigger, RangeReplacement, RewriteKind,
+    };
+    let (_dir, store, session, writer) = setup();
+    let record = writer.commit(&op(&session, None, "live")).unwrap();
+    let child = Uuid::now_v7().to_string();
+    let other = Uuid::now_v7().to_string();
+    let db = schema::open_read_write(store.db_path()).unwrap();
+    let media = format!(
+        "media:sha256:{}",
+        tars_context::media::sha256_hex(b"GIF89a")
+    );
+    let doc = HistoryRecord {
+        format: HISTORY_FORMAT.into(),
+        conversation_id: session.clone(),
+        record_id: Uuid::now_v7().to_string(),
+        created_at_ms: 1,
+        trigger: HistoryTrigger::Manual,
+        kind: RewriteKind::Summarize,
+        estimate_before: 100,
+        estimate_after: 10,
+        replacements: vec![RangeReplacement {
+            range: 0..1,
+            inserted_ids: vec![new_block_id()],
+            originals: vec![ContextBlock::new(
+                new_block_id(),
+                BlockContent::Message {
+                    role: causa::kernel::Role::User,
+                    parts: vec![ContentPart::Media(MediaRef::new(
+                        "image/gif",
+                        media.clone(),
+                    ))],
+                },
+                BlockMeta::default(),
+            )],
+        }],
+    };
+    let entry = doc.index_entry();
+    for (agent, history) in [
+        (&child, serde_json::to_string(&[&entry]).unwrap()),
+        (&other, "[]".into()),
+    ] {
+        db.execute("INSERT INTO agents(session_id,agent_id,name,interaction,definition_json,material_revision,
+            context_json,history_index_json,created_at_ms,updated_at_ms)
+            SELECT session_id,?2,?2,'reusable',definition_json,7,context_json,?3,1,1
+            FROM agents WHERE session_id=?1 AND agent_id=?1",params![session,agent,history]).unwrap();
+    }
+    let children = || writer.reopen_children(|_| false).unwrap();
+    let deferred = |id: &str| {
+        children()
+            .iter()
+            .any(|r| r.agent_id == id && r.context_json.is_none())
+    };
+    let scan = || {
+        writer.restore_session_media(&record, &children(), |id, blobs, archived| {
+            assert_eq!(id, child);
+            assert!(blobs.is_empty());
+            assert_eq!(archived, vec![(media.clone(), 6)]);
+            Ok(())
+        })
+    };
+    let add_image = || {
+        db.execute(
+            "INSERT OR REPLACE INTO artifacts VALUES(?1,?2,?3,x'474946383961')",
+            params![session, child, media],
+        )
+        .unwrap()
+    };
+    add_image();
+    scan().unwrap();
+    assert!(!deferred(&child)); // Missing history cannot prove cleanup is safe.
+    assert!(deferred(&other));
+    db.execute(
+        "INSERT INTO history_records VALUES(?1,?2,?3,1,'summarize','{}',?4)",
+        params![
+            session,
+            child,
+            doc.record_id,
+            serde_json::to_string(&doc).unwrap()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO artifacts VALUES(?1,?2,'orphan',x'00')",
+        params![session, child],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TRIGGER fail_cleanup BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT,'rollback'); END;").unwrap();
+    assert!(scan().is_err());
+    assert!(!deferred(&child));
+    db.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
+    scan().unwrap();
+    assert!(deferred(&child));
+    assert_eq!(writer.idle_materials(&child, 7).unwrap().2, vec![entry]);
+    assert!(
+        writer
+            .reopen_children(|id| id == child)
+            .unwrap()
+            .iter()
+            .any(|r| r.agent_id == child && r.context_json.is_some())
+    );
+    scan().unwrap();
+    db.execute_batch("BEGIN; UPDATE history_records SET document_json='{'; ROLLBACK;")
+        .unwrap();
+    assert!(deferred(&child));
+    add_image();
+    assert!(!deferred(&child));
+    scan().unwrap();
+    db.execute_batch(
+        "DROP TRIGGER plain_agents_artifacts_update; UPDATE artifacts SET content=x'00'",
+    )
+    .unwrap();
+    assert!(!deferred(&child));
+    assert!(deferred(&other));
+    assert!(scan().is_err());
+    add_image();
+    scan().unwrap();
+    db.execute_batch("UPDATE history_records SET document_json='{'")
+        .unwrap();
+    assert!(!deferred(&child));
+    assert!(scan().is_err());
+}

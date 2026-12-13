@@ -98,19 +98,25 @@ impl Writer {
                         Some(HashSet::new()),
                     )?
                 };
+                let child_marker = match (child, history, &artifacts) {
+                    (Some(row), Some(records), Some(keys))
+                        if records.is_empty() && keys.is_empty() =>
+                    {
+                        crate::idle_agents::summary(row)?
+                    }
+                    (Some(row), Some(_), Some(_)) => {
+                        let mut sizes = archived.clone();
+                        sizes.extend(blobs.iter().map(|(key, bytes)| (key.clone(), bytes.len())));
+                        crate::idle_agents::encode_summary(row, Some(sizes))?
+                    }
+                    _ => None,
+                };
                 if !blobs.is_empty() || !archived.is_empty() {
                     verify(agent_id, blobs, archived)?;
                 }
                 if let (Some(records), Some(artifacts)) = (history, artifacts) {
                     retained.push(Retained {
-                        plain: if let Some(row) = child
-                            && records.is_empty()
-                            && artifacts.is_empty()
-                        {
-                            crate::idle_agents::summary(row)?
-                        } else {
-                            None
-                        },
+                        child_marker,
                         verified,
                         pending,
                         agent_id: agent_id.to_owned(),
@@ -142,6 +148,11 @@ impl Writer {
             }
         }
         scan(&self.id, &record.context, Some(&record.history), None)?;
+        for child in children {
+            if !child.deferred_media.is_empty() {
+                verify(&child.agent_id, Vec::new(), child.deferred_media.clone())?;
+            }
+        }
         let (_state, conn) = self.lock_state_and_conn()?;
         cleanup_reopened(&conn, &self.id, retained, upgrades)
     }

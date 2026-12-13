@@ -100,7 +100,7 @@ pub(crate) fn collect_referenced_artifact_ids(blocks: &[ContextBlock], into: &mu
 }
 
 pub(crate) struct Retained {
-    pub(crate) plain: Option<(u64, String)>,
+    pub(crate) child_marker: Option<(u64, String)>,
     pub(crate) verified: crate::archived_media::Verified,
     pub(crate) pending: crate::archive_refs::Pending,
     pub(crate) agent_id: String,
@@ -130,9 +130,6 @@ pub(crate) fn cleanup_reopened(
         )?;
     }
     for keep in retained {
-        if let Some((rev, tail)) = keep.plain {
-            schema::idle_agents::remember(conn, session_id, &keep.agent_id, rev, &tail)?;
-        }
         keep.verified.persist(conn, session_id, &keep.agent_id)?;
         keep.pending.persist(conn, session_id, &keep.agent_id)?;
         remove_orphan_records(conn, session_id, &keep.agent_id, &keep.records)?;
@@ -151,6 +148,10 @@ pub(crate) fn cleanup_reopened(
                     params![session_id, keep.agent_id, id],
                 )?;
             }
+        }
+        // Removing orphans can evict an older marker. Publish after cleanup.
+        if let Some((rev, tail)) = keep.child_marker {
+            schema::idle_agents::remember(conn, session_id, &keep.agent_id, rev, &tail)?;
         }
     }
     tx.commit()

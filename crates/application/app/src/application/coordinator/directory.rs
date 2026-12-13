@@ -7,7 +7,11 @@ use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub(super) type IdleMaterials = (Context, SessionDefinition);
+pub(super) type IdleMaterials = (
+    Context,
+    SessionDefinition,
+    Vec<crate::compact::HistoryRecordEntry>,
+);
 type DeferredUnit = LazyCell<Box<AgentUnit>, Box<dyn FnOnce() -> Box<AgentUnit> + Send>>;
 
 enum Slot {

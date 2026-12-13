@@ -8,17 +8,18 @@ use crate::types::StoredAgentRow;
 use rusqlite::{OptionalExtension, params};
 use tars_execution::events::AgentInteraction;
 use tars_kernel::definition::SessionDefinition;
+use tars_kernel::history::HistoryRecordEntry;
 
 type Child = StoredAgentRow<Option<String>>;
 
 // The primary key covers this scan even in pre-index databases. Triggers evict
 // the marker on every agent write, including same-revision replacements.
 pub(crate) const CHILD_HEADERS: &str = "
-    SELECT a.agent_id,p.material_revision,p.tail,p.checksum
+    SELECT a.agent_id,p.material_revision,p.tail,p.checksum,
+           EXISTS(SELECT 1 FROM artifacts WHERE session_id=a.session_id AND agent_id=a.agent_id)
+           OR EXISTS(SELECT 1 FROM history_records WHERE session_id=a.session_id AND agent_id=a.agent_id)
     FROM agents a LEFT JOIN plain_agents p
     ON p.session_id=a.session_id AND p.agent_id=a.agent_id
-       AND NOT EXISTS(SELECT 1 FROM artifacts WHERE session_id=a.session_id AND agent_id=a.agent_id)
-       AND NOT EXISTS(SELECT 1 FROM history_records WHERE session_id=a.session_id AND agent_id=a.agent_id)
     WHERE a.session_id=?1 AND a.agent_id<>?1";
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -29,6 +30,8 @@ struct Summary {
     usage: Option<String>,
     created: u64,
     updated: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    media: Vec<(String, usize)>,
 }
 
 // Use the same reference rules as reopen cleanup. A child can have a
@@ -68,13 +71,24 @@ pub(crate) fn remember_written(
 // A malformed definition is skipped by the coordinator. Never promote such a
 // child into the directory just because its media scan succeeded.
 pub(crate) fn summary(row: &Child) -> Result<Option<(u64, String)>, StoreError> {
+    encode_summary(row, None)
+}
+
+// Older clients must reject these markers even if all dependency rows vanish.
+// Only a complete scan can supply the verified media sizes.
+pub(crate) fn encode_summary(
+    row: &Child,
+    dependencies: Option<Vec<(String, usize)>>,
+) -> Result<Option<(u64, String)>, StoreError> {
     let Some(raw) = &row.definition_json else {
         return Ok(None);
     };
     if serde_json::from_str::<SessionDefinition>(raw).is_err() {
         return Ok(None);
     }
+    let extended = dependencies.is_some();
     let tail = serde_json::to_string(&Summary {
+        media: dependencies.unwrap_or_default(),
         name: row.name.clone(),
         preset: row.preset_name.clone(),
         interaction: row.interaction,
@@ -82,6 +96,7 @@ pub(crate) fn summary(row: &Child) -> Result<Option<(u64, String)>, StoreError> 
         created: row.created_at_ms,
         updated: row.updated_at_ms,
     })?;
+    let tail = if extended { format!("v2:{tail}") } else { tail };
     Ok(Some((row.material_revision, tail)))
 }
 
@@ -144,6 +159,7 @@ impl Writer {
             return Ok(Vec::new());
         }
         schema::idle_agents::ensure(&conn)?;
+        schema::idle_agents::ensure_dependencies(&conn)?;
         let mut full = conn.prepare(&format!(
             "SELECT {SELECT_AGENT_COLS} FROM agents WHERE session_id=?1 AND agent_id=?2"
         ))?;
@@ -160,11 +176,16 @@ impl Writer {
             if !has_pending(&id)
                 && let Some((revision, tail)) = verified(row, &self.id, &id)
             {
-                if let Ok(s) = serde_json::from_str::<Summary>(tail) {
+                let extended = tail.strip_prefix("v2:");
+                let has_dependencies = row.get::<_, bool>(4)?;
+                if (extended.is_some() || !has_dependencies)
+                    && let Ok(s) = serde_json::from_str::<Summary>(extended.unwrap_or(tail))
+                {
                     children.push(Child {
                         session_id: self.id.clone(),
                         agent_id: id,
                         name: s.name,
+                        deferred_media: s.media,
                         preset_name: s.preset,
                         interaction: s.interaction,
                         material_revision: revision,
@@ -177,7 +198,9 @@ impl Writer {
                     });
                     continue;
                 }
-                if let Some(child) = legacy_child(&mut legacy, &self.id, &id, revision, tail)? {
+                if !has_dependencies
+                    && let Some(child) = legacy_child(&mut legacy, &self.id, &id, revision, tail)?
+                {
                     children.push(child);
                     continue;
                 }
@@ -198,16 +221,23 @@ impl Writer {
         Ok(children)
     }
 
-    /// Read the authoritative definition and Context together at the selected revision.
+    /// Read the authoritative definition, Context and history index at the selected revision.
     pub fn idle_materials(
         &self,
         agent: &str,
         revision: u64,
-    ) -> Result<(causa::kernel::Context, SessionDefinition), StoreError> {
-        let (raw, definition, tail, sum, name, preset, interaction) = {
+    ) -> Result<
+        (
+            causa::kernel::Context,
+            SessionDefinition,
+            Vec<HistoryRecordEntry>,
+        ),
+        StoreError,
+    > {
+        let (raw, definition, tail, sum, name, preset, interaction, history) = {
             let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
             conn.query_row(
-                "SELECT context_json,definition_json,tail,checksum,name,preset_name,interaction
+                "SELECT context_json,definition_json,tail,checksum,name,preset_name,interaction,history_index_json
                  FROM agents JOIN plain_agents
                  USING(session_id,agent_id,material_revision)
                  WHERE session_id=?1 AND agent_id=?2 AND material_revision=?3",
@@ -225,6 +255,7 @@ impl Writer {
                         r.get::<_, String>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
                     ))
                 },
             )
@@ -238,7 +269,7 @@ impl Writer {
         }
         // Listing metadata must not change how a child can be addressed or
         // whether it accepts follow-up work.
-        let saved: Summary = serde_json::from_str(&tail)?;
+        let saved: Summary = serde_json::from_str(tail.strip_prefix("v2:").unwrap_or(&tail))?;
         if saved.name != name || saved.preset != preset || saved.interaction.as_str() != interaction
         {
             return Err(StoreError::InvalidDatabase(
@@ -247,6 +278,8 @@ impl Writer {
         }
         let context = tars_context::material::decode_stored(raw.as_bytes())
             .map_err(|e| StoreError::InvalidDatabase(format!("invalid idle agent context: {e}")))?;
-        Ok((context, serde_json::from_str(&definition)?))
+        let history: Vec<HistoryRecordEntry> = serde_json::from_str(&history)?;
+        crate::history::validate_index(&history)?;
+        Ok((context, serde_json::from_str(&definition)?, history))
     }
 }

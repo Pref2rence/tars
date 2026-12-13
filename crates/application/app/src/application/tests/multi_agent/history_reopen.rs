@@ -227,3 +227,111 @@ async fn idle_child_context_reopen_scenario(before_first_open: impl FnOnce(&std:
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn idle_child_restores_history_and_verifies_active_images_on_use() {
+    use causa::kernel::{ContentPart, MediaRef, Role};
+    use rusqlite::params;
+    use tars_kernel::history::{
+        HISTORY_FORMAT, HistoryRecord, HistoryTrigger, RangeReplacement, RewriteKind,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(root.path().into()));
+    let gateway = ScriptedGateway::simple("unused");
+    host.set_test_gateway(Some(gateway.clone()));
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    session.wait_saved().await.unwrap();
+    let target = session.target();
+    host.close(&target, ClosePolicy::Save).await.unwrap();
+    let id = target.conversation_id().as_str();
+    let child = uuid::Uuid::now_v7().to_string();
+    let key = format!("media:sha256:{}", crate::media::sha256_hex(b"GIF89a"));
+    let image = causa::kernel::ContextBlock::new(
+        new_block_id(),
+        BlockContent::Message {
+            role: Role::User,
+            parts: vec![ContentPart::Media(MediaRef::new("image/gif", key.clone()))],
+        },
+        BlockMeta::default(),
+    );
+    let doc = HistoryRecord {
+        format: HISTORY_FORMAT.into(),
+        conversation_id: id.into(),
+        record_id: uuid::Uuid::now_v7().to_string(),
+        created_at_ms: 1,
+        trigger: HistoryTrigger::Manual,
+        kind: RewriteKind::Summarize,
+        estimate_before: 100,
+        estimate_after: 10,
+        replacements: vec![RangeReplacement {
+            range: 0..1,
+            inserted_ids: vec![image.id()],
+            originals: vec![causa::kernel::ContextBlock::new(
+                new_block_id(),
+                BlockContent::text(Role::User, "old"),
+                BlockMeta::default(),
+            )],
+        }],
+    };
+    let context = Context::from_blocks(vec![image]).unwrap();
+    let entry = doc.index_entry();
+    let db = rusqlite::Connection::open(root.path().join("tars.db")).unwrap();
+    db.execute(
+        "INSERT INTO agents(session_id,agent_id,name,interaction,definition_json,material_revision,
+          context_json,history_index_json,created_at_ms,updated_at_ms)
+        SELECT session_id,?2,'idle','reusable',definition_json,1,?3,?4,1,1
+        FROM agents WHERE session_id=?1 AND agent_id=?1",
+        params![
+            id,
+            child,
+            serde_json::to_string(&context).unwrap(),
+            serde_json::to_string(&[&entry]).unwrap()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO history_records VALUES(?1,?2,?3,1,'summarize',?4,?5)",
+        params![
+            id,
+            child,
+            doc.record_id,
+            serde_json::to_string(&entry).unwrap(),
+            serde_json::to_string(&doc).unwrap()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO artifacts VALUES(?1,?2,?3,?4)",
+        params![id, child, key, b"GIF89a"],
+    )
+    .unwrap();
+    let open = || host.open(target.conversation_id().clone());
+    let first = open().await.unwrap();
+    host.close(&first.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let hit = open().await.unwrap();
+    let snap = hit.read_agent_materials(&child).unwrap();
+    assert_eq!(snap.context.blocks(), context.blocks());
+    assert_eq!(snap.history, vec![entry]);
+    // The active image is registered, but reading the Context has not fetched its bytes.
+    let replace = |data: &[u8]| {
+        db.execute(
+            "UPDATE artifacts SET content=?4 WHERE session_id=?1 AND agent_id=?2 AND artifact_id=?3",
+            params![id, child, key, data],
+        ).unwrap()
+    };
+    assert_eq!(replace(b"broken"), 1);
+    assert!(
+        hit.edit_agent_materials(snap.version.clone(), context.blocks().to_vec())
+            .is_err()
+    );
+    assert_eq!(replace(b"GIF89a"), 1);
+    hit.edit_agent_materials(snap.version, context.blocks().to_vec())
+        .unwrap();
+    host.close(&hit.target(), ClosePolicy::Save).await.unwrap();
+    assert_eq!(gateway.calls.load(Ordering::SeqCst), 0);
+}

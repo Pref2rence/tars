@@ -115,6 +115,7 @@ pub(crate) fn decode_agent_row<C: rusqlite::types::FromSql>(
         material_revision,
         context_json: row.get(7)?,
         history_index_json: row.get(8)?,
+        deferred_media: Vec::new(),
         usage_json: row.get(9)?,
         created_at_ms,
         updated_at_ms,
