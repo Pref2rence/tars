@@ -337,10 +337,36 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
+    let db = rusqlite::Connection::open(store_dir.join("tars.db")).unwrap();
+    // Corrupt an older detail before open. Only consumers of turn one should fail.
+    db.execute(
+        "UPDATE checkpoint_files SET existed=2 WHERE rel_path='first.txt'",
+        [],
+    )
+    .unwrap();
     let host2 = SessionHost::new(Some(store_dir));
     let reopened = host2.open(conv_id.clone()).await.unwrap();
 
-    let points = reopened.list_rewind_points().unwrap();
+    assert!(reopened.entry.lock().checkpoints.is_empty());
+    let keys = reopened.checkpoint_keys().await.unwrap();
+    assert_eq!(keys.iter().map(|k| k.1).collect::<Vec<_>>(), vec![2, 1]);
+    assert!(matches!(
+        reopened.list_rewind_points().await,
+        Err(ApplicationError::Store(_))
+    ));
+    assert!(matches!(
+        reopened.rewind(&keys[1].0, RewindMode::Both, false).await,
+        Err(ApplicationError::Store(_))
+    ));
+    assert!(workspace.join("second.txt").exists());
+    db.execute(
+        "UPDATE checkpoint_files SET existed=0 WHERE rel_path='first.txt'",
+        [],
+    )
+    .unwrap();
+    let points = reopened.list_rewind_points().await.unwrap();
+    assert_eq!(reopened.workspace_diff().await.unwrap().files.len(), 3);
+    assert!(reopened.entry.lock().checkpoints.is_empty());
     assert_eq!(points.len(), 2);
     assert_eq!(points[0].turn_seq, 2);
     assert_eq!(points[0].prompt_preview, "second turn");
@@ -370,7 +396,12 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
         assert_eq!(wt.observations().lock().unwrap().len(), 1);
     }
 
-    // Rewind to before Turn 2.
+    // Rewind to before Turn 2, without even decoding the older turn.
+    db.execute(
+        "UPDATE checkpoint_files SET existed=2 WHERE rel_path='first.txt'",
+        [],
+    )
+    .unwrap();
     let outcome2 = reopened
         .rewind(&points[0].checkpoint_id, RewindMode::Both, false)
         .await
@@ -400,7 +431,13 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
         "observations must be cleared after file rewind"
     );
 
-    let remaining = reopened.list_rewind_points().unwrap();
+    db.execute(
+        "UPDATE checkpoint_files SET existed=0 WHERE rel_path='first.txt'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(reopened.entry.lock().next_checkpoint_turn(), 2);
+    let remaining = reopened.list_rewind_points().await.unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].checkpoint_id, points[1].checkpoint_id);
 
@@ -421,7 +458,7 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
         0o755
     );
     assert!(!workspace.join("first.txt").exists());
-    assert!(reopened.list_rewind_points().unwrap().is_empty());
+    assert!(reopened.list_rewind_points().await.unwrap().is_empty());
     assert_eq!(reopened.read_materials().unwrap().context.blocks().len(), 0);
 
     host2
@@ -470,9 +507,12 @@ async fn rewind_detects_manual_edit_conflict_and_allows_force_override() {
     finished(&session, &w1).await;
     session.wait_saved().await.unwrap();
 
+    let target = session.target();
+    host.close(&target, ClosePolicy::Save).await.unwrap();
+    let session = host.open(target.conversation_id().clone()).await.unwrap();
     // User manually edits a.txt after the agent's write.
     std::fs::write(workspace.join("a.txt"), "manual user edit\n").unwrap();
-    let points = session.list_rewind_points().unwrap();
+    let points = session.list_rewind_points().await.unwrap();
     assert_eq!(points.len(), 1);
 
     let err = session
@@ -489,6 +529,40 @@ async fn rewind_detects_manual_edit_conflict_and_allows_force_override() {
         "manual user edit\n"
     );
 
+    // Even force cannot bypass missing or damaged pre-images. Both failures
+    // must leave the context and files intact and release the rewind guard.
+    let db = rusqlite::Connection::open(dir.path().join("store/tars.db")).unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE backup AS SELECT * FROM checkpoint_blobs;
+        DELETE FROM checkpoint_blobs;",
+    )
+    .unwrap();
+    let before = session.read_materials().unwrap().context.blocks().len();
+    for reason in ["missing checkpoint blob", "invalid checkpoint pre-image"] {
+        let error = session
+            .rewind(&points[0].checkpoint_id, RewindMode::Both, true)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ApplicationError::RewindBlocked(ref msg) if msg.contains(reason)),
+            "{error:?}"
+        );
+        assert_eq!(
+            session.read_materials().unwrap().context.blocks().len(),
+            before
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("a.txt")).unwrap(),
+            "manual user edit\n"
+        );
+        db.execute_batch(
+            "INSERT OR REPLACE INTO checkpoint_blobs SELECT * FROM backup;
+            UPDATE checkpoint_blobs SET content=x'ff';",
+        )
+        .unwrap();
+    }
+    db.execute_batch("INSERT OR REPLACE INTO checkpoint_blobs SELECT * FROM backup;")
+        .unwrap();
     // With force == true, restore succeeds.
     let outcome = session
         .rewind(&points[0].checkpoint_id, RewindMode::FilesOnly, true)
@@ -562,7 +636,7 @@ async fn rewind_conversation_only_and_compaction_boundary_fail_closed() {
     finished(&session, &w2).await;
     session.wait_saved().await.unwrap();
 
-    let points = session.list_rewind_points().unwrap();
+    let points = session.list_rewind_points().await.unwrap();
     assert_eq!(points.len(), 2);
 
     // 1. ConversationOnly rewinds Context to before turn 2 without changing a.txt on disk.
@@ -587,7 +661,10 @@ async fn rewind_conversation_only_and_compaction_boundary_fail_closed() {
     session.compact().await.unwrap();
     session.wait_saved().await.unwrap();
 
-    let after_compact = session.list_rewind_points().unwrap();
+    let target = session.target();
+    host.close(&target, ClosePolicy::Save).await.unwrap();
+    let session = host.open(target.conversation_id().clone()).await.unwrap();
+    let after_compact = session.list_rewind_points().await.unwrap();
     assert_eq!(after_compact.len(), 1);
     assert!(!after_compact[0].can_rewind_conversation);
     assert!(
@@ -671,7 +748,7 @@ async fn rewind_rejects_busy_and_save_blocked_states_and_supports_transient_sess
         .work;
     finished(&transient, &tw).await;
     until(|| transient.status().active_work.is_none()).await;
-    let t_points = transient.list_rewind_points().unwrap();
+    let t_points = transient.list_rewind_points().await.unwrap();
     assert_eq!(t_points.len(), 1);
     assert_eq!(transient.workspace_diff().await.unwrap().files.len(), 1);
     transient
@@ -749,7 +826,7 @@ async fn rewind_rejects_busy_and_save_blocked_states_and_supports_transient_sess
     finished(&session, &w2).await;
     let _ = session.wait_saved().await;
 
-    let pts = session.list_rewind_points().unwrap();
+    let pts = session.list_rewind_points().await.unwrap();
     let blocked_err = session
         .rewind(&pts[0].checkpoint_id, RewindMode::ConversationOnly, false)
         .await
@@ -827,7 +904,7 @@ async fn cancelled_write_before_rename_creates_checkpoint_with_zero_files() {
     session.wait_saved().await.unwrap();
     session.workspace_tools().unwrap().set_write_gate(None);
 
-    let pts = session.list_rewind_points().unwrap();
+    let pts = session.list_rewind_points().await.unwrap();
     assert_eq!(pts.len(), 2);
     assert!(pts[0].files_changed.is_empty());
 

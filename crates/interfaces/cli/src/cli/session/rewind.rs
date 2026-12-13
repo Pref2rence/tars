@@ -36,7 +36,7 @@ pub(super) async fn run(
     managed_execution::report_open_notices(&session);
 
     if list {
-        let points_res = session.list_rewind_points();
+        let points_res = session.list_rewind_points().await;
         let close_res = host
             .close(&session.target(), ClosePolicy::DiscardLocal)
             .await;
@@ -50,7 +50,7 @@ pub(super) async fn run(
         return emit_list(resolved_id.as_str(), &points, json_output);
     }
 
-    let points = match session.list_rewind_points() {
+    let points = match session.checkpoint_keys().await {
         Ok(points) => points,
         Err(error) => {
             let _ = host
@@ -141,27 +141,27 @@ pub(super) async fn run(
 }
 
 fn resolve_target_checkpoint(
-    points: &[RewindPoint],
+    points: &[(String, u64)],
     checkpoint: Option<&str>,
     turn: Option<u64>,
 ) -> Result<String, String> {
     if let Some(turn_seq) = turn {
         return points
             .iter()
-            .find(|p| p.turn_seq == turn_seq)
-            .map(|p| p.checkpoint_id.clone())
+            .find(|p| p.1 == turn_seq)
+            .map(|p| p.0.clone())
             .ok_or_else(|| format!("turn #{turn_seq} has no recorded checkpoint"));
     }
     let selector = checkpoint.ok_or_else(|| "checkpoint or turn is required".to_owned())?;
-    if let Some(exact) = points.iter().find(|p| p.checkpoint_id == selector) {
-        return Ok(exact.checkpoint_id.clone());
+    if let Some(exact) = points.iter().find(|p| p.0 == selector) {
+        return Ok(exact.0.clone());
     }
-    let matches: Vec<&RewindPoint> = points
+    let matches: Vec<_> = points
         .iter()
-        .filter(|p| p.checkpoint_id.starts_with(selector))
+        .filter(|p| p.0.starts_with(selector))
         .collect();
     match matches.as_slice() {
-        [single] => Ok(single.checkpoint_id.clone()),
+        [single] => Ok(single.0.clone()),
         [] => Err(format!(
             "checkpoint '{}' not found",
             escape_untrusted_text(selector)

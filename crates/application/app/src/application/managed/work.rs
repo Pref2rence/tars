@@ -282,13 +282,7 @@ impl ManagedSession {
                 });
             }
         };
-        let turn_seq = state
-            .checkpoints
-            .iter()
-            .map(|cp| cp.turn_seq)
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let turn_seq = state.next_checkpoint_turn();
         state.pending_turn_anchor = Some(checkpoints::build_pending_anchor(
             receipt.work.clone(),
             turn_seq,

@@ -32,7 +32,7 @@ pub(super) async fn initialize(
         restored_agents,
         restored_operations,
         restored_pending_events,
-        restored_checkpoints,
+        checkpoint_prefix_end,
         restored_child_vaults,
     ) = if persistent {
         let store = host
@@ -44,7 +44,7 @@ pub(super) async fn initialize(
         entry.lock().writer = Some(writer.clone());
         let writer_for_read = writer.clone();
         let record = saving::io(host, move || writer_for_read.read_latest()).await?;
-        let (restored_agents, restored_operations, restored_pending_events, restored_checkpoints) =
+        let (restored_agents, restored_operations, restored_pending_events, checkpoint_prefix_end) =
             if record.is_some() {
                 let now_ms = crate::time::current_time_ms();
                 let writer_for_reconcile = writer.clone();
@@ -80,7 +80,7 @@ pub(super) async fn initialize(
                         std::sync::atomic::Ordering::Relaxed,
                     );
                     let pending = store.pending_inbox_by_agent(&id)?;
-                    let checkpoints = writer_for_checkpoints.list_checkpoints(&id)?;
+                    let checkpoints = writer_for_checkpoints.latest_checkpoint_turn(&id)?;
                     Ok((agents, operations, pending, checkpoints))
                 })
                 .await?
@@ -89,7 +89,7 @@ pub(super) async fn initialize(
                     Vec::new(),
                     RestoredOperations::default(),
                     HashMap::new(),
-                    Vec::new(),
+                    None,
                 )
             };
         let media_vault = entry.media_vault.clone();
@@ -132,7 +132,7 @@ pub(super) async fn initialize(
             restored_agents,
             restored_operations,
             restored_pending_events,
-            restored_checkpoints,
+            checkpoint_prefix_end,
             restored_child_vaults,
         )
     } else {
@@ -141,7 +141,7 @@ pub(super) async fn initialize(
             Vec::new(),
             RestoredOperations::default(),
             HashMap::new(),
-            Vec::new(),
+            None,
             HashMap::new(),
         )
     };
@@ -521,7 +521,7 @@ pub(super) async fn initialize(
     state.pending_workspace_mcp_prompt = pending_workspace_mcp_prompt;
     state.workspace_mcp_snapshot = workspace_mcp_snapshot;
     state.saved = saved;
-    state.checkpoints = super::checkpoints::load_checkpoints_from_stored(restored_checkpoints);
+    state.checkpoint_prefix_end = checkpoint_prefix_end;
     state.saved_effective_mode = Some(current_mode);
     state.saved_compaction_settings = Some((
         auto_compact.unwrap_or(effective_def.auto_compact),

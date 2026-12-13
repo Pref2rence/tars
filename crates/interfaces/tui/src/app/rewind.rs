@@ -166,7 +166,42 @@ impl App {
                 "Cannot rewind while a turn or shell command is running; cancel it first".into();
             return;
         }
-        let points = match session.list_rewind_points() {
+        let key = entry.key.clone();
+        entry.notice = "Loading checkpoints...".into();
+        self.spawn_job(Some(key.clone()), JobKind::LoadRewindPoints, async move {
+            Message::RewindPointsLoaded(key, session.list_rewind_points().await)
+        });
+    }
+
+    pub(super) fn rewind_points_loaded(
+        &mut self,
+        key: Key,
+        result: Result<Vec<RewindPoint>, ApplicationError>,
+    ) {
+        let selected = self
+            .entries
+            .get(self.selected)
+            .is_some_and(|e| e.key == key);
+        let Some(entry) = self.entries.iter_mut().find(|e| e.key == key) else {
+            return;
+        };
+        if entry.notice != "Loading checkpoints..." {
+            return;
+        }
+        entry.notice.clear();
+        if !selected
+            || self.quitting
+            || self.panel.is_some()
+            || self.confirmation.is_some()
+            || self.folder_trust.is_some()
+            || entry.viewed_agent_id.is_some()
+            || entry.busy.is_some()
+            || entry.is_turn_or_shell_active()
+            || entry.session.is_none()
+        {
+            return;
+        }
+        let points = match result {
             Ok(points) => points,
             Err(err) => {
                 entry.notice = format!(
@@ -180,7 +215,6 @@ impl App {
             entry.notice = "No turn checkpoints recorded in this session yet".into();
             return;
         }
-        let key = entry.key.clone();
         self.clear_session_overlays();
         self.panel = Some(Panel::Rewind(Box::new(RewindPanelState {
             key,

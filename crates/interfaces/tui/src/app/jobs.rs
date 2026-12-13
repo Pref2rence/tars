@@ -219,6 +219,10 @@ pub(super) enum Message {
         Key,
         Result<tars_app::application::WorkspaceDiffReport, ApplicationError>,
     ),
+    RewindPointsLoaded(
+        Key,
+        Result<Vec<tars_app::application::RewindPoint>, ApplicationError>,
+    ),
     /// `/rewind` operation finished.
     Rewound(
         Key,
@@ -304,6 +308,7 @@ pub(super) enum JobKind {
     RunUserShell,
     /// Loading workspace `/diff` report.
     LoadWorkspaceDiff,
+    LoadRewindPoints,
     /// Executing `/rewind` to a turn checkpoint.
     RewindSession,
     /// Reconnecting one MCP server in `/mcp`.
@@ -517,6 +522,7 @@ impl App {
             | Message::Deleted(_, _)
             | Message::Closed(_, _)) => self.complete_system(m),
             Message::PromptHistoryRecorded | Message::ModelPreferenceRecorded => {}
+            Message::RewindPointsLoaded(key, result) => self.rewind_points_loaded(key, result),
             Message::WorkspaceDiffLoaded(key, result) => self.workspace_diff_loaded(key, result),
             Message::Rewound(key, mode, result) => self.rewound(key, mode, result),
             Message::ListedWithPreferences(_, _, _) => {}

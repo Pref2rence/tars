@@ -319,13 +319,7 @@ impl SessionCoordinator {
                         }
                         state.active_root_turn = Some(receipt.work.turn_id.clone());
                         state.auto_wakeup_turns.insert(receipt.work.turn_id.clone());
-                        let turn_seq = entry_state
-                            .checkpoints
-                            .iter()
-                            .map(|cp| cp.turn_seq)
-                            .max()
-                            .unwrap_or(0)
-                            + 1;
+                        let turn_seq = entry_state.next_checkpoint_turn();
                         entry_state.pending_turn_anchor =
                             Some(crate::application::checkpoints::build_pending_anchor(
                                 receipt.work.clone(),

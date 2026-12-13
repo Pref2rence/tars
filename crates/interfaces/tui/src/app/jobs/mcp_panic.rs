@@ -389,7 +389,7 @@ impl App {
                             entry.user_shell_cancel = None;
                             entry.notice = message.clone();
                         }
-                        JobKind::LoadWorkspaceDiff => {
+                        JobKind::LoadWorkspaceDiff | JobKind::LoadRewindPoints => {
                             if entry.notice == "Loading workspace diff..." {
                                 entry.notice.clear();
                             }

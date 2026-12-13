@@ -9,6 +9,7 @@ use super::capture::{
     CollapsedFilePlan, collapse_checkpoint_files, sha256_hex, validate_conversation_rewind,
 };
 use super::git_diff::{MAX_UNTRACKED_FILE_BYTES, git_worktree_diff, synthesize_checkpoint_diff};
+use super::history::Prefix;
 use crate::session::SessionError;
 use crate::workspace::{FileVersion, Workspace, WorkspaceError};
 use std::collections::{BTreeMap, HashMap};
@@ -35,7 +36,15 @@ impl ManagedSession {
     /// untracked file inspection; otherwise falls back to synthesizing unified diffs from the
     /// session's recorded file checkpoints against current disk contents.
     pub async fn workspace_diff(&self) -> Result<WorkspaceDiffReport, ApplicationError> {
-        let (workspace_root, checkpoints, pending_checkpoints, store, session_id, max_read_bytes) = {
+        let (
+            workspace_root,
+            prefix,
+            mut checkpoints,
+            pending_checkpoints,
+            store,
+            session_id,
+            max_read_bytes,
+        ) = {
             let state = self.entry.lock();
             match state.lifecycle {
                 Lifecycle::Closed => return Err(ApplicationError::Closed),
@@ -71,6 +80,7 @@ impl ManagedSession {
             let max_read = max_edit.max(MAX_UNTRACKED_FILE_BYTES);
             (
                 definition.workspace_root.clone(),
+                Prefix::snapshot(self, &state)?,
                 state.checkpoints.clone(),
                 state.pending_checkpoints.clone(),
                 self.entry.store.clone(),
@@ -92,6 +102,12 @@ impl ManagedSession {
             return Ok(git_report);
         }
 
+        if let Some(prefix) = prefix {
+            let mut history =
+                saving::io_semaphore(&self.entry.io, move || prefix.load(None)).await?;
+            history.append(&mut checkpoints);
+            checkpoints = history;
+        }
         let mut collapsed = collapse_checkpoint_files(&checkpoints, &pending_checkpoints);
         if collapsed.is_empty() {
             return Ok(WorkspaceDiffReport {
@@ -137,31 +153,44 @@ impl ManagedSession {
     }
 
     /// List turn checkpoints in this open session newest-first without mutating state.
-    pub fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, ApplicationError> {
-        let state = self.entry.lock();
-        match state.lifecycle {
-            Lifecycle::Closed => return Err(ApplicationError::Closed),
-            Lifecycle::Closing => return Err(ApplicationError::Closing),
-            Lifecycle::Faulted => {
-                return Err(state
-                    .fault
-                    .clone()
-                    .or_else(|| state.error.clone())
-                    .unwrap_or_else(|| ApplicationError::Faulted("session is faulted".into())));
+    pub async fn list_rewind_points(&self) -> Result<Vec<RewindPoint>, ApplicationError> {
+        let (end, prefix) = {
+            let state = self.entry.lock();
+            match state.lifecycle {
+                Lifecycle::Closed => return Err(ApplicationError::Closed),
+                Lifecycle::Closing => return Err(ApplicationError::Closing),
+                Lifecycle::Faulted => {
+                    return Err(state
+                        .fault
+                        .clone()
+                        .or_else(|| state.error.clone())
+                        .unwrap_or_else(|| {
+                            ApplicationError::Faulted("session is faulted".into())
+                        }));
+                }
+                Lifecycle::Failed => {
+                    return Err(state
+                        .error
+                        .clone()
+                        .unwrap_or(ApplicationError::InstanceGone));
+                }
+                Lifecycle::Opening | Lifecycle::InitializationBlocked => {
+                    return Err(ApplicationError::Saving);
+                }
+                Lifecycle::Open => {}
             }
-            Lifecycle::Failed => {
-                return Err(state
-                    .error
-                    .clone()
-                    .unwrap_or(ApplicationError::InstanceGone));
-            }
-            Lifecycle::Opening | Lifecycle::InitializationBlocked => {
-                return Err(ApplicationError::Saving);
-            }
-            Lifecycle::Open => {}
-        }
 
-        let checkpoints = state.checkpoints.clone();
+            (state.checkpoint_prefix_end, Prefix::snapshot(self, &state)?)
+        };
+        let mut checkpoints = match prefix {
+            Some(prefix) => saving::io_semaphore(&self.entry.io, move || prefix.load(None)).await?,
+            None => Vec::new(),
+        };
+        let state = self.entry.lock();
+        if state.lifecycle != Lifecycle::Open || state.checkpoint_prefix_end != end {
+            return Err(ApplicationError::StaleMaterial);
+        }
+        checkpoints.extend_from_slice(&state.checkpoints);
         if self.entry.root_active_work().is_some() {
             return Ok(checkpoints
                 .iter()
@@ -236,8 +265,31 @@ impl ManagedSession {
         mode: RewindMode,
         force: bool,
     ) -> Result<RewindOutcome, ApplicationError> {
+        // Reserve the mutation before releasing the state lock for SQLite.
+        let (base_version, prefix) = {
+            let mut state = self.entry.lock();
+            self.entry.new_mutation(&state)?;
+            let prefix = if state
+                .checkpoints
+                .iter()
+                .any(|cp| cp.checkpoint_id == checkpoint_id)
+            {
+                None
+            } else {
+                Prefix::snapshot(self, &state)?
+            };
+            state.rewinding = true;
+            self.entry.changed();
+            (self.entry.version(&state), prefix)
+        };
+        let _guard = RewindingGuard { entry: &self.entry };
+        let history = if let Some(prefix) = prefix {
+            let id = checkpoint_id.to_owned();
+            saving::io_semaphore(&self.entry.io, move || prefix.load(Some(&id))).await?
+        } else {
+            Vec::new()
+        };
         let (
-            base_version,
             target_cp,
             range_cps,
             pending_checkpoints,
@@ -251,20 +303,23 @@ impl ManagedSession {
             session_id,
             max_read_bytes,
         ) = {
-            let mut state = self.entry.lock();
-            self.entry.new_mutation(&state)?;
-            let Some(target_idx) = state
-                .checkpoints
-                .iter()
-                .position(|cp| cp.checkpoint_id == checkpoint_id)
-            else {
+            let state = self.entry.lock();
+            if state.lifecycle != Lifecycle::Open
+                || state.closing.is_some()
+                || self.entry.version(&state) != base_version
+            {
+                return Err(ApplicationError::StaleMaterial);
+            }
+            let range_cps: Vec<_> = history
+                .into_iter()
+                .chain(state.checkpoints.iter().cloned())
+                .skip_while(|cp| cp.checkpoint_id != checkpoint_id)
+                .collect();
+            let Some(target_cp) = range_cps.first().cloned() else {
                 return Err(ApplicationError::RewindBlocked(format!(
                     "checkpoint '{checkpoint_id}' not found"
                 )));
             };
-            let base_version = self.entry.version(&state);
-            let target_cp = state.checkpoints[target_idx].clone();
-            let range_cps = state.checkpoints[target_idx..].to_vec();
             let pending_checkpoints = state.pending_checkpoints.clone();
             let definition = state
                 .definition
@@ -303,10 +358,7 @@ impl ManagedSession {
                     Ok::<_, ApplicationError>((workspace_tools, truncated_blocks, blocks_removed))
                 })
                 .ok_or(ApplicationError::InstanceGone)??;
-            state.rewinding = true;
-            self.entry.changed();
             (
-                base_version,
                 target_cp,
                 range_cps,
                 pending_checkpoints,
@@ -321,8 +373,6 @@ impl ManagedSession {
                 max_edit.max(MAX_UNTRACKED_FILE_BYTES),
             )
         };
-        let _guard = RewindingGuard { entry: &self.entry };
-
         let (restored_files, removed_files) =
             if matches!(mode, RewindMode::FilesOnly | RewindMode::Both) {
                 let mut collapsed = collapse_checkpoint_files(&range_cps, &pending_checkpoints);
@@ -372,10 +422,17 @@ impl ManagedSession {
                         }
                     }
                     for (rel_path, plan) in &collapsed {
-                        if plan.existed && plan.pre_bytes.is_none() {
-                            return Err(ApplicationError::RewindBlocked(format!(
-                                "missing checkpoint pre-image for '{rel_path}'"
-                            )));
+                        if plan.existed {
+                            let bytes = plan.pre_bytes.as_deref().ok_or_else(|| {
+                                ApplicationError::RewindBlocked(format!(
+                                    "missing checkpoint pre-image for '{rel_path}'"
+                                ))
+                            })?;
+                            if plan.pre_sha256.as_deref() != Some(sha256_hex(bytes).as_str()) {
+                                return Err(ApplicationError::RewindBlocked(format!(
+                                    "invalid checkpoint pre-image for '{rel_path}'"
+                                )));
+                            }
                         }
                     }
 
@@ -461,19 +518,22 @@ impl ManagedSession {
                 self.commit_materials(&mut state, candidate)?;
             }
 
+            let mut prefix_end = self.entry.lock().checkpoint_prefix_end;
             if persistent {
                 self.wait_saved().await?;
                 let _writer_guard = self.entry.writer_gate.lock().await;
                 if let Some(writer) = writer {
                     let sid = session_id.clone();
                     let prune_from = target_cp.turn_seq;
-                    saving::io_semaphore(&self.entry.io, move || {
+                    let latest = saving::io_semaphore(&self.entry.io, move || {
                         writer.prune_checkpoints_from_turn(&sid, prune_from)
                     })
                     .await?;
+                    prefix_end = prefix_end.min(latest);
                 }
             }
             let mut state = self.entry.lock();
+            state.checkpoint_prefix_end = prefix_end;
             state
                 .checkpoints
                 .retain(|cp| cp.turn_seq < target_cp.turn_seq);

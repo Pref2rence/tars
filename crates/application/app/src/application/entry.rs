@@ -102,6 +102,8 @@ pub(crate) struct State {
     pub pending: Option<Arc<PreparedCommit>>,
     pub pending_consumed: ConsumedInboxEvents,
     pub pending_turn_anchor: Option<PendingTurnAnchor>,
+    /// Latest turn from before open. New turns stay in the suffix even after save.
+    pub checkpoint_prefix_end: Option<u64>,
     pub checkpoints: Vec<CheckpointRecord>,
     pub pending_checkpoints: Vec<crate::store::NewCheckpointCommit>,
     pub save_requested: bool,
@@ -191,6 +193,7 @@ impl Entry {
                 pending: None,
                 pending_consumed: ConsumedInboxEvents::default(),
                 pending_turn_anchor: None,
+                checkpoint_prefix_end: None,
                 checkpoints: Vec::new(),
                 pending_checkpoints: Vec::new(),
                 save_requested: false,
@@ -474,6 +477,15 @@ impl Entry {
 }
 
 impl State {
+    pub(crate) fn next_checkpoint_turn(&self) -> u64 {
+        self.checkpoints
+            .last()
+            .map(|cp| cp.turn_seq)
+            .or(self.checkpoint_prefix_end)
+            .unwrap_or(0)
+            + 1
+    }
+
     pub(crate) fn reflect_writer_revision(&mut self, revision: u64) {
         self.revision = Some(revision);
         if let SaveStatus::Saved {

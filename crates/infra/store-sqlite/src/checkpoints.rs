@@ -81,19 +81,123 @@ impl Writer {
         })
     }
 
+    /// Return the highest persisted `turn_seq` for `(self.session_id(), agent_id)`.
+    ///
+    /// Served by `idx_checkpoints_session_turn` with `LIMIT 1`, so SQLite seeks the
+    /// newest index entry instead of decoding every stored checkpoint. Returns
+    /// `Ok(None)` when the agent has no checkpoints yet or the database is on an
+    /// unmigrated schema (`< 5`).
+    pub fn latest_checkpoint_turn(&self, agent_id: &str) -> Result<Option<u64>, StoreError> {
+        canonical_uuid(agent_id)?;
+        self.with_connection(|conn| {
+            if schema::read_user_version(conn)? < 5 {
+                return Ok(None);
+            }
+            latest_turn(conn, self.session_id(), agent_id)
+        })
+    }
+
+    /// Return the persisted `turn_seq` of checkpoint `checkpoint_id` for
+    /// `(self.session_id(), agent_id)`.
+    ///
+    /// Looks the row up through the `checkpoints` primary key, so it costs one
+    /// index seek rather than a full agent scan. Returns `Ok(None)` when the
+    /// checkpoint is unknown, belongs to another session/agent, or the database
+    /// is on an unmigrated schema (`< 5`).
+    pub fn checkpoint_turn(
+        &self,
+        agent_id: &str,
+        checkpoint_id: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        canonical_uuid(agent_id)?;
+        self.with_connection(|conn| {
+            if schema::read_user_version(conn)? < 5 {
+                return Ok(None);
+            }
+            let turn_seq: Option<i64> = conn
+                .query_row(
+                    "SELECT turn_seq
+                     FROM checkpoints
+                     WHERE checkpoint_id = ?1 AND session_id = ?2 AND agent_id = ?3",
+                    params![checkpoint_id, self.session_id(), agent_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            turn_seq.map(decode_turn_seq).transpose()
+        })
+    }
+
+    /// Read persisted checkpoints for `(self.session_id(), agent_id)` whose
+    /// `turn_seq` falls inside the closed interval `from..=through`.
+    ///
+    /// Ordering and decoding match [`Writer::list_checkpoints`] (newest-first,
+    /// `turn_seq DESC, created_at_ms DESC`), and the `turn_seq` bounds let SQLite
+    /// seek a contiguous slice of `idx_checkpoints_session_turn`. Returns an empty
+    /// vector when `from > through`, no checkpoint matches, or the database is on
+    /// an unmigrated schema (`< 5`).
+    pub fn checkpoints_in_range(
+        &self,
+        agent_id: &str,
+        from: u64,
+        through: u64,
+    ) -> Result<Vec<StoredCheckpoint>, StoreError> {
+        canonical_uuid(agent_id)?;
+        if from > through {
+            return Ok(Vec::new());
+        }
+        self.with_connection(|conn| {
+            if schema::read_user_version(conn)? < 5 {
+                return Ok(Vec::new());
+            }
+            checkpoints_from_conn(
+                conn,
+                self.session_id(),
+                agent_id,
+                encode_turn_seq(from)?,
+                encode_turn_seq(through)?,
+            )
+        })
+    }
+
+    /// Newest-first identifiers for resolving a turn number or partial ID.
+    pub fn checkpoint_keys(
+        &self,
+        agent_id: &str,
+        through: u64,
+    ) -> Result<Vec<(String, u64)>, StoreError> {
+        canonical_uuid(agent_id)?;
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT checkpoint_id, turn_seq FROM checkpoints
+                WHERE session_id = ?1 AND agent_id = ?2 AND turn_seq <= ?3
+                ORDER BY turn_seq DESC, created_at_ms DESC",
+            )?;
+            let mut rows = stmt.query(params![
+                self.session_id(),
+                agent_id,
+                encode_turn_seq(through)?
+            ])?;
+            let mut keys = Vec::new();
+            while let Some(row) = rows.next()? {
+                keys.push((row.get(0)?, decode_turn_seq(row.get(1)?)?));
+            }
+            Ok(keys)
+        })
+    }
+
     /// Delete downstream checkpoints (`turn_seq >= from_turn_seq`) and orphan blobs
     /// for `(self.session_id(), agent_id)` inside a single `BEGIN IMMEDIATE` transaction.
+    /// Returns the latest remaining turn, including when sequence numbers have gaps.
     pub fn prune_checkpoints_from_turn(
         &self,
         agent_id: &str,
         from_turn_seq: u64,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Option<u64>, StoreError> {
         canonical_uuid(agent_id)?;
-        let from_seq_i64 = i64::try_from(from_turn_seq)
-            .map_err(|_| StoreError::InvalidDatabase("turn_seq overflows i64".into()))?;
+        let from_seq_i64 = encode_turn_seq(from_turn_seq)?;
         let (_state, conn) = self.lock_state_and_conn()?;
         if schema::read_user_version(&conn)? < 5 {
-            return Ok(());
+            return Ok(None);
         }
         let tx = ImmediateTx::begin(&conn)?;
         conn.execute(
@@ -113,8 +217,9 @@ impl Writer {
                )",
             params![self.session_id(), agent_id],
         )?;
+        let latest = latest_turn(&conn, self.session_id(), agent_id)?;
         tx.commit()?;
-        Ok(())
+        Ok(latest)
     }
 }
 
@@ -155,8 +260,7 @@ pub(crate) fn persist_checkpoints_in_tx(
         for (blob_id, content) in &commit.blobs {
             blob_stmt.execute(params![session_id, agent_id, blob_id, content.as_slice()])?;
         }
-        let turn_seq_i64 = i64::try_from(cp.turn_seq)
-            .map_err(|_| StoreError::InvalidDatabase("turn_seq overflows i64".into()))?;
+        let turn_seq_i64 = encode_turn_seq(cp.turn_seq)?;
         let block_count_i64 = i64::try_from(cp.context_block_count)
             .map_err(|_| StoreError::InvalidDatabase("context_block_count overflows i64".into()))?;
         let hist_count_i64 = i64::try_from(cp.history_record_count).map_err(|_| {
@@ -197,17 +301,60 @@ pub(crate) fn persist_checkpoints_in_tx(
     Ok(())
 }
 
+fn latest_turn(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<Option<u64>, StoreError> {
+    let turn_seq: Option<i64> = conn
+        .query_row(
+            "SELECT turn_seq
+                     FROM checkpoints
+                     WHERE session_id = ?1 AND agent_id = ?2
+                     ORDER BY turn_seq DESC, created_at_ms DESC
+                     LIMIT 1",
+            params![session_id, agent_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    turn_seq.map(decode_turn_seq).transpose()
+}
+
+/// Convert a persisted signed `turn_seq` back into its unsigned domain value.
+fn decode_turn_seq(turn_seq: i64) -> Result<u64, StoreError> {
+    u64::try_from(turn_seq)
+        .map_err(|_| StoreError::InvalidDatabase("negative checkpoint turn_seq".into()))
+}
+
+/// Convert a `turn_seq` into the signed SQLite storage domain.
+fn encode_turn_seq(turn_seq: u64) -> Result<i64, StoreError> {
+    i64::try_from(turn_seq)
+        .map_err(|_| StoreError::InvalidDatabase("turn_seq overflows i64".into()))
+}
+
+/// Decode every checkpoint row of `(session_id, agent_id)` newest-first.
 fn list_checkpoints_from_conn(
     conn: &Connection,
     session_id: &str,
     agent_id: &str,
+) -> Result<Vec<StoredCheckpoint>, StoreError> {
+    checkpoints_from_conn(conn, session_id, agent_id, i64::MIN, i64::MAX)
+}
+
+/// Decode checkpoint rows of `(session_id, agent_id)`, newest-first, within inclusive bounds.
+fn checkpoints_from_conn(
+    conn: &Connection,
+    session_id: &str,
+    agent_id: &str,
+    from: i64,
+    through: i64,
 ) -> Result<Vec<StoredCheckpoint>, StoreError> {
     let mut cp_stmt = conn.prepare(
         "SELECT checkpoint_id, turn_seq, work_id, prompt_preview,
                 anchor_block_id, context_block_count, history_record_count,
                 last_history_record_id, created_at_ms
          FROM checkpoints
-         WHERE session_id = ?1 AND agent_id = ?2
+         WHERE session_id = ?1 AND agent_id = ?2 AND turn_seq BETWEEN ?3 AND ?4
          ORDER BY turn_seq DESC, created_at_ms DESC",
     )?;
     let mut file_stmt = conn.prepare(
@@ -219,12 +366,11 @@ fn list_checkpoints_from_conn(
     )?;
 
     let mut checkpoints = Vec::new();
-    let mut cp_rows = cp_stmt.query(params![session_id, agent_id])?;
+    let mut cp_rows = cp_stmt.query(params![session_id, agent_id, from, through])?;
     while let Some(row) = cp_rows.next()? {
         let checkpoint_id: String = row.get(0)?;
         let turn_seq_i64: i64 = row.get(1)?;
-        let turn_seq = u64::try_from(turn_seq_i64)
-            .map_err(|_| StoreError::InvalidDatabase("negative checkpoint turn_seq".into()))?;
+        let turn_seq = decode_turn_seq(turn_seq_i64)?;
         let work_id: Option<String> = row.get(2)?;
         let prompt_preview: String = row.get(3)?;
         let anchor_block_id: String = row.get(4)?;

@@ -3351,7 +3351,32 @@ fn checkpoints_persist_fork_excludes_delete_cascades_and_prune_cleans_blobs() {
 
     // Prune turn >= 2 on A cleans cp2 and blob2 while keeping cp1 and blob1.
     let writer_a = store.acquire_writer(&sid_a).unwrap();
-    writer_a.prune_checkpoints_from_turn(&sid_a, 2).unwrap();
+    assert_eq!(writer_a.latest_checkpoint_turn(&sid_a).unwrap(), Some(2));
+    assert_eq!(writer_a.checkpoint_turn(&sid_a, &cp1_id).unwrap(), Some(1));
+    assert_eq!(writer_a.checkpoint_turn(&sid_b, &cp1_id).unwrap(), None);
+    assert!(
+        writer_a
+            .checkpoints_in_range(&sid_b, 1, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        writer_a
+            .checkpoints_in_range(&sid_a, 2, 1)
+            .unwrap()
+            .is_empty()
+    );
+    let one = writer_a.checkpoints_in_range(&sid_a, 1, 1).unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].checkpoint_id, cp1_id);
+    assert_eq!(
+        writer_a.checkpoint_keys(&sid_a, 1).unwrap(),
+        vec![(cp1_id.clone(), 1)]
+    );
+    assert_eq!(
+        writer_a.prune_checkpoints_from_turn(&sid_a, 2).unwrap(),
+        Some(1)
+    );
     drop(writer_a);
     let after_prune = store.list_checkpoints(&sid_a, &sid_a).unwrap();
     assert_eq!(after_prune.len(), 1);

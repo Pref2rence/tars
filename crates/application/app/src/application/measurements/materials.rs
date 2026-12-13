@@ -176,7 +176,7 @@ async fn sample(path: &Path, id: String, case: Case) {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let rss = sample_rss_kib().unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    assert_eq!(session.entry.lock().checkpoints.len(), case.checkpoints);
+
     {
         let snapshot = session.read_materials().unwrap();
         assert_eq!(snapshot.history.len(), case.archive);
@@ -185,6 +185,11 @@ async fn sample(path: &Path, id: String, case: Case) {
     let start = Instant::now();
     complete(&session, "continue").await;
     let save_ms = millis(start);
+    let start = Instant::now();
+    let points = session.list_rewind_points().await.unwrap();
+    let list_ms = millis(start);
+    assert_eq!(points.len(), case.checkpoints + 1);
+    assert_eq!(points[0].turn_seq, case.checkpoints as u64 + 1);
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
@@ -204,7 +209,7 @@ async fn sample(path: &Path, id: String, case: Case) {
     }
     println!(
         "TARS_MATERIAL {}",
-        serde_json::json!({"case":case,"open_ms":open_ms,"continue_ms":save_ms,"rss_kib":rss})
+        serde_json::json!({"case":case,"open_ms":open_ms,"continue_ms":save_ms,"rss_kib":rss,"list_ms":list_ms})
     );
 }
 
@@ -217,6 +222,7 @@ async fn session_material_probe() {
         return;
     }
     let mut inputs = Vec::new();
+    let checkpoint_probe = std::env::var_os("TARS_CHECKPOINT_PROBE").is_some();
     for (turns, archive, artifacts, checkpoints) in [
         (1, 0, 0, 0),
         (100, 0, 0, 0),
@@ -231,7 +237,15 @@ async fn session_material_probe() {
         (1, 0, 0, 100),
         (1, 0, 0, 1000),
         (1, 1000, 1000, 1000),
+        (1, 0, 0, 10000),
     ] {
+        if checkpoint_probe {
+            if turns != 1 || archive != 0 || artifacts != 0 {
+                continue;
+            }
+        } else if checkpoints == 10000 {
+            continue;
+        }
         let case = Case {
             turns,
             archive,
@@ -241,6 +255,11 @@ async fn session_material_probe() {
         let dir = tempfile::tempdir().unwrap();
         let id = seed(dir.path(), case).await;
         let db = Connection::open(dir.path().join("tars.db")).unwrap();
+        if checkpoint_probe {
+            db.execute_batch("INSERT INTO checkpoint_files(checkpoint_id,rel_path,existed,post_sha256,size_bytes)
+                SELECT checkpoint_id,'example.txt',0,hex(zeroblob(32)),64 FROM checkpoints;
+                PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        }
         let sizes: (i64, i64) = db
             .query_row(
                 "SELECT length(cast(context_json AS blob)),
