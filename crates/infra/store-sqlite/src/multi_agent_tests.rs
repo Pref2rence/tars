@@ -1575,3 +1575,145 @@ fn read_operation_lineage_truncates_corrupt_parent_cycles() {
         [self_cycle]
     );
 }
+
+#[test]
+fn operation_cache_rebuilds_and_never_acknowledges_an_invalid_delta() {
+    let (_dir, store, session, writer) = setup_session();
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    // A v9 database predating the cache must work without migration.
+    conn.execute_batch(
+        "DROP TRIGGER operation_append; DROP TRIGGER operation_edit;
+        DROP TRIGGER operation_remove; DROP TABLE operation_delta; DROP TABLE operation_totals;
+        DROP INDEX idx_operations_spawn_candidates; DROP INDEX idx_operations_active_session;",
+    )
+    .unwrap();
+    assert!(!writer.reconcile_on_reopen(2000).unwrap().has_operations);
+    let insert = |op: &str, depth: i64| {
+        conn.execute(
+            "INSERT INTO operations(operation_id,session_id,target_agent_id,execution_mode,
+            on_parent_complete,depth,status,input_json,created_at_ms)
+            VALUES(?1,?2,?2,'sync','continue',?3,'running','{}',1000)",
+            params![op, session, depth],
+        )
+        .unwrap();
+    };
+    let pending = || {
+        conn.query_row("SELECT count(*) FROM operation_delta", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let totals = |count, depth| vec![(session.clone(), count, depth)];
+    let first = Uuid::now_v7().to_string();
+    let second = Uuid::now_v7().to_string();
+    insert(&first, 2);
+    assert_eq!(
+        writer
+            .reconcile_on_reopen(2000)
+            .unwrap()
+            .interrupted_operations,
+        1
+    );
+    assert_eq!(writer.operation_totals().unwrap(), totals(1, 2));
+    conn.execute("UPDATE operation_totals SET totals=x'ff'", [])
+        .unwrap();
+    assert_eq!(writer.operation_totals().unwrap(), totals(1, 2));
+    insert(&second, i64::from(u32::MAX) + 1);
+    assert_eq!(
+        writer
+            .reconcile_on_reopen(3000)
+            .unwrap()
+            .interrupted_operations,
+        1
+    );
+    assert!(writer.operation_totals().is_err());
+    assert_eq!(pending(), 1);
+    conn.execute(
+        "UPDATE operations SET depth=4 WHERE operation_id=?1",
+        [&second],
+    )
+    .unwrap();
+    assert_eq!(pending(), 1);
+    assert_eq!(writer.operation_totals().unwrap(), totals(2, 4));
+    assert_eq!(pending(), 0);
+    // A missing trigger can hide an append. Reinstallation discards the snapshot.
+    conn.execute_batch("DROP TRIGGER operation_append").unwrap();
+    conn.execute(
+        "INSERT INTO operations(operation_id,session_id,target_agent_id,execution_mode,
+        on_parent_complete,depth,status,input_json,created_at_ms)
+        VALUES(?1,?2,?2,'sync','continue',7,'completed','{}',1000)",
+        params![Uuid::now_v7().to_string(), session],
+    )
+    .unwrap();
+    assert_eq!(pending(), 0);
+    writer.reconcile_on_reopen(4000).unwrap();
+    assert_eq!(writer.operation_totals().unwrap(), totals(3, 7));
+    assert_eq!(schema::read_user_version(&conn).unwrap(), 9);
+}
+
+#[test]
+fn operation_totals_tracks_appends_edits_deletes_and_rollbacks_per_session() {
+    let (_dir, store, session, writer) = setup_session();
+    let (other, other_writer) = create_session(&store);
+
+    let op1 = "00000000-0000-4000-8000-0000000000c1";
+    let op2 = "00000000-0000-4000-8000-0000000000c2";
+    let op3 = "00000000-0000-4000-8000-0000000000c3";
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    let insert = |owner: &str, op: &str, depth: i64| {
+        conn.execute(
+            "INSERT INTO operations (operation_id,session_id,target_agent_id,execution_mode,
+             on_parent_complete,depth,status,input_json,created_at_ms)
+             VALUES (?1,?2,?2,'background','continue',?3,'completed','{}',1000)",
+            params![op, owner, depth],
+        )
+        .unwrap();
+    };
+    let totals = || writer.operation_totals().unwrap();
+    let want = |count: usize, depth: u32| [(session.clone(), count, depth)];
+
+    // The first call folds the inserted history; a repeat reuses the snapshot.
+    insert(&session, op1, 1);
+    insert(&session, op2, 3);
+    assert!(writer.reconcile_on_reopen(2_000).unwrap().has_operations);
+    assert_eq!(totals(), want(2, 3));
+    assert_eq!(totals(), want(2, 3));
+
+    // Appends extend the snapshot from the delta table without a rescan.
+    insert(&session, op3, 2);
+    assert_eq!(totals(), want(3, 3));
+
+    // Editing a folded row invalidates the snapshot so depth is recomputed.
+    conn.execute(
+        "UPDATE operations SET depth = 5 WHERE operation_id = ?1",
+        [op3],
+    )
+    .unwrap();
+    assert_eq!(totals(), want(3, 5));
+
+    // A rolled-back delete must not shrink the cached totals.
+    conn.execute_batch("BEGIN").unwrap();
+    conn.execute("DELETE FROM operations WHERE operation_id = ?1", [op3])
+        .unwrap();
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(totals(), want(3, 5));
+
+    // A committed delete invalidates the snapshot.
+    conn.execute("DELETE FROM operations WHERE operation_id = ?1", [op2])
+        .unwrap();
+    assert_eq!(totals(), want(2, 5));
+
+    // Another session's history stays invisible to this session.
+    insert(&other, &other, 1);
+    assert!(
+        other_writer
+            .reconcile_on_reopen(2_000)
+            .unwrap()
+            .has_operations
+    );
+    assert_eq!(totals(), want(2, 5));
+    assert_eq!(
+        other_writer.operation_totals().unwrap(),
+        [(other.clone(), 1usize, 1u32)]
+    );
+}

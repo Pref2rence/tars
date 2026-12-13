@@ -13,7 +13,7 @@ pub(super) use std::sync::{
 pub(super) use std::time::Duration;
 pub(super) use tokio::sync::Notify;
 
-pub(super) fn definition() -> SessionDefinition {
+pub(in crate::application) fn definition() -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
         model: "fixture".into(),

@@ -1,5 +1,7 @@
 //! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
 
+pub(crate) mod operation_indexes;
+
 use crate::error::StoreError;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
@@ -378,6 +380,7 @@ pub fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
                 ));
             }
             conn.execute_batch(SCHEMA_DDL)?;
+            operation_indexes::install(&conn)?;
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(conn);

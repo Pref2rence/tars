@@ -383,6 +383,7 @@ impl Writer {
         let now_ms_i64 = to_i64(now_ms, "now_ms")?;
         let (_state, conn) = self.lock_state_and_conn()?;
         let tx = ImmediateTx::begin(&conn)?;
+
         let reset_claimed_events = conn.execute(
             "UPDATE agent_events
              SET state = 'pending',
@@ -398,16 +399,28 @@ impl Writer {
                AND wake_policy = 'wake_if_idle'",
             params![self.session_id()],
         )?;
-        let interrupted_operations = conn.execute(
-            "UPDATE operations
+        // An empty session must not install indexes over unrelated sessions.
+        let has_operations: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE session_id=?1)",
+            [self.session_id()],
+            |row| row.get(0),
+        )?;
+        let interrupted_operations = if has_operations {
+            schema::operation_indexes::install(&conn)?;
+            conn.execute(
+                "UPDATE operations INDEXED BY idx_operations_active_session
              SET status = 'interrupted',
                  finished_at_ms = COALESCE(finished_at_ms, ?2)
              WHERE session_id = ?1
                AND status IN ('creating', 'running')",
-            params![self.session_id(), now_ms_i64],
-        )?;
+                params![self.session_id(), now_ms_i64],
+            )?
+        } else {
+            0
+        };
         tx.commit()?;
         Ok(ReopenReconcileSummary {
+            has_operations,
             reset_claimed_events,
             downgraded_wakeups,
             interrupted_operations,

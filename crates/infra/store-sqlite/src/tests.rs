@@ -1004,7 +1004,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
 }
 
 #[test]
-fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() {
+fn sqlite_schema_has_expected_tables_wal_pragmas_and_rejects_future_user_version() {
     let folder = tempfile::tempdir().unwrap();
     let store = SessionStore::new(folder.path().into());
 
@@ -1057,6 +1057,8 @@ fn sqlite_schema_has_eight_tables_wal_pragmas_and_rejects_future_user_version() 
             "checkpoints",
             "history_records",
             "model_reasoning_preferences",
+            "operation_delta",
+            "operation_totals",
             "operations",
             "prompt_history",
             "sessions",

@@ -50,7 +50,7 @@ pub(super) async fn initialize(
                 let writer_for_reconcile = writer.clone();
                 #[cfg(all(test, unix))]
                 let reconcile_start = std::time::Instant::now();
-                saving::io(host, move || {
+                let recovery = saving::io(host, move || {
                     writer_for_reconcile.reconcile_on_reopen(now_ms)
                 })
                 .await?;
@@ -69,7 +69,11 @@ pub(super) async fn initialize(
                     let agents = store.list_child_agents(&id)?;
                     #[cfg(all(test, unix))]
                     let timer = std::time::Instant::now();
-                    let operations = RestoredOperations::load(&store, &id)?;
+                    let operations = if recovery.has_operations {
+                        RestoredOperations::load(&writer_for_checkpoints)?
+                    } else {
+                        RestoredOperations::default()
+                    };
                     #[cfg(all(test, unix))]
                     super::measurements::long_session::READ.store(
                         timer.elapsed().as_nanos() as u64,

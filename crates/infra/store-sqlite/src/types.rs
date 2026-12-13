@@ -234,6 +234,8 @@ pub struct ReadAgentPage {
 /// Summary of rows reconciled during session reopen recovery.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReopenReconcileSummary {
+    /// Whether this session has any operation history to restore.
+    pub has_operations: bool,
     /// Number of in-flight claimed events reset back to pending.
     pub reset_claimed_events: usize,
     /// Number of stale `wake_parent` flags downgraded.

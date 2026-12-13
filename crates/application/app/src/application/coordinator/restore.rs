@@ -3,7 +3,7 @@ use super::fingerprint::{parse_error_from_outcome_json, parse_spawn_mcp_inherite
 use super::state::{OperationOutput, OperationRecord, OperationRuntime, SessionCoordinator};
 use super::types::CoordinatorError;
 use crate::application::saving;
-use crate::store::{SessionStore, StoreError, StoredOperationRow};
+use crate::store::{StoreError, StoredOperationRow, Writer};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -19,30 +19,26 @@ pub(super) struct AgentHistory {
     pub(super) spawn: Option<(Option<String>, bool)>,
 }
 
-impl AgentHistory {
-    fn observe(&mut self, depth: u32, input: &str, parent: Option<&str>) {
-        self.count += 1;
-        self.max_depth = self.max_depth.max(depth);
-        // Newest first. A valid spawn with explicit narrowing also ends the search.
-        if self.spawn.is_none()
-            && let Some((caller, inherited)) = parse_spawn_mcp_inherited(input)
-        {
-            self.spawn = Some((caller.or_else(|| parent.map(str::to_owned)), inherited));
-        }
-    }
-}
-
 impl RestoredOperations {
-    pub(in crate::application) fn load(store: &SessionStore, id: &str) -> Result<Self, StoreError> {
+    pub(in crate::application) fn load(writer: &Writer) -> Result<Self, StoreError> {
         let mut indexes = Self::default();
-        store.visit_operations_for_reopen(id, |row| {
-            indexes.has_operation_history = true;
-            indexes
-                .by_agent
-                .entry(row.target_agent_id)
-                .or_default()
-                .observe(row.depth, &row.input_json, row.parent_agent_id.as_deref());
-        })?;
+        writer.operation_history(
+            |input, parent| {
+                let (caller, inherited) = parse_spawn_mcp_inherited(input)?;
+                Some((caller.or_else(|| parent.map(str::to_owned)), inherited))
+            },
+            |agent, count, max_depth, spawn| {
+                indexes.has_operation_history = true;
+                indexes.by_agent.insert(
+                    agent,
+                    AgentHistory {
+                        count,
+                        max_depth,
+                        spawn,
+                    },
+                );
+            },
+        )?;
         Ok(indexes)
     }
 }
@@ -179,41 +175,70 @@ impl SessionCoordinator {
 
 #[cfg(test)]
 mod tests {
-    use super::AgentHistory;
+    use super::*;
+    use crate::application::tests::support::definition;
+    use crate::store::{PreparedCommit, SavedSessionRecord, SessionStore};
+    use causa::kernel::Context;
+    use rusqlite::params;
+    use uuid::Uuid;
 
     #[test]
-    fn newest_valid_spawn_controls_inheritance_but_every_row_counts() {
-        let mut history = AgentHistory::default();
-        history.observe(
-            4,
-            r#"{"kind":"message_agent","prompt":"spawn_agent"}"#,
+    fn cached_totals_still_resolve_latest_valid_spawn_from_original_input() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path().into());
+        let id = Uuid::now_v7().to_string();
+        let writer = store.acquire_writer(&id).unwrap();
+        let record = SavedSessionRecord::new(
+            id.clone(),
+            Uuid::now_v7().to_string(),
             None,
+            definition(),
+            Context::new(),
+            None,
+            None,
+            1_000,
+        )
+        .unwrap();
+        writer
+            .commit(&PreparedCommit::new(None, record).unwrap())
+            .unwrap();
+        let conn = crate::store::schema::open_read_write(store.db_path()).unwrap();
+        let add = |time: i64, depth: i64, input: &str| {
+            conn.execute(
+                "INSERT INTO operations(operation_id,session_id,target_agent_id,parent_agent_id,
+                 execution_mode,on_parent_complete,depth,status,input_json,created_at_ms)
+                 VALUES(?1,?2,?2,'fallback','sync','continue',?3,'completed',?4,?5)",
+                params![Uuid::now_v7().to_string(), id, depth, input, time],
+            )
+            .unwrap();
+        };
+        let load = || {
+            writer.reconcile_on_reopen(2000).unwrap();
+            RestoredOperations::load(&writer)
+                .unwrap()
+                .by_agent
+                .remove(&id)
+                .unwrap()
+        };
+        add(
+            1,
+            1,
+            r#"{"kind":"spawn_agent","caller_agent_id":"original","narrowing":{"mcp_server_ids":null}}"#,
         );
-        history.observe(1, "invalid spawn_agent", None);
-        history.observe(
+        add(4, 4, r#"{"kind":"message_agent","prompt":"spawn_agent"}"#);
+        add(3, 1, "invalid spawn_agent");
+        assert_eq!(load().spawn, Some((Some("original".into()), true)));
+        // An out-of-order insertion can supersede the previous spawn, even
+        // with an escaped discriminator and no caller in its input.
+        add(
+            2,
             2,
             r#"{"kind":"spawn_\u0061gent","narrowing":{"mcp_server_ids":[]}}"#,
-            Some("new"),
         );
-        history.observe(
-            3,
-            r#"{"kind":"spawn_agent","caller_agent_id":"old","narrowing":{"mcp_server_ids":null}}"#,
-            None,
-        );
-        assert_eq!(history.spawn, Some((Some("new".into()), false)));
-        assert_eq!(history.count, 4);
-        assert_eq!(history.max_depth, 4);
-    }
-
-    #[test]
-    fn messages_do_not_hide_inherited_spawn_or_override_its_caller() {
-        let mut history = AgentHistory::default();
-        history.observe(1, r#"{"kind":"message_agent"}"#, None);
-        history.observe(
-            1,
-            r#"{"kind":"spawn_agent","caller_agent_id":"caller","narrowing":{"mcp_server_ids":null}}"#,
-            Some("fallback"),
-        );
-        assert_eq!(history.spawn, Some((Some("caller".into()), true)));
+        for _ in 0..2 {
+            let history = load();
+            assert_eq!((history.count, history.max_depth), (4, 4));
+            assert_eq!(history.spawn, Some((Some("fallback".into()), false)));
+        }
     }
 }

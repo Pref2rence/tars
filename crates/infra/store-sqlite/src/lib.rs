@@ -14,6 +14,7 @@ mod legacy;
 mod media;
 mod model_preferences;
 mod multi_agent_codec;
+mod operation_history;
 mod outbox_repo;
 mod prompt_history;
 mod record;

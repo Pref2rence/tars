@@ -143,6 +143,18 @@ async fn long_session_probe() {
 async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes: usize) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(db, dir.path().join("tars.db")).unwrap();
+    // Optional priming uses the actual writer on this disposable copy. Keep
+    // both the first-open and the cache-hit paths independently measurable.
+    if n > 0 && std::env::var_os("TARS_LONG_PRIME").is_some() {
+        let store = crate::store::SessionStore::new(dir.path().into());
+        let writer = store.acquire_writer(root).unwrap();
+        writer.reconcile_on_reopen(2000).unwrap();
+        let mut count = 0;
+        writer
+            .operation_history(|_, _| Some(()), |_, n, _, _| count += n)
+            .unwrap();
+        assert_eq!(count, n);
+    }
     let host = SessionHost::new(Some(dir.path().into()));
     let calls = Arc::new(AtomicU64::new(0));
     host.set_test_gateway(Some(Arc::new(ProbeGateway(calls.clone()))));
