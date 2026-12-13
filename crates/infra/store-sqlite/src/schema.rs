@@ -1,6 +1,7 @@
 //! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
 
 pub(crate) mod archive_index;
+pub(crate) mod idle_agents;
 pub(crate) mod media_index;
 pub(crate) mod operation_indexes;
 

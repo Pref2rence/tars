@@ -86,7 +86,9 @@ pub(crate) fn validate_agent_materials(
     Ok(context)
 }
 
-pub(crate) fn decode_agent_row(row: &Row<'_>) -> Result<StoredAgentRow, StoreError> {
+pub(crate) fn decode_agent_row<C: rusqlite::types::FromSql>(
+    row: &Row<'_>,
+) -> Result<StoredAgentRow<C>, StoreError> {
     let interaction_raw: String = row.get(4)?;
     let interaction = interaction_raw
         .parse::<AgentInteraction>()

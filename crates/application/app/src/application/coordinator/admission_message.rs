@@ -77,6 +77,8 @@ impl SessionCoordinator {
             return Err(CoordinatorError::SelfDelegation);
         }
 
+        self.load_idle_for_admission(&req.caller_agent_id).await?;
+        self.load_idle_for_admission(&req.target_agent_id).await?;
         let operation_id = uuid::Uuid::now_v7().to_string();
         let counts_as_child = req.target_agent_id != self.entry_agent_id;
         let (depth, root_turn_id, effective_timeout_secs, created_at_ms) = {

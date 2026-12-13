@@ -4481,3 +4481,64 @@ fn archive_refs_recover_from_damage_and_invalidate_before_cleanup() {
     assert!(matches!(reopen(), Err(StoreError::Json(_))));
     assert_eq!(counts(), (0, 2));
 }
+
+#[test]
+fn deferred_child_requires_verified_version_and_no_cleanup_or_inbox_work() {
+    let (_dir, store, id, writer) = setup();
+    let record = writer.commit(&op(&id, None, "live")).unwrap();
+    let db = schema::open_read_write(store.db_path()).unwrap();
+    let child = Uuid::now_v7().to_string();
+    db.execute("INSERT INTO agents(session_id,agent_id,name,interaction,definition_json,material_revision,context_json,created_at_ms,updated_at_ms)
+        SELECT session_id,?2,'child','reusable',definition_json,7,context_json,1,1 FROM agents WHERE session_id=?1 AND agent_id=?1",params![id,child]).unwrap();
+    let children = || writer.reopen_children(|_| false).unwrap();
+    let first = children();
+    assert!(first[0].context_json.is_some());
+    writer
+        .restore_session_media(&record, &first, |_, _, _| Ok(()))
+        .unwrap();
+    let projected = children();
+    let mut expected = first[0].clone();
+    expected.context_json = None;
+    assert_eq!(projected[0], expected);
+    assert!(
+        writer.reopen_children(|key| key == child).unwrap()[0]
+            .context_json
+            .is_some()
+    );
+    assert_eq!(
+        writer.idle_context(&child, 7).unwrap().blocks(),
+        record.context.blocks()
+    );
+    assert!(writer.idle_context(&child, 6).is_err());
+    db.execute(
+        "INSERT INTO artifacts VALUES(?1,?2,'orphan',x'00')",
+        params![id, child],
+    )
+    .unwrap();
+    let dirty = children();
+    assert!(dirty[0].context_json.is_some());
+    writer
+        .restore_session_media(&record, &dirty, |_, _, _| Ok(()))
+        .unwrap();
+    assert!(children()[0].context_json.is_none());
+    db.execute_batch("UPDATE plain_agents SET checksum=x'00';")
+        .unwrap();
+    assert!(children()[0].context_json.is_some());
+    writer
+        .restore_session_media(&record, &children(), |_, _, _| Ok(()))
+        .unwrap();
+    db.execute(
+        "UPDATE agents SET material_revision=8 WHERE agent_id=?1",
+        [&child],
+    )
+    .unwrap();
+    assert!(writer.idle_context(&child, 7).is_err());
+    assert!(children()[0].context_json.is_some());
+    writer
+        .restore_session_media(&record, &children(), |_, _, _| Ok(()))
+        .unwrap();
+    assert!(children()[0].context_json.is_none());
+    db.execute_batch("DROP TRIGGER plain_agents_update;")
+        .unwrap();
+    assert!(children()[0].context_json.is_some());
+}

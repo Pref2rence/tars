@@ -67,7 +67,6 @@ pub(super) async fn initialize(
                 let id = entry.target.conversation_id.as_str().to_owned();
                 let writer_for_checkpoints = writer.clone();
                 saving::io(host, move || {
-                    let agents = store.list_child_agents(&id)?;
                     #[cfg(all(test, unix))]
                     let timer = std::time::Instant::now();
                     let operations = if recovery.has_operations {
@@ -81,6 +80,8 @@ pub(super) async fn initialize(
                         std::sync::atomic::Ordering::Relaxed,
                     );
                     let pending = store.pending_inbox_by_agent(&id)?;
+                    let agents =
+                        writer_for_checkpoints.reopen_children(|id| pending.contains_key(id))?;
                     let checkpoints = writer_for_checkpoints.latest_checkpoint_turn(&id)?;
                     Ok((agents, operations, pending, checkpoints))
                 })

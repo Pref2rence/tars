@@ -55,6 +55,7 @@ impl SessionCoordinator {
             ));
         }
 
+        self.load_idle(agent_id)?;
         let entry_state = entry.lock();
         if entry_state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed.into());
@@ -112,6 +113,7 @@ impl SessionCoordinator {
             });
         }
 
+        self.load_idle(&base.agent_id)?;
         let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
@@ -225,6 +227,7 @@ impl SessionCoordinator {
             });
         }
 
+        self.load_idle(agent_id)?;
         let entry_state = entry.lock();
         if entry_state.lifecycle == Lifecycle::Closed {
             return Err(ApplicationError::Closed.into());
@@ -288,6 +291,7 @@ impl SessionCoordinator {
             ));
         }
 
+        self.load_idle(agent_id)?;
         let entry_state = entry.lock();
         self.check_open_entry_state(&entry_state)?;
         let state = self.state.lock().expect("coord lock");
@@ -366,6 +370,7 @@ impl SessionCoordinator {
             });
         }
 
+        self.load_idle(&plan.base.agent_id)?;
         let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;

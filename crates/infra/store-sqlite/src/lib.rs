@@ -12,6 +12,7 @@ mod connection;
 pub mod diagnostics;
 mod error;
 pub mod history;
+mod idle_agents;
 mod legacy;
 mod media;
 mod model_preferences;

@@ -15,7 +15,7 @@ pub const MAX_PROMPT_HISTORY_BYTES: usize = 16 * 1024;
 
 /// Persisted `agents` table row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredAgentRow {
+pub struct StoredAgentRow<C = String> {
     /// Owning session canonical UUID.
     pub session_id: String,
     /// Agent canonical UUID (equal to `session_id` for the entry agent).
@@ -31,7 +31,7 @@ pub struct StoredAgentRow {
     /// Monotonic optimistic-concurrency revision for the agent's persisted materials.
     pub material_revision: u64,
     /// JSON-serialized Causa `Context`.
-    pub context_json: String,
+    pub context_json: C,
     /// JSON-serialized [`Vec<tars_kernel::history::HistoryRecordEntry>`].
     pub history_index_json: String,
     /// Optional JSON-serialized usage snapshot (`WireSessionUsage`).

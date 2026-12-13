@@ -60,6 +60,7 @@ impl SessionCoordinator {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
+        self.load_idle(caller_agent_id)?;
         let entry_state = entry.lock();
         let state = self.state.lock().expect("coord lock");
         let entry_unit = state.agents.get(&self.entry_agent_id);
@@ -215,6 +216,7 @@ impl SessionCoordinator {
             return Ok(AdmittedOutcome::Immediate(outcome));
         }
 
+        self.load_idle_for_admission(&req.caller_agent_id).await?;
         // 3. Validate caller, depth, concurrency, and narrowing (`child <= parent`).
         let (
             caller_def,

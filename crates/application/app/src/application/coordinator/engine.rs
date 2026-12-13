@@ -41,7 +41,7 @@ impl SessionCoordinator {
         writer_gate: Arc<tokio::sync::Mutex<()>>,
         background_shells: Arc<BackgroundShellRegistry>,
         entry_unit: AgentUnit,
-        restored_agents: Vec<StoredAgentRow>,
+        restored_agents: Vec<StoredAgentRow<Option<String>>>,
         mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
         restored_operations: RestoredOperations,
         mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
@@ -104,9 +104,8 @@ impl SessionCoordinator {
                 assembly_error: None,
                 usage,
             });
-            let build = move || {
-                let context =
-                    crate::material::decode_stored(row.context_json.as_bytes()).unwrap_or_default();
+            let raw = row.context_json;
+            let build = move |context: causa::kernel::Context| {
                 let history: Vec<HistoryRecordEntry> =
                     serde_json::from_str(&row.history_index_json).unwrap_or_default();
                 let role_prompt = extract_role_prompt(&context);
@@ -147,10 +146,19 @@ impl SessionCoordinator {
                 }
                 unit
             };
-            if let Some(snapshot) = initial {
-                agents.defer(snapshot, include_workspace, build);
-            } else {
-                agents.insert(id, build());
+            match (initial, raw) {
+                (Some(snapshot), None) => agents.store(snapshot, include_workspace, build),
+                (initial, Some(raw)) => {
+                    let restore = move || {
+                        build(crate::material::decode_stored(raw.as_bytes()).unwrap_or_default())
+                    };
+                    if let Some(snapshot) = initial {
+                        agents.defer(snapshot, include_workspace, restore);
+                    } else {
+                        agents.insert(id, restore());
+                    }
+                }
+                (None, None) => unreachable!("pending agents are loaded during reopen"),
             }
         }
 

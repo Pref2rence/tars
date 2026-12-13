@@ -59,7 +59,7 @@ impl Writer {
     pub fn restore_session_media(
         &self,
         record: &SavedSessionRecord,
-        children: &[crate::StoredAgentRow],
+        children: &[crate::StoredAgentRow<Option<String>>],
         mut verify: impl FnMut(
             &str,
             Vec<(String, Vec<u8>)>,
@@ -73,7 +73,10 @@ impl Writer {
         }
         let mut retained = Vec::new();
         let mut scan =
-            |agent_id: &str, context: &Context, history: Option<&[HistoryRecordEntry]>| {
+            |agent_id: &str,
+             context: &Context,
+             history: Option<&[HistoryRecordEntry]>,
+             child: Option<&crate::StoredAgentRow<Option<String>>>| {
                 let entries = history.unwrap_or_default();
                 validate_index(entries)?;
                 canonical_uuid(agent_id)?;
@@ -99,6 +102,21 @@ impl Writer {
                 }
                 if let (Some(records), Some(artifacts)) = (history, artifacts) {
                     retained.push(Retained {
+                        plain: if let Some(row) = child
+                            && records.is_empty()
+                            && artifacts.is_empty()
+                        {
+                            Some((
+                                row.material_revision,
+                                serde_json::to_string(&(
+                                    &row.usage_json,
+                                    row.created_at_ms,
+                                    row.updated_at_ms,
+                                ))?,
+                            ))
+                        } else {
+                            None
+                        },
                         verified,
                         pending,
                         agent_id: agent_id.to_owned(),
@@ -114,13 +132,15 @@ impl Writer {
             }
             // Preserve best-effort child recovery. A failed decode cannot
             // establish that a history record or artifact is unreferenced.
-            if let Ok(ctx) = tars_context::material::decode_stored(child.context_json.as_bytes()) {
+            if let Some(raw) = &child.context_json
+                && let Ok(ctx) = tars_context::material::decode_stored(raw.as_bytes())
+            {
                 let history =
                     serde_json::from_str::<Vec<HistoryRecordEntry>>(&child.history_index_json).ok();
-                scan(&child.agent_id, &ctx, history.as_deref())?;
+                scan(&child.agent_id, &ctx, history.as_deref(), Some(child))?;
             }
         }
-        scan(&self.id, &record.context, Some(&record.history))?;
+        scan(&self.id, &record.context, Some(&record.history), None)?;
         let (_state, conn) = self.lock_state_and_conn()?;
         cleanup_reopened(&conn, &self.id, retained)
     }

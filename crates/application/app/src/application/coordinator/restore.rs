@@ -173,6 +173,66 @@ impl SessionCoordinator {
     }
 }
 
+impl SessionCoordinator {
+    // Only the per-child gate spans SQLite and decoding. A failed load leaves
+    // the descriptor and builder in place so another request can retry.
+    pub(super) fn load_idle(&self, id: &str) -> Result<(), crate::application::ApplicationError> {
+        use crate::application::{ApplicationError, Lifecycle};
+        let stored = self.state.lock().expect("coord lock").agents.stored(id);
+        let Some((gate, revision)) = stored else {
+            return Ok(());
+        };
+        let _loading = gate.lock().expect("child load gate");
+        if self
+            .state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .stored(id)
+            .is_none()
+        {
+            return Ok(());
+        }
+        let entry = self.entry.upgrade().ok_or(ApplicationError::InstanceGone)?;
+        let writer = entry
+            .lock()
+            .writer
+            .clone()
+            .ok_or(ApplicationError::Closed)?;
+        let context = writer.idle_context(id, revision)?;
+        let state = entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        self.state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .install(id, context);
+        Ok(())
+    }
+
+    pub(super) async fn load_idle_for_admission(
+        self: &std::sync::Arc<Self>,
+        id: &str,
+    ) -> Result<(), CoordinatorError> {
+        if self
+            .state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .stored(id)
+            .is_none()
+        {
+            return Ok(());
+        }
+        let coord = self.clone();
+        let id = id.to_owned();
+        saving::io_semaphore(&self.entry_io_or_host(), move || coord.load_idle(&id)).await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

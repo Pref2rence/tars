@@ -1,13 +1,21 @@
 //! Agent lookup under the coordinator mutex. A restored agent with no pending
 //! events needs no inbox or execution unit until it is explicitly accessed.
 use crate::application::agent::{AgentSnapshot, AgentUnit};
+use causa::kernel::Context;
 use std::cell::LazyCell;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 type DeferredUnit = LazyCell<Box<AgentUnit>, Box<dyn FnOnce() -> Box<AgentUnit> + Send>>;
 
 enum Slot {
     Ready(Box<AgentUnit>),
+    Stored {
+        initial: Box<AgentSnapshot>,
+        workspace: bool,
+        gate: Arc<Mutex<()>>,
+        build: Box<dyn FnOnce(Context) -> AgentUnit + Send>,
+    },
     Deferred {
         initial: Box<AgentSnapshot>,
         workspace: bool,
@@ -18,6 +26,7 @@ enum Slot {
 impl Slot {
     fn initialized(&self) -> Option<&AgentUnit> {
         match self {
+            Self::Stored { .. } => None,
             Self::Ready(unit) => Some(unit),
             Self::Deferred { unit, .. } => LazyCell::get(unit).map(Box::as_ref),
         }
@@ -25,6 +34,7 @@ impl Slot {
 
     fn initialized_mut(&mut self) -> Option<&mut AgentUnit> {
         match self {
+            Self::Stored { .. } => None,
             Self::Ready(unit) => Some(unit),
             Self::Deferred { unit, .. } => LazyCell::get_mut(unit).map(Box::as_mut),
         }
@@ -56,6 +66,38 @@ impl AgentDirectory {
         );
     }
 
+    pub(super) fn store(
+        &mut self,
+        initial: AgentSnapshot,
+        workspace: bool,
+        build: impl FnOnce(Context) -> AgentUnit + Send + 'static,
+    ) {
+        self.0.insert(
+            initial.agent_id.clone(),
+            Slot::Stored {
+                initial: Box::new(initial),
+                workspace,
+                gate: Arc::new(Mutex::new(())),
+                build: Box::new(build),
+            },
+        );
+    }
+
+    pub(super) fn stored(&self, id: &str) -> Option<(Arc<Mutex<()>>, u64)> {
+        match self.0.get(id)? {
+            Slot::Stored { gate, initial, .. } => Some((gate.clone(), initial.material_revision)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn install(&mut self, id: &str, context: Context) {
+        if matches!(self.0.get(id), Some(Slot::Stored { .. }))
+            && let Some(Slot::Stored { build, .. }) = self.0.remove(id)
+        {
+            self.insert(id.to_owned(), build(context));
+        }
+    }
+
     pub(super) fn contains_key(&self, id: &str) -> bool {
         self.0.contains_key(id)
     }
@@ -63,6 +105,7 @@ impl AgentDirectory {
     pub(super) fn snapshot(&self, id: &str) -> Option<AgentSnapshot> {
         let slot = self.0.get(id)?;
         match slot {
+            Slot::Stored { initial, .. } => Some(initial.as_ref().clone()),
             Slot::Deferred { initial, unit, .. } if LazyCell::get(unit).is_none() => {
                 Some(initial.as_ref().clone())
             }
@@ -73,7 +116,7 @@ impl AgentDirectory {
     pub(super) fn includes_workspace(&self, id: &str) -> bool {
         match self.0.get(id) {
             Some(Slot::Ready(unit)) => unit.mcp_scope.includes_workspace(),
-            Some(Slot::Deferred { workspace, .. }) => *workspace,
+            Some(Slot::Stored { workspace, .. } | Slot::Deferred { workspace, .. }) => *workspace,
             None => false,
         }
     }
@@ -93,6 +136,7 @@ impl AgentDirectory {
     /// reopen data and must never do I/O or acquire the coordinator lock.
     pub(super) fn get(&self, id: &str) -> Option<&AgentUnit> {
         Some(match self.0.get(id)? {
+            Slot::Stored { .. } => return None,
             Slot::Ready(unit) => unit,
             Slot::Deferred { unit, .. } => LazyCell::force(unit).as_ref(),
         })
@@ -100,6 +144,7 @@ impl AgentDirectory {
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut AgentUnit> {
         Some(match self.0.get_mut(id)? {
+            Slot::Stored { .. } => return None,
             Slot::Ready(unit) => unit,
             Slot::Deferred { unit, .. } => LazyCell::force_mut(unit).as_mut(),
         })

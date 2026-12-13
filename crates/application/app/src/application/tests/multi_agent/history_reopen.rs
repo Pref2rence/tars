@@ -116,3 +116,80 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_child_context_is_loaded_on_demand_and_failure_is_retryable() {
+    let root = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(root.path().into()));
+    let gateway = ScriptedGateway::simple("child response");
+    host.set_test_gateway(Some(gateway.clone()));
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    session.wait_saved().await.unwrap();
+    let target = session.target();
+    let main = entry_id(&session);
+    let mut request = spawn_req(&main, "idle", "first");
+    request.execution_mode = OperationExecutionMode::Sync;
+    request.interaction = AgentInteraction::Reusable;
+    let SpawnAgentOutcome::Completed(child) = session.spawn_agent(request).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(child.status, OperationStatus::Completed);
+    let id = child.agent_id;
+    let expected = session.read_agent_materials(&id).unwrap().context;
+    host.close(&target, ClosePolicy::Save).await.unwrap();
+    let open = || host.open(target.conversation_id().clone());
+    let warm = open().await.unwrap();
+    host.close(&warm.target(), ClosePolicy::Save).await.unwrap();
+    let session = open().await.unwrap();
+    let coord = session.entry.coordinator.get().unwrap();
+    let db = rusqlite::Connection::open(root.path().join("tars.db")).unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE backup AS SELECT * FROM plain_agents; DELETE FROM plain_agents;",
+    )
+    .unwrap();
+    assert_eq!(session.list_agents().len(), 2);
+    assert_eq!(coord.initialized_agent_count(), 1);
+    assert!(session.read_agent_materials(&id).is_err());
+    assert_eq!(coord.initialized_agent_count(), 1);
+    db.execute_batch("INSERT INTO plain_agents SELECT * FROM backup;")
+        .unwrap();
+    std::thread::scope(|scope| {
+        let read = || {
+            assert_eq!(
+                session.read_agent_materials(&id).unwrap().context.blocks(),
+                expected.blocks()
+            )
+        };
+        scope.spawn(read);
+        read();
+    });
+    assert_eq!(coord.initialized_agent_count(), 2);
+    assert_eq!(gateway.calls.load(Ordering::SeqCst), 1);
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let session = open().await.unwrap();
+    let SpawnAgentOutcome::Completed(result) = session
+        .message_agent(msg_req(&main, &id, "again"))
+        .await
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(result.status, OperationStatus::Completed);
+    assert_eq!(gateway.calls.load(Ordering::SeqCst), 2);
+    assert!(
+        session
+            .read_agent_materials(&id)
+            .unwrap()
+            .context
+            .blocks()
+            .starts_with(expected.blocks())
+    );
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}
