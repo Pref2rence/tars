@@ -56,6 +56,11 @@ fn context_with_text(role: Role, text: &str) -> Context {
 fn setup_session() -> (tempfile::TempDir, SessionStore, String, Writer) {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().into());
+    let (session_id, writer) = create_session(&store);
+    (dir, store, session_id, writer)
+}
+
+fn create_session(store: &SessionStore) -> (String, Writer) {
     let session_id = Uuid::now_v7().to_string();
     let writer = store.acquire_writer(&session_id).unwrap();
     let initial = PreparedCommit::new(
@@ -74,7 +79,49 @@ fn setup_session() -> (tempfile::TempDir, SessionStore, String, Writer) {
     )
     .unwrap();
     writer.commit(&initial).unwrap();
-    (dir, store, session_id, writer)
+    (session_id, writer)
+}
+
+#[test]
+fn reconcile_only_interrupts_active_operations_in_the_reopened_session() {
+    let (_dir, store, session, writer) = setup_session();
+    let (other, other_writer) = create_session(&store);
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    for (id, status) in [
+        (&session, "creating"),
+        (&session, "running"),
+        (&session, "completed"),
+        (&other, "running"),
+    ] {
+        conn.execute(
+            "INSERT INTO operations (operation_id,session_id,target_agent_id,
+             execution_mode,on_parent_complete,depth,status,input_json,created_at_ms)
+             VALUES (?1,?2,?2,'sync','continue',1,?3,'{}',1000)",
+            params![Uuid::now_v7().to_string(), id, status],
+        )
+        .unwrap();
+    }
+    let first = writer.reconcile_on_reopen(2000).unwrap();
+    let retry = writer.reconcile_on_reopen(3000).unwrap();
+    assert_eq!(first.interrupted_operations, 2);
+    assert_eq!(retry.interrupted_operations, 0);
+    let rows = store.list_operations(&session).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.iter()
+            .filter(|op| op.status == OperationStatus::Interrupted)
+            .count(),
+        2
+    );
+    for op in rows {
+        match op.status {
+            OperationStatus::Interrupted => assert_eq!(op.finished_at_ms, Some(2000)),
+            OperationStatus::Completed => assert_eq!(op.finished_at_ms, None),
+            status => panic!("unexpected status {status:?}"),
+        }
+    }
+    let remaining = other_writer.reconcile_on_reopen(3000).unwrap();
+    assert_eq!(remaining.interrupted_operations, 1);
 }
 
 fn new_agent_row(agent_id: &str, name: &str, def: &SessionDefinition) -> NewAgentRow {

@@ -3,6 +3,7 @@ use super::*;
 use std::path::Path;
 use std::process::Command;
 
+pub(crate) static RECONCILE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BUILD: AtomicU64 = AtomicU64::new(0);
 
@@ -157,17 +158,24 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
     let idle = sample_rss_kib().unwrap();
     let coord = session.entry.coordinator.get().unwrap();
     coord.check_slots(0, 0, "");
+    // Record demand costs after idle RSS sampling. Empty histories skip both calls.
+    let mut first_read_ns = None;
+    let mut replay_ns = None;
     let mut loaded = 0;
     if n > 0 {
         for (id, ch) in [(first, "x"), (last, "y")] {
+            let start = Instant::now();
             let read = session.read_agent(id, 0, 2048).await.unwrap();
+            first_read_ns.get_or_insert(start.elapsed().as_nanos() as u64);
             assert_eq!(read.page.content, ch.repeat(bytes));
         }
+        let start = Instant::now();
         let SpawnAgentOutcome::Completed(replay) =
             session.spawn_agent(seed_request(root)).await.unwrap()
         else {
             panic!()
         };
+        replay_ns = Some(start.elapsed().as_nanos() as u64);
         assert_eq!(session.cancel_agent(last).await.unwrap().operation_id, last);
         loaded = if first == last { 1 } else { 2 };
         coord.check_slots(loaded, 0, last);
@@ -181,6 +189,7 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
         max_active_child_ops_per_session: 5,
         ..Default::default()
     });
+    let mut first_admit_ns = None;
     let mut ids = Vec::new();
     for i in 0..4 {
         let mut req = spawn_request(
@@ -191,9 +200,11 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             OperationExecutionMode::Background,
         );
         req.source_block_id = Some(format!("active-{i}"));
+        let start = Instant::now();
         let SpawnAgentOutcome::Background(receipt) = session.spawn_agent(req).await.unwrap() else {
             panic!()
         };
+        first_admit_ns.get_or_insert(start.elapsed().as_nanos() as u64);
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .unwrap();
@@ -218,6 +229,14 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
     assert_eq!(calls.load(Ordering::Relaxed), 4);
     println!(
         "TARS_LONG {}",
-        serde_json::json!({"n":n,"bytes":bytes,"open_ns":open_ns,"read_ns":READ.load(Ordering::Relaxed),"build_ns":BUILD.load(Ordering::Relaxed),"rss_kib":rss,"idle_kib":idle,"slots_ns":slots})
+        serde_json::json!({
+            "n": n, "bytes": bytes, "open_ns": open_ns,
+            "reconcile_ns": RECONCILE.load(Ordering::Relaxed),
+            "read_ns": READ.load(Ordering::Relaxed),
+            "build_ns": BUILD.load(Ordering::Relaxed),
+            "first_read_ns": first_read_ns, "replay_ns": replay_ns,
+            "first_admit_ns": first_admit_ns,
+            "rss_kib": rss, "idle_kib": idle, "slots_ns": slots,
+        })
     );
 }

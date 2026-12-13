@@ -48,10 +48,17 @@ pub(super) async fn initialize(
             if record.is_some() {
                 let now_ms = crate::time::current_time_ms();
                 let writer_for_reconcile = writer.clone();
+                #[cfg(all(test, unix))]
+                let reconcile_start = std::time::Instant::now();
                 saving::io(host, move || {
                     writer_for_reconcile.reconcile_on_reopen(now_ms)
                 })
                 .await?;
+                #[cfg(all(test, unix))]
+                super::measurements::long_session::RECONCILE.store(
+                    reconcile_start.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 let store = host
                     .store
                     .clone()
