@@ -167,6 +167,13 @@ async fn sample(path: &Path, id: String, case: Case) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("tars.db");
     std::fs::copy(path.join("tars.db"), &file).unwrap();
+    // Optional control: warm the OS file cache without opening SQLite or
+    // allocating a database-sized buffer that would contaminate peak RSS.
+    let warm = std::env::var_os("TARS_MATERIAL_WARM").is_some();
+    if warm {
+        let mut input = std::fs::File::open(&file).unwrap();
+        std::io::copy(&mut input, &mut std::io::sink()).unwrap();
+    }
     let host = SessionHost::new(Some(dir.path().into()));
     let calls = Arc::new(AtomicU64::new(0));
     host.set_test_gateway(Some(Arc::new(ProbeGateway(calls.clone()))));
@@ -182,9 +189,24 @@ async fn sample(path: &Path, id: String, case: Case) {
         assert_eq!(snapshot.history.len(), case.archive);
         assert_eq!(snapshot.context.blocks().len(), 4 * case.turns + 1);
     }
+    // Stage markers are cumulative from submit. A single turn may commit more
+    // than once, so preserve every event in order instead of overwriting times.
+    let marks = Arc::new(std::sync::Mutex::new(Vec::with_capacity(12)));
+    let events = marks.clone();
     let start = Instant::now();
+    session.set_writer_fault_hook(Some(Arc::new(move |stage| {
+        events.lock().unwrap().push((stage, millis(start)));
+        crate::store::FaultAction::Continue
+    })));
     complete(&session, "continue").await;
     let save_ms = millis(start);
+    session.set_writer_fault_hook(None);
+    let stages: Vec<_> = marks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(stage, ms)| (format!("{stage:?}"), *ms))
+        .collect();
     let start = Instant::now();
     let points = session.list_rewind_points().await.unwrap();
     let list_ms = millis(start);
@@ -209,7 +231,7 @@ async fn sample(path: &Path, id: String, case: Case) {
     }
     println!(
         "TARS_MATERIAL {}",
-        serde_json::json!({"case":case,"open_ms":open_ms,"continue_ms":save_ms,"rss_kib":rss,"list_ms":list_ms})
+        serde_json::json!({"case":case,"open_ms":open_ms,"continue_ms":save_ms,"rss_kib":rss,"list_ms":list_ms,"commit_stages_ms":stages,"warm":warm})
     );
 }
 
@@ -278,7 +300,16 @@ async fn session_material_probe() {
     for _ in 0..10 {
         for (dir, id, case) in &inputs {
             let input = serde_json::json!([dir.path(), id, case]);
-            let output = Command::new(std::env::current_exe().unwrap())
+            let exe = std::env::current_exe().unwrap();
+            #[cfg(target_os = "macos")]
+            let mut command = {
+                let mut time = Command::new("/usr/bin/time");
+                time.arg("-l").arg(exe).env("LC_ALL", "C");
+                time
+            };
+            #[cfg(not(target_os = "macos"))]
+            let mut command = Command::new(exe);
+            let output = command
                 .args(["session_material_probe", "--ignored", "--nocapture"])
                 .env("TARS_MATERIAL_SAMPLE", input.to_string())
                 .output()
@@ -289,13 +320,27 @@ async fn session_material_probe() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let stdout = String::from_utf8(output.stdout).unwrap();
-            println!(
-                "{}",
-                stdout
-                    .lines()
-                    .find(|s| s.starts_with("TARS_MATERIAL "))
+            let sample = stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("TARS_MATERIAL "))
+                .unwrap();
+            #[cfg(target_os = "macos")]
+            let sample = {
+                // Darwin time -l reports process high-water RSS in bytes,
+                // including list, close and verification, not just open.
+                let peak_bytes = std::str::from_utf8(&output.stderr)
                     .unwrap()
-            );
+                    .lines()
+                    .find_map(|line| line.trim().strip_suffix("maximum resident set size"))
+                    .expect("missing peak RSS")
+                    .trim()
+                    .parse::<u64>()
+                    .unwrap();
+                let mut value: serde_json::Value = serde_json::from_str(sample).unwrap();
+                value["process_peak_rss_kib"] = (peak_bytes / 1024).into();
+                value.to_string()
+            };
+            println!("TARS_MATERIAL {sample}");
         }
         inputs.rotate_left(1);
     }

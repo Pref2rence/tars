@@ -1,4 +1,4 @@
-use super::super::entry::Entry;
+use super::super::entry::{CheckpointRecord, Entry};
 use super::super::managed::ManagedSession;
 use super::super::saving;
 use super::super::types::{
@@ -15,6 +15,20 @@ use crate::workspace::{FileVersion, Workspace, WorkspaceError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+
+fn rewind_point(cp: CheckpointRecord, conversation_block_reason: Option<String>) -> RewindPoint {
+    let mut files_changed: Vec<_> = cp.files.into_iter().map(|file| file.rel_path).collect();
+    files_changed.sort();
+    RewindPoint {
+        checkpoint_id: cp.checkpoint_id,
+        turn_seq: cp.turn_seq,
+        prompt_preview: cp.prompt_preview,
+        files_changed,
+        can_rewind_conversation: conversation_block_reason.is_none(),
+        conversation_block_reason,
+        created_at_ms: cp.created_at_ms,
+    }
+}
 
 struct RewindingGuard<'a> {
     entry: &'a Entry,
@@ -191,65 +205,29 @@ impl ManagedSession {
             return Err(ApplicationError::StaleMaterial);
         }
         checkpoints.extend_from_slice(&state.checkpoints);
+        let newest_first = checkpoints.into_iter().rev();
         if self.entry.root_active_work().is_some() {
-            return Ok(checkpoints
-                .iter()
-                .rev()
-                .map(|cp| {
-                    let mut files_changed: Vec<String> =
-                        cp.files.iter().map(|f| f.rel_path.clone()).collect();
-                    files_changed.sort();
-                    RewindPoint {
-                        checkpoint_id: cp.checkpoint_id.clone(),
-                        turn_seq: cp.turn_seq,
-                        prompt_preview: cp.prompt_preview.clone(),
-                        files_changed,
-                        can_rewind_conversation: false,
-                        conversation_block_reason: Some(
-                            "session is busy with an active turn".to_owned(),
-                        ),
-                        created_at_ms: cp.created_at_ms,
-                    }
-                })
+            return Ok(newest_first
+                .map(|cp| rewind_point(cp, Some("session is busy with an active turn".to_owned())))
                 .collect());
         }
 
-        let points = self
-            .entry
+        self.entry
             .with_root_unit_mut(|unit| {
                 if unit.engine.is_none() {
                     return Err(ApplicationError::InstanceGone);
                 }
                 let history = unit.history_entries();
-                let points = unit.with_context(|context| {
-                    checkpoints
-                        .iter()
-                        .rev()
+                Ok(unit.with_context(|context| {
+                    newest_first
                         .map(|cp| {
-                            let mut files_changed: Vec<String> =
-                                cp.files.iter().map(|f| f.rel_path.clone()).collect();
-                            files_changed.sort();
-                            let (can_rewind_conversation, conversation_block_reason) =
-                                match validate_conversation_rewind(cp, context, &history) {
-                                    Ok(_) => (true, None),
-                                    Err(reason) => (false, Some(reason)),
-                                };
-                            RewindPoint {
-                                checkpoint_id: cp.checkpoint_id.clone(),
-                                turn_seq: cp.turn_seq,
-                                prompt_preview: cp.prompt_preview.clone(),
-                                files_changed,
-                                can_rewind_conversation,
-                                conversation_block_reason,
-                                created_at_ms: cp.created_at_ms,
-                            }
+                            let reason = validate_conversation_rewind(&cp, context, &history).err();
+                            rewind_point(cp, reason)
                         })
-                        .collect::<Vec<_>>()
-                })?;
-                Ok::<_, ApplicationError>(points)
+                        .collect()
+                })?)
             })
-            .ok_or(ApplicationError::InstanceGone)??;
-        Ok(points)
+            .ok_or(ApplicationError::InstanceGone)?
     }
 
     /// Safely rewind workspace files and/or conversation Context to before `checkpoint_id`.

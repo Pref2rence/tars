@@ -349,99 +349,112 @@ fn checkpoints_from_conn(
     from: i64,
     through: i64,
 ) -> Result<Vec<StoredCheckpoint>, StoreError> {
-    let mut cp_stmt = conn.prepare(
-        "SELECT checkpoint_id, turn_seq, work_id, prompt_preview,
-                anchor_block_id, context_block_count, history_record_count,
-                last_history_record_id, created_at_ms
-         FROM checkpoints
-         WHERE session_id = ?1 AND agent_id = ?2 AND turn_seq BETWEEN ?3 AND ?4
-         ORDER BY turn_seq DESC, created_at_ms DESC",
+    // The turn index ends in rowid. Include it before the path so even tied
+    // turns form separate contiguous groups in the original index order.
+    let mut stmt = conn.prepare(
+        "SELECT c.checkpoint_id, c.turn_seq, c.work_id, c.prompt_preview,
+                c.anchor_block_id, c.context_block_count, c.history_record_count,
+                c.last_history_record_id, c.created_at_ms, c.rowid,
+                f.rel_path, f.existed, f.file_mode, f.pre_sha256,
+                f.post_sha256, f.pre_blob_id, f.size_bytes
+         FROM checkpoints c LEFT JOIN checkpoint_files f ON f.checkpoint_id = c.checkpoint_id
+         WHERE c.session_id = ?1 AND c.agent_id = ?2 AND c.turn_seq BETWEEN ?3 AND ?4
+         ORDER BY c.turn_seq DESC, c.created_at_ms DESC, c.rowid, f.rel_path",
     )?;
-    let mut file_stmt = conn.prepare(
-        "SELECT rel_path, existed, file_mode, pre_sha256,
-                post_sha256, pre_blob_id, size_bytes
-         FROM checkpoint_files
-         WHERE checkpoint_id = ?1
-         ORDER BY rel_path ASC",
-    )?;
-
+    let mut rows = stmt.query(params![session_id, agent_id, from, through])?;
     let mut checkpoints = Vec::new();
-    let mut cp_rows = cp_stmt.query(params![session_id, agent_id, from, through])?;
-    while let Some(row) = cp_rows.next()? {
-        let checkpoint_id: String = row.get(0)?;
-        let turn_seq_i64: i64 = row.get(1)?;
-        let turn_seq = decode_turn_seq(turn_seq_i64)?;
-        let work_id: Option<String> = row.get(2)?;
-        let prompt_preview: String = row.get(3)?;
-        let anchor_block_id: String = row.get(4)?;
-        let block_count_i64: i64 = row.get(5)?;
-        let context_block_count = usize::try_from(block_count_i64).map_err(|_| {
-            StoreError::InvalidDatabase("invalid checkpoint context_block_count".into())
-        })?;
-        let hist_count_i64: i64 = row.get(6)?;
-        let history_record_count = usize::try_from(hist_count_i64).map_err(|_| {
-            StoreError::InvalidDatabase("invalid checkpoint history_record_count".into())
-        })?;
-        let last_history_record_id: Option<String> = row.get(7)?;
-        let created_at_i64: i64 = row.get(8)?;
-        let created_at_ms = u64::try_from(created_at_i64)
-            .map_err(|_| StoreError::InvalidDatabase("negative checkpoint created_at_ms".into()))?;
-
-        let mut files = Vec::new();
-        let mut f_rows = file_stmt.query(params![&checkpoint_id])?;
-        while let Some(f_row) = f_rows.next()? {
-            let rel_path: String = f_row.get(0)?;
-            let existed_i64: i64 = f_row.get(1)?;
-            let existed = match existed_i64 {
-                0 => false,
-                1 => true,
-                other => {
-                    return Err(StoreError::InvalidDatabase(format!(
-                        "invalid checkpoint_files.existed flag: {other}"
-                    )));
-                }
-            };
-            let mode_i64: Option<i64> = f_row.get(2)?;
-            let file_mode = mode_i64
-                .map(|m| {
-                    u32::try_from(m).map_err(|_| {
-                        StoreError::InvalidDatabase(format!(
-                            "invalid checkpoint_files.file_mode: {m}"
-                        ))
-                    })
-                })
-                .transpose()?;
-            let pre_sha256: Option<String> = f_row.get(3)?;
-            let post_sha256: Option<String> = f_row.get(4)?;
-            let pre_blob_id: Option<String> = f_row.get(5)?;
-            let size_i64: i64 = f_row.get(6)?;
-            let size_bytes = u64::try_from(size_i64).map_err(|_| {
-                StoreError::InvalidDatabase("negative checkpoint_files.size_bytes".into())
-            })?;
-            files.push(StoredCheckpointFile {
-                rel_path,
-                existed,
-                file_mode,
-                pre_sha256,
-                post_sha256,
-                pre_blob_id,
-                size_bytes,
-            });
+    let mut previous = None;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(9)?;
+        if previous != Some(id) {
+            checkpoints.push(decode_checkpoint(row, session_id, agent_id)?);
+            previous = Some(id);
         }
-        checkpoints.push(StoredCheckpoint {
-            checkpoint_id,
-            session_id: session_id.to_owned(),
-            agent_id: agent_id.to_owned(),
-            turn_seq,
-            work_id,
-            prompt_preview,
-            anchor_block_id,
-            context_block_count,
-            history_record_count,
-            last_history_record_id,
-            created_at_ms,
-            files,
-        });
+        // rel_path is NOT NULL except in the unmatched side of this join.
+        if !matches!(row.get_ref(10)?, rusqlite::types::ValueRef::Null) {
+            let cp = checkpoints.last_mut().expect("header precedes file");
+            if cp.files.is_empty() {
+                cp.files.reserve_exact(1);
+            }
+            cp.files.push(decode_file(row)?);
+        }
     }
     Ok(checkpoints)
+}
+
+fn decode_checkpoint(
+    row: &rusqlite::Row<'_>,
+    session_id: &str,
+    agent_id: &str,
+) -> Result<StoredCheckpoint, StoreError> {
+    let checkpoint_id: String = row.get(0)?;
+    let turn_seq_i64: i64 = row.get(1)?;
+    let turn_seq = decode_turn_seq(turn_seq_i64)?;
+    let work_id: Option<String> = row.get(2)?;
+    let prompt_preview: String = row.get(3)?;
+    let anchor_block_id: String = row.get(4)?;
+    let block_count_i64: i64 = row.get(5)?;
+    let context_block_count = usize::try_from(block_count_i64).map_err(|_| {
+        StoreError::InvalidDatabase("invalid checkpoint context_block_count".into())
+    })?;
+    let hist_count_i64: i64 = row.get(6)?;
+    let history_record_count = usize::try_from(hist_count_i64).map_err(|_| {
+        StoreError::InvalidDatabase("invalid checkpoint history_record_count".into())
+    })?;
+    let last_history_record_id: Option<String> = row.get(7)?;
+    let created_at_i64: i64 = row.get(8)?;
+    let created_at_ms = u64::try_from(created_at_i64)
+        .map_err(|_| StoreError::InvalidDatabase("negative checkpoint created_at_ms".into()))?;
+
+    Ok(StoredCheckpoint {
+        checkpoint_id,
+        session_id: session_id.to_owned(),
+        agent_id: agent_id.to_owned(),
+        turn_seq,
+        work_id,
+        prompt_preview,
+        anchor_block_id,
+        context_block_count,
+        history_record_count,
+        last_history_record_id,
+        created_at_ms,
+        files: Vec::new(),
+    })
+}
+
+fn decode_file(row: &rusqlite::Row<'_>) -> Result<StoredCheckpointFile, StoreError> {
+    let rel_path: String = row.get(10)?;
+    let existed_i64: i64 = row.get(11)?;
+    let existed = match existed_i64 {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(StoreError::InvalidDatabase(format!(
+                "invalid checkpoint_files.existed flag: {other}"
+            )));
+        }
+    };
+    let mode_i64: Option<i64> = row.get(12)?;
+    let file_mode = mode_i64
+        .map(|m| {
+            u32::try_from(m).map_err(|_| {
+                StoreError::InvalidDatabase(format!("invalid checkpoint_files.file_mode: {m}"))
+            })
+        })
+        .transpose()?;
+    let pre_sha256: Option<String> = row.get(13)?;
+    let post_sha256: Option<String> = row.get(14)?;
+    let pre_blob_id: Option<String> = row.get(15)?;
+    let size_i64: i64 = row.get(16)?;
+    let size_bytes = u64::try_from(size_i64)
+        .map_err(|_| StoreError::InvalidDatabase("negative checkpoint_files.size_bytes".into()))?;
+    Ok(StoredCheckpointFile {
+        rel_path,
+        existed,
+        file_mode,
+        pre_sha256,
+        post_sha256,
+        pre_blob_id,
+        size_bytes,
+    })
 }

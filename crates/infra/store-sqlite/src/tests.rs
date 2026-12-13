@@ -3189,6 +3189,56 @@ fn schema_v5_migrates_v4_and_read_only_guards_unmigrated_dbs() {
 }
 
 #[test]
+fn checkpoint_range_keeps_tied_turns_and_files_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("store"));
+    let sid = Uuid::now_v7().to_string();
+    let writer = store.acquire_writer(&sid).unwrap();
+    writer.commit(&op(&sid, None, "tied turns")).unwrap();
+    let db = rusqlite::Connection::open(store.db_path()).unwrap();
+    for id in ["first", "empty", "last"] {
+        db.execute(
+            "INSERT INTO checkpoints(checkpoint_id, session_id, agent_id, turn_seq,
+             prompt_preview, anchor_block_id, context_block_count, history_record_count, created_at_ms)
+             VALUES (?1, ?2, ?2, 7, 'test', 'anchor', 1, 0, 123)",
+            params![id, sid],
+        ).unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO checkpoint_files(checkpoint_id,rel_path,existed,size_bytes) VALUES
+        ('first','z',0,42), ('last','a',1,99), ('first','a',1,1);",
+    )
+    .unwrap();
+    let rows = writer.checkpoints_in_range(&sid, 7, 7).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|cp| cp.checkpoint_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "empty", "last"]
+    );
+    assert_eq!(
+        rows[0]
+            .files
+            .iter()
+            .map(|f| f.rel_path.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "z"]
+    );
+    assert!(rows[1].files.is_empty());
+    assert_eq!(rows[2].files.len(), 1);
+    assert_eq!(rows[2].files[0].size_bytes, 99);
+    db.execute(
+        "UPDATE checkpoint_files SET size_bytes=-1 WHERE rel_path='z'",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        writer.checkpoints_in_range(&sid, 7, 7),
+        Err(StoreError::InvalidDatabase(_))
+    ));
+}
+
+#[test]
 fn checkpoints_persist_fork_excludes_delete_cascades_and_prune_cleans_blobs() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::new(dir.path().join("store"));
