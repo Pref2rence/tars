@@ -1,6 +1,6 @@
 mod workspace_loads;
 
-use super::coordinator::SessionCoordinator;
+use super::coordinator::{RestoredOperations, SessionCoordinator};
 use super::entry::Entry;
 use super::host::HostInner;
 use super::saving;
@@ -61,7 +61,7 @@ pub(super) async fn initialize(
                     let agents = store.list_child_agents(&id)?;
                     #[cfg(all(test, unix))]
                     let timer = std::time::Instant::now();
-                    let operations = store.list_operations_for_reopen(&id)?;
+                    let operations = RestoredOperations::load(&store, &id)?;
                     #[cfg(all(test, unix))]
                     super::measurements::long_session::READ.store(
                         timer.elapsed().as_nanos() as u64,
@@ -73,7 +73,12 @@ pub(super) async fn initialize(
                 })
                 .await?
             } else {
-                (Vec::new(), Vec::new(), HashMap::new(), Vec::new())
+                (
+                    Vec::new(),
+                    RestoredOperations::default(),
+                    HashMap::new(),
+                    Vec::new(),
+                )
             };
         let media_vault = entry.media_vault.clone();
         let writer_for_media = writer.clone();
@@ -122,7 +127,7 @@ pub(super) async fn initialize(
         (
             None,
             Vec::new(),
-            Vec::new(),
+            RestoredOperations::default(),
             HashMap::new(),
             Vec::new(),
             HashMap::new(),

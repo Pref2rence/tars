@@ -455,7 +455,7 @@ impl SessionCoordinator {
                     op.error = error;
                     op.finished_at_ms = Some(finished_at_ms);
                 }
-                op_notify = Some(op.completion_notify.clone());
+                op_notify = op.runtime.take().map(|runtime| runtime.completion_notify);
                 parent_op_id = op.parent_operation_id.clone();
             }
 
@@ -476,8 +476,8 @@ impl SessionCoordinator {
                     }
                     if let Some(child_op) = state.operations.get_mut(id) {
                         child_op.suppress_wake = true;
-                        if child_op.status.is_active() {
-                            tokens.push(child_op.cancel_token.clone());
+                        if let Some(runtime) = &child_op.runtime {
+                            tokens.push(runtime.cancel_token.clone());
                         }
                     }
                 }

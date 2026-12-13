@@ -1116,6 +1116,8 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     assert_eq!(main_gw2.calls.load(Ordering::SeqCst), 0);
 
     let coord = reopened.entry.coordinator.get().unwrap();
+    assert!(!coord.has_operation_runtime(&stale_op_id));
+    assert!(!coord.has_operation_runtime(&b1_out.operation_id));
     let listed = reopened.list_agents();
     assert_eq!(listed.len(), 4);
     let before = reopened.agent_snapshot(&c1_out.agent_id).unwrap();
@@ -1198,6 +1200,7 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     };
     assert_eq!(c_ok.status, OperationStatus::Completed);
     assert_eq!(c_ok.result_text.as_deref(), Some("C reopened"));
+    assert!(!coord.has_operation_runtime(&c_ok.operation_id));
 
     host2
         .close(&reopened.target(), ClosePolicy::Save)

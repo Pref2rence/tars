@@ -61,6 +61,9 @@ impl SessionCoordinator {
         assert!(s.pending_caller_ops.is_empty());
         assert_eq!(s.pending_child_ops, 0);
         assert_eq!(s.operations.len(), history);
+        for op in s.operations.values() {
+            assert_eq!(op.runtime.is_some(), op.status.is_active());
+        }
         assert_eq!(
             s.operations
                 .values()

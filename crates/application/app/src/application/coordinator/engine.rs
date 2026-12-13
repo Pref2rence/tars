@@ -2,6 +2,7 @@
 
 use super::delivery::InboxEventSource;
 use super::fingerprint::*;
+use super::restore::RestoredOperations;
 use super::shell_hooks::CoordinatorShellHooks;
 use super::state::*;
 use super::types::*;
@@ -17,7 +18,7 @@ use crate::events::{
 };
 use crate::permission::ApprovalsHub;
 use crate::session::{WorkRef, WorkResult};
-use crate::store::{StoreError, StoredAgentRow, StoredOperationRow};
+use crate::store::{StoreError, StoredAgentRow};
 use crate::tools::BackgroundShellRegistry;
 use crate::usage::SessionUsage;
 use causa::kernel::{CancellationToken, Context};
@@ -42,7 +43,7 @@ impl SessionCoordinator {
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow>,
         mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
-        restored_operations: Vec<StoredOperationRow>,
+        restored_operations: RestoredOperations,
         mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
     ) -> Arc<Self> {
         let store_root = persistent
@@ -54,58 +55,13 @@ impl SessionCoordinator {
         agent_order.push(entry_agent_id.clone());
         agents.insert(entry_agent_id.clone(), entry_unit);
 
-        let mut op_count_by_agent: HashMap<String, usize> = HashMap::new();
-        let mut max_depth_by_agent: HashMap<String, u32> = HashMap::new();
-        let mut spawn_mcp_inheritance: HashMap<String, (Option<String>, bool)> = HashMap::new();
-        let mut operations = HashMap::new();
-        let mut dedup_index = HashMap::new();
-
-        for row in restored_operations {
-            *op_count_by_agent
-                .entry(row.target_agent_id.clone())
-                .or_insert(0) += 1;
-            let max_depth = max_depth_by_agent
-                .entry(row.target_agent_id.clone())
-                .or_insert(1);
-            *max_depth = (*max_depth).max(row.depth);
-            if let Some((caller_id, inherited)) = parse_spawn_mcp_inherited(&row.input_json) {
-                spawn_mcp_inheritance.insert(
-                    row.target_agent_id.clone(),
-                    (caller_id.or_else(|| row.parent_agent_id.clone()), inherited),
-                );
-            }
-
-            if let Some(source_block_id) = &row.source_block_id {
-                dedup_index.insert(
-                    (row.parent_operation_id.clone(), source_block_id.clone()),
-                    row.operation_id.clone(),
-                );
-            }
-            let error = parse_error_from_outcome_json(row.outcome_json.as_deref());
-            let record = OperationRecord {
-                operation_id: row.operation_id.clone(),
-                target_agent_id: row.target_agent_id,
-                parent_operation_id: row.parent_operation_id,
-                parent_agent_id: row.parent_agent_id,
-                root_turn_id: None,
-                dedup_fingerprint: row.dedup_fingerprint,
-                execution_mode: row.execution_mode,
-                on_parent_complete: row.on_parent_complete,
-                depth: row.depth,
-                status: row.status,
-                output: if row.status.is_terminal() {
-                    OperationOutput::Stored
-                } else {
-                    OperationOutput::Resident(row.result_text)
-                },
-                error,
-                finished_at_ms: row.finished_at_ms,
-                cancel_token: CancellationToken::new(),
-                suppress_wake: false,
-                completion_notify: Arc::new(Notify::new()),
-            };
-            operations.insert(row.operation_id, record);
-        }
+        let RestoredOperations {
+            op_count_by_agent,
+            max_depth_by_agent,
+            spawn_mcp_inheritance,
+            operations,
+            dedup_index,
+        } = restored_operations;
 
         for row in restored_agents {
             if row.agent_id == entry_agent_id {
@@ -388,6 +344,13 @@ impl SessionCoordinator {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_operation_runtime(&self, id: &str) -> bool {
+        self.state.lock().expect("coord lock").operations[id]
+            .runtime
+            .is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn initialized_agent_count(&self) -> usize {
         self.state
             .lock()
@@ -541,8 +504,8 @@ impl SessionCoordinator {
         for op in state.operations.values_mut() {
             // A terminal result can still have an outstanding outbox commit.
             op.suppress_wake = true;
-            if op.status.is_active() {
-                tokens.push(op.cancel_token.clone());
+            if let Some(runtime) = &op.runtime {
+                tokens.push(runtime.cancel_token.clone());
                 suppress_ids.push((EventSourceKind::AgentOperation, op.operation_id.clone()));
             }
         }
@@ -676,8 +639,8 @@ impl SessionCoordinator {
             let mut tokens = Vec::new();
             for op in state.operations.values_mut() {
                 op.suppress_wake = true;
-                if op.status.is_active() {
-                    tokens.push(op.cancel_token.clone());
+                if let Some(runtime) = &op.runtime {
+                    tokens.push(runtime.cancel_token.clone());
                 }
             }
             for (_, unit) in state.agents.initialized_mut() {

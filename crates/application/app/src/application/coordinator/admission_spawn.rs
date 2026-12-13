@@ -16,7 +16,6 @@ use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, NewAgentRow, St
 use crate::usage::SessionUsage;
 use causa::kernel::CancellationToken;
 use std::sync::Arc;
-use tokio::sync::Notify;
 
 impl SessionCoordinator {
     #[cfg(test)]
@@ -470,7 +469,6 @@ impl SessionCoordinator {
         unit.active_operation_id = Some(operation_id.clone());
 
         let cancel_token = CancellationToken::new();
-        let completion_notify = Arc::new(Notify::new());
         let op_record = OperationRecord {
             operation_id: operation_id.clone(),
             target_agent_id: agent_id.clone(),
@@ -485,9 +483,8 @@ impl SessionCoordinator {
             output: OperationOutput::Resident(None),
             error: None,
             finished_at_ms: None,
-            cancel_token: cancel_token.clone(),
+            runtime: Some(OperationRuntime::new(cancel_token.clone())),
             suppress_wake: false,
-            completion_notify: completion_notify.clone(),
         };
         let receipt = op_record.to_receipt(false);
 

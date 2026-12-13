@@ -182,7 +182,10 @@ impl SessionCoordinator {
                 }),
                 None => false,
             };
-            let cancelled = op.cancel_token.is_cancelled()
+            let Some(runtime) = &op.runtime else {
+                return;
+            };
+            let cancelled = runtime.cancel_token.is_cancelled()
                 || self.shutdown.load(Ordering::SeqCst)
                 || parent_cancelled;
             (
@@ -190,7 +193,7 @@ impl SessionCoordinator {
                 op.target_agent_id.clone(),
                 op.parent_agent_id.clone(),
                 op.execution_mode,
-                op.cancel_token.clone(),
+                runtime.cancel_token.clone(),
             )
         };
 

@@ -28,6 +28,29 @@ pub(super) enum OperationOutput {
     Stored,
 }
 
+/// Only active operations own cancellation and waiter state. Terminal
+/// records retain their identity and outcome for replay and ancestry.
+#[derive(Clone)]
+pub(super) struct OperationRuntime {
+    pub(super) cancel_token: CancellationToken,
+    pub(super) completion_notify: Arc<Notify>,
+}
+
+impl OperationRuntime {
+    pub(super) fn new(cancel_token: CancellationToken) -> Self {
+        Self {
+            cancel_token,
+            completion_notify: Arc::new(Notify::new()),
+        }
+    }
+
+    pub(super) fn restore(status: OperationStatus) -> Option<Self> {
+        status
+            .is_active()
+            .then(|| Self::new(CancellationToken::new()))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct OperationRecord {
     pub(super) operation_id: String,
@@ -43,9 +66,8 @@ pub(super) struct OperationRecord {
     pub(super) output: OperationOutput,
     pub(super) error: Option<String>,
     pub(super) finished_at_ms: Option<u64>,
-    pub(super) cancel_token: CancellationToken,
+    pub(super) runtime: Option<OperationRuntime>,
     pub(super) suppress_wake: bool,
-    pub(super) completion_notify: Arc<Notify>,
 }
 
 impl OperationRecord {
@@ -352,8 +374,8 @@ pub(super) fn collect_root_turn_cascade(
                 for id in subtree {
                     if let Some(op) = state.operations.get_mut(&id) {
                         op.suppress_wake = true;
-                        if op.status.is_active() {
-                            tokens.push(op.cancel_token.clone());
+                        if let Some(runtime) = &op.runtime {
+                            tokens.push(runtime.cancel_token.clone());
                             cancelled_ops.push(id.clone());
                         }
                     }
@@ -367,8 +389,8 @@ pub(super) fn collect_root_turn_cascade(
             for id in subtree {
                 if let Some(op) = state.operations.get_mut(&id) {
                     op.suppress_wake = true;
-                    if op.status.is_active() {
-                        tokens.push(op.cancel_token.clone());
+                    if let Some(runtime) = &op.runtime {
+                        tokens.push(runtime.cancel_token.clone());
                         cancelled_ops.push(id.clone());
                     }
                 }
@@ -407,8 +429,8 @@ pub(super) fn collect_normal_completion_cascade(
         for id in subtree {
             if let Some(op) = operations.get_mut(&id) {
                 op.suppress_wake = true;
-                if op.status.is_active() {
-                    tokens.push(op.cancel_token.clone());
+                if let Some(runtime) = &op.runtime {
+                    tokens.push(runtime.cancel_token.clone());
                 }
             }
             suppress_ids.push(id);

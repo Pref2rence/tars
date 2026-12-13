@@ -13,7 +13,6 @@ use crate::policy::PermissionMode;
 use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, StoredOperationRow};
 use causa::kernel::CancellationToken;
 use std::sync::Arc;
-use tokio::sync::Notify;
 
 impl SessionCoordinator {
     /// Send follow-up instructions to an existing `Reusable` idle agent.
@@ -332,7 +331,6 @@ impl SessionCoordinator {
         }
 
         let cancel_token = CancellationToken::new();
-        let completion_notify = Arc::new(Notify::new());
         let op_record = OperationRecord {
             operation_id: operation_id.clone(),
             target_agent_id: req.target_agent_id.clone(),
@@ -347,9 +345,8 @@ impl SessionCoordinator {
             output: OperationOutput::Resident(None),
             error: None,
             finished_at_ms: None,
-            cancel_token: cancel_token.clone(),
+            runtime: Some(OperationRuntime::new(cancel_token.clone())),
             suppress_wake: false,
-            completion_notify: completion_notify.clone(),
         };
         let receipt = op_record.to_receipt(false);
 
@@ -554,8 +551,8 @@ impl SessionCoordinator {
             for id in &subtree {
                 if let Some(op) = state.operations.get_mut(id) {
                     op.suppress_wake = true;
-                    if op.status.is_active() {
-                        tokens.push(op.cancel_token.clone());
+                    if let Some(runtime) = &op.runtime {
+                        tokens.push(runtime.cancel_token.clone());
                         wait_ids.push(id.clone());
                     }
                 }
@@ -650,7 +647,13 @@ impl SessionCoordinator {
                 OperationOutput::Resident(text) if op.status.is_terminal() => {
                     return Ok(op.to_outcome(text.clone()));
                 }
-                OperationOutput::Resident(_) => Some(op.completion_notify.clone()),
+                OperationOutput::Resident(_) => Some(
+                    op.runtime
+                        .as_ref()
+                        .expect("active operation")
+                        .completion_notify
+                        .clone(),
+                ),
             }
         };
         let Some(notify) = notify else {

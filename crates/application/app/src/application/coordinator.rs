@@ -12,12 +12,14 @@ mod execution;
 mod fingerprint;
 mod outbox;
 mod port_impl;
+mod restore;
 mod scheduler;
 mod shell_hooks;
 mod state;
 mod types;
 
 pub(crate) use port_impl::EntryCollaborationBackend;
+pub(super) use restore::RestoredOperations;
 pub(super) use state::SessionCoordinator;
 pub use types::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,

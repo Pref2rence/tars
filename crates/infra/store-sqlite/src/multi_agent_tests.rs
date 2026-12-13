@@ -226,10 +226,11 @@ fn reopen_projection_omits_only_terminal_result_text() {
         if status.is_terminal() {
             full.result_text = None;
         }
-        assert_eq!(
-            store.list_operations_for_reopen(&session_id).unwrap(),
-            [full]
-        );
+        let mut rows = Vec::new();
+        store
+            .visit_operations_for_reopen(&session_id, |row| rows.push(row))
+            .unwrap();
+        assert_eq!(rows, [full]);
     }
 }
 

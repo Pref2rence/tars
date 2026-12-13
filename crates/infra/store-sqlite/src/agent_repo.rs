@@ -572,30 +572,31 @@ impl SessionStore {
 
     /// List all operations belonging to `session_id` via a lock-free WAL snapshot.
     pub fn list_operations(&self, session_id: &str) -> Result<Vec<StoredOperationRow>, StoreError> {
-        self.list_operations_with_cols(session_id, SELECT_OPERATION_COLS)
+        let mut rows = Vec::new();
+        self.visit_operations(session_id, SELECT_OPERATION_COLS, |row| rows.push(row))?;
+        Ok(rows)
     }
 
-    /// List all operations belonging to `session_id` for reopen reconciliation.
-    ///
-    /// Same row order and decoding validation as [`Self::list_operations`], but terminal
-    /// operations project `NULL AS result_text`; `result_bytes` and the `result_text` of
-    /// still-active operations are preserved. Read-only callers must use
-    /// [`Self::read_operation`] to fetch a finished payload.
-    pub fn list_operations_for_reopen(
+    /// Stream rows in the same order and with the same validation as
+    /// [`Self::list_operations`], omitting terminal result text. Discard
+    /// accumulated state on error. Fetch finished output with [`Self::read_operation`].
+    pub fn visit_operations_for_reopen(
         &self,
         session_id: &str,
-    ) -> Result<Vec<StoredOperationRow>, StoreError> {
-        self.list_operations_with_cols(session_id, SELECT_OPERATION_REOPEN_COLS)
+        visit: impl FnMut(StoredOperationRow),
+    ) -> Result<(), StoreError> {
+        self.visit_operations(session_id, SELECT_OPERATION_REOPEN_COLS, visit)
     }
 
-    fn list_operations_with_cols(
+    fn visit_operations(
         &self,
         session_id: &str,
         columns: &str,
-    ) -> Result<Vec<StoredOperationRow>, StoreError> {
+        mut visit: impl FnMut(StoredOperationRow),
+    ) -> Result<(), StoreError> {
         canonical_uuid(session_id)?;
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let sql = format!(
             "SELECT {columns}
@@ -605,11 +606,10 @@ impl SessionStore {
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![session_id])?;
-        let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            out.push(decode_operation_row(row)?);
+            visit(decode_operation_row(row)?);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Read one operation's metadata and a UTF-8 safe output slice via a lock-free WAL snapshot.

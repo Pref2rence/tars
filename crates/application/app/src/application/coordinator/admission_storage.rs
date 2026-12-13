@@ -1,14 +1,12 @@
 use super::fingerprint::extract_role_prompt;
-use super::state::{OperationOutput, OperationRecord, SessionCoordinator};
+use super::state::{OperationOutput, OperationRecord, OperationRuntime, SessionCoordinator};
 use crate::application::agent::{AgentDescriptor, AgentUnit};
 use crate::application::entry::Entry;
 use crate::application::saving;
 use crate::application::{ApplicationError, SaveStatus};
 use crate::events::SessionEvent;
 use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, StoreError, Writer};
-use causa::kernel::CancellationToken;
 use std::sync::Arc;
-use tokio::sync::Notify;
 
 impl SessionCoordinator {
     /// Called under the writer gate so confirmation cannot race another commit.
@@ -174,9 +172,8 @@ impl SessionCoordinator {
                     output: OperationOutput::Resident(operation.result_text),
                     error: None,
                     finished_at_ms: operation.finished_at_ms,
-                    cancel_token: CancellationToken::new(),
+                    runtime: OperationRuntime::restore(operation.status),
                     suppress_wake: true,
-                    completion_notify: Arc::new(Notify::new()),
                 },
             );
             drop(state);

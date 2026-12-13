@@ -12,7 +12,6 @@ use causa::kernel::{BlockContent, BlockMeta, CancellationToken, ContextBlock, Ro
 use causa::runtime::new_block_id;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use tokio::sync::Notify;
 
 impl SessionCoordinator {
     // -----------------------------------------------------------------------
@@ -405,9 +404,8 @@ impl SessionCoordinator {
                         output: OperationOutput::Resident(None),
                         error: None,
                         finished_at_ms: None,
-                        cancel_token: cancel_token.clone(),
+                        runtime: Some(OperationRuntime::new(cancel_token.clone())),
                         suppress_wake: false,
-                        completion_notify: Arc::new(Notify::new()),
                     },
                 );
                 Some((op_id, drained, timeout, depth, cancel_token))
