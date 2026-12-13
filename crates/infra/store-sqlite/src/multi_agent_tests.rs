@@ -228,7 +228,7 @@ fn reopen_projection_omits_only_terminal_result_text() {
         }
         let mut rows = Vec::new();
         store
-            .visit_operations_for_reopen(&session_id, |row| rows.push(row))
+            .visit_operations_for_reopen(&session_id, |row, _| rows.push(row))
             .unwrap();
         assert_eq!(rows, [full]);
     }
@@ -282,6 +282,20 @@ fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
             new_agent: None,
         })
         .unwrap();
+
+    let mut links = Vec::new();
+    store
+        .visit_operations_for_reopen(&session_id, |row, children| {
+            links.push((row.operation_id, children));
+        })
+        .unwrap();
+    assert_eq!(links, [(op1.clone(), true), (op2.clone(), false)]);
+    assert!(
+        store
+            .read_root_operation_metadata(&session_id, &op2)
+            .unwrap()
+            .is_none()
+    );
 
     writer
         .commit_outbox(&OutboxCommitRequest {
@@ -1279,4 +1293,58 @@ fn reopened_writer_retries_late_terminal_outbox_with_same_or_newer_timestamp() {
         assert_eq!(op_row.result_text.as_deref(), Some("original result"));
         assert_eq!(op_row.finished_at_ms, Some(3_000));
     }
+}
+
+#[test]
+fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when_missing() {
+    let (_dir, store, session_id, _writer) = setup_session();
+    let source = "shared-root-source";
+
+    // Fixed ids make the `operation_id DESC` tie-break deterministic.
+    let op_old = "00000000-0000-4000-8000-000000000009";
+    let op_tie_low = "00000000-0000-4000-8000-000000000002";
+    let op_tie_high = "00000000-0000-4000-8000-000000000004";
+    let op_child = "00000000-0000-4000-8000-000000000008";
+
+    // Legacy duplicate root keys are possible because NULL parents are distinct.
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    for (id, created, parent) in [
+        (op_old, 5000, None),
+        (op_tie_high, 6000, None),
+        (op_tie_low, 6000, None),
+        (op_child, 9000, Some(op_old)),
+    ] {
+        conn.execute(
+            "INSERT INTO operations (operation_id,session_id,target_agent_id,parent_operation_id,
+             source_block_id,execution_mode,on_parent_complete,depth,status,input_json,result_text,
+             result_bytes,created_at_ms) VALUES (?1,?2,?2,?3,?4,'sync','continue',1,
+             'completed','{}','terminal',8,?5)",
+            params![id, session_id, parent, source, created],
+        )
+        .unwrap();
+    }
+
+    // created_at_ms DESC wins over the larger operation id; then operation_id
+    // DESC breaks the equal-timestamp tie. The newer child row is ignored.
+    let row = store
+        .read_root_operation_by_source(&session_id, source)
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.operation_id, op_tie_high);
+    assert_eq!(row.status, OperationStatus::Completed);
+    assert_eq!(row.result_text, None);
+
+    // Unknown source and unknown session both yield None.
+    assert!(
+        store
+            .read_root_operation_by_source(&session_id, "missing-source")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .read_root_operation_by_source(&Uuid::now_v7().to_string(), source)
+            .unwrap()
+            .is_none()
+    );
 }

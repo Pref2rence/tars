@@ -570,36 +570,78 @@ impl SessionStore {
         read_operation_with_conn(&conn, session_id, operation_id)
     }
 
+    /// Match the last root in reopen order, including legacy duplicate NULL-parent keys.
+    pub fn read_root_operation_by_source(
+        &self,
+        session_id: &str,
+        source: &str,
+    ) -> Result<Option<StoredOperationRow>, StoreError> {
+        self.read_root_metadata(session_id, "source_block_id", source)
+    }
+
+    /// Read one root by id without materializing its terminal output.
+    pub fn read_root_operation_metadata(
+        &self,
+        session_id: &str,
+        id: &str,
+    ) -> Result<Option<StoredOperationRow>, StoreError> {
+        self.read_root_metadata(session_id, "operation_id", id)
+    }
+
+    fn read_root_metadata(
+        &self,
+        session_id: &str,
+        column: &str,
+        value: &str,
+    ) -> Result<Option<StoredOperationRow>, StoreError> {
+        canonical_uuid(session_id)?;
+        let Some(conn) = schema::open_read_only(&self.db_path)? else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SELECT_OPERATION_REOPEN_COLS} FROM operations
+             WHERE session_id = ?1 AND parent_operation_id IS NULL AND {column} = ?2
+             ORDER BY created_at_ms DESC, operation_id DESC LIMIT 1"
+        ))?;
+        let mut rows = stmt.query(params![session_id, value])?;
+        rows.next()?.map(decode_operation_row).transpose()
+    }
+
     /// List all operations belonging to `session_id` via a lock-free WAL snapshot.
     pub fn list_operations(&self, session_id: &str) -> Result<Vec<StoredOperationRow>, StoreError> {
         let mut rows = Vec::new();
-        self.visit_operations(session_id, SELECT_OPERATION_COLS, |row| rows.push(row))?;
+        self.visit_operations(session_id, SELECT_OPERATION_COLS, "0", |row, _| {
+            rows.push(row)
+        })?;
         Ok(rows)
     }
 
+    /// Pass each row and whether it has children to the visitor.
     /// Stream rows in the same order and with the same validation as
     /// [`Self::list_operations`], omitting terminal result text. Discard
     /// accumulated state on error. Fetch finished output with [`Self::read_operation`].
     pub fn visit_operations_for_reopen(
         &self,
         session_id: &str,
-        visit: impl FnMut(StoredOperationRow),
+        visit: impl FnMut(StoredOperationRow, bool),
     ) -> Result<(), StoreError> {
-        self.visit_operations(session_id, SELECT_OPERATION_REOPEN_COLS, visit)
+        self.visit_operations(session_id, SELECT_OPERATION_REOPEN_COLS,
+            "EXISTS(SELECT 1 FROM operations child WHERE child.parent_operation_id = operations.operation_id)", visit)
     }
 
     fn visit_operations(
         &self,
         session_id: &str,
         columns: &str,
-        mut visit: impl FnMut(StoredOperationRow),
+        child_projection: &str,
+        mut visit: impl FnMut(StoredOperationRow, bool),
     ) -> Result<(), StoreError> {
         canonical_uuid(session_id)?;
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(());
         };
         let sql = format!(
-            "SELECT {columns}
+            "SELECT {columns}, {child_projection} AS has_children
              FROM operations
              WHERE session_id = ?1
              ORDER BY created_at_ms ASC, operation_id ASC"
@@ -607,7 +649,7 @@ impl SessionStore {
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![session_id])?;
         while let Some(row) = rows.next()? {
-            visit(decode_operation_row(row)?);
+            visit(decode_operation_row(row)?, row.get("has_children")?);
         }
         Ok(())
     }

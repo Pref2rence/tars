@@ -60,6 +60,7 @@ impl SessionCoordinator {
             max_depth_by_agent,
             spawn_mcp_inheritance,
             operations,
+            cold_roots,
             dedup_index,
         } = restored_operations;
 
@@ -164,6 +165,7 @@ impl SessionCoordinator {
             session_id,
             entry_agent_id,
             persistent,
+            cold_roots,
             host,
             entry,
             bus: Arc::new(SessionBus::default()),
@@ -323,9 +325,12 @@ impl SessionCoordinator {
 
     #[cfg(test)]
     pub(crate) fn has_operation_runtime(&self, id: &str) -> bool {
-        self.state.lock().expect("coord lock").operations[id]
-            .runtime
-            .is_some()
+        self.state
+            .lock()
+            .expect("coord lock")
+            .operations
+            .get(id)
+            .is_some_and(|op| op.runtime.is_some())
     }
 
     #[cfg(test)]

@@ -1000,7 +1000,9 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     let mut r_b1 = spawn_req(&root_id, "agent-b", "b1");
     r_b1.interaction = AgentInteraction::Reusable;
     r_b1.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(b1_out) = session.spawn_agent(r_b1).await.unwrap() else {
+    r_b1.source_block_id = Some("reopen-b1".into());
+    let SpawnAgentOutcome::Completed(b1_out) = session.spawn_agent(r_b1.clone()).await.unwrap()
+    else {
         panic!("expected completed");
     };
     let SpawnAgentOutcome::Completed(_b2_out) = session
@@ -1166,6 +1168,17 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
         offset = page.page.next_offset_bytes;
     }
     assert_eq!(collected, multibyte_text);
+    let mut conflict = r_b1.clone();
+    conflict.prompt = "different".into();
+    assert!(matches!(
+        reopened.spawn_agent(conflict).await,
+        Err(CoordinatorError::DedupConflict { existing_operation_id }) if existing_operation_id == b1_out.operation_id
+    ));
+    let SpawnAgentOutcome::Completed(replay) = reopened.spawn_agent(r_b1).await.unwrap() else {
+        panic!("expected stored replay");
+    };
+    assert_eq!(replay.operation_id, b1_out.operation_id);
+    assert_eq!(replay.result_text.as_deref(), Some(multibyte_text.as_str()));
     let restored = reopened.cancel_agent(&b1_out.operation_id).await.unwrap();
     assert_eq!(restored.status, OperationStatus::Completed);
     assert_eq!(restored.result_bytes, multibyte_text.len());

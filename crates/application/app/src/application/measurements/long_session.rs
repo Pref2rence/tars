@@ -156,7 +156,8 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
     tokio::time::sleep(Duration::from_millis(100)).await;
     let idle = sample_rss_kib().unwrap();
     let coord = session.entry.coordinator.get().unwrap();
-    coord.check_slots(n, 0, last);
+    coord.check_slots(0, 0, "");
+    let mut loaded = 0;
     if n > 0 {
         for (id, ch) in [(first, "x"), (last, "y")] {
             let read = session.read_agent(id, 0, 2048).await.unwrap();
@@ -167,6 +168,9 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
         else {
             panic!()
         };
+        assert_eq!(session.cancel_agent(last).await.unwrap().operation_id, last);
+        loaded = if first == last { 1 } else { 2 };
+        coord.check_slots(loaded, 0, last);
         assert_eq!(replay.operation_id, first);
         assert_eq!(replay.result_text, Some("x".repeat(bytes)));
         assert_eq!(replay.result_bytes, bytes);
@@ -195,9 +199,9 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             .unwrap();
         ids.push(receipt.operation_id);
     }
-    coord.check_slots(n + 4, 4, last);
+    coord.check_slots(loaded + 4, 4, last);
     let slots = coord.measure_slots(200);
-    coord.check_slots(n + 4, 4, last);
+    coord.check_slots(loaded + 4, 4, last);
     if n > 0 {
         coord.check_history_chain(last, &ids[0]);
     }
@@ -207,7 +211,7 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             OperationStatus::Cancelled
         );
     }
-    coord.check_slots(n + 4, 0, last);
+    coord.check_slots(loaded + 4, 0, last);
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
