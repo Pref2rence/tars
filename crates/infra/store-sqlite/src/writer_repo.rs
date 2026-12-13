@@ -60,7 +60,11 @@ impl Writer {
         &self,
         record: &SavedSessionRecord,
         children: &[crate::StoredAgentRow],
-        mut verify: impl FnMut(&str, Vec<(String, Vec<u8>)>) -> Result<(), StoreError>,
+        mut verify: impl FnMut(
+            &str,
+            Vec<(String, Vec<u8>)>,
+            Vec<(String, usize)>,
+        ) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         if record.conversation_id != self.id {
             return Err(StoreError::InvalidDatabase(
@@ -74,6 +78,8 @@ impl Writer {
                 validate_index(entries)?;
                 canonical_uuid(agent_id)?;
                 let crate::media::MediaScan {
+                    archived,
+                    verified,
                     blobs,
                     artifacts,
                     pending,
@@ -88,11 +94,12 @@ impl Writer {
                         Some(HashSet::new()),
                     )?
                 };
-                if !blobs.is_empty() {
-                    verify(agent_id, blobs)?;
+                if !blobs.is_empty() || !archived.is_empty() {
+                    verify(agent_id, blobs, archived)?;
                 }
                 if let (Some(records), Some(artifacts)) = (history, artifacts) {
                     retained.push(Retained {
+                        verified,
                         pending,
                         agent_id: agent_id.to_owned(),
                         records: records.iter().map(|r| r.record_id.clone()).collect(),

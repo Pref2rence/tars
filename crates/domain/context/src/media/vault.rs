@@ -19,10 +19,34 @@ struct MediaEntry {
     base64: OnceLock<String>,
 }
 
+/// Already-verified archive handle for a reference whose bytes are not resident yet.
+struct ArchivedEntry {
+    size: usize,
+    repo: Arc<dyn crate::ports::MediaBlobRepository>,
+}
+
 #[derive(Default)]
 struct VaultState {
-    entries: HashMap<String, MediaEntry>,
+    entries: HashMap<String, Arc<MediaEntry>>,
+    archived: HashMap<String, ArchivedEntry>,
     total_bytes: usize,
+    archived_bytes: usize,
+}
+
+impl VaultState {
+    /// Deduplicated bytes charged to the session quota: resident media plus registered archives.
+    fn committed_bytes(&self) -> usize {
+        self.total_bytes.saturating_add(self.archived_bytes)
+    }
+}
+
+/// Build the quota failure for `current_bytes` plus `additional_bytes`.
+fn quota_exceeded(current_bytes: usize, additional_bytes: usize) -> MediaError {
+    MediaError::SessionQuotaExceeded {
+        current_bytes,
+        additional_bytes,
+        max_bytes: MAX_SESSION_MEDIA_BYTES,
+    }
 }
 
 struct VaultInner {
@@ -34,6 +58,8 @@ struct VaultInner {
 ///
 /// Serves both user-submitted `media:sha256:<64hex>` images from memory and
 /// MCP-produced `artifact:<uuid>` media lazily from the bound history store.
+/// Managed images may also be registered as verified archives only; their bytes
+/// count against the session quota immediately and are loaded on first use.
 #[derive(Clone)]
 pub struct MediaVault {
     inner: Arc<VaultInner>,
@@ -76,12 +102,62 @@ impl MediaVault {
         }
     }
 
+    /// Register an already-verified archived `media:sha256:<64hex>` blob without loading it.
+    ///
+    /// The reference becomes readable through [`Self::snapshot_blobs_for_refs`] and
+    /// [`Self::resolve_inline`], which read it through `repo` and re-verify length,
+    /// SHA-256 digest, and image magic bytes before promoting it into memory. Its
+    /// `size` counts against [`MAX_SESSION_MEDIA_BYTES`] from registration on, while
+    /// [`Self::len`] and [`Self::total_bytes`] keep counting resident media only.
+    /// Registering a known reference again is a no-op, so duplicates are never
+    /// charged twice.
+    pub fn register_archived(
+        &self,
+        reference: &str,
+        size: usize,
+        repo: Arc<dyn crate::ports::MediaBlobRepository>,
+    ) -> Result<(), MediaError> {
+        if !is_managed_media_ref(reference) {
+            return Err(MediaError::InvalidReference {
+                reference: reference.to_owned(),
+                reason: "expected media:sha256:<64-lowercase-hex>".into(),
+            });
+        }
+        if size == 0 {
+            return Err(MediaError::EmptyFile);
+        }
+        if size > MAX_IMAGE_BYTES {
+            return Err(MediaError::FileTooLarge {
+                size_bytes: size as u64,
+                max_bytes: MAX_IMAGE_BYTES,
+            });
+        }
+
+        let mut state = self.inner.state.write().expect("media vault lock poisoned");
+        if state.entries.contains_key(reference) || state.archived.contains_key(reference) {
+            return Ok(());
+        }
+        let current_bytes = state.committed_bytes();
+        let next_total = current_bytes
+            .checked_add(size)
+            .ok_or_else(|| quota_exceeded(current_bytes, usize::MAX))?;
+        if next_total > MAX_SESSION_MEDIA_BYTES {
+            return Err(quota_exceeded(current_bytes, size));
+        }
+        state
+            .archived
+            .insert(reference.to_owned(), ArchivedEntry { size, repo });
+        state.archived_bytes += size;
+        Ok(())
+    }
+
     /// Return whether `reference` is currently present in this vault.
+    ///
+    /// Registered archives count as present even before their bytes are loaded.
     pub fn contains(&self, reference: &str) -> bool {
-        self.inner
-            .state
-            .read()
-            .is_ok_and(|state| state.entries.contains_key(reference))
+        self.inner.state.read().is_ok_and(|state| {
+            state.entries.contains_key(reference) || state.archived.contains_key(reference)
+        })
     }
 
     /// Number of unique managed media blobs held in memory.
@@ -98,6 +174,9 @@ impl MediaVault {
     }
 
     /// Total deduplicated raw bytes currently held in memory.
+    ///
+    /// Registered archives consume session quota but appear here only once their
+    /// bytes have been loaded into memory.
     pub fn total_bytes(&self) -> usize {
         self.inner.state.read().map_or(0, |state| state.total_bytes)
     }
@@ -153,44 +232,38 @@ impl MediaVault {
         let mut additional_bytes: usize = 0;
         let mut seen_new: HashSet<&str> = HashSet::new();
         for image in images {
-            if !state.entries.contains_key(&image.reference)
-                && seen_new.insert(image.reference.as_str())
+            let reference = image.reference.as_str();
+            if state.entries.contains_key(reference)
+                || state.archived.contains_key(reference)
+                || !seen_new.insert(reference)
             {
-                additional_bytes = additional_bytes.checked_add(image.size_bytes).ok_or(
-                    MediaError::SessionQuotaExceeded {
-                        current_bytes: state.total_bytes,
-                        additional_bytes: usize::MAX,
-                        max_bytes: MAX_SESSION_MEDIA_BYTES,
-                    },
-                )?;
+                continue;
             }
+            additional_bytes = additional_bytes
+                .checked_add(image.size_bytes)
+                .ok_or_else(|| quota_exceeded(state.committed_bytes(), usize::MAX))?;
         }
-        let next_total = state.total_bytes.checked_add(additional_bytes).ok_or(
-            MediaError::SessionQuotaExceeded {
-                current_bytes: state.total_bytes,
-                additional_bytes,
-                max_bytes: MAX_SESSION_MEDIA_BYTES,
-            },
-        )?;
+        let current_bytes = state.committed_bytes();
+        let next_total = current_bytes
+            .checked_add(additional_bytes)
+            .ok_or_else(|| quota_exceeded(current_bytes, additional_bytes))?;
         if next_total > MAX_SESSION_MEDIA_BYTES {
-            return Err(MediaError::SessionQuotaExceeded {
-                current_bytes: state.total_bytes,
-                additional_bytes,
-                max_bytes: MAX_SESSION_MEDIA_BYTES,
-            });
+            return Err(quota_exceeded(current_bytes, additional_bytes));
         }
 
         let mut added_keys = Vec::with_capacity(seen_new.len());
         let mut refs = Vec::with_capacity(images.len());
         for image in images {
-            if !state.entries.contains_key(&image.reference) {
+            if !state.entries.contains_key(&image.reference)
+                && !state.archived.contains_key(&image.reference)
+            {
                 state.entries.insert(
                     image.reference.clone(),
-                    MediaEntry {
+                    Arc::new(MediaEntry {
                         media_type: image.media_type,
                         bytes: image.bytes.clone(),
                         base64: OnceLock::new(),
-                    },
+                    }),
                 );
                 state.total_bytes += image.size_bytes;
                 added_keys.push(image.reference.clone());
@@ -215,60 +288,29 @@ impl MediaVault {
 
     /// Verify SHA-256, magic bytes, and size limits for a persisted blob and load it into the vault.
     pub fn load_verified_blob(&self, reference: &str, bytes: Vec<u8>) -> Result<(), MediaError> {
-        let mime = verify_managed_blob(reference, &bytes)?;
-        let size = bytes.len();
-        let mut state = self.inner.state.write().expect("media vault lock poisoned");
-        if state.entries.contains_key(reference) {
-            return Ok(());
-        }
-        let next_total =
-            state
-                .total_bytes
-                .checked_add(size)
-                .ok_or(MediaError::SessionQuotaExceeded {
-                    current_bytes: state.total_bytes,
-                    additional_bytes: size,
-                    max_bytes: MAX_SESSION_MEDIA_BYTES,
-                })?;
-        if next_total > MAX_SESSION_MEDIA_BYTES {
-            return Err(MediaError::SessionQuotaExceeded {
-                current_bytes: state.total_bytes,
-                additional_bytes: size,
-                max_bytes: MAX_SESSION_MEDIA_BYTES,
-            });
-        }
-        state.entries.insert(
-            reference.to_owned(),
-            MediaEntry {
-                media_type: mime,
-                bytes: Arc::from(bytes),
-                base64: OnceLock::new(),
-            },
-        );
-        state.total_bytes = next_total;
-        Ok(())
+        self.promote_verified(reference, bytes).map(|_| ())
     }
 
     /// Snapshot raw bytes for every `media:sha256:*` reference in `refs`.
     ///
-    /// Fails closed with [`MediaError::MissingMedia`] if any referenced managed
-    /// image is absent from the vault.
+    /// Registered archives are read through their repository outside any vault
+    /// lock, verified, and promoted into memory on first use. Fails closed with
+    /// [`MediaError::MissingMedia`] if any referenced managed image is neither
+    /// resident nor registered.
     pub fn snapshot_blobs_for_refs(
         &self,
         refs: &BTreeSet<String>,
     ) -> Result<Vec<ManagedMediaBlob>, MediaError> {
-        let state = self.inner.state.read().expect("media vault lock poisoned");
-        let mut blobs = Vec::new();
+        let mut blobs = Vec::with_capacity(refs.len());
         for reference in refs {
             if !is_managed_media_ref(reference) {
                 continue;
             }
-            let entry = state
-                .entries
-                .get(reference)
-                .ok_or_else(|| MediaError::MissingMedia {
-                    reference: reference.clone(),
-                })?;
+            let entry =
+                self.load_managed_entry(reference)?
+                    .ok_or_else(|| MediaError::MissingMedia {
+                        reference: reference.clone(),
+                    })?;
             blobs.push((reference.clone(), entry.bytes.clone()));
         }
         Ok(blobs)
@@ -277,8 +319,7 @@ impl MediaVault {
     /// Resolve a `media:sha256:<64hex>` or `artifact:<uuid>` reference into `(media_type, base64_data)`.
     pub fn resolve_inline(&self, reference: &str, media_type: &str) -> Option<(String, String)> {
         if is_managed_media_ref(reference) {
-            let state = self.inner.state.read().ok()?;
-            let entry = state.entries.get(reference)?;
+            let entry = self.load_managed_entry(reference).ok()??;
             if !media_type.eq_ignore_ascii_case(entry.media_type) {
                 return None;
             }
@@ -305,5 +346,82 @@ impl MediaVault {
         }
 
         None
+    }
+
+    // Take one snapshot so concurrent promotion cannot look like a missing key.
+    fn load_managed_entry(&self, reference: &str) -> Result<Option<Arc<MediaEntry>>, MediaError> {
+        let repo = {
+            let state = self.inner.state.read().expect("media vault lock poisoned");
+            if let Some(entry) = state.entries.get(reference) {
+                return Ok(Some(entry.clone()));
+            }
+            let Some(archived) = state.archived.get(reference) else {
+                return Ok(None);
+            };
+            archived.repo.clone()
+        };
+        let bytes = repo
+            .read_managed_blob(reference)
+            .map_err(|err| MediaError::CorruptMedia {
+                reference: reference.to_owned(),
+                reason: format!("failed to read archived media blob: {err}"),
+            })?
+            .ok_or_else(|| MediaError::MissingMedia {
+                reference: reference.to_owned(),
+            })?;
+        self.promote_verified(reference, bytes).map(Some)
+    }
+
+    /// Verify `bytes` against `reference` and promote them into memory.
+    ///
+    /// Promotion replaces any registered archive entry for the same reference, so
+    /// its bytes stay charged exactly once against [`MAX_SESSION_MEDIA_BYTES`].
+    fn promote_verified(
+        &self,
+        reference: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Arc<MediaEntry>, MediaError> {
+        let media_type = verify_managed_blob(reference, &bytes)?;
+        let size = bytes.len();
+        let mut state = self.inner.state.write().expect("media vault lock poisoned");
+        if let Some(entry) = state.entries.get(reference) {
+            return Ok(Arc::clone(entry));
+        }
+        let charged = match state.archived.get(reference) {
+            Some(archived) if archived.size != size => {
+                return Err(MediaError::CorruptMedia {
+                    reference: reference.to_owned(),
+                    reason: format!(
+                        "archived media blob is {size} bytes but was registered as {} bytes",
+                        archived.size
+                    ),
+                });
+            }
+            Some(archived) => archived.size,
+            None => 0,
+        };
+        let current_bytes = state.committed_bytes();
+        let additional_bytes = size.saturating_sub(charged);
+        let next_resident = state
+            .total_bytes
+            .checked_add(size)
+            .ok_or_else(|| quota_exceeded(current_bytes, additional_bytes))?;
+        let next_archived = state.archived_bytes.saturating_sub(charged);
+        if next_resident.saturating_add(next_archived) > MAX_SESSION_MEDIA_BYTES {
+            return Err(quota_exceeded(current_bytes, additional_bytes));
+        }
+
+        let entry = Arc::new(MediaEntry {
+            media_type,
+            bytes: Arc::from(bytes),
+            base64: OnceLock::new(),
+        });
+        state.archived.remove(reference);
+        state.archived_bytes = next_archived;
+        state.total_bytes = next_resident;
+        state
+            .entries
+            .insert(reference.to_owned(), Arc::clone(&entry));
+        Ok(entry)
     }
 }

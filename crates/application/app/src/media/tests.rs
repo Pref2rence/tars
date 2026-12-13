@@ -532,3 +532,29 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
         "image/webp"
     );
 }
+
+#[test]
+fn archived_images_reserve_quota_without_resident_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Arc::new(crate::store::SqliteMediaBlobRepository::new(
+        dir.path(),
+        "session",
+        "agent",
+    ));
+    let vault = MediaVault::new();
+    let mut remaining = MAX_SESSION_MEDIA_BYTES;
+    while remaining > 0 {
+        let key = format!("media:sha256:{remaining:064x}");
+        let size = remaining.min(MAX_IMAGE_BYTES);
+        vault.register_archived(&key, size, repo.clone()).unwrap();
+        vault.register_archived(&key, size, repo.clone()).unwrap();
+        remaining -= size;
+    }
+    assert_eq!(vault.total_bytes(), 0);
+    assert!(vault.is_empty());
+    let image = prepare_image_from_bytes(minimal_png(), None).unwrap();
+    assert!(matches!(
+        vault.insert_one(&image),
+        Err(MediaError::SessionQuotaExceeded { .. })
+    ));
+}

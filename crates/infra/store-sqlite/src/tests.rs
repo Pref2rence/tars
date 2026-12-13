@@ -4273,7 +4273,7 @@ fn incomplete_reopen_history_never_authorizes_orphan_removal() {
         )
         .unwrap()
     };
-    let reopen = || writer.restore_session_media(&record, &[], |_, _| Ok(()));
+    let reopen = || writer.restore_session_media(&record, &[], |_, _, _| Ok(()));
     // Missing history is reported on expansion. Its references are unknown.
     reopen().unwrap();
     assert_eq!(retained(), 1);
@@ -4323,13 +4323,13 @@ fn reopen_cleanup_rolls_back_history_deletion_if_artifact_cleanup_fails() {
     };
     assert!(
         writer
-            .restore_session_media(&record, &[], |_, _| Ok(()))
+            .restore_session_media(&record, &[], |_, _, _| Ok(()))
             .is_err()
     );
     assert_eq!(remaining(), (1, 1));
     conn.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
     writer
-        .restore_session_media(&record, &[], |_, _| Ok(()))
+        .restore_session_media(&record, &[], |_, _, _| Ok(()))
         .unwrap();
     assert_eq!(remaining(), (0, 0));
 }
@@ -4342,7 +4342,10 @@ fn archive_refs_recover_from_damage_and_invalidate_before_cleanup() {
     let (_dir, store, id, writer) = setup();
     let mut record = writer.commit(&op(&id, None, "live")).unwrap();
     let conn = schema::open_read_write(store.db_path()).unwrap();
-    let media = format!("media:sha256:{}", "a".repeat(64));
+    let media = format!(
+        "media:sha256:{}",
+        tars_context::media::sha256_hex(b"GIF89a")
+    );
     let artifact = Uuid::now_v7().to_string();
     let doc = HistoryRecord {
         format: HISTORY_FORMAT.into(),
@@ -4380,14 +4383,15 @@ fn archive_refs_recover_from_damage_and_invalidate_before_cleanup() {
     .unwrap();
     for key in [&media, &artifact] {
         conn.execute(
-            "INSERT INTO artifacts VALUES (?1,?1,?2,x'01')",
+            "INSERT INTO artifacts VALUES (?1,?1,?2,x'474946383961')",
             params![id, key],
         )
         .unwrap();
     }
     let reopen = || {
-        writer.restore_session_media(&record, &[], |_, blobs| {
-            assert_eq!(blobs, vec![(media.clone(), vec![1])]);
+        writer.restore_session_media(&record, &[], |_, blobs, archived| {
+            assert!(blobs.is_empty());
+            assert_eq!(archived, vec![(media.clone(), 6)]);
             Ok(())
         })
     };
@@ -4403,12 +4407,37 @@ fn archive_refs_recover_from_damage_and_invalidate_before_cleanup() {
     assert_eq!(counts(), (1, 2));
     conn.execute_batch("CREATE TRIGGER reject_rebuild BEFORE INSERT ON archive_refs BEGIN SELECT RAISE(ABORT,'unexpected miss'); END;").unwrap();
     reopen().unwrap();
+    // A live reference always wins over an archive marker.
+    let live = Context::from_blocks(doc.replacements[0].originals.clone()).unwrap();
+    let scan = crate::media::scan_media(
+        &conn,
+        &id,
+        &id,
+        &live,
+        &record.history,
+        Some(Default::default()),
+    )
+    .unwrap();
+    assert_eq!(scan.blobs, vec![(media.clone(), b"GIF89a".to_vec())]);
+    assert!(scan.archived.is_empty());
+    conn.execute_batch("UPDATE verified_media SET size=1;")
+        .unwrap();
+    reopen().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT size FROM verified_media", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    conn.execute_batch("DROP TRIGGER media_update; UPDATE artifacts SET content=x'000000000000' WHERE artifact_id LIKE 'media:%';").unwrap();
+    assert!(matches!(reopen(), Err(StoreError::References(_))));
+    assert_eq!(counts(), (1, 2));
     conn.execute("DELETE FROM artifacts WHERE artifact_id=?1", [&media])
         .unwrap();
     assert!(matches!(reopen(), Err(StoreError::References(_))));
     assert_eq!(counts(), (1, 1));
     conn.execute(
-        "INSERT INTO artifacts VALUES (?1,?1,?2,x'01')",
+        "INSERT INTO artifacts VALUES (?1,?1,?2,x'474946383961')",
         params![id, media],
     )
     .unwrap();

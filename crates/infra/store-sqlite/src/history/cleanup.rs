@@ -100,6 +100,7 @@ pub(crate) fn collect_referenced_artifact_ids(blocks: &[ContextBlock], into: &mu
 }
 
 pub(crate) struct Retained {
+    pub(crate) verified: crate::archived_media::Verified,
     pub(crate) pending: crate::archive_refs::Pending,
     pub(crate) agent_id: String,
     pub(crate) records: HashSet<String>,
@@ -113,6 +114,7 @@ pub(crate) fn cleanup_reopened(
 ) -> Result<(), StoreError> {
     let tx = schema::ImmediateTx::begin(conn)?;
     for keep in retained {
+        keep.verified.persist(conn, session_id, &keep.agent_id)?;
         keep.pending.persist(conn, session_id, &keep.agent_id)?;
         remove_orphan_records(conn, session_id, &keep.agent_id, &keep.records)?;
         let mut stmt = conn

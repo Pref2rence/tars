@@ -40,6 +40,7 @@ pub(super) async fn initialize(
             .clone()
             .ok_or(ApplicationError::StoreUnavailable)?;
         let id = entry.target.conversation_id.as_str().to_owned();
+        let store_root = store.root().to_owned();
         let writer = Arc::new(saving::io(host, move || store.acquire_writer(&id)).await?);
         entry.lock().writer = Some(writer.clone());
         let writer_for_read = writer.clone();
@@ -108,21 +109,37 @@ pub(super) async fn initialize(
             };
             let mut child_vaults = HashMap::new();
             if let Some(rec) = &record {
-                writer_for_media.restore_session_media(rec, &restored_agents, |agent, blobs| {
-                    let vault = if agent == rec.conversation_id {
-                        &media_vault
-                    } else {
-                        child_vaults
-                            .entry(agent.to_owned())
-                            .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
-                    };
-                    for (reference, bytes) in blobs {
-                        vault
-                            .load_verified_blob(&reference, bytes)
-                            .map_err(map_media_err)?;
-                    }
-                    Ok(())
-                })?;
+                writer_for_media.restore_session_media(
+                    rec,
+                    &restored_agents,
+                    |agent, blobs, archived| {
+                        let vault = if agent == rec.conversation_id {
+                            &media_vault
+                        } else {
+                            child_vaults
+                                .entry(agent.to_owned())
+                                .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
+                        };
+                        if !archived.is_empty() {
+                            let repo = Arc::new(crate::store::SqliteMediaBlobRepository::new(
+                                &store_root,
+                                &rec.conversation_id,
+                                agent,
+                            ));
+                            for (key, size) in archived {
+                                vault
+                                    .register_archived(&key, size, repo.clone())
+                                    .map_err(map_media_err)?;
+                            }
+                        }
+                        for (reference, bytes) in blobs {
+                            vault
+                                .load_verified_blob(&reference, bytes)
+                                .map_err(map_media_err)?;
+                        }
+                        Ok(())
+                    },
+                )?;
             }
             Ok((record, restored_agents, child_vaults))
         })

@@ -5,6 +5,7 @@
 
 mod agent_repo;
 mod archive_refs;
+mod archived_media;
 mod checkpoints;
 mod codec;
 mod connection;

@@ -1,5 +1,6 @@
 //! Managed `media:sha256:*` blob persistence and verification against SQLite `artifacts`.
 
+pub(crate) use crate::archived_media::missing_media_error;
 use crate::error::StoreError;
 use crate::history::{
     HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, collect_referenced_artifact_ids,
@@ -10,10 +11,8 @@ use crate::schema::{ImmediateTx, open_read_only, open_read_write};
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashSet};
-use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tars_context::material::MaterialError;
 use tars_context::media::{is_managed_media_ref, parse_managed_media_sha256};
 use tars_context::ports::{ContextStoreError, MediaBlobRepository};
 
@@ -52,16 +51,6 @@ pub(crate) fn collect_record_managed_media_block_ids(
     let mut map = BTreeMap::new();
     collect_blocks_managed_media_block_ids(record.context.blocks(), &mut map);
     map
-}
-
-pub(crate) fn missing_media_error(block_id: BlockId, reference: &str) -> StoreError {
-    StoreError::References(Arc::new(MaterialError::ReferenceUnavailable {
-        block_id,
-        source: io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("missing managed media blob {reference}"),
-        ),
-    }))
 }
 
 /// Insert all `media_blobs` for `(session_id, agent_id)` inside an active transaction and verify
@@ -115,6 +104,8 @@ pub(crate) fn load_managed_media_blobs_from_conn(
 }
 
 pub(crate) struct MediaScan {
+    pub(crate) archived: Vec<(String, usize)>,
+    pub(crate) verified: crate::archived_media::Verified,
     pub(crate) pending: crate::archive_refs::Pending,
     pub(crate) blobs: Vec<(String, Vec<u8>)>,
     /// None for read-only callers or when history was incomplete.
@@ -135,6 +126,12 @@ pub(crate) fn scan_media(
     if let Some(referenced) = cleanup_refs.as_mut() {
         collect_referenced_artifact_ids(context.blocks(), referenced);
     }
+    let defer = cleanup_refs.is_some() && !history.is_empty();
+    let active: HashSet<_> = if defer {
+        refs.keys().cloned().collect()
+    } else {
+        HashSet::new()
+    };
     let mut pending = crate::archive_refs::Pending::default();
     if !history.is_empty() {
         let mut index = cleanup_refs
@@ -196,8 +193,18 @@ pub(crate) fn scan_media(
             }
         }
     }
-    let mut blobs = Vec::with_capacity(refs.len());
+    let mut blobs = Vec::new();
+    let mut archived = Vec::new();
+    let mut verified = crate::archived_media::Verified::default();
+    if defer && refs.len() > active.len() {
+        crate::schema::media_index::ensure(conn)?;
+    }
     for (reference, block_id) in refs {
+        if defer && !active.contains(&reference) {
+            let size = verified.check(conn, session_id, agent_id, &reference, block_id)?;
+            archived.push((reference, size));
+            continue;
+        }
         let bytes: Option<Vec<u8>> = conn
             .query_row(
                 "SELECT CAST(content AS BLOB) FROM artifacts
@@ -212,6 +219,8 @@ pub(crate) fn scan_media(
         blobs.push((reference, bytes));
     }
     Ok(MediaScan {
+        archived,
+        verified,
         pending,
         blobs,
         artifacts: cleanup_refs,
@@ -252,9 +261,14 @@ impl MediaBlobRepository for SqliteMediaBlobRepository {
             return Ok(None);
         };
         conn.query_row(
-            "SELECT CAST(content AS BLOB) FROM artifacts
+            "SELECT CASE WHEN length(CAST(content AS BLOB)) <= ?4 THEN CAST(content AS BLOB) END FROM artifacts
              WHERE session_id = ?1 AND agent_id = ?2 AND artifact_id = ?3",
-            params![self.session_id, self.agent_id, reference],
+            params![
+                self.session_id,
+                self.agent_id,
+                reference,
+                tars_context::media::MAX_IMAGE_BYTES as i64
+            ],
             |row| row.get::<_, Vec<u8>>(0),
         )
         .optional()

@@ -311,7 +311,7 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     ));
     set_blob(img_a.bytes.as_ref());
 
-    let reopened = host.open(id).await.unwrap();
+    let reopened = host.open(id.clone()).await.unwrap();
     assert!(artifact_row_exists(root.path(), &id_str, &img_a.reference));
     assert!(artifact_row_exists(root.path(), &id_str, &img_b.reference));
     assert!(
@@ -320,6 +320,59 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     );
     assert!(reopened.media_vault().contains(&img_a.reference));
     assert!(reopened.media_vault().contains(&img_b.reference));
+    assert_eq!(reopened.media_vault().total_bytes(), img_b.bytes.len());
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    let reopened = host.open(id.clone()).await.unwrap();
+    let vault = reopened.media_vault();
+    assert_eq!(vault.len(), 1);
+    assert_eq!(vault.total_bytes(), img_b.bytes.len());
+    let keys = std::collections::BTreeSet::from([img_a.reference.clone()]);
+    let (_, added) = vault
+        .insert_batch_with_added(std::slice::from_ref(&img_a))
+        .unwrap();
+    assert!(added.is_empty());
+    vault.remove_keys(&added);
+    assert!(vault.contains(&img_a.reference));
+    assert_eq!(vault.len(), 1);
+    // A verified marker is no substitute for checking bytes on demand.
+    set_blob(&png_bytes(img_a.bytes.len(), 0x67));
+    assert!(vault.snapshot_blobs_for_refs(&keys).is_err());
+    assert_eq!(vault.len(), 1);
+    set_blob(img_a.bytes.as_ref());
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            let resolved = vault
+                .resolve_inline(&img_a.reference, img_a.media_type)
+                .unwrap();
+            assert_eq!(
+                resolved.1,
+                base64::engine::general_purpose::STANDARD.encode(&img_a.bytes)
+            );
+        });
+        barrier.wait();
+        assert_eq!(
+            vault.snapshot_blobs_for_refs(&keys).unwrap()[0].1,
+            img_a.bytes
+        );
+    });
+    assert_eq!(vault.total_bytes(), img_a.bytes.len() + img_b.bytes.len());
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let reopened = host.open(id.clone()).await.unwrap();
+    assert_eq!(reopened.media_vault().len(), 1);
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    set_blob(&png_bytes(img_a.bytes.len(), 0x67));
+    assert!(host.open(id.clone()).await.is_err());
+    set_blob(img_a.bytes.as_ref());
+    let reopened = host.open(id).await.unwrap();
     host.close(&reopened.target(), ClosePolicy::Save)
         .await
         .unwrap();
