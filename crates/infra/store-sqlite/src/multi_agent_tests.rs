@@ -289,7 +289,7 @@ fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
             links.push((row.operation_id, children));
         })
         .unwrap();
-    assert_eq!(links, [(op1.clone(), true), (op2.clone(), false)]);
+    assert_eq!(links, [(op2.clone(), false), (op1.clone(), true)]);
     assert!(
         store
             .read_root_operation_metadata(&session_id, &op2)
@@ -1323,6 +1323,21 @@ fn read_root_operation_by_source_orders_same_key_conflicts_and_returns_none_when
         )
         .unwrap();
     }
+
+    let mut newest_first = Vec::new();
+    store
+        .visit_operations_for_reopen(&session_id, |row, _| {
+            newest_first.push(row.operation_id);
+        })
+        .unwrap();
+    assert_eq!(newest_first, [op_child, op_tie_high, op_tie_low, op_old]);
+    let chronological = store.list_operations(&session_id).unwrap();
+    assert!(
+        chronological
+            .iter()
+            .map(|row| &row.operation_id)
+            .eq(newest_first.iter().rev())
+    );
 
     // created_at_ms DESC wins over the larger operation id; then operation_id
     // DESC breaks the equal-timestamp tie. The newer child row is ignored.

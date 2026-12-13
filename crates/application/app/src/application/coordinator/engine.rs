@@ -56,9 +56,7 @@ impl SessionCoordinator {
         agents.insert(entry_agent_id.clone(), entry_unit);
 
         let RestoredOperations {
-            op_count_by_agent,
-            max_depth_by_agent,
-            spawn_mcp_inheritance,
+            mut by_agent,
             operations,
             cold_roots,
             dedup_index,
@@ -82,18 +80,15 @@ impl SessionCoordinator {
             let pending_events = restored_pending_events
                 .remove(&row.agent_id)
                 .unwrap_or_default();
-            let confirmed_work_count = op_count_by_agent.get(&row.agent_id).copied().unwrap_or(0);
-            let depth = max_depth_by_agent.get(&row.agent_id).copied().unwrap_or(1);
-
-            let include_workspace =
-                spawn_mcp_inheritance
-                    .get(&row.agent_id)
-                    .is_some_and(|(parent_id, inherited)| {
-                        *inherited
-                            && parent_id
-                                .as_deref()
-                                .is_some_and(|pid| agents.includes_workspace(pid))
-                    });
+            let history = by_agent.remove(&row.agent_id).unwrap_or_default();
+            let confirmed_work_count = history.count;
+            let depth = history.max_depth.max(1);
+            let include_workspace = history.spawn.is_some_and(|(parent_id, inherited)| {
+                inherited
+                    && parent_id
+                        .as_deref()
+                        .is_some_and(|pid| agents.includes_workspace(pid))
+            });
             let id = row.agent_id.clone();
             agent_order.push(id.clone());
             let vault = restored_child_vaults.remove(&id);

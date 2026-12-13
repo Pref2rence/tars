@@ -395,6 +395,11 @@ pub(super) fn parse_error_from_outcome_json(raw: Option<&str>) -> Option<String>
 }
 
 pub(super) fn parse_spawn_mcp_inherited(input_json: &str) -> Option<(Option<String>, bool)> {
+    // Skip ordinary messages without decoding their prompt. Unicode escapes
+    // can spell the discriminator, so let serde handle those conservatively.
+    if !input_json.contains("spawn_agent") && !input_json.contains(r"\u") {
+        return None;
+    }
     let val: serde_json::Value = serde_json::from_str(input_json).ok()?;
     if val.get("kind").and_then(|v| v.as_str()) != Some("spawn_agent") {
         return None;

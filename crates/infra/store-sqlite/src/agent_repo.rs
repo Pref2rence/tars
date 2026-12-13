@@ -610,14 +610,19 @@ impl SessionStore {
     /// List all operations belonging to `session_id` via a lock-free WAL snapshot.
     pub fn list_operations(&self, session_id: &str) -> Result<Vec<StoredOperationRow>, StoreError> {
         let mut rows = Vec::new();
-        self.visit_operations(session_id, SELECT_OPERATION_COLS, "0", |row, _| {
-            rows.push(row)
-        })?;
+        self.visit_operations(
+            session_id,
+            SELECT_OPERATION_COLS,
+            "0",
+            "created_at_ms ASC, operation_id ASC",
+            |row, _| rows.push(row),
+        )?;
         Ok(rows)
     }
 
     /// Pass each row and whether it has children to the visitor.
-    /// Stream rows in the same order and with the same validation as
+    /// Stream newest first per target (descending operation ID breaks ties).
+    /// Apply the same validation as
     /// [`Self::list_operations`], omitting terminal result text. Discard
     /// accumulated state on error. Fetch finished output with [`Self::read_operation`].
     pub fn visit_operations_for_reopen(
@@ -626,7 +631,8 @@ impl SessionStore {
         visit: impl FnMut(StoredOperationRow, bool),
     ) -> Result<(), StoreError> {
         self.visit_operations(session_id, SELECT_OPERATION_REOPEN_COLS,
-            "EXISTS(SELECT 1 FROM operations child WHERE child.parent_operation_id = operations.operation_id)", visit)
+            "EXISTS(SELECT 1 FROM operations child WHERE child.parent_operation_id = operations.operation_id)",
+            "target_agent_id DESC, created_at_ms DESC, operation_id DESC", visit)
     }
 
     fn visit_operations(
@@ -634,6 +640,7 @@ impl SessionStore {
         session_id: &str,
         columns: &str,
         child_projection: &str,
+        order: &str,
         mut visit: impl FnMut(StoredOperationRow, bool),
     ) -> Result<(), StoreError> {
         canonical_uuid(session_id)?;
@@ -644,7 +651,7 @@ impl SessionStore {
             "SELECT {columns}, {child_projection} AS has_children
              FROM operations
              WHERE session_id = ?1
-             ORDER BY created_at_ms ASC, operation_id ASC"
+             ORDER BY {order}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let mut rows = stmt.query(params![session_id])?;
