@@ -28,3 +28,6 @@ pub use types::{
 
 #[cfg(all(test, unix))]
 mod slot_probe;
+
+#[cfg(test)]
+mod material_tests;

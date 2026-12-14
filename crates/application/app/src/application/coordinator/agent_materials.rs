@@ -2,13 +2,14 @@ use super::state::*;
 use super::types::*;
 use crate::application::RepairMode;
 use crate::application::agent::{
-    AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection, AgentRepairPlan,
+    AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection, AgentRepairPlan, AgentUnit,
 };
+use crate::application::entry::Entry;
 use crate::application::repair;
 use crate::application::types::*;
 use crate::session::{SessionError, WorkRef};
 use crate::store::StoreError;
-use causa::kernel::ContextBlock;
+use causa::kernel::{Context, ContextBlock};
 use std::sync::Arc;
 
 impl SessionCoordinator {
@@ -113,96 +114,21 @@ impl SessionCoordinator {
             });
         }
 
-        self.load_idle(&base.agent_id)?;
-        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
-            let entry_state = entry.lock();
-            self.check_open_entry_state(&entry_state)?;
-            let mut state = self.state.lock().expect("coord lock");
-            if let Some(err) = &state.save_blocked {
-                return Err(ApplicationError::SaveBlocked(err.clone()).into());
-            }
-            let unit = state
-                .agents
-                .get_mut(&base.agent_id)
-                .ok_or_else(|| CoordinatorError::UnknownAgent(base.agent_id.clone()))?;
-            if base.generation != unit.generation {
-                return Err(ApplicationError::StaleMaterial.into());
-            }
-            if let Some(active_op) = &unit.active_operation_id {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: base.agent_id.clone(),
-                    active_operation_id: active_op.clone(),
-                });
-            }
-            if !unit.is_idle_for_wakeup() {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: base.agent_id.clone(),
-                    active_operation_id: "saving_or_compacting".to_owned(),
-                });
-            }
-            let mut candidate = unit.context.clone();
-            let len = candidate.blocks().len();
-            candidate
-                .edit()
-                .replace(0..len, blocks)
-                .commit()
-                .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
-            let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
-            let media_blobs = unit
-                .media_vault
-                .snapshot_blobs_for_refs(&media_refs)
-                .map_err(ApplicationError::from)?;
-            let next_gen = unit
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
-            if let Some(engine) = &mut unit.engine {
-                engine.with_context(|ctx| *ctx = candidate.clone())?;
-            }
-            unit.context = candidate.clone();
-            unit.generation = next_gen;
-            let history_json = serde_json::to_string(&unit.history)
-                .map_err(|err| CoordinatorError::Store(Arc::new(StoreError::from(err))))?;
-            let usage_json = crate::store::WireSessionUsage::from_session_usage(&unit.usage);
-            let usage_json = (!usage_json.is_empty())
-                .then(|| serde_json::to_string(&usage_json))
-                .transpose()
-                .map_err(|err| CoordinatorError::Store(Arc::new(StoreError::from(err))))?;
-            let mat_rev = unit.material_revision;
-            if self.persistent && entry_state.writer.is_some() {
-                unit.saving = true;
-                state.child_saves_in_flight += 1;
-            }
-            (
-                entry_state.writer.clone(),
-                base.agent_id.clone(),
-                mat_rev,
-                candidate,
-                history_json,
-                usage_json,
-                media_blobs,
-                next_gen,
-            )
-        };
-
-        if self.persistent
-            && let Some(writer) = writer
-        {
-            self.spawn_child_material_save(
-                writer,
-                agent_id.clone(),
-                mat_rev,
-                candidate,
-                history_json,
-                usage_json,
-                media_blobs,
-            );
-        }
-        Ok(AgentMaterialVersion {
-            target: entry.target.clone(),
-            agent_id,
-            generation: next_gen,
-        })
+        self.commit_child_materials(
+            &entry,
+            base,
+            |unit| {
+                let mut candidate = unit.context.clone();
+                let len = candidate.blocks().len();
+                candidate
+                    .edit()
+                    .replace(0..len, blocks)
+                    .commit()
+                    .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+                Ok(candidate)
+            },
+            |_| Ok(()),
+        )
     }
 
     pub(crate) fn inspect_agent_repair(
@@ -370,90 +296,91 @@ impl SessionCoordinator {
             });
         }
 
-        self.load_idle(&plan.base.agent_id)?;
-        let (writer, agent_id, mat_rev, candidate, history_json, usage_json, media_blobs, next_gen) = {
+        let AgentRepairPlan {
+            base,
+            claims_revision,
+            mode,
+            candidate,
+            ..
+        } = plan;
+        self.commit_child_materials(
+            &entry,
+            base,
+            |_| Ok(candidate),
+            |unit| {
+                let current = unit
+                    .engine
+                    .as_ref()
+                    .map_or(0, |engine| engine.claims_revision());
+                if claims_revision != current {
+                    return Err(crate::application::RepairError::StaleEvidence.into());
+                }
+                if let RepairMode::AdoptOriginal(work) = &mode {
+                    let engine = unit
+                        .engine
+                        .as_ref()
+                        .ok_or(crate::application::RepairError::OriginalUnavailable)?;
+                    engine.inspect_uncommitted(work, repair::source_check)??;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Archived media may require SQLite reads. Check the version and repair
+    /// evidence both before releasing the locks and before committing.
+    fn commit_child_materials(
+        self: &Arc<Self>,
+        entry: &Entry,
+        base: AgentMaterialVersion,
+        prepare: impl FnOnce(&AgentUnit) -> Result<Context, CoordinatorError>,
+        revalidate: impl Fn(&AgentUnit) -> Result<(), CoordinatorError>,
+    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+        self.load_idle(&base.agent_id)?;
+        let (media_vault, candidate) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let mut state = self.state.lock().expect("coord lock");
-            if let Some(err) = &state.save_blocked {
-                return Err(ApplicationError::SaveBlocked(err.clone()).into());
-            }
-            let unit = state
-                .agents
-                .get_mut(&plan.base.agent_id)
-                .ok_or_else(|| CoordinatorError::UnknownAgent(plan.base.agent_id.clone()))?;
-            if plan.base.generation != unit.generation {
-                return Err(ApplicationError::StaleMaterial.into());
-            }
-            if let Some(active_op) = &unit.active_operation_id {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: plan.base.agent_id.clone(),
-                    active_operation_id: active_op.clone(),
-                });
-            }
-            if !unit.is_idle_for_wakeup() {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: plan.base.agent_id.clone(),
-                    active_operation_id: "saving_or_compacting".to_owned(),
-                });
-            }
-            let claims_rev = unit.engine.as_ref().map_or(0, |e| e.claims_revision());
-            if plan.claims_revision != claims_rev {
-                return Err(crate::application::RepairError::StaleEvidence.into());
-            }
-            if let RepairMode::AdoptOriginal(work) = &plan.mode {
-                let engine = unit
-                    .engine
-                    .as_ref()
-                    .ok_or(crate::application::RepairError::OriginalUnavailable)?;
-                engine.inspect_uncommitted(work, repair::source_check)??;
-            }
-            let next_gen = unit
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
-            let candidate = plan.candidate;
-            let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
-            let media_blobs = unit
-                .media_vault
-                .snapshot_blobs_for_refs(&media_refs)
-                .map_err(ApplicationError::from)?;
+            let unit = idle_child_unit(&mut state, &base)?;
+            revalidate(unit)?;
+            (unit.media_vault.clone(), prepare(unit)?)
+        };
+        let next_gen = base
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
+        let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
+        let media_blobs = media_vault
+            .snapshot_blobs_for_refs(&media_refs)
+            .map_err(ApplicationError::from)?;
+
+        let (writer, material_revision, history_json, usage_json) = {
+            let entry_state = entry.lock();
+            self.check_open_entry_state(&entry_state)?;
+            let mut state = self.state.lock().expect("coord lock");
+            let unit = idle_child_unit(&mut state, &base)?;
+            revalidate(unit)?;
+            let (history_json, usage_json) = material_commit_json(unit)?;
             if let Some(engine) = &mut unit.engine {
                 engine.with_context(|ctx| *ctx = candidate.clone())?;
             }
             unit.context = candidate.clone();
             unit.generation = next_gen;
-            let history_json = serde_json::to_string(&unit.history)
-                .map_err(|err| CoordinatorError::Store(Arc::new(StoreError::from(err))))?;
-            let usage_json = crate::store::WireSessionUsage::from_session_usage(&unit.usage);
-            let usage_json = (!usage_json.is_empty())
-                .then(|| serde_json::to_string(&usage_json))
-                .transpose()
-                .map_err(|err| CoordinatorError::Store(Arc::new(StoreError::from(err))))?;
-            let mat_rev = unit.material_revision;
-            if self.persistent && entry_state.writer.is_some() {
+            let writer = entry_state.writer.clone();
+            let material_revision = unit.material_revision;
+            if self.persistent && writer.is_some() {
                 unit.saving = true;
                 state.child_saves_in_flight += 1;
             }
-            (
-                entry_state.writer.clone(),
-                plan.base.agent_id,
-                mat_rev,
-                candidate,
-                history_json,
-                usage_json,
-                media_blobs,
-                next_gen,
-            )
+            (writer, material_revision, history_json, usage_json)
         };
-
         if self.persistent
             && let Some(writer) = writer
         {
             self.spawn_child_material_save(
                 writer,
-                agent_id.clone(),
-                mat_rev,
+                base.agent_id.clone(),
+                material_revision,
                 candidate,
                 history_json,
                 usage_json,
@@ -462,8 +389,51 @@ impl SessionCoordinator {
         }
         Ok(AgentMaterialVersion {
             target: entry.target.clone(),
-            agent_id,
+            agent_id: base.agent_id,
             generation: next_gen,
         })
     }
+}
+
+/// Look up an idle child agent under the coordinator lock and re-validate `base` against it.
+fn idle_child_unit<'a>(
+    state: &'a mut CoordinatorState,
+    base: &AgentMaterialVersion,
+) -> Result<&'a mut AgentUnit, CoordinatorError> {
+    if let Some(err) = &state.save_blocked {
+        return Err(ApplicationError::SaveBlocked(err.clone()).into());
+    }
+    let unit = state
+        .agents
+        .get_mut(&base.agent_id)
+        .ok_or_else(|| CoordinatorError::UnknownAgent(base.agent_id.clone()))?;
+    if base.generation != unit.generation {
+        return Err(ApplicationError::StaleMaterial.into());
+    }
+    if let Some(active_operation_id) = &unit.active_operation_id {
+        return Err(CoordinatorError::AgentBusy {
+            agent_id: base.agent_id.clone(),
+            active_operation_id: active_operation_id.clone(),
+        });
+    }
+    if !unit.is_idle_for_wakeup() {
+        return Err(CoordinatorError::AgentBusy {
+            agent_id: base.agent_id.clone(),
+            active_operation_id: "saving_or_compacting".to_owned(),
+        });
+    }
+    Ok(unit)
+}
+
+/// Serialize one agent's history index and non-empty usage for a material commit.
+fn material_commit_json(unit: &AgentUnit) -> Result<(String, Option<String>), CoordinatorError> {
+    let store_err =
+        |err: serde_json::Error| CoordinatorError::Store(Arc::new(StoreError::from(err)));
+    let history_json = serde_json::to_string(&unit.history).map_err(store_err)?;
+    let usage = crate::store::WireSessionUsage::from_session_usage(&unit.usage);
+    let usage_json = (!usage.is_empty())
+        .then(|| serde_json::to_string(&usage))
+        .transpose()
+        .map_err(store_err)?;
+    Ok((history_json, usage_json))
 }

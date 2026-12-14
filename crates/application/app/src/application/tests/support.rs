@@ -111,7 +111,7 @@ pub(super) fn fixture(host: &SessionHost, gateway: Gateway) -> Arc<AtomicUsize> 
     }));
     assemblies
 }
-pub(super) fn normal_fixture(host: &SessionHost) -> Arc<AtomicUsize> {
+pub(in crate::application) fn normal_fixture(host: &SessionHost) -> Arc<AtomicUsize> {
     let calls = Arc::new(AtomicUsize::new(0));
     fixture(
         host,
