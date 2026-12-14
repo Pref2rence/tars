@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-14
+
+### Added
+
+- **Multi-agent coordinator limits in `[agents]` (`c8bd690`)**: Exposed `max_depth`, `max_concurrent_per_agent`, `max_concurrent_per_session`, `max_auto_wakeups`, `sibling_debounce_ms`, and `default_timeout_secs` under `[agents]` in `config.toml` and `config.example.toml` with CLI overrides.
+- **Per-round stop reason & token usage telemetry (`9288cd5`)**: Published `ProgressUpdate::RoundCompleted(RoundTelemetry)` with `stop_reason`, `raw_stop_reason`, and per-round `usage` across execution progress streams and headless CLI output.
+
+### Changed
+
+- **On-demand session working-set recovery & incremental indexes (`7452518`–`552741c`)**: Deferred terminal operation results, operation relationships, checkpoint details, rewind checkpoint pages, archived session images, and verified idle child history/media on reopen; added SQLite `operation_totals` / `operation_delta`, `archive_refs`, `verified_media`, and `plain_agents` summary caches while keeping verified cold idle children in `Slot::Stored` instead of retaining decoded contexts in RAM (`200k_tokens` resume Wall `28.35 -> 20.32 ms`, Peak RSS `27.03 -> 25.41 MiB`; `+0.125 MiB` idle RSS across 24 complex idle children).
+- **Session-shared `McpRuntime` for child agents (`0041495`)**: Shared one session `McpRuntime` across child agents via scoped non-owning views and released `SingleWork` workspace and MCP handles on settlement instead of spawning duplicate stdio MCP servers per child.
+- **Startup probe overlap & faster session fingerprints (`23add5d`, `5268ff4`, `36dd368`, `e00df41`)**: Warmed lazy sandbox and `rg` probes concurrently while awaiting the model, reused startup sandbox probes across the session host (`tools-on` `t_first_request` p50 `7.36 -> 6.75 ms`), reused fingerprint byte counts for root session saves, and updated `sha2` to `0.11`.
+
+### Fixed
+
+- **Lock-free external media verification (`35ae2bc`, `552741c`)**: Verified spilled external artifacts and loaded child material media outside `Entry::state` and `SessionCoordinator::state` mutex locks, and bounded blob snapshotting behind `io_semaphore` so `/copy` and status queries do not stall behind I/O.
+- **SQLite replacement trigger invalidation (`a7d9a89`)**: Added `BEFORE INSERT` / `BEFORE UPDATE` row-conflict invalidation triggers on `operations` so SQLite `REPLACE` overwrites cleanly invalidate `operation_totals` and `operation_delta`.
+- **Retry reconciliation & child permission inheritance (`8c64ddf`, `19d98f5`)**: Reconciled session saves and multi-agent outbox delivery across retries, and derived child permission hubs directly from the live root hub.
+
 ## [0.3.2] - 2026-12-10
 
 ### Added
