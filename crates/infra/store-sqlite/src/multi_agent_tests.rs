@@ -1603,7 +1603,8 @@ fn operation_cache_rebuilds_and_never_acknowledges_an_invalid_delta() {
     // A v9 database predating the cache must work without migration.
     conn.execute_batch(
         "DROP TRIGGER operation_append; DROP TRIGGER operation_edit;
-        DROP TRIGGER operation_remove; DROP TABLE operation_delta; DROP TABLE operation_totals;
+        DROP TRIGGER operation_remove; DROP TRIGGER operation_replace;
+        DROP TRIGGER operation_update_replace; DROP TABLE operation_delta; DROP TABLE operation_totals;
         DROP INDEX idx_operations_spawn_candidates; DROP INDEX idx_operations_active_session;",
     )
     .unwrap();
@@ -1818,3 +1819,5 @@ fn saved_child_summaries_exclude_history_media_and_spilled_references() {
         vec![(key, Arc::from(&b"invalid"[..]))]
     ));
 }
+
+mod operation_replace;

@@ -7,14 +7,34 @@ use rusqlite::Connection;
 pub(crate) const SPAWN_CANDIDATE: &str =
     r"(instr(input_json,'spawn_agent')>0 OR instr(input_json,'\u')>0)";
 
-pub(crate) fn install(conn: &Connection) -> Result<(), StoreError> {
-    // The caller holds BEGIN IMMEDIATE. If a trigger or table disappeared,
-    // discard all snapshots that may have missed writes before reinstalling.
+// REPLACE can silently delete several rows, even across sessions. Look up
+// each unique key before SQLite removes the rows. NULL source keys never
+// collide. The rowid probe also covers explicit rowid writes.
+const CONFLICTS: &str = "
+    SELECT session_id, rowid AS victim FROM operations WHERE operation_id=NEW.operation_id
+    UNION ALL SELECT session_id, rowid FROM operations WHERE rowid=NEW.rowid
+    UNION ALL SELECT session_id, rowid FROM operations WHERE session_id=NEW.session_id
+        AND parent_operation_id=NEW.parent_operation_id AND source_block_id=NEW.source_block_id";
+
+fn installed(conn: &Connection) -> Result<bool, StoreError> {
     let objects: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE name IN
-         ('operation_totals','operation_delta','operation_append','operation_edit','operation_remove',
-          'idx_operations_active_session','idx_operations_spawn_candidates')", [], |r|r.get(0))?;
-    if objects == 7 {
+        "SELECT count(*) FROM sqlite_master WHERE
+             (type='table' AND name IN ('operation_totals','operation_delta') AND tbl_name=name)
+          OR (type='index' AND tbl_name='operations'
+              AND name IN ('idx_operations_active_session','idx_operations_spawn_candidates'))
+          OR (type='trigger' AND tbl_name='operations'
+              AND name IN ('operation_replace','operation_append','operation_update_replace',
+                           'operation_edit','operation_remove'))",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(objects == 9) // two tables, two indexes, five triggers
+}
+
+pub(crate) fn install(conn: &Connection) -> Result<(), StoreError> {
+    // Under BEGIN IMMEDIATE, discard snapshots from incomplete installations
+    // and from v9 databases that predate the two replacement guards.
+    if installed(conn)? {
         return Ok(());
     }
     conn.execute_batch(&format!(
@@ -35,10 +55,27 @@ pub(crate) fn install(conn: &Connection) -> Result<(), StoreError> {
         ) WITHOUT ROWID;
         DELETE FROM operation_delta;
         DELETE FROM operation_totals;
+        CREATE TRIGGER IF NOT EXISTS operation_replace BEFORE INSERT ON operations
+        WHEN EXISTS({CONFLICTS})
+        BEGIN
+            DELETE FROM operation_totals WHERE session_id IN (
+                SELECT session_id FROM ({CONFLICTS})
+            );
+        END;
         CREATE TRIGGER IF NOT EXISTS operation_append AFTER INSERT ON operations
         WHEN EXISTS(SELECT 1 FROM operation_totals WHERE session_id=NEW.session_id)
         BEGIN
             INSERT INTO operation_delta VALUES(NEW.session_id, NEW.operation_id);
+        END;
+        CREATE TRIGGER IF NOT EXISTS operation_update_replace BEFORE UPDATE ON operations
+        WHEN OLD.operation_id IS NOT NEW.operation_id OR OLD.rowid IS NOT NEW.rowid
+             OR OLD.session_id IS NOT NEW.session_id
+             OR OLD.parent_operation_id IS NOT NEW.parent_operation_id
+             OR OLD.source_block_id IS NOT NEW.source_block_id
+        BEGIN
+            DELETE FROM operation_totals WHERE session_id IN (
+                SELECT session_id FROM ({CONFLICTS}) WHERE victim<>OLD.rowid
+            );
         END;
         CREATE TRIGGER IF NOT EXISTS operation_edit AFTER UPDATE ON operations
         WHEN OLD.session_id IS NOT NEW.session_id OR OLD.operation_id IS NOT NEW.operation_id
@@ -53,5 +90,11 @@ pub(crate) fn install(conn: &Connection) -> Result<(), StoreError> {
         END;
     "
     ))?;
+    // IF NOT EXISTS can leave a same-named trigger on a different table.
+    if !installed(conn)? {
+        return Err(StoreError::InvalidDatabase(
+            "invalid operation cache schema".into(),
+        ));
+    }
     Ok(())
 }
