@@ -81,12 +81,13 @@ async fn pg01_reusable_subagent_observes_live_parent_mode_tightening_and_readonl
 
     let mut spawn_general = spawn_req(&root_id, "general-writer", "write turn1");
     spawn_general.interaction = AgentInteraction::Reusable;
-    spawn_general.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(gen_boot) = session.spawn_agent(spawn_general).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let gen_rec = session.spawn_agent(spawn_general).await.unwrap();
+    let gen_boot = session
+        .wait_agent_operation(&gen_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(gen_boot.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         std::fs::read_to_string(ws_root.join("turn1.txt")).unwrap(),
         "ok-1"
@@ -94,25 +95,29 @@ async fn pg01_reusable_subagent_observes_live_parent_mode_tightening_and_readonl
 
     let mut spawn_ro = spawn_req(&root_id, "readonly-explorer", "boot");
     spawn_ro.interaction = AgentInteraction::Reusable;
-    spawn_ro.execution_mode = OperationExecutionMode::Sync;
     spawn_ro.narrowing.permission_mode = Some(PermissionMode::ReadOnly);
-    let SpawnAgentOutcome::Completed(ro_boot) = session.spawn_agent(spawn_ro).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let ro_rec = session.spawn_agent(spawn_ro).await.unwrap();
+    let ro_boot = session
+        .wait_agent_operation(&ro_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(ro_boot.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
 
     // Parent tightens live permission mode to ReadOnly -> already-assembled general child obeys immediately.
     session
         .set_permission_mode(PermissionMode::ReadOnly)
         .unwrap();
-    let SpawnAgentOutcome::Completed(gen_turn2) = session
+    let gen_t2_rec = session
         .message_agent(msg_req(&root_id, &gen_boot.agent_id, "try turn2 write"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let gen_turn2 = session
+        .wait_agent_operation(&gen_t2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(gen_turn2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let (status2, content2) = latest_tool_result(&session, &gen_boot.agent_id);
     assert_eq!(status2, ToolResultStatus::Rejected);
     assert_eq!(
@@ -125,14 +130,16 @@ async fn pg01_reusable_subagent_observes_live_parent_mode_tightening_and_readonl
     session
         .set_permission_mode(PermissionMode::FullAccess)
         .unwrap();
-    let SpawnAgentOutcome::Completed(ro_turn2) = session
+    let ro_t2_rec = session
         .message_agent(msg_req(&root_id, &ro_boot.agent_id, "try escape write"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let ro_turn2 = session
+        .wait_agent_operation(&ro_t2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(ro_turn2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let (ro_status, ro_content) = latest_tool_result(&session, &ro_boot.agent_id);
     assert_eq!(ro_status, ToolResultStatus::Rejected);
     assert_eq!(
@@ -187,10 +194,12 @@ async fn pg02_assembled_subagent_redecides_in_flight_write_when_parent_downgrade
 
     let mut spawn = spawn_req(&root_id, "inflight-writer", "boot");
     spawn.interaction = AgentInteraction::Reusable;
-    spawn.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(boot) = session.spawn_agent(spawn).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let boot_rec = session.spawn_agent(spawn).await.unwrap();
+    let boot = session
+        .wait_agent_operation(&boot_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
 
     let session_for_hook = session.clone();
     session.set_test_agent_after_prepare_hook(
@@ -202,14 +211,16 @@ async fn pg02_assembled_subagent_redecides_in_flight_write_when_parent_downgrade
         }),
     );
 
-    let SpawnAgentOutcome::Completed(turn2) = session
+    let turn2_rec = session
         .message_agent(msg_req(&root_id, &boot.agent_id, "write mid-downgrade"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let turn2 = session
+        .wait_agent_operation(&turn2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(turn2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let (status, content) = latest_tool_result(&session, &boot.agent_id);
     assert_eq!(status, ToolResultStatus::Rejected);
     assert_eq!(
@@ -313,16 +324,20 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
     // Assemble both reusable children BEFORE any rule mutations or workspace trust acceptance.
     let mut spawn_a = spawn_req(&root_id, "child-a", "boot");
     spawn_a.interaction = AgentInteraction::Reusable;
-    spawn_a.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(boot_a) = session.spawn_agent(spawn_a).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let boot_a_rec = session.spawn_agent(spawn_a).await.unwrap();
+    let boot_a = session
+        .wait_agent_operation(&boot_a_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
     let mut spawn_b = spawn_req(&root_id, "child-b", "boot");
     spawn_b.interaction = AgentInteraction::Reusable;
-    spawn_b.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(boot_b) = session.spawn_agent(spawn_b).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let boot_b_rec = session.spawn_agent(spawn_b).await.unwrap();
+    let boot_b = session
+        .wait_agent_operation(&boot_b_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
 
     // PG03 Step 1: child-a prompts (can_save_workspace_rule == false while untrusted) -> AllowForSession.
     let approve_a1 = tokio::spawn(async move {
@@ -344,12 +359,15 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
     });
     let msg_a1 = session
         .message_agent(msg_req(&root_id, &boot_a.agent_id, "run sess-shared one"))
-        .await;
-    let approve_result = approve_a1.await;
-    approvals_rx = approve_result.unwrap();
-    if let Err(err) = &msg_a1 {
-        panic!("child-a first round failed: {err:?}");
-    }
+        .await
+        .expect("child-a first round admission");
+    approvals_rx = approve_a1.await.unwrap();
+    let out_a1 = session
+        .wait_agent_operation(&msg_a1.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out_a1.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(session.command_rules_snapshot().session_rules().len(), 1);
     assert_eq!(
         latest_tool_result(&session, &boot_a.agent_id).0,
@@ -357,13 +375,16 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
     );
 
     // PG03 Step 2: already-assembled sibling child-b runs matching prefix with ZERO prompt!
-    let SpawnAgentOutcome::Completed(_) = session
+    let msg_b1 = session
         .message_agent(msg_req(&root_id, &boot_b.agent_id, "run sess-shared two"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let out_b1 = session
+        .wait_agent_operation(&msg_b1.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out_b1.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         latest_tool_result(&session, &boot_b.agent_id).0,
         ToolResultStatus::Succeeded
@@ -386,9 +407,15 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
     });
     let msg_b2 = session
         .message_agent(msg_req(&root_id, &boot_b.agent_id, "run sess-shared three"))
-        .await;
+        .await
+        .unwrap();
     approvals_rx = deny_b2.await.unwrap();
-    assert!(matches!(msg_b2.unwrap(), SpawnAgentOutcome::Completed(_)));
+    let out_b2 = session
+        .wait_agent_operation(&msg_b2.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out_b2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         latest_tool_result(&session, &boot_b.agent_id).0,
         ToolResultStatus::Rejected
@@ -398,13 +425,16 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
     // activates `echo ws-allow` without prompting!
     assert_eq!(session.trust_workspace_rules().await.unwrap(), 1);
     assert!(session.workspace_rules_trusted());
-    let SpawnAgentOutcome::Completed(_) = session
+    let msg_a_ws = session
         .message_agent(msg_req(&root_id, &boot_a.agent_id, "run ws-allow"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let out_a_ws = session
+        .wait_agent_operation(&msg_a_ws.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out_a_ws.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         latest_tool_result(&session, &boot_a.agent_id).0,
         ToolResultStatus::Succeeded
@@ -433,11 +463,17 @@ async fn pg03_pg04_session_and_workspace_command_rules_sync_across_root_and_asse
             req.reply.send(ApprovalDecision::AllowInWorkspace).unwrap();
             approvals_rx
         });
-        let msg_res = session
+        let msg_rec = session
             .message_agent(msg_req(&root_id, target_id, label))
-            .await;
+            .await
+            .unwrap();
         approvals_rx = save_task.await.unwrap();
-        assert!(matches!(msg_res.unwrap(), SpawnAgentOutcome::Completed(_)));
+        let msg_out = session
+            .wait_agent_operation(&msg_rec.operation_id)
+            .await
+            .unwrap();
+        assert_eq!(msg_out.status, OperationStatus::Completed);
+        session.wait_settled().await.unwrap();
         assert_eq!(
             latest_tool_result(&session, target_id).0,
             ToolResultStatus::Succeeded

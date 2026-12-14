@@ -253,7 +253,6 @@ async fn show_agent(
                 "operation_id": op.operation_id,
                 "parent_operation_id": op.parent_operation_id,
                 "parent_agent_id": op.parent_agent_id,
-                "execution_mode": op.execution_mode.as_str(),
                 "on_parent_complete": op.on_parent_complete.as_str(),
                 "depth": op.depth,
                 "status": op.status.as_str(),
@@ -346,10 +345,9 @@ async fn show_agent(
                 .result_bytes
                 .map_or_else(|| "-".to_owned(), |b| format!("{b} B"));
             text.push_str(&format!(
-                "  {} · {} · mode {} · on_parent_complete {} · depth {} · result {bytes}\n",
+                "  {} · {} · on_parent_complete {} · depth {} · result {bytes}\n",
                 op.operation_id,
                 op.status.as_str(),
-                op.execution_mode.as_str(),
                 op.on_parent_complete.as_str(),
                 op.depth,
             ));

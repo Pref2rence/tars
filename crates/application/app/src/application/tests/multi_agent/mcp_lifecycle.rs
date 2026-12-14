@@ -170,10 +170,7 @@ async fn ml01_four_concurrent_subagents_share_single_mcp_stdio_subprocess() {
         let name = format!("worker-{idx}");
         let mut req = spawn_req(&root_id, &name, &format!("run {idx}"));
         req.interaction = AgentInteraction::SingleWork;
-        req.execution_mode = OperationExecutionMode::Background;
-        let SpawnAgentOutcome::Background(rec) = session.spawn_agent(req).await.unwrap() else {
-            panic!("expected background receipt");
-        };
+        let rec = session.spawn_agent(req).await.unwrap();
         receipts.push((idx, rec));
     }
 
@@ -294,12 +291,14 @@ return { names, descAName: descA.name, resA, descBErr, callBErr };
 
     let mut req_a = spawn_req(&root_id, "only-srv-a", "attempt forged srv_b");
     req_a.interaction = AgentInteraction::Reusable;
-    req_a.execution_mode = OperationExecutionMode::Sync;
     req_a.narrowing.mcp_server_ids = Some(vec!["srva".to_owned()]);
-    let SpawnAgentOutcome::Completed(turn1) = session.spawn_agent(req_a).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let turn1_rec = session.spawn_agent(req_a).await.unwrap();
+    let turn1 = session
+        .wait_agent_operation(&turn1_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(turn1.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
 
     // 1. Model tool definitions contain srv_a + run_code, and zero srv_b tools.
     let turn1_tools: Vec<String> = {
@@ -325,14 +324,16 @@ return { names, descAName: descA.name, resA, descBErr, callBErr };
     );
 
     // 3. `run_code` inside the narrowed child only discovers and invokes `srv_a`.
-    let SpawnAgentOutcome::Completed(turn2) = session
+    let turn2_rec = session
         .message_agent(msg_req(&root_id, &turn1.agent_id, "run ptc check"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let turn2 = session
+        .wait_agent_operation(&turn2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(turn2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let (status2, out2) = latest_tool_result(&session, &turn1.agent_id);
     assert_eq!(status2, ToolResultStatus::Succeeded);
     let js_res: Value = serde_json::from_str(out2["output"].as_str().unwrap()).unwrap();
@@ -351,14 +352,15 @@ return { names, descAName: descA.name, resA, descBErr, callBErr };
 
     // 4. Explicit empty allow-list (`Some(vec![])`) exposes zero MCP tools and no `run_code`.
     let mut req_none = spawn_req(&root_id, "no-mcp", "check empty mcp");
-    req_none.execution_mode = OperationExecutionMode::Sync;
     req_none.narrowing.mcp_server_ids = Some(Vec::new());
     req_none.narrowing.permission_mode = Some(PermissionMode::ReadOnly);
-    let SpawnAgentOutcome::Completed(none_out) = session.spawn_agent(req_none).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let none_rec = session.spawn_agent(req_none).await.unwrap();
+    let none_out = session
+        .wait_agent_operation(&none_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(none_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let zero_tools: Vec<String> = {
         let reqs = zero_mcp_gw.captured_requests.lock().unwrap();
         current_tools(&reqs[0])
@@ -440,11 +442,13 @@ async fn ml03_live_set_mcp_enabled_reconnect_and_child_teardown_preserve_shared_
     // 1. SingleWork child runs and drops its runtime handles without closing root MCP.
     let mut eph_req = spawn_req(&root_id, "ephemeral-mcp", "use srv_a once");
     eph_req.interaction = AgentInteraction::SingleWork;
-    eph_req.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(eph_out) = session.spawn_agent(eph_req).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let eph_rec = session.spawn_agent(eph_req).await.unwrap();
+    let eph_out = session
+        .wait_agent_operation(&eph_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(eph_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         coord.agent_has_live_runtime_for_test(&eph_out.agent_id),
         Some((false, false))
@@ -454,12 +458,13 @@ async fn ml03_live_set_mcp_enabled_reconnect_and_child_teardown_preserve_shared_
     // 2. Assembled Reusable child calls `srv_a` on Turn 1 without spawning a new process.
     let mut reuse_req = spawn_req(&root_id, "reusable-mcp", "turn 1");
     reuse_req.interaction = AgentInteraction::Reusable;
-    reuse_req.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(reuse_t1) = session.spawn_agent(reuse_req).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let reuse_t1_rec = session.spawn_agent(reuse_req).await.unwrap();
+    let reuse_t1 = session
+        .wait_agent_operation(&reuse_t1_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(reuse_t1.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(spawn_count(&spawn_log), 1);
     assert_eq!(
         latest_tool_result(&session, &reuse_t1.agent_id),
@@ -472,14 +477,16 @@ async fn ml03_live_set_mcp_enabled_reconnect_and_child_teardown_preserve_shared_
     // 3. Root disables `srv_a` -> already-assembled Reusable child immediately loses `srv_a`.
     let disabled = session.set_mcp_enabled("srva", false).await.unwrap();
     assert!(!disabled.enabled);
-    let SpawnAgentOutcome::Completed(reuse_t2) = session
+    let reuse_t2_rec = session
         .message_agent(msg_req(&root_id, &reuse_t1.agent_id, "turn 2"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let reuse_t2 = session
+        .wait_agent_operation(&reuse_t2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(reuse_t2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let t2_tools: Vec<String> = {
         let reqs = reusable_gw.captured_requests.lock().unwrap();
         // Requests 0 & 1 were Turn 1; Request 2 is the start of Turn 2.
@@ -505,14 +512,16 @@ async fn ml03_live_set_mcp_enabled_reconnect_and_child_teardown_preserve_shared_
     assert!(reconnected.ready);
     assert_eq!(spawn_count(&spawn_log), 3);
 
-    let SpawnAgentOutcome::Completed(reuse_t3) = session
+    let reuse_t3_rec = session
         .message_agent(msg_req(&root_id, &reuse_t1.agent_id, "turn 3"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let reuse_t3 = session
+        .wait_agent_operation(&reuse_t3_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(reuse_t3.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     let t3_tools: Vec<String> = {
         let reqs = reusable_gw.captured_requests.lock().unwrap();
         current_tools(&reqs[4])
@@ -597,11 +606,13 @@ async fn ml04_single_work_teardown_clears_handles_and_preserves_history_on_reope
     // 1. Completed SingleWork child.
     let mut req_ok = spawn_req(&root_id, "sw-completed", "summarize");
     req_ok.interaction = AgentInteraction::SingleWork;
-    req_ok.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(ok_out) = session.spawn_agent(req_ok).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let ok_rec = session.spawn_agent(req_ok).await.unwrap();
+    let ok_out = session
+        .wait_agent_operation(&ok_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(ok_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         coord.agent_has_live_runtime_for_test(&ok_out.agent_id),
         Some((false, false))
@@ -610,11 +621,11 @@ async fn ml04_single_work_teardown_clears_handles_and_preserves_history_on_reope
     // 2. Failed SingleWork child.
     let mut req_fail = spawn_req(&root_id, "sw-failed", "fail fast");
     req_fail.interaction = AgentInteraction::SingleWork;
-    req_fail.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(fail_out) = session.spawn_agent(req_fail).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let fail_rec = session.spawn_agent(req_fail).await.unwrap();
+    let fail_out = session
+        .wait_agent_operation(&fail_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(fail_out.status, OperationStatus::Failed);
     assert_eq!(
         coord.agent_has_live_runtime_for_test(&fail_out.agent_id),
@@ -624,11 +635,7 @@ async fn ml04_single_work_teardown_clears_handles_and_preserves_history_on_reope
     // 3. Cancelled SingleWork child.
     let mut req_cancel = spawn_req(&root_id, "sw-cancelled", "wait then cancel");
     req_cancel.interaction = AgentInteraction::SingleWork;
-    req_cancel.execution_mode = OperationExecutionMode::Background;
-    let SpawnAgentOutcome::Background(cancel_rec) = session.spawn_agent(req_cancel).await.unwrap()
-    else {
-        panic!("expected background receipt");
-    };
+    let cancel_rec = session.spawn_agent(req_cancel).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), cancel_entered.notified())
         .await
         .unwrap();
@@ -645,11 +652,12 @@ async fn ml04_single_work_teardown_clears_handles_and_preserves_history_on_reope
     // 4. Deadline SingleWork child.
     let mut req_dl = spawn_req(&root_id, "sw-deadline", "exceed deadline");
     req_dl.interaction = AgentInteraction::SingleWork;
-    req_dl.execution_mode = OperationExecutionMode::Sync;
     req_dl.timeout_secs = Some(1);
-    let SpawnAgentOutcome::Completed(dl_out) = session.spawn_agent(req_dl).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let dl_rec = session.spawn_agent(req_dl).await.unwrap();
+    let dl_out = session
+        .wait_agent_operation(&dl_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(dl_out.status, OperationStatus::Deadline);
     assert_eq!(
         coord.agent_has_live_runtime_for_test(&dl_out.agent_id),
@@ -659,12 +667,13 @@ async fn ml04_single_work_teardown_clears_handles_and_preserves_history_on_reope
     // 5. Control: Reusable child retains its live runtime handles for low-latency follow-ups.
     let mut req_reuse = spawn_req(&root_id, "reusable-ctrl", "stay warm");
     req_reuse.interaction = AgentInteraction::Reusable;
-    req_reuse.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(reuse_out) = session.spawn_agent(req_reuse).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let reuse_rec = session.spawn_agent(req_reuse).await.unwrap();
+    let reuse_out = session
+        .wait_agent_operation(&reuse_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(reuse_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         coord.agent_has_live_runtime_for_test(&reuse_out.agent_id),
         Some((true, true))
@@ -809,18 +818,22 @@ async fn ml03b_dynamic_trust_workspace_mcp_propagates_to_inheriting_child_and_su
 
     let mut req_inh = spawn_req(&root_id, "inheriting-child", "boot");
     req_inh.interaction = AgentInteraction::Reusable;
-    req_inh.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(inh_boot) = session.spawn_agent(req_inh).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let inh_rec = session.spawn_agent(req_inh).await.unwrap();
+    let inh_boot = session
+        .wait_agent_operation(&inh_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
 
     let mut req_iso = spawn_req(&root_id, "isolated-child", "boot");
     req_iso.interaction = AgentInteraction::Reusable;
-    req_iso.execution_mode = OperationExecutionMode::Sync;
     req_iso.narrowing.mcp_server_ids = Some(Vec::new());
-    let SpawnAgentOutcome::Completed(iso_boot) = session.spawn_agent(req_iso).await.unwrap() else {
-        panic!("expected sync completion");
-    };
+    let iso_rec = session.spawn_agent(req_iso).await.unwrap();
+    let iso_boot = session
+        .wait_agent_operation(&iso_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
 
     // Dynamically trust `.tars/mcp.json` while `def.mcp_servers` was empty at open!
     let statuses = session.trust_workspace_mcp(true).await.unwrap();
@@ -829,14 +842,16 @@ async fn ml03b_dynamic_trust_workspace_mcp_propagates_to_inheriting_child_and_su
     assert_eq!(spawn_count(&spawn_log), 1);
 
     // Inheriting Reusable child immediately gains `mcp_ws_echo` without re-spawning a process.
-    let SpawnAgentOutcome::Completed(inh_t2) = session
+    let inh_t2_rec = session
         .message_agent(msg_req(&root_id, &inh_boot.agent_id, "use ws"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let inh_t2 = session
+        .wait_agent_operation(&inh_t2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(inh_t2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(spawn_count(&spawn_log), 1);
     assert_eq!(
         latest_tool_result(&session, &inh_boot.agent_id),
@@ -847,14 +862,16 @@ async fn ml03b_dynamic_trust_workspace_mcp_propagates_to_inheriting_child_and_su
     );
 
     // Narrowed `mcp_server_ids = Some(vec![])` child remains isolated from workspace MCP.
-    let SpawnAgentOutcome::Completed(iso_t2) = session
+    let iso_t2_rec = session
         .message_agent(msg_req(&root_id, &iso_boot.agent_id, "try ws"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let iso_t2 = session
+        .wait_agent_operation(&iso_t2_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(iso_t2.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(
         latest_tool_result(&session, &iso_boot.agent_id),
         (
@@ -873,13 +890,16 @@ async fn ml03b_dynamic_trust_workspace_mcp_propagates_to_inheriting_child_and_su
     let reopened_root = entry_id(&reopened);
     assert_eq!(spawn_count(&spawn_log), 2);
 
-    let SpawnAgentOutcome::Completed(_) = reopened
+    let inh_r_rec = reopened
         .message_agent(msg_req(&reopened_root, &inh_boot.agent_id, "use ws reopen"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let inh_r_out = reopened
+        .wait_agent_operation(&inh_r_rec.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(inh_r_out.status, OperationStatus::Completed);
+    reopened.wait_settled().await.unwrap();
     assert_eq!(spawn_count(&spawn_log), 2);
     assert_eq!(
         latest_tool_result(&reopened, &inh_boot.agent_id),
@@ -889,13 +909,16 @@ async fn ml03b_dynamic_trust_workspace_mcp_propagates_to_inheriting_child_and_su
         )
     );
 
-    let SpawnAgentOutcome::Completed(_) = reopened
+    let iso_r_rec = reopened
         .message_agent(msg_req(&reopened_root, &iso_boot.agent_id, "try ws reopen"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+        .unwrap();
+    let iso_r_out = reopened
+        .wait_agent_operation(&iso_r_rec.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(iso_r_out.status, OperationStatus::Completed);
+    reopened.wait_settled().await.unwrap();
     assert_eq!(
         latest_tool_result(&reopened, &iso_boot.agent_id),
         (

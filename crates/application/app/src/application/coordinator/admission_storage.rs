@@ -165,7 +165,6 @@ impl SessionCoordinator {
                     parent_agent_id: operation.parent_agent_id,
                     root_turn_id: None,
                     dedup_fingerprint: operation.dedup_fingerprint,
-                    execution_mode: operation.execution_mode,
                     on_parent_complete: operation.on_parent_complete,
                     depth: operation.depth,
                     status: operation.status,

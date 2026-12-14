@@ -23,9 +23,9 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::sync::Arc;
-use tars_app::application::{ClosePolicy, SaveStatus, SpawnAgentOutcome, SpawnAgentRequest};
+use tars_app::application::{ClosePolicy, SaveStatus, SpawnAgentRequest};
 use tars_app::definition::ChildNarrowingRequest;
-use tars_app::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
+use tars_app::events::{AgentInteraction, OnParentComplete};
 
 fn render_buffer(app: &crate::app::App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -359,7 +359,7 @@ async fn md07_history_expansion_and_readonly_child_agent_render_markdown() {
     let session = app2.entries[0].session.clone().unwrap();
     let root_id = app2.entries[0].id().to_owned();
 
-    let SpawnAgentOutcome::Background(spawn) = session
+    let spawn = session
         .spawn_agent(SpawnAgentRequest {
             caller_agent_id: root_id,
             caller_operation_id: None,
@@ -370,17 +370,13 @@ async fn md07_history_expansion_and_readonly_child_agent_render_markdown() {
             prompt: "report in markdown".into(),
             narrowing: ChildNarrowingRequest::default(),
             interaction: AgentInteraction::Reusable,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             timeout_secs: None,
             max_rounds: None,
             coalesce_key: None,
         })
         .await
-        .unwrap()
-    else {
-        panic!("expected background spawn");
-    };
+        .unwrap();
     session.wait_settled().await.unwrap();
 
     command(&mut app2, &format!("agents {}", spawn.agent_id));

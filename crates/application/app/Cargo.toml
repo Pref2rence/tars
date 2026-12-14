@@ -7,6 +7,9 @@ publish.workspace = true
 license.workspace = true
 description = "Application orchestration and composition root for TARS"
 
+[features]
+test-support = []
+
 [dependencies]
 tars-kernel.workspace = true
 tars-catalog.workspace = true

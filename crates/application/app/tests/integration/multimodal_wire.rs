@@ -13,16 +13,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tars_app::application::{
-    ClosePolicy, MessageAgentRequest, PreparedCreate, SessionHost, SpawnAgentOutcome, text_input,
-};
+use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
 use tars_app::definition::{
-    CredentialRef, McpApproval, McpServerConfig, Provider, SessionDefinition, WorkspaceTool,
+    CredentialRef, McpApproval, McpServerConfig, ModelSwitchTarget, Provider, SessionDefinition,
+    WorkspaceTool,
 };
-use tars_app::events::{OnParentComplete, OperationExecutionMode, OperationStatus};
 use tars_app::material::{load, load_with_media};
 use tars_app::media::{MAX_IMAGE_BYTES, MediaError, prepare_image_from_path};
 use tars_app::permission::PermissionMode;
@@ -277,8 +275,10 @@ fn sse_answer_body(provider: Provider, text: &str) -> String {
 }
 
 fn sse_tool_call_body(provider: Provider, name: &str, arguments: &Value, index: usize) -> String {
+    static NEXT_CALL_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = NEXT_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
     let args_str = arguments.to_string();
-    let call_id = format!("provider-call-{index}");
+    let call_id = format!("provider-call-{index}-{seq}");
     match provider {
         Provider::OpenAiChat => {
             let delta = json!({
@@ -1392,37 +1392,49 @@ async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
             .await
             .unwrap();
 
-        // Reopen persistent session and message the same reusable child agent.
+        // Reopen persistent session and message the same reusable child agent via collaboration tool.
+        let reopen_fixture = WireFixture::new(
+            provider,
+            vec![
+                WireReply::ToolCall {
+                    name: "message_agent".into(),
+                    arguments: json!({
+                        "agent_id": child_id,
+                        "prompt": "confirm chart.png is still visible",
+                        "timeout_secs": 15,
+                        "max_rounds": 2,
+                    }),
+                },
+                WireReply::Answer("parent dispatched follow-up"),
+                WireReply::Answer("parent confirmed reopened child"),
+            ],
+        );
         let reopened = host.open(session_id.clone()).await.unwrap();
-        let outcome = reopened
-            .message_agent(MessageAgentRequest {
-                caller_agent_id: session_id.as_str().to_owned(),
-                caller_operation_id: None,
-                source_block_id: None,
-                target_agent_id: child_id.clone(),
-                prompt: "confirm chart.png is still visible".into(),
-                execution_mode: OperationExecutionMode::Sync,
-                on_parent_complete: OnParentComplete::Continue,
-                timeout_secs: Some(15),
-                max_rounds: Some(2),
-                coalesce_key: None,
-            })
-            .await
+        let mut switched_def = reopened.definition();
+        switched_def.endpoint = Some(reopen_fixture.endpoint.clone());
+        reopened
+            .switch_model(ModelSwitchTarget::from_definition(None, &switched_def))
             .unwrap();
-        match outcome {
-            SpawnAgentOutcome::Completed(op) => {
-                assert_eq!(
-                    op.status,
-                    OperationStatus::Completed,
-                    "{name}: {:?}",
-                    op.error
-                );
-            }
-            SpawnAgentOutcome::Background(_) => panic!("expected sync completion"),
-        }
+        reopened.wait_saved().await.unwrap();
+        let w2 = reopened
+            .submit(SubmitRequest {
+                request_key: format!("rf04-p2-{name}"),
+                blocks: vec![text_input("ask child to confirm chart.png")],
+            })
+            .unwrap()
+            .work;
+        let obs2 = reopened.wait(&w2, Duration::from_secs(20)).await.unwrap();
+        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
+        reopened.wait_settled_after(&w2).await.unwrap();
+        reopened.wait_saved().await.unwrap();
 
         let child_bodies = child_fixture.bodies();
-        assert_eq!(child_bodies.len(), 3, "{name}");
+        assert_eq!(
+            child_bodies.len(),
+            3,
+            "{name}: obs2={obs2:?} reopen_bodies={:?}",
+            reopen_fixture.bodies()
+        );
         assert_eq!(
             extract_tool_result_image_bytes(provider, &child_bodies[1]),
             vec![("image/png".to_owned(), chart_png.clone())],

@@ -23,7 +23,7 @@ pub(super) use restore::RestoredOperations;
 pub(super) use state::SessionCoordinator;
 pub use types::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
-    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,
+    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 
 #[cfg(all(test, unix))]

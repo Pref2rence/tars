@@ -1,6 +1,7 @@
+use super::super::coordinator::CoordinatorError;
+#[cfg(any(test, feature = "test-support"))]
 use super::super::coordinator::{
-    CoordinatorError, MessageAgentRequest, OperationOutcome, ReadAgentResult, SpawnAgentOutcome,
-    SpawnAgentRequest,
+    MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 use super::super::repair::RepairMode;
 use super::super::types::*;
@@ -44,22 +45,36 @@ impl ManagedSession {
     }
 
     /// Spawn a new narrowed child agent and admit its initial operation.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn spawn_agent(
         &self,
         request: SpawnAgentRequest,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.coordinator()?.spawn_agent_operation(request).await
     }
 
     /// Send follow-up instructions to an existing `Reusable` idle agent.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn message_agent(
         &self,
         request: MessageAgentRequest,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.coordinator()?.message_agent_operation(request).await
     }
 
+    /// Await terminal settlement of `operation_id` and return its archived [`OperationOutcome`].
+    #[cfg(test)]
+    pub(crate) async fn wait_agent_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<OperationOutcome, CoordinatorError> {
+        self.coordinator()?
+            .wait_operation_outcome(operation_id)
+            .await
+    }
+
     /// Read-only paginated output slice for a fixed `operation_id`.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn read_agent(
         &self,
         operation_id: &str,
@@ -72,6 +87,7 @@ impl ManagedSession {
     }
 
     /// Cooperatively cancel `operation_id` (and all active descendants) and await settlement.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_agent(
         &self,
         operation_id: &str,

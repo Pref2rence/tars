@@ -12,8 +12,7 @@ use crate::store::StoreError;
 use std::sync::Arc;
 use std::time::Duration;
 pub use tars_execution::collaboration::{
-    MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome,
-    SpawnAgentRequest,
+    MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 
 pub use tars_kernel::definition::{

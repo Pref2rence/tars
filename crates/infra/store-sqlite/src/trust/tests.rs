@@ -41,8 +41,8 @@ fn trust_record_roundtrip_persists_in_sqlite_without_touching_session_listing() 
         Some(content.to_owned())
     );
 
-    // SessionStore::list() must stay empty when only workspace_trust rows exist.
-    assert!(store.list().unwrap().is_empty());
+    // SessionStore::list_summaries() must stay empty when only workspace_trust rows exist.
+    assert!(store.list_summaries().unwrap().is_empty());
 }
 
 #[cfg(unix)]

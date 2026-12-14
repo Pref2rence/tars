@@ -1,8 +1,6 @@
 use super::support::*;
 use crate::definition::ChildNarrowingRequest;
-use crate::events::{
-    AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus, SessionEvent,
-};
+use crate::events::{AgentInteraction, OnParentComplete, OperationStatus, SessionEvent};
 
 fn fail_at(stage_to_fail: CommitStage) -> FaultHook {
     Arc::new(move |stage| {
@@ -25,7 +23,6 @@ fn child_request(id: &str) -> SpawnAgentRequest {
         prompt: "one child run".into(),
         narrowing: ChildNarrowingRequest::default(),
         interaction: AgentInteraction::SingleWork,
-        execution_mode: OperationExecutionMode::Sync,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: None,
         max_rounds: None,
@@ -85,27 +82,32 @@ async fn sc05_concurrent_sync_replay_releases_writer_and_cancel_leaves_original_
         }
     })
     .await;
-    gate.release();
     replay_queued.expect("replay did not reach the writer gate");
-    tokio::time::timeout(Duration::from_secs(5), child_entered.notified())
-        .await
-        .expect("sync replay blocked the original's writer");
 
+    // Cancelling the queued replay waiter while admission is gated leaves the original running
+    // and never poisons the writer or duplicates the operation.
     replay_cancel.cancel();
     assert!(matches!(
         replay.await.unwrap(),
         Err(CoordinatorError::Cancelled)
     ));
+    gate.release();
+    let original_rec = original.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), child_entered.notified())
+        .await
+        .expect("cancelled replay blocked the original's writer");
+
     finish_child.notify_one();
-    let SpawnAgentOutcome::Completed(original) = original.await.unwrap().unwrap() else {
-        panic!("expected the original operation outcome");
-    };
-    let SpawnAgentOutcome::Completed(replayed) = session.spawn_agent(admission).await.unwrap()
-    else {
-        panic!("expected an operation replay");
-    };
-    assert_eq!(original.status, OperationStatus::Completed);
-    assert_eq!(replayed.operation_id, original.operation_id);
+    let original_out = session
+        .wait_agent_operation(&original_rec.operation_id)
+        .await
+        .unwrap();
+    let replayed = session.spawn_agent(admission).await.unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(original_out.status, OperationStatus::Completed);
+    assert_eq!(replayed.operation_id, original_out.operation_id);
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
     assert_eq!(child_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         host.inner
@@ -295,22 +297,22 @@ async fn sc05_lost_admission_reply_confirms_same_child_and_source_replay_creates
         }
     })));
     let admission = child_request(id);
-    let SpawnAgentOutcome::Completed(result) =
-        session.spawn_agent(admission.clone()).await.unwrap()
-    else {
-        panic!("expected completed operation");
-    };
-    let SpawnAgentOutcome::Completed(replay) = session.spawn_agent(admission).await.unwrap() else {
-        panic!("expected replayed completed operation");
-    };
+    let first_rec = session.spawn_agent(admission.clone()).await.unwrap();
+    let result = session
+        .wait_agent_operation(&first_rec.operation_id)
+        .await
+        .unwrap();
+    let replay = session.spawn_agent(admission).await.unwrap();
+    assert!(replay.replayed);
     assert_eq!(result.operation_id, replay.operation_id);
     assert_eq!(result.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(store.list_child_agents(id).unwrap().len(), 1);
     assert_eq!(store.list_operations(id).unwrap().len(), 1);
     assert_eq!(child_calls.load(Ordering::SeqCst), 1);
     assert!(matches!(
         session.wait_saved().await.unwrap(),
-        SaveStatus::Saved { revision: 3, .. }
+        SaveStatus::Saved { revision: 4, .. }
     ));
     host.close(&target, ClosePolicy::Save).await.unwrap();
 }
@@ -368,10 +370,8 @@ async fn sc06_unconfirmed_admission_stays_blocked_then_settles_without_executing
     assert!(matches!(&*events.try_recv().unwrap(),
         SessionEvent::OperationStateChanged { operation_id, status: OperationStatus::Interrupted, .. }
         if *operation_id == pending.operation_id));
-    let SpawnAgentOutcome::Completed(replayed) = session.spawn_agent(admission).await.unwrap()
-    else {
-        panic!("expected interrupted operation replay");
-    };
+    let replayed = session.spawn_agent(admission).await.unwrap();
+    assert!(replayed.replayed);
     assert_eq!(replayed.operation_id, pending.operation_id);
     assert_eq!(replayed.status, OperationStatus::Interrupted);
     assert_eq!(child_calls.load(Ordering::SeqCst), 0);

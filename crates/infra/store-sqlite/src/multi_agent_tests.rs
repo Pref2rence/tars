@@ -6,7 +6,7 @@ use std::{io, sync::Arc};
 use tars_execution::events::{
     AgentInteraction, EventDeliveryState, EventPriority, EventSourceKind,
     MAX_OPERATION_INPUT_BYTES, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent, OnParentComplete,
-    OperationExecutionMode, OperationStatus, TASK_NOTIFICATION_SOURCE, WakePolicy,
+    OperationStatus, TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
 use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 use uuid::Uuid;
@@ -164,7 +164,6 @@ fn admit_operation_creates_agent_and_enforces_source_block_dedup_including_null_
         parent_agent_id: Some(session_id.clone()),
         source_block_id: Some("block-root-1".into()),
         dedup_fingerprint: Some("fp-alpha".into()),
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 1,
         input_json: "{\"prompt\":\"inspect\"}".into(),
@@ -246,7 +245,6 @@ fn reopen_projection_omits_only_terminal_result_text() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -298,7 +296,6 @@ fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -321,7 +318,6 @@ fn transition_operation_running_succeeds_once_and_rejects_cancelled_creating() {
             parent_agent_id: Some(child_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Sync,
             on_parent_complete: OnParentComplete::Cancel,
             depth: 2,
             input_json: "{}".into(),
@@ -383,7 +379,6 @@ fn commit_outbox_is_atomic_monotonic_and_rolls_back_on_fault_hook() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -613,7 +608,6 @@ fn reopen_downgrade_and_cancel_wake_suppression_update_expected_rows() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -772,7 +766,6 @@ fn idempotent_retry_and_conflict_on_confirm_and_reply_faults_for_admit_and_outbo
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{\"task\":\"scan\"}".into(),
@@ -908,7 +901,6 @@ fn pending_commit_blocks_cross_mode_writes_until_resolved() {
         parent_agent_id: Some(session_id.clone()),
         source_block_id: None,
         dedup_fingerprint: None,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 1,
         input_json: "{}".into(),
@@ -985,7 +977,6 @@ fn outbox_rejects_cross_agent_or_missing_event_ids() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -1140,7 +1131,6 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
             parent_agent_id: Some(other_session_id),
             source_block_id: None,
             dedup_fingerprint: None,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -1159,7 +1149,6 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
         parent_agent_id: None,
         source_block_id: None,
         dedup_fingerprint: None,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 2,
         input_json: "{}".into(),
@@ -1180,7 +1169,6 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
         parent_agent_id: Some(Uuid::now_v7().to_string()),
         source_block_id: None,
         dedup_fingerprint: None,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 1,
         input_json: "{}".into(),
@@ -1203,7 +1191,6 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
         parent_agent_id: Some(session_id.clone()),
         source_block_id: None,
         dedup_fingerprint: None,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 1,
         input_json: "{}".into(),
@@ -1223,7 +1210,6 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
         parent_agent_id: Some(session_id.clone()),
         source_block_id: None,
         dedup_fingerprint: None,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         depth: 1,
         input_json: "{}".into(),
@@ -1275,7 +1261,6 @@ fn reopened_writer_retries_late_terminal_outbox_with_same_or_newer_timestamp() {
                 parent_agent_id: Some(session_id.clone()),
                 source_block_id: None,
                 dedup_fingerprint: None,
-                execution_mode: OperationExecutionMode::Background,
                 on_parent_complete: OnParentComplete::Continue,
                 depth: 1,
                 input_json: "{}".into(),
@@ -1818,6 +1803,125 @@ fn saved_child_summaries_exclude_history_media_and_spilled_references() {
         vec![],
         vec![(key, Arc::from(&b"invalid"[..]))]
     ));
+}
+
+#[test]
+fn legacy_sync_operation_rows_decode_replay_and_invalid_execution_mode_fails_closed() {
+    let (_dir, store, session_id, writer) = setup_session();
+    let child_id = Uuid::now_v7().to_string();
+    let sync_op_id = Uuid::now_v7().to_string();
+    let def = definition();
+
+    writer
+        .admit_operation(&AdmitOperationRequest {
+            commit_id: Uuid::now_v7().to_string(),
+            operation_id: sync_op_id.clone(),
+            target_agent_id: child_id.clone(),
+            parent_operation_id: None,
+            parent_agent_id: Some(session_id.clone()),
+            source_block_id: Some("legacy-sync-block".into()),
+            dedup_fingerprint: Some("fp-legacy-sync".into()),
+            on_parent_complete: OnParentComplete::Continue,
+            depth: 1,
+            input_json: "{\"prompt\":\"legacy sync\"}".into(),
+            created_at_ms: 2_000,
+            new_agent: Some(new_agent_row(&child_id, "legacy-worker", &def)),
+        })
+        .unwrap();
+
+    // Simulate a historical SQLite v9 row saved with execution_mode = 'sync'.
+    let conn = schema::open_read_write(store.db_path()).unwrap();
+    conn.execute(
+        "UPDATE operations
+         SET execution_mode = 'sync',
+             status = 'completed',
+             result_text = 'legacy sync output',
+             result_bytes = 18,
+             finished_at_ms = 2500
+         WHERE session_id = ?1 AND operation_id = ?2",
+        params![&session_id, &sync_op_id],
+    )
+    .unwrap();
+
+    // Read, list, reopen scan, read_agent_page, and source-block dedup replay all succeed.
+    let decoded = store
+        .read_operation(&session_id, &sync_op_id)
+        .unwrap()
+        .expect("legacy sync row");
+    assert_eq!(decoded.status, OperationStatus::Completed);
+    assert_eq!(decoded.result_text.as_deref(), Some("legacy sync output"));
+    assert_eq!(store.list_operations(&session_id).unwrap().len(), 1);
+
+    let page = store
+        .read_agent_output_page(&session_id, &sync_op_id, 0, 64)
+        .unwrap()
+        .expect("page");
+    assert_eq!(page.page.content, "legacy sync output");
+
+    let mut visited = Vec::new();
+    store
+        .visit_operations_for_reopen(&session_id, |row| visited.push(row.operation_id))
+        .unwrap();
+    assert_eq!(visited, vec![sync_op_id.clone()]);
+
+    let replay = writer
+        .admit_operation(&AdmitOperationRequest {
+            commit_id: Uuid::now_v7().to_string(),
+            operation_id: Uuid::now_v7().to_string(),
+            target_agent_id: child_id.clone(),
+            parent_operation_id: None,
+            parent_agent_id: Some(session_id.clone()),
+            source_block_id: Some("legacy-sync-block".into()),
+            dedup_fingerprint: Some("fp-legacy-sync".into()),
+            on_parent_complete: OnParentComplete::Continue,
+            depth: 1,
+            input_json: "{\"prompt\":\"legacy sync\"}".into(),
+            created_at_ms: 3_000,
+            new_agent: None,
+        })
+        .unwrap();
+    assert_eq!(replay, AdmitOperationOutcome::Replayed(decoded));
+
+    // Counterexample 1: SQLite DDL CHECK constraint rejects arbitrary execution_mode strings.
+    assert!(
+        conn.execute(
+            "UPDATE operations SET execution_mode = 'bogus' WHERE session_id = ?1 AND operation_id = ?2",
+            params![&session_id, &sync_op_id],
+        )
+        .is_err()
+    );
+
+    // Counterexample 2: Even if a corrupt DB bypassed SQLite CHECK constraints, the anti-corruption
+    // decoder rejects unknown execution_mode strings fail-closed with StoreError::InvalidDatabase.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE operations SET execution_mode = 'bogus' WHERE session_id = ?1 AND operation_id = ?2",
+        params![&session_id, &sync_op_id],
+    )
+    .unwrap();
+    drop(conn);
+
+    for err in [
+        store.read_operation(&session_id, &sync_op_id).unwrap_err(),
+        store.list_operations(&session_id).unwrap_err(),
+        store
+            .read_agent_output_page(&session_id, &sync_op_id, 0, 64)
+            .unwrap_err(),
+        store
+            .visit_operations_for_reopen(&session_id, |_| {})
+            .unwrap_err(),
+    ] {
+        match err {
+            StoreError::InvalidDatabase(msg) => {
+                assert!(
+                    msg.contains("unknown operation execution mode: 'bogus'"),
+                    "unexpected message: {msg}"
+                );
+            }
+            other => panic!("expected StoreError::InvalidDatabase, got {other:?}"),
+        }
+    }
 }
 
 mod operation_replace;

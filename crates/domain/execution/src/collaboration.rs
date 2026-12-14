@@ -10,7 +10,7 @@ mod tools;
 
 pub use backend::{
     CallerSpawnContext, CollaborationBackend, CollaborationError, MessageAgentRequest,
-    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,
+    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 pub use definitions::{
     CANCEL_AGENT_TOOL_NAME, MESSAGE_AGENT_TOOL_NAME, READ_AGENT_TOOL_NAME, SPAWN_AGENT_TOOL_NAME,

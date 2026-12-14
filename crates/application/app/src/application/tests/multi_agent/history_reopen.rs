@@ -17,31 +17,37 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
     session.wait_saved().await.unwrap();
     session.set_coordinator_config(CoordinatorConfig {
         max_delegation_depth: 4,
+        max_auto_wakeups: 0,
         ..Default::default()
     });
     let target = session.target();
     let mut first = spawn_req(&entry_id(&session), "first", "a");
-    first.execution_mode = OperationExecutionMode::Sync;
     first.source_block_id = Some("same".into());
-    let SpawnAgentOutcome::Completed(a) = session.spawn_agent(first.clone()).await.unwrap() else {
-        panic!()
-    };
+    let a_rec = session.spawn_agent(first.clone()).await.unwrap();
+    let a = session
+        .wait_agent_operation(&a_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(a.status, OperationStatus::Completed);
     let mut nested = spawn_req(&a.agent_id, "second", "b");
     nested.caller_operation_id = Some(a.operation_id.clone());
-    nested.execution_mode = OperationExecutionMode::Sync;
     nested.source_block_id = Some("same".into());
-    let SpawnAgentOutcome::Completed(b) = session.spawn_agent(nested.clone()).await.unwrap() else {
-        panic!()
-    };
+    let b_rec = session.spawn_agent(nested.clone()).await.unwrap();
+    let b = session
+        .wait_agent_operation(&b_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(b.status, OperationStatus::Completed);
     let mut sibling = nested.clone();
     sibling.name = "sibling".into();
     sibling.source_block_id = Some("other".into());
-    let SpawnAgentOutcome::Completed(c) = session.spawn_agent(sibling).await.unwrap() else {
-        panic!()
-    };
+    let c_rec = session.spawn_agent(sibling).await.unwrap();
+    let c = session
+        .wait_agent_operation(&c_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(c.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     host.close(&target, ClosePolicy::Save).await.unwrap();
     let calls = gateway.calls.load(Ordering::SeqCst);
     let entered = Arc::new(Notify::new());
@@ -78,12 +84,14 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
     ));
     assert_eq!(coord.resident_operation_count(), 2);
     for (request, expected) in [(nested.clone(), &b), (first, &a)] {
-        let SpawnAgentOutcome::Completed(replay) = reopened.spawn_agent(request).await.unwrap()
-        else {
-            panic!()
-        };
+        let replay = reopened.spawn_agent(request).await.unwrap();
+        assert!(replay.replayed);
         assert_eq!(replay.operation_id, expected.operation_id);
-        assert_eq!(replay.result_text, expected.result_text);
+        let replay_out = reopened
+            .wait_agent_operation(&replay.operation_id)
+            .await
+            .unwrap();
+        assert_eq!(replay_out.result_text, expected.result_text);
     }
     nested.prompt = "different".into();
     assert!(matches!(reopened.spawn_agent(nested).await,
@@ -92,9 +100,7 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
     // A new live grandchild must remain reachable through the restored parent.
     let mut live = spawn_req(&b.agent_id, "live", "hold");
     live.caller_operation_id = Some(b.operation_id.clone());
-    let SpawnAgentOutcome::Background(receipt) = reopened.spawn_agent(live).await.unwrap() else {
-        panic!()
-    };
+    let receipt = reopened.spawn_agent(live).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();
@@ -141,7 +147,11 @@ async fn idle_child_context_reopen_scenario(before_first_open: impl FnOnce(&std:
     let root = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(root.path().into()));
     let gateway = ScriptedGateway::simple("child response");
-    host.set_test_gateway(Some(gateway.clone()));
+    host.set_test_gateway(Some(ScriptedGateway::simple("root ok")));
+    host.set_test_agent_gateway(Some(Arc::new({
+        let gw = gateway.clone();
+        move |_, _| Some(gw.clone())
+    })));
     let session = host
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
@@ -150,12 +160,15 @@ async fn idle_child_context_reopen_scenario(before_first_open: impl FnOnce(&std:
     let target = session.target();
     let main = entry_id(&session);
     let mut request = spawn_req(&main, "idle", "first");
-    request.execution_mode = OperationExecutionMode::Sync;
     request.interaction = AgentInteraction::Reusable;
-    let SpawnAgentOutcome::Completed(child) = session.spawn_agent(request).await.unwrap() else {
-        panic!()
-    };
+    let child_rec = session.spawn_agent(request).await.unwrap();
+    let child = session
+        .wait_agent_operation(&child_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(child.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
     let id = child.agent_id;
     let expected = session.read_agent_materials(&id).unwrap().context;
     host.close(&target, ClosePolicy::Save).await.unwrap();
@@ -206,14 +219,16 @@ async fn idle_child_context_reopen_scenario(before_first_open: impl FnOnce(&std:
         .await
         .unwrap();
     let session = open().await.unwrap();
-    let SpawnAgentOutcome::Completed(result) = session
+    let rec2 = session
         .message_agent(msg_req(&main, &id, "again"))
         .await
-        .unwrap()
-    else {
-        panic!()
-    };
+        .unwrap();
+    let result = session
+        .wait_agent_operation(&rec2.operation_id)
+        .await
+        .unwrap();
     assert_eq!(result.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(gateway.calls.load(Ordering::SeqCst), 2);
     assert!(
         session
@@ -746,10 +761,13 @@ async fn outbox_settle_blocks_on_corrupt_archived_media_and_recovers_on_retry_sa
     )
     .unwrap();
 
-    let mut req = msg_req(&entry_id(&reopened), &child, "follow up");
-    req.execution_mode = OperationExecutionMode::Sync;
-    let outcome = reopened.message_agent(req).await.unwrap();
-    assert!(matches!(outcome, SpawnAgentOutcome::Completed(_)));
+    let req = msg_req(&entry_id(&reopened), &child, "follow up");
+    let rec = reopened.message_agent(req).await.unwrap();
+    let out = reopened
+        .wait_agent_operation(&rec.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out.status, OperationStatus::Completed);
 
     // Instead of swallowing `CorruptMedia` via `.ok().unwrap_or_default()`, outbox settlement enters SaveBlocked.
     let blocked = reopened.wait_saved().await;

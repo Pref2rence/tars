@@ -34,15 +34,6 @@ fn enum_roundtrips_and_status_predicates() {
             interaction
         );
     }
-    for mode in [
-        OperationExecutionMode::Sync,
-        OperationExecutionMode::Background,
-    ] {
-        assert_eq!(
-            mode.as_str().parse::<OperationExecutionMode>().unwrap(),
-            mode
-        );
-    }
     for policy in [OnParentComplete::Continue, OnParentComplete::Cancel] {
         assert_eq!(policy.as_str().parse::<OnParentComplete>().unwrap(), policy);
     }

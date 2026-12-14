@@ -1,8 +1,6 @@
 //! Hexagonal port and pure request/outcome DTOs for multi-agent collaboration tools.
 
-use crate::events::{
-    AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus, Utf8PageSlice,
-};
+use crate::events::{AgentInteraction, OnParentComplete, OperationStatus, Utf8PageSlice};
 use async_trait::async_trait;
 use causa::kernel::CancellationToken;
 use std::collections::BTreeMap;
@@ -33,8 +31,6 @@ pub struct SpawnAgentRequest {
     pub narrowing: ChildNarrowingRequest,
     /// Interaction lifetime policy (`SingleWork` or `Reusable`).
     pub interaction: AgentInteraction,
-    /// Whether the caller awaits completion (`Sync`) or returns immediately (`Background`).
-    pub execution_mode: OperationExecutionMode,
     /// Policy applied to this operation if its parent completes normally.
     pub on_parent_complete: OnParentComplete,
     /// Optional operation timeout override in seconds (`<= parent` when parent sets one).
@@ -58,8 +54,6 @@ pub struct MessageAgentRequest {
     pub target_agent_id: String,
     /// Follow-up prompt to submit to the target agent.
     pub prompt: String,
-    /// Whether the caller awaits completion (`Sync`) or returns immediately (`Background`).
-    pub execution_mode: OperationExecutionMode,
     /// Policy applied to this operation if its parent completes normally.
     pub on_parent_complete: OnParentComplete,
     /// Optional operation timeout override in seconds (`<= parent` and `<= target` bounds).
@@ -70,7 +64,7 @@ pub struct MessageAgentRequest {
     pub coalesce_key: Option<String>,
 }
 
-/// Immediate admission receipt returned for background operations.
+/// Immediate admission receipt returned when spawning or messaging a child agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationReceipt {
     /// Canonical identifier of the target agent executing the operation.
@@ -98,15 +92,6 @@ pub struct OperationOutcome {
     pub result_bytes: usize,
     /// Optional error message when the operation did not complete normally.
     pub error: Option<String>,
-}
-
-/// Result returned when spawning or messaging a child agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpawnAgentOutcome {
-    /// Returned immediately for `OperationExecutionMode::Background`.
-    Background(OperationReceipt),
-    /// Returned after operation settlement for `OperationExecutionMode::Sync`.
-    Completed(OperationOutcome),
 }
 
 /// Read-only paginated output view returned by `read_agent`.
@@ -173,14 +158,14 @@ pub trait CollaborationBackend: Send + Sync {
         &self,
         req: SpawnAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, CollaborationError>;
+    ) -> Result<OperationReceipt, CollaborationError>;
 
     /// Deliver follow-up instructions to an existing `Reusable` child agent.
     async fn message_agent(
         &self,
         req: MessageAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, CollaborationError>;
+    ) -> Result<OperationReceipt, CollaborationError>;
 
     /// Read one UTF-8-aligned page of an operation's archived output.
     async fn read_agent(

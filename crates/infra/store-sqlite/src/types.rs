@@ -3,8 +3,7 @@
 use std::path::PathBuf;
 use tars_context::media::ManagedMediaBlob;
 use tars_execution::events::{
-    AgentInteraction, NewInboxEvent, OnParentComplete, OperationExecutionMode, OperationStatus,
-    Utf8PageSlice,
+    AgentInteraction, NewInboxEvent, OnParentComplete, OperationStatus, Utf8PageSlice,
 };
 
 /// Maximum number of prompt history entries retained across all workspaces.
@@ -86,8 +85,6 @@ pub struct StoredOperationRow {
     pub source_block_id: Option<String>,
     /// Normalized parameter fingerprint for idempotent replay detection.
     pub dedup_fingerprint: Option<String>,
-    /// Synchronous vs background execution mode.
-    pub execution_mode: OperationExecutionMode,
     /// Disposition requested when the parent finishes or cancels.
     pub on_parent_complete: OnParentComplete,
     /// Delegation nesting depth from the session entry agent (`0`).
@@ -125,8 +122,6 @@ pub struct AdmitOperationRequest {
     pub source_block_id: Option<String>,
     /// Normalized request fingerprint used to detect conflicting replays.
     pub dedup_fingerprint: Option<String>,
-    /// Sync vs background execution mode.
-    pub execution_mode: OperationExecutionMode,
     /// Disposition upon parent completion.
     pub on_parent_complete: OnParentComplete,
     /// Delegation nesting depth.

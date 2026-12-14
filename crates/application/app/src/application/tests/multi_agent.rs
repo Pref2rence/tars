@@ -1,14 +1,12 @@
 use super::support::*;
 use crate::application::agent::{AgentMaterialVersion, AgentRepairPlan};
 use crate::application::{
-    CoordinatorConfig, CoordinatorError, MessageAgentRequest, RepairMode, SpawnAgentOutcome,
-    SpawnAgentRequest,
+    CoordinatorConfig, CoordinatorError, MessageAgentRequest, RepairMode, SpawnAgentRequest,
 };
 use crate::definition::{ChildNarrowingRequest, WorkspaceTool};
 use crate::events::{
     AgentInteraction, EventPriority, EventSourceKind, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent,
-    OnParentComplete, OperationExecutionMode, OperationStatus, SessionEvent,
-    TASK_NOTIFICATION_SOURCE, WakePolicy,
+    OnParentComplete, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
 use crate::permission::{ApprovalDecision, ApprovalSubject};
 use crate::policy::PermissionMode;
@@ -208,7 +206,6 @@ fn spawn_req(caller_agent_id: &str, name: &str, prompt: &str) -> SpawnAgentReque
         prompt: prompt.to_owned(),
         narrowing: ChildNarrowingRequest::default(),
         interaction: AgentInteraction::SingleWork,
-        execution_mode: OperationExecutionMode::Background,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: None,
         max_rounds: None,
@@ -223,7 +220,6 @@ fn msg_req(caller_agent_id: &str, target_agent_id: &str, prompt: &str) -> Messag
         source_block_id: None,
         target_agent_id: target_agent_id.to_owned(),
         prompt: prompt.to_owned(),
-        execution_mode: OperationExecutionMode::Sync,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: None,
         max_rounds: None,
@@ -292,20 +288,14 @@ async fn concurrent_agents_b_and_c_run_in_parallel_and_b_commits_while_c_runs() 
         .unwrap();
     let root_id = entry_id(&session);
 
-    let SpawnAgentOutcome::Background(b_rec) = session
+    let b_rec = session
         .spawn_agent(spawn_req(&root_id, "agent-b", "work b"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background receipt");
-    };
-    let SpawnAgentOutcome::Background(c_rec) = session
+        .unwrap();
+    let c_rec = session
         .spawn_agent(spawn_req(&root_id, "agent-c", "work c"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background receipt");
-    };
+        .unwrap();
 
     // Both B and C reach the shared Barrier simultaneously -> true parallel execution!
     tokio::time::timeout(Duration::from_secs(5), b_entered.notified())
@@ -426,44 +416,35 @@ async fn sync_and_background_share_path_with_parallel_sync_and_suppress_wake() {
         .unwrap();
     let root_id = entry_id(&session);
 
-    let mut r1 = spawn_req(&root_id, "sync-1", "p1");
-    r1.execution_mode = OperationExecutionMode::Sync;
-    let mut r2 = spawn_req(&root_id, "sync-2", "p2");
-    r2.execution_mode = OperationExecutionMode::Sync;
+    let r1 = spawn_req(&root_id, "sync-1", "p1");
+    let r2 = spawn_req(&root_id, "sync-2", "p2");
 
     let (out1, out2) = tokio::join!(session.spawn_agent(r1), session.spawn_agent(r2));
-    let SpawnAgentOutcome::Completed(c1) = out1.unwrap() else {
-        panic!("expected sync completed");
-    };
-    let SpawnAgentOutcome::Completed(c2) = out2.unwrap() else {
-        panic!("expected sync completed");
-    };
+    let rec1 = out1.unwrap();
+    let rec2 = out2.unwrap();
+    let (c1, c2) = tokio::join!(
+        session.wait_agent_operation(&rec1.operation_id),
+        session.wait_agent_operation(&rec2.operation_id),
+    );
+    let c1 = c1.unwrap();
+    let c2 = c2.unwrap();
     assert_eq!(c1.status, OperationStatus::Completed);
     assert_eq!(c1.result_text.as_deref(), Some("sync-1 ok"));
     assert_eq!(c2.status, OperationStatus::Completed);
     assert_eq!(c2.result_text.as_deref(), Some("sync-2 ok"));
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
+    let calls_after_fanout = main_gw.calls.load(Ordering::SeqCst);
+    assert!(calls_after_fanout >= 1);
 
-    // Sync operations must NOT emit inbox events or wake the parent.
-    let store = host.inner.store.as_ref().unwrap();
-    assert!(
-        store
-            .list_pending_inbox_events(&root_id, &root_id)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(main_gw.calls.load(Ordering::SeqCst), 0);
-
-    // Background returns immediately and wakes parent via agent_events.
-    let SpawnAgentOutcome::Background(bg_rec) = session
+    // Subsequent background spawn returns immediately and wakes parent via agent_events.
+    let bg_rec = session
         .spawn_agent(spawn_req(&root_id, "bg-1", "p3"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background");
-    };
+        .unwrap();
     assert!(bg_rec.status.is_active());
-    until(|| main_gw.calls.load(Ordering::SeqCst) == 1).await;
-    until(|| session.status().active_work.is_none()).await;
+    until(|| main_gw.calls.load(Ordering::SeqCst) > calls_after_fanout).await;
+    session.wait_settled().await.unwrap();
     session.wait_saved().await.unwrap();
 
     host.close(&session.target(), ClosePolicy::Save)
@@ -516,19 +497,11 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
     let mut r_held = spawn_req(&root_id, "reusable-held", "first");
     r_held.interaction = AgentInteraction::Reusable;
     r_held.source_block_id = Some("blk-held-1".into());
-    let SpawnAgentOutcome::Background(held_rec) =
-        session.spawn_agent(r_held.clone()).await.unwrap()
-    else {
-        panic!("expected background");
-    };
+    let held_rec = session.spawn_agent(r_held.clone()).await.unwrap();
     hold_entered.notified().await;
 
     // Slot is full (1/1) AND agent is busy, yet same (parent_op=None, source_block_id) replays!
-    let SpawnAgentOutcome::Background(replay_rec) =
-        session.spawn_agent(r_held.clone()).await.unwrap()
-    else {
-        panic!("expected replayed background");
-    };
+    let replay_rec = session.spawn_agent(r_held.clone()).await.unwrap();
     assert!(replay_rec.replayed);
     assert_eq!(replay_rec.operation_id, held_rec.operation_id);
 
@@ -571,31 +544,32 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
     // Sequential message_agent to Reusable agent succeeds!
     let mut m_seq = msg_req(&root_id, &held_rec.agent_id, "follow-up");
     m_seq.source_block_id = Some("blk-msg-1".into());
-    let SpawnAgentOutcome::Completed(m_out) = session.message_agent(m_seq.clone()).await.unwrap()
-    else {
-        panic!("expected completed");
-    };
+    let m_rec = session.message_agent(m_seq.clone()).await.unwrap();
+    let m_out = session
+        .wait_agent_operation(&m_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(m_out.status, OperationStatus::Completed);
     assert_eq!(m_out.result_text.as_deref(), Some("next done"));
+    session.wait_settled().await.unwrap();
 
     // SingleWork agent rejects message_agent after its confirmed work, while replay still wins.
     let mut r_single = spawn_req(&root_id, "single-w", "only once");
-    r_single.execution_mode = OperationExecutionMode::Sync;
     r_single.source_block_id = Some("blk-single".into());
-    let SpawnAgentOutcome::Completed(s_out) = session.spawn_agent(r_single.clone()).await.unwrap()
-    else {
-        panic!("expected completed");
-    };
+    let s_rec = session.spawn_agent(r_single.clone()).await.unwrap();
+    let s_out = session
+        .wait_agent_operation(&s_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
     assert!(matches!(
         session
             .message_agent(msg_req(&root_id, &s_out.agent_id, "second"))
             .await,
         Err(CoordinatorError::NotReusable(_))
     ));
-    let SpawnAgentOutcome::Completed(s_replay) = session.spawn_agent(r_single).await.unwrap()
-    else {
-        panic!("expected sync replay");
-    };
+    let s_replay = session.spawn_agent(r_single).await.unwrap();
+    assert!(s_replay.replayed);
     assert_eq!(s_replay.operation_id, s_out.operation_id);
 
     // Self-call & depth exceeded & capability widening via message_agent.
@@ -608,13 +582,13 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
     // Spawn a narrowed read-only child and have it try to message_agent the wider reusable child -> CapabilityMismatch!
     // First allow depth=2 so depth doesn't reject before capability check, and test depth=1 rejection first.
     let mut narrow_caller_req = spawn_req(&root_id, "narrow-caller", "go");
-    narrow_caller_req.execution_mode = OperationExecutionMode::Sync;
     narrow_caller_req.narrowing.permission_mode = Some(PermissionMode::ReadOnly);
-    let SpawnAgentOutcome::Completed(narrow_out) =
-        session.spawn_agent(narrow_caller_req).await.unwrap()
-    else {
-        panic!("expected completed");
-    };
+    let narrow_rec = session.spawn_agent(narrow_caller_req).await.unwrap();
+    let narrow_out = session
+        .wait_agent_operation(&narrow_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
     // With max_delegation_depth=1, depth 2 is rejected!
     let mut depth2_msg = msg_req(&narrow_out.agent_id, &held_rec.agent_id, "escalate");
     depth2_msg.caller_operation_id = Some(narrow_out.operation_id.clone());
@@ -738,13 +712,10 @@ async fn mid_turn_injection_and_transactional_delivered_commit() {
     round1_entered.notified().await;
 
     // While parent is in Round 1, spawn background child and wait for it to finish & commit outbox.
-    let SpawnAgentOutcome::Background(child_rec) = session
+    let child_rec = session
         .spawn_agent(spawn_req(&root_id, "bg-child", "do bg"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background");
-    };
+        .unwrap();
     session.wait_background_tasks_settled().await;
 
     // Event must be `pending` in SQLite before parent commits!
@@ -1000,27 +971,33 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
     // Run B1 (long UTF-8) and B2 (modifies B's Context) on Reusable Agent B.
     let mut r_b1 = spawn_req(&root_id, "agent-b", "b1");
     r_b1.interaction = AgentInteraction::Reusable;
-    r_b1.execution_mode = OperationExecutionMode::Sync;
     r_b1.source_block_id = Some("reopen-b1".into());
-    let SpawnAgentOutcome::Completed(b1_out) = session.spawn_agent(r_b1.clone()).await.unwrap()
-    else {
-        panic!("expected completed");
-    };
-    let SpawnAgentOutcome::Completed(_b2_out) = session
+    let b1_rec = session.spawn_agent(r_b1.clone()).await.unwrap();
+    let b1_out = session
+        .wait_agent_operation(&b1_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
+    let b2_rec = session
         .message_agent(msg_req(&root_id, &b1_out.agent_id, "b2"))
         .await
-        .unwrap()
-    else {
-        panic!("expected completed");
-    };
+        .unwrap();
+    let _b2_out = session
+        .wait_agent_operation(&b2_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
 
     // Spawn Agent C too so we verify C still runs on reopen when B has missing credentials.
     let mut r_c = spawn_req(&root_id, "agent-c", "c1");
     r_c.interaction = AgentInteraction::Reusable;
-    r_c.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(c1_out) = session.spawn_agent(r_c).await.unwrap() else {
-        panic!("expected completed");
-    };
+    let c1_rec = session.spawn_agent(r_c).await.unwrap();
+    let c1_out = session
+        .wait_agent_operation(&c1_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
 
     let target = session.target();
     host.close(&target, ClosePolicy::Save).await.unwrap();
@@ -1043,7 +1020,6 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
                 parent_agent_id: Some(root_id.clone()),
                 source_block_id: None,
                 dedup_fingerprint: None,
-                execution_mode: OperationExecutionMode::Background,
                 on_parent_complete: OnParentComplete::Continue,
                 depth: 1,
                 input_json: "{}".into(),
@@ -1175,11 +1151,17 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
         reopened.spawn_agent(conflict).await,
         Err(CoordinatorError::DedupConflict { existing_operation_id }) if existing_operation_id == b1_out.operation_id
     ));
-    let SpawnAgentOutcome::Completed(replay) = reopened.spawn_agent(r_b1).await.unwrap() else {
-        panic!("expected stored replay");
-    };
+    let replay = reopened.spawn_agent(r_b1).await.unwrap();
+    assert!(replay.replayed);
     assert_eq!(replay.operation_id, b1_out.operation_id);
-    assert_eq!(replay.result_text.as_deref(), Some(multibyte_text.as_str()));
+    let replay_out = reopened
+        .wait_agent_operation(&replay.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        replay_out.result_text.as_deref(),
+        Some(multibyte_text.as_str())
+    );
     let restored = reopened.cancel_agent(&b1_out.operation_id).await.unwrap();
     assert_eq!(restored.status, OperationStatus::Completed);
     assert_eq!(restored.result_bytes, multibyte_text.len());
@@ -1190,13 +1172,14 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
 
     // 5. Missing credentials on Agent B fails B's execution without blocking Agent C or root!
     assert_eq!(coord.initialized_agent_count(), 2);
-    let SpawnAgentOutcome::Completed(b_fail) = reopened
+    let b_fail_rec = reopened
         .message_agent(msg_req(&root_id, &b1_out.agent_id, "should fail cred"))
         .await
-        .unwrap()
-    else {
-        panic!("expected sync outcome");
-    };
+        .unwrap();
+    let b_fail = reopened
+        .wait_agent_operation(&b_fail_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(b_fail.status, OperationStatus::Failed);
     assert!(
         !reopened
@@ -1205,16 +1188,18 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
             .executable
     );
 
-    let SpawnAgentOutcome::Completed(c_ok) = reopened
+    let c_ok_rec = reopened
         .message_agent(msg_req(&root_id, &c1_out.agent_id, "c runs fine"))
         .await
-        .unwrap()
-    else {
-        panic!("expected completed");
-    };
+        .unwrap();
+    let c_ok = reopened
+        .wait_agent_operation(&c_ok_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(c_ok.status, OperationStatus::Completed);
     assert_eq!(c_ok.result_text.as_deref(), Some("C reopened"));
     assert!(!coord.has_operation_runtime(&c_ok.operation_id));
+    reopened.wait_settled().await.unwrap();
 
     host2
         .close(&reopened.target(), ClosePolicy::Save)
@@ -1318,26 +1303,22 @@ async fn cancellation_cascade_on_parent_complete_close_cascade_and_future_drop()
     let root_id = entry_id(&session);
 
     // Part A: A -> B(completed) -> C(running). Cancelling A cascades through terminal B to cancel C!
-    let SpawnAgentOutcome::Background(a_rec) = session
+    let a_rec = session
         .spawn_agent(spawn_req(&root_id, "node-a", "a"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background");
-    };
+        .unwrap();
     let mut r_b = spawn_req(&a_rec.agent_id, "node-b", "b");
     r_b.caller_operation_id = Some(a_rec.operation_id.clone());
-    r_b.execution_mode = OperationExecutionMode::Sync;
-    let SpawnAgentOutcome::Completed(b_out) = session.spawn_agent(r_b).await.unwrap() else {
-        panic!("expected completed");
-    };
+    let b_rec = session.spawn_agent(r_b).await.unwrap();
+    let b_out = session
+        .wait_agent_operation(&b_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(b_out.status, OperationStatus::Completed);
 
     let mut r_c = spawn_req(&b_out.agent_id, "node-c", "c");
     r_c.caller_operation_id = Some(b_out.operation_id.clone());
-    let SpawnAgentOutcome::Background(c_rec) = session.spawn_agent(r_c).await.unwrap() else {
-        panic!("expected background");
-    };
+    let c_rec = session.spawn_agent(r_c).await.unwrap();
     c_entered.notified().await;
 
     let a_cancel_out = session.cancel_agent(&a_rec.operation_id).await.unwrap();
@@ -1378,18 +1359,12 @@ async fn cancellation_cascade_on_parent_complete_close_cascade_and_future_drop()
 
     let mut r_cancel_child = spawn_req(&root_id, "cancel-on-complete", "cc");
     r_cancel_child.on_parent_complete = OnParentComplete::Cancel;
-    let SpawnAgentOutcome::Background(cc_rec) = session.spawn_agent(r_cancel_child).await.unwrap()
-    else {
-        panic!("expected background");
-    };
+    let cc_rec = session.spawn_agent(r_cancel_child).await.unwrap();
     cancel_child_entered.notified().await;
 
     let mut r_cont_child = spawn_req(&root_id, "continue-on-complete", "cont");
     r_cont_child.on_parent_complete = OnParentComplete::Continue;
-    let SpawnAgentOutcome::Background(cont_rec) = session.spawn_agent(r_cont_child).await.unwrap()
-    else {
-        panic!("expected background");
-    };
+    let cont_rec = session.spawn_agent(r_cont_child).await.unwrap();
     continue_entered.notified().await;
 
     parent_release.notify_one();
@@ -1419,9 +1394,8 @@ async fn cancellation_cascade_on_parent_complete_close_cascade_and_future_drop()
             .is_some()
     );
 
-    // Part C: Dropping caller's `Sync` future does NOT orphan supervised task!
-    let mut r_drop = spawn_req(&root_id, "dropped-sync-child", "dropped-sync");
-    r_drop.execution_mode = OperationExecutionMode::Sync;
+    // Part C: Dropping caller's `spawn_agent` future does NOT orphan supervised task!
+    let r_drop = spawn_req(&root_id, "dropped-sync-child", "dropped-sync");
     {
         let mut fut = Box::pin(session.spawn_agent(r_drop));
         let _ = futures_util::poll!(&mut fut);
@@ -1499,18 +1473,20 @@ async fn cross_agent_repair_and_edit_isolation() {
         .unwrap();
     let root_id = entry_id(&session);
 
-    let SpawnAgentOutcome::Completed(b_out) = session
+    let b_rec = session
         .spawn_agent({
             let mut r = spawn_req(&root_id, "agent-b", "b");
             r.interaction = AgentInteraction::Reusable;
-            r.execution_mode = OperationExecutionMode::Sync;
             r
         })
         .await
-        .unwrap()
-    else {
-        panic!("expected completed");
-    };
+        .unwrap();
+    let b_out = session
+        .wait_agent_operation(&b_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
 
     let b_snap = session.read_agent_materials(&b_out.agent_id).unwrap();
     let a_snap = session.read_agent_materials(&root_id).unwrap();
@@ -1663,13 +1639,10 @@ async fn child_approval_carries_agent_origin_and_aborts_cleanly_on_cancel() {
     let mut approvals_rx = session.connect_approvals();
 
     // A) Child requests approval -> tagged with child's (agent_id, agent_name, operation_id), approve -> succeeds!
-    let SpawnAgentOutcome::Background(approve_rec) = session
+    let approve_rec = session
         .spawn_agent(spawn_req(&root_id, "writer-approve", "write it"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background");
-    };
+        .unwrap();
 
     let req1 = tokio::time::timeout(Duration::from_secs(5), approvals_rx.recv())
         .await
@@ -1697,13 +1670,10 @@ async fn child_approval_carries_agent_origin_and_aborts_cleanly_on_cancel() {
 
     // B) Cancel child while approval is pending -> aborts approval & settles Cancelled without writing file!
     until(|| session.status().active_work.is_none()).await;
-    let SpawnAgentOutcome::Background(cancel_rec) = session
+    let cancel_rec = session
         .spawn_agent(spawn_req(&root_id, "writer-cancel", "write never"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background");
-    };
+        .unwrap();
 
     let req2 = tokio::time::timeout(Duration::from_secs(5), approvals_rx.recv())
         .await
@@ -1763,13 +1733,10 @@ async fn save_blocked_recovery_both_root_first_and_outbox_first() {
         let root_id = entry_id(&session);
 
         // Start child in background and pause inside model invocation after `admit_operation`.
-        let SpawnAgentOutcome::Background(child_rec) = session
+        let child_rec = session
             .spawn_agent(spawn_req(&root_id, "order-a-child", "work-a"))
             .await
-            .unwrap()
-        else {
-            panic!("expected background");
-        };
+            .unwrap();
         child_entered.notified().await;
 
         // Fail the NEXT root Write commit once.
@@ -1872,13 +1839,10 @@ async fn save_blocked_recovery_both_root_first_and_outbox_first() {
         let w = session.submit(request("root-b-1")).unwrap();
         root_entered.notified().await;
 
-        let SpawnAgentOutcome::Background(child_rec) = session
+        let child_rec = session
             .spawn_agent(spawn_req(&root_id, "order-b-child", "work-b"))
             .await
-            .unwrap()
-        else {
-            panic!("expected background");
-        };
+            .unwrap();
         child_entered.notified().await;
 
         let outbox_fail_once = Arc::new(AtomicUsize::new(0));
@@ -1982,16 +1946,18 @@ async fn message_agent_enforces_max_rounds_and_rejects_timeout_widening() {
 
     let mut spawn = spawn_req(&root_id, "bounded-child", "boot");
     spawn.interaction = AgentInteraction::Reusable;
-    spawn.execution_mode = OperationExecutionMode::Sync;
     spawn.narrowing = ChildNarrowingRequest {
         work_timeout_secs: Some(5),
         max_model_rounds: Some(4),
         ..Default::default()
     };
-    let SpawnAgentOutcome::Completed(boot_out) = session.spawn_agent(spawn).await.unwrap() else {
-        panic!("expected completed");
-    };
+    let boot_rec = session.spawn_agent(spawn).await.unwrap();
+    let boot_out = session
+        .wait_agent_operation(&boot_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(boot_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
     assert_eq!(child_calls.load(Ordering::SeqCst), 1);
 
     // 1) timeout_secs (10) > target.work_timeout_secs (5) must fail even though root has None!
@@ -2001,7 +1967,6 @@ async fn message_agent_enforces_max_rounds_and_rejects_timeout_widening() {
         source_block_id: None,
         target_agent_id: boot_out.agent_id.clone(),
         prompt: "too long".into(),
-        execution_mode: OperationExecutionMode::Sync,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: Some(10),
         max_rounds: None,
@@ -2019,17 +1984,18 @@ async fn message_agent_enforces_max_rounds_and_rejects_timeout_widening() {
         source_block_id: None,
         target_agent_id: boot_out.agent_id,
         prompt: "read then stop".into(),
-        execution_mode: OperationExecutionMode::Sync,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: Some(5),
         max_rounds: Some(1),
         coalesce_key: None,
     };
-    let SpawnAgentOutcome::Completed(msg_out) = session.message_agent(bounded_req).await.unwrap()
-    else {
-        panic!("expected completed");
-    };
+    let msg_rec = session.message_agent(bounded_req).await.unwrap();
+    let msg_out = session
+        .wait_agent_operation(&msg_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(msg_out.status, OperationStatus::Failed);
+    session.wait_settled().await.unwrap();
     // Boot took 1 call, bounded message took ONLY 1 call (never reached round 2).
     assert_eq!(child_calls.load(Ordering::SeqCst), 2);
 
@@ -2148,13 +2114,10 @@ async fn managed_session_cancel_agent_operation_cancels_active_suppresses_wake_a
         "expected UnknownOperation, got {unknown:?}"
     );
 
-    let SpawnAgentOutcome::Background(rec) = session
+    let rec = session
         .spawn_agent(spawn_req(&root_id, "worker", "work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background spawn");
-    };
+        .unwrap();
     child_entered.notified().await;
 
     // First cancel_agent_operation returns Ok(true) and suppresses wakeup.
@@ -2363,13 +2326,10 @@ async fn child_agent_shares_skill_registry_gating_and_instruction_dirs() {
         finished(&session, &r.work).await;
         session.wait_saved().await.unwrap();
 
-        let SpawnAgentOutcome::Background(child) = session
+        let child = session
             .spawn_agent(spawn_req(&root_id, "worker", "inspect alpha skill"))
             .await
-            .unwrap()
-        else {
-            panic!("expected background child");
-        };
+            .unwrap();
         until(|| {
             session
                 .agent_snapshot(&child.agent_id)
@@ -2445,13 +2405,10 @@ async fn child_agent_shares_skill_registry_gating_and_instruction_dirs() {
             .unwrap();
         let root_id = entry_id(&session);
 
-        let SpawnAgentOutcome::Background(child) = session
+        let child = session
             .spawn_agent(spawn_req(&root_id, "disabled-worker", "check tools"))
             .await
-            .unwrap()
-        else {
-            panic!("expected background child");
-        };
+            .unwrap();
         until(|| {
             session
                 .agent_snapshot(&child.agent_id)
@@ -2557,4 +2514,99 @@ async fn root_agent_snapshot_reads_single_source_entry_unit() {
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dp01_legacy_sqlite_sync_rows_reopen_read_dedup_replay_and_reject_corrupt_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(dir.path().into()));
+    let root_gw = ScriptedGateway::simple("root ok");
+    let child_gw = ScriptedGateway::simple("legacy sync result");
+    host.set_test_gateway(Some(root_gw));
+    let child_calls = child_gw.calls.clone();
+    host.set_test_agent_gateway(Some(Arc::new(move |_, _| Some(child_gw.clone()))));
+
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    let root_id = entry_id(&session);
+    let mut req = spawn_req(&root_id, "legacy-sync-worker", "run legacy task");
+    req.source_block_id = Some("blk-legacy-sync".into());
+    let rec = session.spawn_agent(req.clone()).await.unwrap();
+    let out = session
+        .wait_agent_operation(&rec.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
+    let target = session.target();
+    let conv_id = target.conversation_id().clone();
+    host.close(&target, ClosePolicy::Save).await.unwrap();
+    assert_eq!(child_calls.load(Ordering::SeqCst), 1);
+
+    // Mutate persisted SQLite v9 row to historical `execution_mode = 'sync'` and add an in-flight
+    // `'sync'` row to verify reopen reconciliation, `read_agent`, and source-block dedup replay.
+    let stale_sync_op_id = uuid::Uuid::now_v7().to_string();
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("tars.db")).unwrap();
+        conn.execute(
+            "UPDATE operations SET execution_mode = 'sync' WHERE session_id = ?1 AND operation_id = ?2",
+            rusqlite::params![conv_id.as_str(), &rec.operation_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO operations (
+                operation_id, session_id, target_agent_id, parent_operation_id, parent_agent_id,
+                source_block_id, dedup_fingerprint, execution_mode, on_parent_complete,
+                depth, status, input_json, created_at_ms
+             ) VALUES (?1, ?2, ?3, NULL, ?2, NULL, NULL, 'sync', 'continue', 1, 'running', '{}', 5000)",
+            rusqlite::params![&stale_sync_op_id, conv_id.as_str(), &rec.agent_id],
+        )
+        .unwrap();
+    }
+
+    let reopened = host.open(conv_id.clone()).await.unwrap();
+    let page = reopened
+        .read_agent(&rec.operation_id, 0, 1024)
+        .await
+        .unwrap();
+    assert_eq!(page.status, OperationStatus::Completed);
+    assert_eq!(page.page.content, "legacy sync result");
+
+    let stale_page = reopened
+        .read_agent(&stale_sync_op_id, 0, 1024)
+        .await
+        .unwrap();
+    assert_eq!(stale_page.status, OperationStatus::Interrupted);
+
+    let replayed = reopened.spawn_agent(req).await.unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(replayed.operation_id, rec.operation_id);
+    assert_eq!(child_calls.load(Ordering::SeqCst), 1);
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    // Counterexample: corrupting `execution_mode` to an unknown string fails closed on inspection/read.
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("tars.db")).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(
+            "UPDATE operations SET execution_mode = 'bogus' WHERE session_id = ?1 AND operation_id = ?2",
+            rusqlite::params![conv_id.as_str(), &rec.operation_id],
+        )
+        .unwrap();
+    }
+    let err = host
+        .inspect_agent(&conv_id, &rec.agent_id)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("unknown operation execution mode: 'bogus'"),
+        "expected fail-closed InvalidDatabase error, got: {err}"
+    );
 }

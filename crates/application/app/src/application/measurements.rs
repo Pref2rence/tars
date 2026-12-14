@@ -1,12 +1,12 @@
 //! Opt-in resource probe and multi-agent quota / cycle tests of managed host and SQLite store operations.
 
 use super::coordinator::{
-    CoordinatorConfig, CoordinatorError, MessageAgentRequest, SpawnAgentOutcome, SpawnAgentRequest,
+    CoordinatorConfig, CoordinatorError, MessageAgentRequest, SpawnAgentRequest,
 };
 use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
 use crate::definition::SessionDefinitionRuntimeExt;
 use crate::definition::{ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition};
-use crate::events::{AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus};
+use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
 use crate::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
 use async_trait::async_trait;
 use causa::kernel::{
@@ -431,7 +431,6 @@ fn spawn_request(
     name: &str,
     prompt: &str,
     interaction: AgentInteraction,
-    execution_mode: OperationExecutionMode,
 ) -> SpawnAgentRequest {
     SpawnAgentRequest {
         caller_agent_id: caller_agent_id.to_owned(),
@@ -443,7 +442,6 @@ fn spawn_request(
         prompt: prompt.to_owned(),
         narrowing: ChildNarrowingRequest::default(),
         interaction,
-        execution_mode,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: None,
         max_rounds: None,
@@ -455,7 +453,6 @@ fn message_request(
     caller_agent_id: &str,
     target_agent_id: &str,
     prompt: &str,
-    execution_mode: OperationExecutionMode,
 ) -> MessageAgentRequest {
     MessageAgentRequest {
         caller_agent_id: caller_agent_id.to_owned(),
@@ -463,7 +460,6 @@ fn message_request(
         source_block_id: None,
         target_agent_id: target_agent_id.to_owned(),
         prompt: prompt.to_owned(),
-        execution_mode,
         on_parent_complete: OnParentComplete::Continue,
         timeout_secs: None,
         max_rounds: None,
@@ -584,40 +580,30 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "child-sync",
         "sync initial",
         AgentInteraction::Reusable,
-        OperationExecutionMode::Sync,
     );
     sync_req.source_block_id = Some("blk-sync-1".into());
-    let SpawnAgentOutcome::Completed(sync_out) = session.spawn_agent(sync_req).await.unwrap()
-    else {
-        panic!("expected sync completion");
-    };
+    let sync_rec = session.spawn_agent(sync_req).await.unwrap();
+    let sync_out = session
+        .wait_agent_operation(&sync_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(sync_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
 
-    let mut reuse_req = message_request(
-        &root_id,
-        &sync_out.agent_id,
-        "follow-up reuse",
-        OperationExecutionMode::Sync,
-    );
+    let mut reuse_req = message_request(&root_id, &sync_out.agent_id, "follow-up reuse");
     reuse_req.source_block_id = Some("blk-reuse-1".into());
-    let SpawnAgentOutcome::Completed(reuse_out) = session.message_agent(reuse_req).await.unwrap()
-    else {
-        panic!("expected sync reuse completion");
-    };
+    let reuse_rec = session.message_agent(reuse_req).await.unwrap();
+    let reuse_out = session
+        .wait_agent_operation(&reuse_rec.operation_id)
+        .await
+        .unwrap();
     assert_eq!(reuse_out.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
 
     // Fill per-agent limit (2) from root with two background ops.
-    let mut req_a = spawn_request(
-        &root_id,
-        "child-a",
-        "hold a",
-        AgentInteraction::Reusable,
-        OperationExecutionMode::Background,
-    );
+    let mut req_a = spawn_request(&root_id, "child-a", "hold a", AgentInteraction::Reusable);
     req_a.source_block_id = Some("blk-a".into());
-    let SpawnAgentOutcome::Background(rec_a) = session.spawn_agent(req_a).await.unwrap() else {
-        panic!("expected background a");
-    };
+    let rec_a = session.spawn_agent(req_a).await.unwrap();
     a_entered.notified().await;
 
     let mut req_b = spawn_request(
@@ -625,12 +611,9 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "child-b",
         "cancel me",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Background,
     );
     req_b.source_block_id = Some("blk-b".into());
-    let SpawnAgentOutcome::Background(rec_b) = session.spawn_agent(req_b).await.unwrap() else {
-        panic!("expected background b");
-    };
+    let rec_b = session.spawn_agent(req_b).await.unwrap();
     b_entered.notified().await;
 
     let mut req_rejected = spawn_request(
@@ -638,7 +621,6 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "child-rejected",
         "over agent limit",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Background,
     );
     req_rejected.source_block_id = Some("blk-agent-limit".into());
     assert!(matches!(
@@ -650,17 +632,9 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
     let cancelled = session.cancel_agent(&rec_b.operation_id).await.unwrap();
     assert_eq!(cancelled.status, OperationStatus::Cancelled);
 
-    let mut req_b2 = spawn_request(
-        &root_id,
-        "child-b2",
-        "hold b2",
-        AgentInteraction::Reusable,
-        OperationExecutionMode::Background,
-    );
+    let mut req_b2 = spawn_request(&root_id, "child-b2", "hold b2", AgentInteraction::Reusable);
     req_b2.source_block_id = Some("blk-b2".into());
-    let SpawnAgentOutcome::Background(rec_b2) = session.spawn_agent(req_b2).await.unwrap() else {
-        panic!("expected background b2");
-    };
+    let rec_b2 = session.spawn_agent(req_b2).await.unwrap();
     b2_entered.notified().await;
 
     // Fill remaining 2 session slots via child-a (depth 1 -> depth 2), reaching 4/4 session limit.
@@ -669,13 +643,10 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "grandchild-1",
         "d1",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Background,
     );
     req_d1.caller_operation_id = Some(rec_a.operation_id.clone());
     req_d1.source_block_id = Some("blk-d1".into());
-    let SpawnAgentOutcome::Background(rec_d1) = session.spawn_agent(req_d1).await.unwrap() else {
-        panic!("expected background d1");
-    };
+    let rec_d1 = session.spawn_agent(req_d1).await.unwrap();
     d1_entered.notified().await;
 
     let mut req_d2 = spawn_request(
@@ -683,13 +654,10 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "grandchild-2",
         "d2",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Background,
     );
     req_d2.caller_operation_id = Some(rec_a.operation_id.clone());
     req_d2.source_block_id = Some("blk-d2".into());
-    let SpawnAgentOutcome::Background(_rec_d2) = session.spawn_agent(req_d2).await.unwrap() else {
-        panic!("expected background d2");
-    };
+    let _rec_d2 = session.spawn_agent(req_d2).await.unwrap();
     d2_entered.notified().await;
 
     // child-b2 has 0 active delegated ops of its own, so hitting 4 total session ops triggers SessionConcurrencyLimit.
@@ -698,7 +666,6 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "grandchild-3",
         "over session limit",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Sync,
     );
     req_sess_limit.caller_operation_id = Some(rec_b2.operation_id.clone());
     req_sess_limit.source_block_id = Some("blk-sess-limit".into());
@@ -721,13 +688,14 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         "grandchild-3",
         "after quota release",
         AgentInteraction::SingleWork,
-        OperationExecutionMode::Sync,
     );
     req_d3.caller_operation_id = Some(rec_b2.operation_id.clone());
     req_d3.source_block_id = Some("blk-d3".into());
-    let SpawnAgentOutcome::Completed(out_d3) = session.spawn_agent(req_d3).await.unwrap() else {
-        panic!("expected sync grandchild-3 completion after quota release");
-    };
+    let rec_d3 = session.spawn_agent(req_d3).await.unwrap();
+    let out_d3 = session
+        .wait_agent_operation(&rec_d3.operation_id)
+        .await
+        .unwrap();
     assert_eq!(out_d3.status, OperationStatus::Completed);
 
     // Release remaining held operations and let background + root wakeup settle.
@@ -843,22 +811,18 @@ async fn multi_agent_resource_probe() {
                 &format!("worker-{idx}"),
                 &format!("initial task {idx}"),
                 AgentInteraction::Reusable,
-                OperationExecutionMode::Background,
             );
             req.source_block_id = Some(format!("probe-spawn-{idx}"));
             let started = Instant::now();
-            let outcome = s.spawn_agent(req).await.unwrap();
+            let receipt = s.spawn_agent(req).await.unwrap();
             let elapsed = millis(started);
-            (outcome, elapsed)
+            (receipt, elapsed)
         }));
     }
     let mut agent_ids = Vec::new();
     let mut first_ops = Vec::new();
     for handle in bg_handles {
-        let (outcome, _admit_ms) = handle.await.unwrap();
-        let SpawnAgentOutcome::Background(receipt) = outcome else {
-            panic!("expected background spawn");
-        };
+        let (receipt, _admit_ms) = handle.await.unwrap();
         agent_ids.push(receipt.agent_id);
         first_ops.push(receipt.operation_id);
     }
@@ -880,7 +844,7 @@ async fn multi_agent_resource_probe() {
     }
     session.wait_saved().await.unwrap();
 
-    // Round 2: Concurrent Sync message_agent rounds across all 4 child agents (measures admit + outbox).
+    // Round 2: Concurrent message_agent rounds across all 4 child agents (measures admit + outbox).
     for round in 0..2 {
         let mut sync_handles = Vec::new();
         for (idx, agent_id) in agent_ids.iter().enumerate() {
@@ -888,29 +852,24 @@ async fn multi_agent_resource_probe() {
             let rid = root_id.clone();
             let tid = agent_id.clone();
             sync_handles.push(tokio::spawn(async move {
-                let mut req = message_request(
-                    &rid,
-                    &tid,
-                    &format!("sync-round-{round}-{idx}"),
-                    OperationExecutionMode::Sync,
-                );
+                let mut req = message_request(&rid, &tid, &format!("sync-round-{round}-{idx}"));
                 req.source_block_id = Some(format!("probe-msg-{round}-{idx}"));
                 let started = Instant::now();
-                let outcome = s.message_agent(req).await.unwrap();
+                let rec = s.message_agent(req).await.unwrap();
+                let out = s.wait_agent_operation(&rec.operation_id).await.unwrap();
                 let elapsed = millis(started);
-                (outcome, elapsed)
+                (out, elapsed)
             }));
         }
         for handle in sync_handles {
-            let (outcome, elapsed) = handle.await.unwrap();
-            let SpawnAgentOutcome::Completed(out) = outcome else {
-                panic!("expected sync completion");
-            };
+            let (out, elapsed) = handle.await.unwrap();
             assert_eq!(out.status, OperationStatus::Completed);
             admit_outbox_ms.push(elapsed);
             let page = session.read_agent(&out.operation_id, 0, 512).await.unwrap();
             assert!(!page.page.content.is_empty());
         }
+        session.wait_settled().await.unwrap();
+        session.wait_saved().await.unwrap();
     }
 
     // Verify archived output from initial background operations is readable too.

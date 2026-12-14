@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::{MaterialError, MaterialReference, references};
+use super::{MaterialError, references};
 
 /// Largest material file this version reads or imports.
 pub const MAX_IMPORT_BYTES: usize = 64 * 1024 * 1024;
@@ -92,21 +92,6 @@ pub(super) fn save_new_with_limit(
     save_new_bounded(path.as_ref(), context, import_limit)
 }
 
-/// Save after verifying each external reference through application code.
-///
-/// The validator must actually check that selected media/artifact bytes can be
-/// read; identifiers are not assumed to be file paths or network URLs. It must
-/// not alter Context, and references are recorded exactly as supplied. Their
-/// long-term retention and any copying remain the application's responsibility.
-pub fn save_with_references(
-    path: impl AsRef<Path>,
-    context: &Context,
-    mut validate: impl FnMut(MaterialReference<'_>) -> io::Result<()>,
-) -> Result<(), MaterialError> {
-    references::validate(context, Some(&mut validate))?;
-    write(path.as_ref(), context, true).map(|_| ())
-}
-
 /// Load Context without external references, checking local block uniqueness.
 ///
 /// Plain Context and explicit format 1/2/2.1/2.2/2.3/2.4 session files are accepted; session definitions
@@ -116,19 +101,6 @@ pub fn save_with_references(
 pub fn load(path: impl AsRef<Path>) -> Result<Context, MaterialError> {
     let context = read(path.as_ref())?;
     references::validate(&context, None)?;
-    Ok(context)
-}
-
-/// Load Context and verify referenced assets before returning it to the caller.
-///
-/// A reference that was readable when saved may be unavailable now. Validation
-/// runs again at load time, including references inside tool results.
-pub fn load_with_references(
-    path: impl AsRef<Path>,
-    mut validate: impl FnMut(MaterialReference<'_>) -> io::Result<()>,
-) -> Result<Context, MaterialError> {
-    let context = read(path.as_ref())?;
-    references::validate(&context, Some(&mut validate))?;
     Ok(context)
 }
 

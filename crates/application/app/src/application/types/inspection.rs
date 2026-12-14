@@ -250,8 +250,6 @@ pub struct SavedOperationSummary {
     pub parent_operation_id: Option<String>,
     /// Parent agent identifier that admitted this operation.
     pub parent_agent_id: Option<String>,
-    /// Execution mode (`sync` or `background`).
-    pub execution_mode: crate::events::OperationExecutionMode,
     /// Parent-completion lifecycle policy (`cancel` or `continue`).
     pub on_parent_complete: crate::events::OnParentComplete,
     /// Delegation depth relative to the root entry agent.

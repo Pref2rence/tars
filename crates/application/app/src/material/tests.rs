@@ -76,12 +76,11 @@ fn default_rejects_media_and_preserves_previous_destination() {
 }
 
 #[test]
-fn asset_readability_is_rechecked_on_load_and_errors_retain_the_cause() {
+fn reference_validator_checks_message_and_tool_result_media_and_artifacts() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("material.json");
     let asset = folder.path().join("asset");
     fs::write(&asset, b"image bytes").unwrap();
-    let context = Context::from_blocks(vec![block(BlockContent::Message {
+    let msg_context = Context::from_blocks(vec![block(BlockContent::Message {
         role: causa::kernel::Role::Assistant,
         parts: vec![ContentPart::Media(MediaRef::new(
             "image/png",
@@ -89,27 +88,19 @@ fn asset_readability_is_rechecked_on_load_and_errors_retain_the_cause() {
         ))],
     })])
     .unwrap();
-    let verify = |reference: MaterialReference<'_>| {
+    let mut verify = |reference: MaterialReference<'_>| {
         assert!(
             matches!(reference, MaterialReference::Media(media) if media.reference == "host-asset-key")
         );
         fs::read(&asset).map(|_| ())
     };
-    save_with_references(&path, &context, verify).unwrap();
-    assert_eq!(
-        load_with_references(&path, verify).unwrap().blocks(),
-        context.blocks()
-    );
+    references::validate(&msg_context, Some(&mut verify)).unwrap();
     fs::remove_file(&asset).unwrap();
-    let error = load_with_references(&path, verify).unwrap_err();
+    let error = references::validate(&msg_context, Some(&mut verify)).unwrap_err();
     assert!(
         matches!(error, MaterialError::ReferenceUnavailable { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
     );
-}
 
-#[test]
-fn tool_result_media_and_artifacts_are_both_verified() {
-    let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("material.json");
     let mut output = ToolOutput::new(serde_json::json!("shortened"));
     output.artifact = Some(ArtifactRef::new(
@@ -128,20 +119,20 @@ fn tool_result_media_and_artifacts_are_both_verified() {
         Err(MaterialError::ReferenceValidationRequired { .. })
     ));
     let mut seen = vec![];
-    save_with_references(&path, &context, |reference| {
+    let mut collect_refs = |reference: MaterialReference<'_>| {
         seen.push(match reference {
             MaterialReference::Media(media) => media.reference.clone(),
             MaterialReference::Artifact(artifact) => artifact.id.clone(),
         });
         Ok(())
-    })
-    .unwrap();
+    };
+    references::validate(&context, Some(&mut collect_refs)).unwrap();
     assert_eq!(seen, ["result-image", "full-output"]);
-    let error = load_with_references(&path, |reference| match reference {
+    let mut fail_artifact = |reference: MaterialReference<'_>| match reference {
         MaterialReference::Media(_) => Ok(()),
         MaterialReference::Artifact(_) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
-    })
-    .unwrap_err();
+    };
+    let error = references::validate(&context, Some(&mut fail_artifact)).unwrap_err();
     assert!(matches!(error, MaterialError::ReferenceUnavailable { .. }));
 }
 

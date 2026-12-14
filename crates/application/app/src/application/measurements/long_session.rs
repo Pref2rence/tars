@@ -8,13 +8,7 @@ pub(crate) static READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BUILD: AtomicU64 = AtomicU64::new(0);
 
 fn seed_request(root: &str) -> SpawnAgentRequest {
-    let mut req = spawn_request(
-        root,
-        "archive",
-        "seed",
-        AgentInteraction::Reusable,
-        OperationExecutionMode::Sync,
-    );
+    let mut req = spawn_request(root, "archive", "seed", AgentInteraction::Reusable);
     req.source_block_id = Some("seed".into());
     req
 }
@@ -32,12 +26,14 @@ async fn seed(dir: &Path) -> (String, String) {
         .unwrap();
     session.wait_saved().await.unwrap();
     let root = session.target().conversation_id().as_str().to_owned();
-    let SpawnAgentOutcome::Completed(first) =
-        session.spawn_agent(seed_request(&root)).await.unwrap()
-    else {
-        panic!()
-    };
+    let receipt = session.spawn_agent(seed_request(&root)).await.unwrap();
+    let first = session
+        .wait_agent_operation(&receipt.operation_id)
+        .await
+        .unwrap();
     assert_eq!(first.status, OperationStatus::Completed);
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
@@ -182,18 +178,19 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             assert_eq!(read.page.content, ch.repeat(bytes));
         }
         let start = Instant::now();
-        let SpawnAgentOutcome::Completed(replay) =
-            session.spawn_agent(seed_request(root)).await.unwrap()
-        else {
-            panic!()
-        };
+        let replay = session.spawn_agent(seed_request(root)).await.unwrap();
         replay_ns = Some(start.elapsed().as_nanos() as u64);
+        assert!(replay.replayed);
         assert_eq!(session.cancel_agent(last).await.unwrap().operation_id, last);
         loaded = if first == last { 1 } else { 2 };
         coord.check_slots(loaded, 0, last);
         assert_eq!(replay.operation_id, first);
-        assert_eq!(replay.result_text, Some("x".repeat(bytes)));
-        assert_eq!(replay.result_bytes, bytes);
+        let replay_out = session
+            .wait_agent_operation(&replay.operation_id)
+            .await
+            .unwrap();
+        assert_eq!(replay_out.result_text, Some("x".repeat(bytes)));
+        assert_eq!(replay_out.result_bytes, bytes);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
     session.set_coordinator_config(CoordinatorConfig {
@@ -209,13 +206,10 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
             &format!("active-{i}"),
             "hold",
             AgentInteraction::SingleWork,
-            OperationExecutionMode::Background,
         );
         req.source_block_id = Some(format!("active-{i}"));
         let start = Instant::now();
-        let SpawnAgentOutcome::Background(receipt) = session.spawn_agent(req).await.unwrap() else {
-            panic!()
-        };
+        let receipt = session.spawn_agent(req).await.unwrap();
         first_admit_ns.get_or_insert(start.elapsed().as_nanos() as u64);
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await

@@ -6,32 +6,32 @@ use crate::application::types::*;
 use crate::definition::permission_mode_rank;
 use crate::events::{
     AgentInteraction, BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES,
-    MAX_PROMPT_BYTES, OperationExecutionMode, OperationStatus, SessionEvent, TaskLifecyclePolicy,
-    slice_utf8_page,
+    MAX_PROMPT_BYTES, OperationStatus, SessionEvent, TaskLifecyclePolicy, slice_utf8_page,
 };
 use crate::policy::PermissionMode;
-use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, StoredOperationRow};
+use crate::store::{AdmitOperationOutcome, AdmitOperationRequest};
 use causa::kernel::CancellationToken;
 use std::sync::Arc;
 
 impl SessionCoordinator {
     /// Send follow-up instructions to an existing `Reusable` idle agent.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn message_agent_operation(
         self: &Arc<Self>,
         req: MessageAgentRequest,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.run_supervised_admission_with_cancel(None, move |coord| async move {
             coord.message_agent_admit_and_launch(req).await
         })
         .await
     }
 
-    /// Send follow-up instructions with cooperative cancellation bound to `cancel` for sync waits.
+    /// Send follow-up instructions with cooperative cancellation bound to `cancel` while awaiting admission.
     pub(crate) async fn message_agent_with_cancel(
         self: &Arc<Self>,
         req: MessageAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.run_supervised_admission_with_cancel(Some(cancel), move |coord| async move {
             coord.message_agent_admit_and_launch(req).await
         })
@@ -41,7 +41,7 @@ impl SessionCoordinator {
     async fn message_agent_admit_and_launch(
         self: &Arc<Self>,
         req: MessageAgentRequest,
-    ) -> Result<AdmittedOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
@@ -68,8 +68,7 @@ impl SessionCoordinator {
                 &fingerprint,
             )?
         {
-            let outcome = self.await_replay(receipt, req.execution_mode).await?;
-            return Ok(AdmittedOutcome::Immediate(outcome));
+            return Ok(receipt);
         }
 
         // 2. Validate isolation, depth, concurrency, reusability, idle, repair, and capability coverage.
@@ -332,9 +331,7 @@ impl SessionCoordinator {
                     &fingerprint,
                 )?
             {
-                drop(_writer_guard);
-                let outcome = self.await_replay(receipt, req.execution_mode).await?;
-                return Ok(AdmittedOutcome::Immediate(outcome));
+                return Ok(receipt);
             }
 
             let admit_req = AdmitOperationRequest {
@@ -345,7 +342,6 @@ impl SessionCoordinator {
                 parent_agent_id: Some(req.caller_agent_id.clone()),
                 source_block_id: req.source_block_id.clone(),
                 dedup_fingerprint: Some(fingerprint.clone()),
-                execution_mode: req.execution_mode,
                 on_parent_complete: req.on_parent_complete,
                 depth,
                 input_json,
@@ -364,11 +360,12 @@ impl SessionCoordinator {
                     });
                 }
                 AdmitOperationOutcome::Replayed(existing) => {
-                    drop(_writer_guard);
-                    let outcome = self
-                        .handle_replayed_row(existing, req.execution_mode)
-                        .await?;
-                    return Ok(AdmittedOutcome::Immediate(outcome));
+                    return Ok(OperationReceipt {
+                        agent_id: existing.target_agent_id,
+                        operation_id: existing.operation_id,
+                        status: existing.status,
+                        replayed: true,
+                    });
                 }
                 AdmitOperationOutcome::Admitted {
                     session_revision, ..
@@ -386,7 +383,6 @@ impl SessionCoordinator {
             parent_agent_id: Some(req.caller_agent_id.clone()),
             root_turn_id,
             dedup_fingerprint: Some(fingerprint),
-            execution_mode: req.execution_mode,
             on_parent_complete: req.on_parent_complete,
             depth,
             status: OperationStatus::Creating,
@@ -424,26 +420,24 @@ impl SessionCoordinator {
             concurrency_guard.commit_under_lock(&mut state);
         }
 
-        if req.execution_mode == OperationExecutionMode::Background {
-            let _ = self.background_tasks.register(BackgroundTaskRegistration {
-                task_id: operation_id.clone(),
-                kind: BackgroundTaskKind::AgentOperation,
-                owner_agent_id: req.caller_agent_id.clone(),
-                parent_operation_id: req.caller_operation_id.clone(),
-                policy: TaskLifecyclePolicy::Finite {
-                    on_parent_complete: req.on_parent_complete,
-                },
-                status: OperationStatus::Creating,
-                cancel_token,
-                created_at_ms,
-            });
-            self.bus.publish(SessionEvent::BackgroundTaskChanged {
-                session_id: self.session_id.clone(),
-                task_id: operation_id.clone(),
-                kind: BackgroundTaskKind::AgentOperation,
-                status: OperationStatus::Creating,
-            });
-        }
+        let _ = self.background_tasks.register(BackgroundTaskRegistration {
+            task_id: operation_id.clone(),
+            kind: BackgroundTaskKind::AgentOperation,
+            owner_agent_id: req.caller_agent_id.clone(),
+            parent_operation_id: req.caller_operation_id.clone(),
+            policy: TaskLifecyclePolicy::Finite {
+                on_parent_complete: req.on_parent_complete,
+            },
+            status: OperationStatus::Creating,
+            cancel_token,
+            created_at_ms,
+        });
+        self.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: self.session_id.clone(),
+            task_id: operation_id.clone(),
+            kind: BackgroundTaskKind::AgentOperation,
+            status: OperationStatus::Creating,
+        });
 
         self.bus.publish(SessionEvent::OperationStateChanged {
             session_id: self.session_id.clone(),
@@ -454,7 +448,7 @@ impl SessionCoordinator {
         });
 
         self.spawn_operation_task(
-            operation_id.clone(),
+            operation_id,
             req.prompt,
             effective_timeout_secs,
             req.max_rounds,
@@ -462,12 +456,7 @@ impl SessionCoordinator {
             None,
         );
 
-        match req.execution_mode {
-            OperationExecutionMode::Background => Ok(AdmittedOutcome::Immediate(
-                SpawnAgentOutcome::Background(receipt),
-            )),
-            OperationExecutionMode::Sync => Ok(AdmittedOutcome::WaitSync(operation_id)),
-        }
+        Ok(receipt)
     }
 
     pub(crate) async fn read_agent(
@@ -650,38 +639,7 @@ impl SessionCoordinator {
         Ok(Some(operation.to_receipt(true)))
     }
 
-    pub(super) async fn await_replay(
-        &self,
-        receipt: OperationReceipt,
-        execution_mode: OperationExecutionMode,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
-        match execution_mode {
-            OperationExecutionMode::Background => Ok(SpawnAgentOutcome::Background(receipt)),
-            OperationExecutionMode::Sync => {
-                let outcome = self.wait_operation_outcome(&receipt.operation_id).await?;
-                Ok(SpawnAgentOutcome::Completed(outcome))
-            }
-        }
-    }
-
-    pub(super) async fn handle_replayed_row(
-        &self,
-        row: StoredOperationRow,
-        execution_mode: OperationExecutionMode,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
-        self.await_replay(
-            OperationReceipt {
-                agent_id: row.target_agent_id,
-                operation_id: row.operation_id,
-                status: row.status,
-                replayed: true,
-            },
-            execution_mode,
-        )
-        .await
-    }
-
-    pub(super) async fn wait_operation_outcome(
+    pub(crate) async fn wait_operation_outcome(
         &self,
         operation_id: &str,
     ) -> Result<OperationOutcome, CoordinatorError> {

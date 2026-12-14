@@ -35,7 +35,7 @@ pub use crate::usage::{
 pub(crate) use coordinator::EntryCollaborationBackend;
 pub use coordinator::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
-    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentOutcome, SpawnAgentRequest,
+    OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 #[cfg(test)]
 pub(crate) use entry::Entry;

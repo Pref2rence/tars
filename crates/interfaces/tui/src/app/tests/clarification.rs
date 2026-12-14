@@ -16,9 +16,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use tars_app::{
-    application::{ClosePolicy, SpawnAgentOutcome, SpawnAgentRequest},
+    application::{ClosePolicy, SpawnAgentRequest},
     definition::ChildNarrowingRequest,
-    events::{AgentInteraction, OnParentComplete, OperationExecutionMode},
+    events::{AgentInteraction, OnParentComplete},
     permission::{
         ApprovalDecision, ApprovalOrigin, ApprovalSubject, ClarificationDecision,
         ClarificationOption, ClarificationQuestion, PermissionMode, WriteAction,
@@ -616,7 +616,7 @@ async fn child_agent_clarification_prefix_notification_and_scoped_esc_ctrl_c_can
     assert!(app2.entries[0].work.is_none());
 
     // Spawn child B (long-running worker) and child A (asker).
-    let SpawnAgentOutcome::Background(_) = session
+    let _ = session
         .spawn_agent(SpawnAgentRequest {
             caller_agent_id: root_id.clone(),
             caller_operation_id: None,
@@ -627,18 +627,14 @@ async fn child_agent_clarification_prefix_notification_and_scoped_esc_ctrl_c_can
             prompt: "WORKER_PROMPT_TAG".into(),
             narrowing: ChildNarrowingRequest::default(),
             interaction: AgentInteraction::Reusable,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             timeout_secs: None,
             max_rounds: None,
             coalesce_key: None,
         })
         .await
-        .unwrap()
-    else {
-        panic!("expected background child B");
-    };
-    let SpawnAgentOutcome::Background(_) = session
+        .unwrap();
+    let _ = session
         .spawn_agent(SpawnAgentRequest {
             caller_agent_id: root_id,
             caller_operation_id: None,
@@ -649,17 +645,13 @@ async fn child_agent_clarification_prefix_notification_and_scoped_esc_ctrl_c_can
             prompt: "ASKER_PROMPT_TAG".into(),
             narrowing: ChildNarrowingRequest::default(),
             interaction: AgentInteraction::Reusable,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: OnParentComplete::Continue,
             timeout_secs: None,
             max_rounds: None,
             coalesce_key: None,
         })
         .await
-        .unwrap()
-    else {
-        panic!("expected background child A");
-    };
+        .unwrap();
 
     until(&mut app2, |a| !a.entries[0].clarification_queue.is_empty()).await;
     let multi_view = screen(&app2);

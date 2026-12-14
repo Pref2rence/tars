@@ -1,7 +1,7 @@
 use super::state::ROLE_PROMPT_SOURCE;
 use super::types::*;
 use crate::definition::{ChildNarrowingRequest, SessionDefinition, permission_mode_rank};
-use crate::events::{AgentInteraction, OnParentComplete, OperationExecutionMode, OperationStatus};
+use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
 use crate::policy::PermissionMode;
 use crate::session::WorkResult;
 use crate::store::StoreError;
@@ -28,7 +28,7 @@ struct CanonicalSpawnFingerprint<'a> {
     prompt: &'a str,
     narrowing: CanonicalNarrowing<'a>,
     interaction: AgentInteraction,
-    execution_mode: OperationExecutionMode,
+    execution_mode: &'static str,
     on_parent_complete: OnParentComplete,
     timeout_secs: Option<u64>,
     max_rounds: Option<u32>,
@@ -73,7 +73,7 @@ struct CanonicalMessageFingerprint<'a> {
     caller_agent_id: &'a str,
     target_agent_id: &'a str,
     prompt: &'a str,
-    execution_mode: OperationExecutionMode,
+    execution_mode: &'static str,
     on_parent_complete: OnParentComplete,
     timeout_secs: Option<u64>,
     max_rounds: Option<u32>,
@@ -470,7 +470,7 @@ pub(super) fn serialize_spawn_input(req: &SpawnAgentRequest) -> Result<String, C
         prompt: &req.prompt,
         narrowing: canonical_narrowing_view(&req.narrowing),
         interaction: req.interaction,
-        execution_mode: req.execution_mode,
+        execution_mode: "background",
         on_parent_complete: req.on_parent_complete,
         timeout_secs: req.timeout_secs,
         max_rounds: req.max_rounds,
@@ -488,7 +488,7 @@ pub(super) fn serialize_message_input(
         caller_agent_id: &req.caller_agent_id,
         target_agent_id: &req.target_agent_id,
         prompt: &req.prompt,
-        execution_mode: req.execution_mode,
+        execution_mode: "background",
         on_parent_complete: req.on_parent_complete,
         timeout_secs: req.timeout_secs,
         max_rounds: req.max_rounds,

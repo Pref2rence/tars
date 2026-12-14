@@ -1,13 +1,13 @@
 //! Session lifecycle queries and unlocked session mutations on [`SessionStore`].
 
 use crate::codec::{
-    RawSessionRow, RawSessionSummaryRow, decode_session_row, decode_session_summary_row,
-    read_session_record, read_session_record_with_entry_agent, serialize_record_columns,
-    session_select_sql, session_summary_select_sql, upsert_session_and_entry_agent,
+    RawSessionSummaryRow, decode_session_summary_row, read_session_record,
+    read_session_record_with_entry_agent, serialize_record_columns, session_summary_select_sql,
+    upsert_session_and_entry_agent,
 };
 use crate::connection::{
-    AdvisoryLockGuard, ListedSession, ListedSessionSummary, SelectorResolution, SessionStore,
-    acquire_lock, check_lock_active, existing_lock_names, lock_path, open_lock,
+    AdvisoryLockGuard, ListedSessionSummary, SelectorResolution, SessionStore, acquire_lock,
+    check_lock_active, existing_lock_names, lock_path, open_lock,
 };
 use crate::error::StoreError;
 use crate::history::{HistoryRecord, validate_history_record};
@@ -195,46 +195,6 @@ impl SessionStore {
                 })
             }
         }
-    }
-
-    /// List all persisted sessions via a lock-free WAL read-only snapshot.
-    pub fn list(&self) -> Result<Vec<ListedSession>, StoreError> {
-        let Some(conn) = schema::open_read_only(&self.db_path)? else {
-            return Ok(Vec::new());
-        };
-        let lock_names = existing_lock_names(&self.locks_dir)?;
-        let version = schema::read_user_version(&conn)?;
-        let sql = session_select_sql(version, None, Some("s.session_id ASC"));
-        let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query([])?;
-        let mut raw_rows = Vec::new();
-        while let Some(row) = rows.next()? {
-            let session_id = raw_session_id(row)?;
-            let raw = RawSessionRow::from_row(row).map_err(StoreError::from);
-            raw_rows.push((session_id, raw));
-        }
-
-        let mut result = Vec::with_capacity(raw_rows.len());
-        for (id, raw_result) in raw_rows {
-            let record = canonical_uuid(&id)
-                .and_then(|()| raw_result.and_then(|raw| decode_session_row(raw, &id)));
-            let active = (|| {
-                canonical_uuid(&id)?;
-                let lock_name = format!("{id}.lock");
-                if lock_names.contains(std::ffi::OsStr::new(&lock_name)) {
-                    check_lock_active(&self.locks_dir, &id)
-                } else {
-                    Ok(false)
-                }
-            })();
-            result.push(ListedSession {
-                conversation_id: id,
-                record,
-                active,
-            });
-        }
-        result.sort_by(|a, b| a.conversation_id.cmp(&b.conversation_id));
-        Ok(result)
     }
 
     /// Atomically set or clear the title of an unlocked saved session (`WF01`).

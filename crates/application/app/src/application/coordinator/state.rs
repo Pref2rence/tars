@@ -5,7 +5,7 @@ use crate::application::entry::Entry;
 use crate::application::host::HostInner;
 use crate::events::{
     BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
-    OnParentComplete, OperationExecutionMode, OperationStatus, SessionBus, WakePolicy,
+    OnParentComplete, OperationStatus, SessionBus, WakePolicy,
 };
 use crate::permission::ApprovalsHub;
 use crate::store::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
@@ -57,7 +57,6 @@ pub(super) struct OperationRecord {
     pub(super) parent_agent_id: Option<String>,
     pub(super) root_turn_id: Option<TurnId>,
     pub(super) dedup_fingerprint: Option<String>,
-    pub(super) execution_mode: OperationExecutionMode,
     pub(super) on_parent_complete: OnParentComplete,
     pub(super) depth: u32,
     pub(super) status: OperationStatus,
@@ -240,11 +239,6 @@ impl Drop for TargetAgentReservation {
             self.coord.state_changed.notify_waiters();
         }
     }
-}
-
-pub(super) enum AdmittedOutcome {
-    Immediate(SpawnAgentOutcome),
-    WaitSync(String),
 }
 
 /// Event-driven multi-agent coordinator owned per active session instance.

@@ -1,13 +1,12 @@
 use super::support::*;
 use crate::application::{
-    AssemblyError, CredentialUnavailableReason, SaveStatus, SessionHost, SpawnAgentOutcome,
-    SpawnAgentRequest,
+    AssemblyError, CredentialUnavailableReason, SaveStatus, SessionHost, SpawnAgentRequest,
 };
 use crate::definition::{
     ChildNarrowingRequest, DefinitionError, ModelSwitchTarget, Provider, SessionModelOverride,
     Temperature,
 };
-use crate::events::{AgentInteraction, OperationExecutionMode};
+use crate::events::AgentInteraction;
 use causa::kernel::{
     CacheDirective, CallControl, ContentPart, ModelGateway, ModelInvokeError, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ModelUsage, Role, SealedPart,
@@ -367,7 +366,7 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
     assert!(repair_insp.diagnosis.issues.is_empty());
 
     // spawn_agent inherits effective_definition() (switched model/provider).
-    let SpawnAgentOutcome::Completed(child_out) = session
+    let child_rec = session
         .spawn_agent(SpawnAgentRequest {
             caller_agent_id: id.as_str().to_owned(),
             caller_operation_id: None,
@@ -375,7 +374,6 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
             name: "child-worker".into(),
             preset_name: None,
             interaction: AgentInteraction::SingleWork,
-            execution_mode: OperationExecutionMode::Sync,
             on_parent_complete: crate::events::OnParentComplete::Cancel,
             role_prompt: None,
             prompt: "check inherited model".into(),
@@ -385,10 +383,13 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
             coalesce_key: None,
         })
         .await
-        .unwrap()
-    else {
-        panic!("expected sync child completion");
-    };
+        .unwrap();
+    let child_out = session
+        .wait_agent_operation(&child_rec.operation_id)
+        .await
+        .unwrap();
+    session.wait_settled().await.unwrap();
+    session.wait_saved().await.unwrap();
     assert_eq!(child_out.status, crate::events::OperationStatus::Completed);
     {
         let recorded = calls.lock().unwrap();

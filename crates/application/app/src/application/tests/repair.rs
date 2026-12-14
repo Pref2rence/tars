@@ -351,10 +351,8 @@ async fn repair_save_failure_retries_the_same_commit_and_retained_key_replay_win
         .set_fault_hook(None);
     session.retry_save().await.unwrap();
     let record = crate::store::SessionStore::new(root.path().into())
-        .list()
+        .read_saved(session.target().conversation_id().as_str())
         .unwrap()
-        .remove(0)
-        .record
         .unwrap();
     assert_eq!(record.last_commit_id, commit);
     assert_eq!(calls.load(Ordering::SeqCst), 1);

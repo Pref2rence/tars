@@ -9,7 +9,7 @@ use crate::definition::{
 };
 use crate::events::{
     BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES, MAX_PROMPT_BYTES,
-    OperationExecutionMode, OperationStatus, SessionEvent, TaskLifecyclePolicy,
+    OperationStatus, SessionEvent, TaskLifecyclePolicy,
 };
 use crate::policy::PermissionMode;
 use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, NewAgentRow, StoreError};
@@ -30,22 +30,23 @@ impl SessionCoordinator {
     }
 
     /// Spawn a new child agent and admit its initial operation.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn spawn_agent_operation(
         self: &Arc<Self>,
         req: SpawnAgentRequest,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.run_supervised_admission_with_cancel(None, move |coord| async move {
             coord.spawn_agent_admit_and_launch(req).await
         })
         .await
     }
 
-    /// Spawn a new child agent with cooperative cancellation bound to `cancel` for sync waits.
+    /// Spawn a new child agent with cooperative cancellation bound to `cancel` while awaiting admission.
     pub(crate) async fn spawn_agent_with_cancel(
         self: &Arc<Self>,
         req: SpawnAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         self.run_supervised_admission_with_cancel(Some(cancel), move |coord| async move {
             coord.spawn_agent_admit_and_launch(req).await
         })
@@ -120,10 +121,10 @@ impl SessionCoordinator {
         self: &Arc<Self>,
         cancel: Option<CancellationToken>,
         op: F,
-    ) -> Result<SpawnAgentOutcome, CoordinatorError>
+    ) -> Result<OperationReceipt, CoordinatorError>
     where
         F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
-        Fut: std::future::Future<Output = Result<AdmittedOutcome, CoordinatorError>>
+        Fut: std::future::Future<Output = Result<OperationReceipt, CoordinatorError>>
             + Send
             + 'static,
     {
@@ -138,53 +139,24 @@ impl SessionCoordinator {
             let res = op(coord).await;
             let _ = tx.send(res);
         });
-        let admitted = match cancel.as_ref() {
+        match cancel.as_ref() {
             Some(token) => {
                 tokio::select! {
                     biased;
-                    _ = token.cancelled() => {
-                        let coord = self.clone();
-                        tokio::spawn(async move {
-                            if let Ok(Ok(AdmittedOutcome::WaitSync(op_id))) = rx.await {
-                                let _ = coord.cancel_agent(&op_id).await;
-                            }
-                        });
-                        return Err(CoordinatorError::Cancelled);
-                    }
-                    res = &mut rx => res.map_err(|_| CoordinatorError::Application(ApplicationError::Closing))??,
+                    _ = token.cancelled() => Err(CoordinatorError::Cancelled),
+                    res = &mut rx => res.map_err(|_| CoordinatorError::Application(ApplicationError::Closing))?,
                 }
             }
             None => rx
                 .await
-                .map_err(|_| CoordinatorError::Application(ApplicationError::Closing))??,
-        };
-        match admitted {
-            AdmittedOutcome::Immediate(outcome) => Ok(outcome),
-            AdmittedOutcome::WaitSync(operation_id) => match cancel {
-                Some(token) => {
-                    tokio::select! {
-                        biased;
-                        _ = token.cancelled() => {
-                            let _ = self.cancel_agent(&operation_id).await;
-                            Err(CoordinatorError::Cancelled)
-                        }
-                        res = self.wait_operation_outcome(&operation_id) => {
-                            Ok(SpawnAgentOutcome::Completed(res?))
-                        }
-                    }
-                }
-                None => {
-                    let outcome = self.wait_operation_outcome(&operation_id).await?;
-                    Ok(SpawnAgentOutcome::Completed(outcome))
-                }
-            },
+                .map_err(|_| CoordinatorError::Application(ApplicationError::Closing))?,
         }
     }
 
     async fn spawn_agent_admit_and_launch(
         self: &Arc<Self>,
         req: SpawnAgentRequest,
-    ) -> Result<AdmittedOutcome, CoordinatorError> {
+    ) -> Result<OperationReceipt, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
@@ -212,8 +184,7 @@ impl SessionCoordinator {
                 &fingerprint,
             )?
         {
-            let outcome = self.await_replay(receipt, req.execution_mode).await?;
-            return Ok(AdmittedOutcome::Immediate(outcome));
+            return Ok(receipt);
         }
 
         self.load_idle_for_admission(&req.caller_agent_id).await?;
@@ -428,9 +399,7 @@ impl SessionCoordinator {
                     &fingerprint,
                 )?
             {
-                drop(_writer_guard);
-                let outcome = self.await_replay(receipt, req.execution_mode).await?;
-                return Ok(AdmittedOutcome::Immediate(outcome));
+                return Ok(receipt);
             }
 
             let admit_req = AdmitOperationRequest {
@@ -441,7 +410,6 @@ impl SessionCoordinator {
                 parent_agent_id: Some(req.caller_agent_id.clone()),
                 source_block_id: req.source_block_id.clone(),
                 dedup_fingerprint: Some(fingerprint.clone()),
-                execution_mode: req.execution_mode,
                 on_parent_complete: req.on_parent_complete,
                 depth,
                 input_json,
@@ -471,11 +439,12 @@ impl SessionCoordinator {
                     });
                 }
                 AdmitOperationOutcome::Replayed(existing) => {
-                    drop(_writer_guard);
-                    let outcome = self
-                        .handle_replayed_row(existing, req.execution_mode)
-                        .await?;
-                    return Ok(AdmittedOutcome::Immediate(outcome));
+                    return Ok(OperationReceipt {
+                        agent_id: existing.target_agent_id,
+                        operation_id: existing.operation_id,
+                        status: existing.status,
+                        replayed: true,
+                    });
                 }
                 AdmitOperationOutcome::Admitted {
                     session_revision, ..
@@ -509,7 +478,6 @@ impl SessionCoordinator {
             parent_agent_id: Some(req.caller_agent_id.clone()),
             root_turn_id,
             dedup_fingerprint: Some(fingerprint),
-            execution_mode: req.execution_mode,
             on_parent_complete: req.on_parent_complete,
             depth,
             status: OperationStatus::Creating,
@@ -535,26 +503,24 @@ impl SessionCoordinator {
             concurrency_guard.commit_under_lock(&mut state);
         }
 
-        if req.execution_mode == OperationExecutionMode::Background {
-            let _ = self.background_tasks.register(BackgroundTaskRegistration {
-                task_id: operation_id.clone(),
-                kind: BackgroundTaskKind::AgentOperation,
-                owner_agent_id: req.caller_agent_id.clone(),
-                parent_operation_id: req.caller_operation_id.clone(),
-                policy: TaskLifecyclePolicy::Finite {
-                    on_parent_complete: req.on_parent_complete,
-                },
-                status: OperationStatus::Creating,
-                cancel_token,
-                created_at_ms,
-            });
-            self.bus.publish(SessionEvent::BackgroundTaskChanged {
-                session_id: self.session_id.clone(),
-                task_id: operation_id.clone(),
-                kind: BackgroundTaskKind::AgentOperation,
-                status: OperationStatus::Creating,
-            });
-        }
+        let _ = self.background_tasks.register(BackgroundTaskRegistration {
+            task_id: operation_id.clone(),
+            kind: BackgroundTaskKind::AgentOperation,
+            owner_agent_id: req.caller_agent_id.clone(),
+            parent_operation_id: req.caller_operation_id.clone(),
+            policy: TaskLifecyclePolicy::Finite {
+                on_parent_complete: req.on_parent_complete,
+            },
+            status: OperationStatus::Creating,
+            cancel_token,
+            created_at_ms,
+        });
+        self.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: self.session_id.clone(),
+            task_id: operation_id.clone(),
+            kind: BackgroundTaskKind::AgentOperation,
+            status: OperationStatus::Creating,
+        });
 
         self.bus.publish(SessionEvent::AgentRegistered {
             session_id: self.session_id.clone(),
@@ -573,7 +539,7 @@ impl SessionCoordinator {
 
         // 6. Spawn supervised execution task. Dropping this caller's future never aborts it.
         self.spawn_operation_task(
-            operation_id.clone(),
+            operation_id,
             req.prompt,
             effective_timeout_secs,
             req.max_rounds,
@@ -581,11 +547,6 @@ impl SessionCoordinator {
             None,
         );
 
-        match req.execution_mode {
-            OperationExecutionMode::Background => Ok(AdmittedOutcome::Immediate(
-                SpawnAgentOutcome::Background(receipt),
-            )),
-            OperationExecutionMode::Sync => Ok(AdmittedOutcome::WaitSync(operation_id)),
-        }
+        Ok(receipt)
     }
 }

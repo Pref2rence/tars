@@ -3,8 +3,8 @@ use crate::application::entry::Entry;
 use crate::application::saving;
 use crate::application::types::*;
 use crate::events::{
-    DrainedNotification, EventDeliveryState, OnParentComplete, OperationExecutionMode,
-    OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE, WakePolicy,
+    DrainedNotification, EventDeliveryState, OnParentComplete, OperationStatus, SessionEvent,
+    TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
 use crate::session::SubmitRequest;
 use crate::store::{AdmitOperationOutcome, AdmitOperationRequest};
@@ -472,7 +472,6 @@ impl SessionCoordinator {
                             parent_agent_id: None,
                             root_turn_id: None,
                             dedup_fingerprint: None,
-                            execution_mode: OperationExecutionMode::Background,
                             on_parent_complete: OnParentComplete::Continue,
                             depth,
                             status: OperationStatus::Creating,
@@ -557,7 +556,6 @@ impl SessionCoordinator {
                     parent_agent_id: None,
                     source_block_id: None,
                     dedup_fingerprint: None,
-                    execution_mode: OperationExecutionMode::Background,
                     on_parent_complete: OnParentComplete::Continue,
                     depth,
                     input_json,

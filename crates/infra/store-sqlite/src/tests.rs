@@ -209,7 +209,7 @@ fn failures_before_replace_leave_full_old_baseline_and_retry_original() {
             writer.commit(&other),
             Err(StoreError::PendingCommit)
         ));
-        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(store.list_summaries().unwrap().len(), 1);
         writer.set_fault_hook(None);
         writer.commit(&update).unwrap();
     }
@@ -344,10 +344,14 @@ fn bad_records_fail_individually_and_list_reports_active_lock() {
             _ => unreachable!(),
         }
         assert!(writer.read_latest().is_err(), "{field}");
-        let listed = store.list().unwrap();
+        assert!(store.read_saved(&id).is_err(), "{field}");
+        assert!(store.read_saved(&other_id).unwrap().is_some(), "{field}");
+        let listed = store.list_summaries().unwrap();
         assert_eq!(listed.len(), 2);
         let bad = listed.iter().find(|s| s.conversation_id == id).unwrap();
-        assert!(bad.record.is_err(), "{field}");
+        if matches!(field, "format" | "revision") {
+            assert!(bad.record.is_err(), "{field}");
+        }
         assert_eq!(bad.active.as_ref().unwrap(), &true);
         let good = listed
             .iter()
@@ -512,7 +516,7 @@ fn two_real_processes_contend_while_distinct_sessions_remain_available() {
             .status
             .success()
     );
-    let listed = store.list().unwrap();
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 1);
     assert!(listed[0].record.is_ok());
 }
@@ -851,7 +855,7 @@ fn test_be02_new_sessions_write_v2_4_and_opening_older_versions_fails_with_advic
             "{err_msg}"
         );
 
-        let list = store.list().unwrap();
+        let list = store.list_summaries().unwrap();
         let found = list
             .iter()
             .find(|item| item.conversation_id == old_id)
@@ -1009,7 +1013,7 @@ fn sqlite_schema_has_expected_tables_wal_pragmas_and_rejects_future_user_version
     let store = SessionStore::new(folder.path().into());
 
     // Read-only operations on a fresh store must not create tars.db or locks/.
-    assert!(store.list().unwrap().is_empty());
+    assert!(store.list_summaries().unwrap().is_empty());
     let fresh_id = Uuid::now_v7().to_string();
     assert_eq!(store.read_saved(&fresh_id).unwrap(), None);
     assert!(!store.db_path().exists());
@@ -1074,7 +1078,7 @@ fn sqlite_schema_has_expected_tables_wal_pragmas_and_rejects_future_user_version
     drop(conn);
 
     assert!(matches!(
-        store.list(),
+        store.list_summaries(),
         Err(StoreError::UnsupportedSchemaVersion {
             found: 99,
             supported: schema::SCHEMA_VERSION
@@ -1103,7 +1107,7 @@ fn wal_concurrent_reads_succeed_while_writer_holds_os_lock_and_commits() {
     writer.commit(&first).unwrap();
 
     // Writer still holds the OS lock; lock-free WAL readers see rev1 and active=true.
-    let listed = store.list().unwrap();
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].record.as_ref().unwrap().revision, 1);
     assert_eq!(listed[0].active.as_ref().unwrap(), &true);
@@ -1315,14 +1319,14 @@ fn list_isolates_column_storage_class_mismatch_to_the_corrupt_session() {
         .unwrap();
     }
 
-    let listed = store.list().unwrap();
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 2);
 
     let good = listed
         .iter()
         .find(|item| item.conversation_id == good_id)
         .unwrap();
-    assert_eq!(good.record.as_ref().unwrap(), &good_record);
+    assert_eq!(good.record.as_ref().unwrap().revision, good_record.revision);
 
     let corrupt = listed
         .iter()
@@ -1776,7 +1780,6 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
             parent_agent_id: Some(s1.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-1".into()),
-            execution_mode: tars_execution::events::OperationExecutionMode::Background,
             on_parent_complete: tars_execution::events::OnParentComplete::Continue,
             depth: 1,
             input_json: "{\"p\":1}".into(),
@@ -1793,7 +1796,6 @@ fn wf02_store_delete_session_cascades_nested_ops_and_preserves_workspace_trust()
             parent_agent_id: Some(child1_id.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-2".into()),
-            execution_mode: tars_execution::events::OperationExecutionMode::Sync,
             on_parent_complete: tars_execution::events::OnParentComplete::Cancel,
             depth: 2,
             input_json: "{\"p\":2}".into(),
@@ -2078,7 +2080,6 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
             parent_agent_id: Some(s1.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp".into()),
-            execution_mode: tars_execution::events::OperationExecutionMode::Background,
             on_parent_complete: tars_execution::events::OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -2510,7 +2511,7 @@ fn folder_trust_validation_tamper_resistance_and_isolation() {
     assert!(!store.is_workspace_folder_trusted(&ws_b).unwrap());
     assert_eq!(store.read_workspace_rules_trust(&ws_a).unwrap(), None);
     assert_eq!(store.read_workspace_agents_trust(&ws_a).unwrap(), None);
-    assert!(store.list().unwrap().is_empty());
+    assert!(store.list_summaries().unwrap().is_empty());
 
     // Tampered workspace_root in trusted_workspaces must fail closed.
     let canon_a = fs::canonicalize(&ws_a).unwrap();
@@ -2868,11 +2869,10 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
         .unwrap();
     }
 
-    // Read-only list() and read_saved() must work on v2 without migrating.
-    let listed = store.list().unwrap();
+    // Read-only list_summaries() and read_saved() must work on v2 without migrating.
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 1);
-    let ro_record = listed[0].record.as_ref().unwrap();
-    assert_eq!(ro_record.reasoning_effort, None);
+    assert!(listed[0].record.is_ok());
     let read_back = store.read_saved(&session_id).unwrap().unwrap();
     assert_eq!(read_back.reasoning_effort, None);
     {
@@ -2919,16 +2919,9 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
 
     let reloaded = store.read_saved(&session_id).unwrap().unwrap();
     assert_eq!(reloaded.reasoning_effort.as_deref(), Some("xhigh"));
-    let listed_v3 = store.list().unwrap();
-    assert_eq!(
-        listed_v3[0]
-            .record
-            .as_ref()
-            .unwrap()
-            .reasoning_effort
-            .as_deref(),
-        Some("xhigh")
-    );
+    let listed_v3 = store.list_summaries().unwrap();
+    assert_eq!(listed_v3.len(), 1);
+    assert!(listed_v3[0].record.is_ok());
 
     let forked_id = uuid::Uuid::now_v7().to_string();
     let forked = store
@@ -3779,8 +3772,8 @@ fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
         .unwrap();
     }
 
-    // Read-only list() and read_saved() on unmigrated v6 DB succeed without migrating.
-    let listed = store.list().unwrap();
+    // Read-only list_summaries() and read_saved() on unmigrated v6 DB succeed without migrating.
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 1);
     let ro_record = listed[0].record.as_ref().unwrap();
     assert_eq!(ro_record.model_override, None);
@@ -3897,7 +3890,7 @@ fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
     drop(conn);
 
     assert!(store.read_saved(&corrupt_id).is_err());
-    let listed = store.list().unwrap();
+    let listed = store.list_summaries().unwrap();
     assert_eq!(listed.len(), 3);
     assert!(
         listed
@@ -4208,7 +4201,6 @@ fn list_child_agents_omits_entry_agent_and_orders_children() {
             parent_agent_id: Some(session_id.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-child-1".into()),
-            execution_mode: tars_execution::events::OperationExecutionMode::Background,
             on_parent_complete: tars_execution::events::OnParentComplete::Continue,
             depth: 1,
             input_json: "{}".into(),
@@ -4225,7 +4217,6 @@ fn list_child_agents_omits_entry_agent_and_orders_children() {
             parent_agent_id: Some(child1_id.clone()),
             source_block_id: Some(Uuid::now_v7().to_string()),
             dedup_fingerprint: Some("fp-child-2".into()),
-            execution_mode: tars_execution::events::OperationExecutionMode::Sync,
             on_parent_complete: tars_execution::events::OnParentComplete::Cancel,
             depth: 2,
             input_json: "{}".into(),

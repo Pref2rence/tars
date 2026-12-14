@@ -1,12 +1,9 @@
 use super::backend::{
-    CollaborationBackend, CollaborationError, MessageAgentRequest, OperationOutcome,
-    SpawnAgentOutcome, SpawnAgentRequest,
+    CollaborationBackend, CollaborationError, MessageAgentRequest, OperationReceipt,
+    SpawnAgentRequest,
 };
 use super::definitions::collaboration_tool_definitions;
-use crate::events::{
-    AgentInteraction, MAX_READ_AGENT_PAGE_BYTES, OnParentComplete, OperationExecutionMode,
-    OperationStatus,
-};
+use crate::events::{AgentInteraction, MAX_READ_AGENT_PAGE_BYTES, OnParentComplete};
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Tool, ToolCallContext, ToolDefinition, ToolMetadata, ToolOutput,
@@ -223,7 +220,6 @@ impl Tool for SpawnAgentTool {
             Some(false) => AgentInteraction::SingleWork,
             None => spawn_ctx.preset.default_interaction,
         };
-        let execution_mode = OperationExecutionMode::Background;
         let on_parent_complete = args
             .on_parent_complete
             .unwrap_or(OnParentComplete::Continue);
@@ -238,7 +234,6 @@ impl Tool for SpawnAgentTool {
             prompt: args.prompt,
             narrowing,
             interaction,
-            execution_mode,
             on_parent_complete,
             timeout_secs: args.timeout_secs,
             max_rounds: args.max_rounds,
@@ -251,7 +246,7 @@ impl Tool for SpawnAgentTool {
             .spawn_agent(req, control.cancellation_token().clone())
             .await
         {
-            Ok(outcome) => spawn_outcome_result(call, outcome),
+            Ok(receipt) => receipt_result(call, receipt),
             Err(err) => backend_error_result(call, err),
         }
     }
@@ -330,7 +325,6 @@ impl Tool for MessageAgentTool {
             source_block_id: Some(call.call_block_id.0.to_string()),
             target_agent_id: args.agent_id,
             prompt: args.prompt,
-            execution_mode: OperationExecutionMode::Background,
             on_parent_complete: args
                 .on_parent_complete
                 .unwrap_or(OnParentComplete::Continue),
@@ -345,7 +339,7 @@ impl Tool for MessageAgentTool {
             .message_agent(req, control.cancellation_token().clone())
             .await
         {
-            Ok(outcome) => spawn_outcome_result(call, outcome),
+            Ok(receipt) => receipt_result(call, receipt),
             Err(err) => backend_error_result(call, err),
         }
     }
@@ -617,50 +611,20 @@ fn build_narrowing_request(
     })
 }
 
-fn spawn_outcome_result(call: &ToolCallContext, outcome: SpawnAgentOutcome) -> ToolResultPayload {
-    match outcome {
-        SpawnAgentOutcome::Background(receipt) => {
-            let status_str = if receipt.status.is_active() {
-                "running"
-            } else {
-                receipt.status.as_str()
-            };
-            ToolResultPayload::new(
-                call.call_block_id,
-                ToolResultStatus::Succeeded,
-                ToolOutput::new(json!({
-                    "agent_id": receipt.agent_id,
-                    "operation_id": receipt.operation_id,
-                    "status": status_str,
-                    "replayed": receipt.replayed,
-                })),
-            )
-        }
-        SpawnAgentOutcome::Completed(op) => completed_outcome_result(call, op),
-    }
-}
-
-fn completed_outcome_result(call: &ToolCallContext, op: OperationOutcome) -> ToolResultPayload {
-    let status = match op.status {
-        OperationStatus::Completed => ToolResultStatus::Succeeded,
-        OperationStatus::Cancelled => ToolResultStatus::Cancelled,
-        OperationStatus::Deadline => ToolResultStatus::TimedOut,
-        OperationStatus::Failed
-        | OperationStatus::Faulted
-        | OperationStatus::Interrupted
-        | OperationStatus::Creating
-        | OperationStatus::Running => ToolResultStatus::Failed,
+fn receipt_result(call: &ToolCallContext, receipt: OperationReceipt) -> ToolResultPayload {
+    let status_str = if receipt.status.is_active() {
+        "running"
+    } else {
+        receipt.status.as_str()
     };
     ToolResultPayload::new(
         call.call_block_id,
-        status,
+        ToolResultStatus::Succeeded,
         ToolOutput::new(json!({
-            "agent_id": op.agent_id,
-            "operation_id": op.operation_id,
-            "status": op.status.as_str(),
-            "result_text": op.result_text,
-            "result_bytes": op.result_bytes,
-            "error": op.error,
+            "agent_id": receipt.agent_id,
+            "operation_id": receipt.operation_id,
+            "status": status_str,
+            "replayed": receipt.replayed,
         })),
     )
 }
@@ -698,7 +662,7 @@ fn error_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collaboration::backend::CallerSpawnContext;
+    use crate::collaboration::backend::{CallerSpawnContext, OperationOutcome};
     use causa::kernel::{BlockId, CancellationToken, ToolCallPayload};
     use tars_kernel::tool::ManagedTool;
 
@@ -720,7 +684,7 @@ mod tests {
             &self,
             _req: SpawnAgentRequest,
             _cancel: CancellationToken,
-        ) -> Result<SpawnAgentOutcome, CollaborationError> {
+        ) -> Result<OperationReceipt, CollaborationError> {
             Err(CollaborationError::Failed("unused".into()))
         }
 
@@ -728,7 +692,7 @@ mod tests {
             &self,
             _req: MessageAgentRequest,
             _cancel: CancellationToken,
-        ) -> Result<SpawnAgentOutcome, CollaborationError> {
+        ) -> Result<OperationReceipt, CollaborationError> {
             Err(CollaborationError::Failed("unused".into()))
         }
 

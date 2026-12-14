@@ -299,7 +299,6 @@ impl SessionHost {
                         operation_id: op.operation_id,
                         parent_operation_id: op.parent_operation_id,
                         parent_agent_id: op.parent_agent_id,
-                        execution_mode: op.execution_mode,
                         on_parent_complete: op.on_parent_complete,
                         depth: op.depth,
                         status: op.status,

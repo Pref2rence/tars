@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tars_context::material::{decode_stored, validate_managed_references};
 use tars_execution::events::{
     AgentInteraction, EventDeliveryState, EventPriority, EventSourceKind, InboxEvent,
-    OnParentComplete, OperationExecutionMode, OperationStatus, WakePolicy,
+    OnParentComplete, OperationStatus, WakePolicy,
 };
 use tars_kernel::definition::SessionDefinition;
 use tars_kernel::history::{HistoryRecordEntry, validate_history_index};
@@ -124,9 +124,11 @@ pub(crate) fn decode_agent_row<C: rusqlite::types::FromSql>(
 
 pub(crate) fn decode_operation_row(row: &Row<'_>) -> Result<StoredOperationRow, StoreError> {
     let execution_mode_raw: String = row.get(7)?;
-    let execution_mode = execution_mode_raw
-        .parse::<OperationExecutionMode>()
-        .map_err(|err| StoreError::InvalidDatabase(err.to_string()))?;
+    if !matches!(execution_mode_raw.as_str(), "background" | "sync") {
+        return Err(StoreError::InvalidDatabase(format!(
+            "unknown operation execution mode: '{execution_mode_raw}' (expected 'sync' or 'background')"
+        )));
+    }
     let on_parent_complete_raw: String = row.get(8)?;
     let on_parent_complete = on_parent_complete_raw
         .parse::<OnParentComplete>()
@@ -154,7 +156,6 @@ pub(crate) fn decode_operation_row(row: &Row<'_>) -> Result<StoredOperationRow, 
         parent_agent_id: row.get(4)?,
         source_block_id: row.get(5)?,
         dedup_fingerprint: row.get(6)?,
-        execution_mode,
         on_parent_complete,
         depth,
         status,
@@ -283,12 +284,19 @@ pub(crate) fn verify_admit_matches_db(
     let Some(existing_op) = read_operation_with_conn(conn, session_id, &req.operation_id)? else {
         return Err(StoreError::CommitIdentityConflict);
     };
-    let op_matches = existing_op.target_agent_id == req.target_agent_id
+    let existing_mode: Option<String> = conn
+        .query_row(
+            "SELECT CAST(execution_mode AS TEXT) FROM operations WHERE session_id = ?1 AND operation_id = ?2",
+            params![session_id, &req.operation_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let op_matches = existing_mode.as_deref() == Some("background")
+        && existing_op.target_agent_id == req.target_agent_id
         && existing_op.parent_operation_id == req.parent_operation_id
         && existing_op.parent_agent_id == req.parent_agent_id
         && existing_op.source_block_id == req.source_block_id
         && existing_op.dedup_fingerprint == req.dedup_fingerprint
-        && existing_op.execution_mode == req.execution_mode
         && existing_op.on_parent_complete == req.on_parent_complete
         && existing_op.depth == req.depth
         && existing_op.input_json == req.input_json

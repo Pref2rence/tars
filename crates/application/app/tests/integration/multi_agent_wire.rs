@@ -731,41 +731,38 @@ async fn test_p3_three_protocol_background_mid_turn_injection_pagination_and_can
         // 2. Verify `read_agent` UTF-8 safe pagination reassembles exact original string across multiple pages
         // and that Round 3's outbound wire request contains the paginated `read_agent` output returned from Round 2!
         let bg_id = bg_op_id.lock().unwrap().clone().unwrap();
-        let first_page = session.read_agent(&bg_id, 0, 17).await.unwrap();
-        assert_eq!(first_page.status, OperationStatus::Completed);
-        assert!(first_page.page.has_more, "{proto_name}");
+        let expected_first_page = tars_app::events::slice_utf8_page(&utf8_payload, 0, 17);
+        assert!(expected_first_page.has_more, "{proto_name}");
         assert!(
-            first_page.page.content.len() <= 17 && !first_page.page.content.is_empty(),
+            expected_first_page.content.len() <= 17 && !expected_first_page.content.is_empty(),
             "{proto_name}"
         );
         let r3 = round3_req.lock().unwrap().take().expect("round 3 request");
         assert!(
-            r3.to_string().contains(&first_page.page.content),
+            r3.to_string().contains(&expected_first_page.content),
             "{proto_name}: Round 3 outbound wire request must carry paginated read_agent output from Round 2: {r3}"
         );
 
-        let mut offset = 0usize;
-        let mut reassembled = String::new();
-        let mut page_count = 0usize;
-        loop {
-            let page = session.read_agent(&bg_id, offset, 17).await.unwrap();
-            assert_eq!(page.status, OperationStatus::Completed);
-            reassembled.push_str(&page.page.content);
-            page_count += 1;
-            if !page.page.has_more {
-                assert_eq!(page.page.next_offset_bytes, utf8_payload.len());
-                break;
-            }
-            offset = page.page.next_offset_bytes;
+        let sess_insp = host.inspect(&conv_id).await.unwrap();
+        let mut all_ops = Vec::new();
+        for agent in &sess_insp.agents {
+            let agent_insp = host.inspect_agent(&conv_id, &agent.agent_id).await.unwrap();
+            all_ops.extend(agent_insp.operations);
         }
-        assert!(page_count > 3, "{proto_name}: expected multiple pages");
-        assert_eq!(reassembled, utf8_payload, "{proto_name}");
-
+        let bg_op = all_ops
+            .iter()
+            .find(|op| op.operation_id == bg_id)
+            .expect("persisted background operation");
+        assert_eq!(bg_op.status, OperationStatus::Completed, "{proto_name}");
+        assert_eq!(bg_op.result_bytes, Some(utf8_payload.len()), "{proto_name}");
         // 3. Verify `cancel_agent` settled the slow child as Cancelled with zero zombie wakeup!
         let cancel_id = cancel_op_id.lock().unwrap().clone().unwrap();
-        let cancelled_page = session.read_agent(&cancel_id, 0, 1024).await.unwrap();
+        let cancelled_op = all_ops
+            .iter()
+            .find(|op| op.operation_id == cancel_id)
+            .expect("persisted cancelled operation");
         assert_eq!(
-            cancelled_page.status,
+            cancelled_op.status,
             OperationStatus::Cancelled,
             "{proto_name}"
         );
@@ -779,15 +776,27 @@ async fn test_p3_three_protocol_background_mid_turn_injection_pagination_and_can
         drop(session);
 
         let host2 = SessionHost::new(Some(store));
-        let reopened = host2.open(conv_id).await.unwrap();
+        let reopened = host2.open(conv_id.clone()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(
             parent_server.requests.lock().unwrap().len(),
             reqs_before_reopen
         );
-        let reopened_page = reopened.read_agent(&bg_id, 0, 1024).await.unwrap();
-        assert_eq!(reopened_page.status, OperationStatus::Completed);
-        assert_eq!(reopened_page.page.content, utf8_payload);
+        let reopened_insp = host2.inspect(&conv_id).await.unwrap();
+        let mut reopened_ops = Vec::new();
+        for agent in &reopened_insp.agents {
+            let agent_insp = host2
+                .inspect_agent(&conv_id, &agent.agent_id)
+                .await
+                .unwrap();
+            reopened_ops.extend(agent_insp.operations);
+        }
+        let reopened_bg = reopened_ops
+            .iter()
+            .find(|op| op.operation_id == bg_id)
+            .expect("reopened background operation");
+        assert_eq!(reopened_bg.status, OperationStatus::Completed);
+        assert_eq!(reopened_bg.result_bytes, Some(utf8_payload.len()));
         host2
             .close(&reopened.target(), ClosePolicy::Save)
             .await

@@ -7,8 +7,7 @@ mod tests;
 
 pub use file::{
     ExportedMaterials, MAX_IMPORT_BYTES, SavedMaterial, load, load_session_materials,
-    load_with_media, load_with_references, media_sidecar_dir, save, save_new, save_new_with_media,
-    save_with_references,
+    load_with_media, media_sidecar_dir, save, save_new, save_new_with_media,
 };
 pub use tars_context::material::{
     DETACHED_HISTORY_NOTE, MaterialError, MaterialReference, detach_history_references, references,

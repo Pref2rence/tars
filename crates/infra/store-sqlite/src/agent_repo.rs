@@ -223,7 +223,7 @@ impl Writer {
                     source_block_id, dedup_fingerprint, execution_mode, on_parent_complete,
                     depth, status, input_json, outcome_json, result_text, result_bytes,
                     created_at_ms, finished_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'creating', ?11, NULL, NULL, NULL, ?12, NULL)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'background', ?8, ?9, 'creating', ?10, NULL, NULL, NULL, ?11, NULL)",
                 params![
                     req.operation_id,
                     self.session_id(),
@@ -232,7 +232,6 @@ impl Writer {
                     req.parent_agent_id,
                     req.source_block_id,
                     req.dedup_fingerprint,
-                    req.execution_mode.as_str(),
                     req.on_parent_complete.as_str(),
                     depth_i64,
                     req.input_json,

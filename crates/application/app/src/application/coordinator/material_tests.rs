@@ -311,7 +311,7 @@ async fn spilled_artifact_checks_never_hold_locks_across_repair_message_wakeup_a
     use crate::application::MessageAgentRequest;
     use crate::events::{
         EventDeliveryState, EventPriority, EventSourceKind, InboxEvent, OnParentComplete,
-        OperationExecutionMode, WakePolicy,
+        WakePolicy,
     };
     use crate::session::SubmitRequest;
 
@@ -420,7 +420,6 @@ async fn spilled_artifact_checks_never_hold_locks_across_repair_message_wakeup_a
             source_block_id: None,
             target_agent_id: child.clone(),
             prompt: "hello".into(),
-            execution_mode: OperationExecutionMode::Sync,
             on_parent_complete: OnParentComplete::Cancel,
             timeout_secs: None,
             max_rounds: None,
@@ -490,7 +489,7 @@ impl causa::kernel::ModelGateway for OkGateway {
 #[tokio::test]
 async fn commit_child_materials_preflights_references_and_size_before_mutating_generation() {
     use crate::application::ClosePolicy;
-    use crate::events::{AgentInteraction, OnParentComplete, OperationExecutionMode};
+    use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
 
     let dir = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(dir.path().into()));
@@ -505,7 +504,7 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
         .unwrap();
     session.wait_saved().await.unwrap();
     let root_id = session.target().conversation_id().as_str().to_owned();
-    let outcome = session
+    let receipt = session
         .spawn_agent(crate::application::SpawnAgentRequest {
             caller_agent_id: root_id,
             caller_operation_id: None,
@@ -514,7 +513,6 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
             preset_name: None,
             prompt: "init".into(),
             interaction: AgentInteraction::Reusable,
-            execution_mode: OperationExecutionMode::Sync,
             on_parent_complete: OnParentComplete::Continue,
             narrowing: crate::definition::ChildNarrowingRequest::default(),
             role_prompt: None,
@@ -524,10 +522,13 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
         })
         .await
         .unwrap();
-    let crate::application::SpawnAgentOutcome::Completed(child_out) = outcome else {
-        panic!("expected sync completion");
-    };
+    let child_out = session
+        .wait_agent_operation(&receipt.operation_id)
+        .await
+        .unwrap();
+    assert_eq!(child_out.status, OperationStatus::Completed);
     let child_id = child_out.agent_id;
+    session.wait_settled().await.unwrap();
     session.wait_saved().await.unwrap();
 
     let initial = session.read_agent_materials(&child_id).unwrap();

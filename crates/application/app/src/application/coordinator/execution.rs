@@ -3,7 +3,7 @@ use super::state::*;
 use crate::application::saving;
 use crate::events::{
     BackgroundTaskKind, ConsumedInboxEvents, DrainedNotification, OnParentComplete,
-    OperationExecutionMode, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
+    OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
 };
 use crate::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
 use crate::store::{AgentMaterialUpdate, OutboxCommitRequest};
@@ -152,7 +152,7 @@ impl SessionCoordinator {
         };
 
         // Step A: Pre-run cancellation check while in `creating`.
-        let (pre_cancelled, target_agent_id, parent_agent_id, execution_mode, cancel_token) = {
+        let (pre_cancelled, target_agent_id, parent_agent_id, cancel_token) = {
             let state = self.state.lock().expect("coord lock");
             let Some(op) = state.operations.get(&operation_id) else {
                 return;
@@ -181,7 +181,6 @@ impl SessionCoordinator {
                 cancelled,
                 op.target_agent_id.clone(),
                 op.parent_agent_id.clone(),
-                op.execution_mode,
                 runtime.cancel_token.clone(),
             )
         };
@@ -193,7 +192,6 @@ impl SessionCoordinator {
                 &operation_id,
                 &target_agent_id,
                 parent_agent_id.as_deref(),
-                execution_mode,
                 OperationStatus::Cancelled,
                 None,
                 None,
@@ -230,7 +228,6 @@ impl SessionCoordinator {
                         &operation_id,
                         &target_agent_id,
                         parent_agent_id.as_deref(),
-                        execution_mode,
                         OperationStatus::Cancelled,
                         None,
                         None,
@@ -257,17 +254,15 @@ impl SessionCoordinator {
                 parent_op_id,
             )
         };
-        if execution_mode == OperationExecutionMode::Background {
-            let _ = self
-                .background_tasks
-                .transition(&operation_id, OperationStatus::Running);
-            self.bus.publish(SessionEvent::BackgroundTaskChanged {
-                session_id: self.session_id.clone(),
-                task_id: operation_id.clone(),
-                kind: BackgroundTaskKind::AgentOperation,
-                status: OperationStatus::Running,
-            });
-        }
+        let _ = self
+            .background_tasks
+            .transition(&operation_id, OperationStatus::Running);
+        self.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: self.session_id.clone(),
+            task_id: operation_id.clone(),
+            kind: BackgroundTaskKind::AgentOperation,
+            status: OperationStatus::Running,
+        });
         self.bus.publish(SessionEvent::OperationStateChanged {
             session_id: self.session_id.clone(),
             operation_id: operation_id.clone(),
@@ -283,7 +278,6 @@ impl SessionCoordinator {
                 &operation_id,
                 &target_agent_id,
                 parent_agent_id.as_deref(),
-                execution_mode,
                 OperationStatus::Cancelled,
                 None,
                 None,
@@ -315,7 +309,6 @@ impl SessionCoordinator {
                 &operation_id,
                 &target_agent_id,
                 parent_agent_id.as_deref(),
-                execution_mode,
                 OperationStatus::Failed,
                 None,
                 Some(err_msg),
@@ -397,7 +390,6 @@ impl SessionCoordinator {
                     &operation_id,
                     &target_agent_id,
                     parent_agent_id.as_deref(),
-                    execution_mode,
                     OperationStatus::Failed,
                     None,
                     Some(err_msg),
@@ -588,7 +580,6 @@ impl SessionCoordinator {
             &operation_id,
             &target_agent_id,
             parent_agent_id.as_deref(),
-            execution_mode,
             status,
             result_text,
             error,

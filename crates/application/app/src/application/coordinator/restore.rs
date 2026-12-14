@@ -91,7 +91,6 @@ impl OperationRecord {
             parent_agent_id: row.parent_agent_id,
             root_turn_id: None,
             dedup_fingerprint: row.dedup_fingerprint,
-            execution_mode: row.execution_mode,
             on_parent_complete: row.on_parent_complete,
             depth: row.depth,
             status: row.status,

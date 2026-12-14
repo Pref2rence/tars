@@ -134,13 +134,10 @@ async fn child_delivery(order: SaveOrder) {
     let root = entry_id(&session);
     let initial = session.submit(request("initial parent work")).unwrap();
     entered(&root_entered).await;
-    let SpawnAgentOutcome::Background(operation) = session
+    let operation = session
         .spawn_agent(spawn_req(&root, "child", "child work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background operation");
-    };
+        .unwrap();
     entered(&child_entered).await;
 
     let store = host.inner.store.as_ref().unwrap();
@@ -307,13 +304,10 @@ async fn sc03_repeated_shell_and_child_outbox_retries_deliver_each_event_once() 
     assert_eq!(shell.len(), 1);
     let command_id = &shell[0].id;
 
-    let SpawnAgentOutcome::Background(operation) = session
+    let operation = session
         .spawn_agent(spawn_req(&root, "child", "child work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background operation");
-    };
+        .unwrap();
     entered(&child_entered).await;
 
     // The command's outbox blocks the writer, then the child queues behind it.
@@ -420,13 +414,10 @@ async fn sc04_cancel_during_write_suppresses_retry_but_allowed_event_uses_wake_b
         ..CoordinatorConfig::default()
     });
     let root = entry_id(&session);
-    let SpawnAgentOutcome::Background(cancelled) = session
+    let cancelled = session
         .spawn_agent(spawn_req(&root, "cancel-during-write", "child work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background operation");
-    };
+        .unwrap();
     entered(&child_entered).await;
 
     let gate = Gate::new();
@@ -468,13 +459,10 @@ async fn sc04_cancel_during_write_suppresses_retry_but_allowed_event_uses_wake_b
     // An independent result can use the wake budget after a failed outbox write.
     let (allowed_step, allowed_entered, allowed_release) = held_step("allow this wake");
     child.steps.lock().unwrap().push_back(allowed_step);
-    let SpawnAgentOutcome::Background(allowed) = session
+    let allowed = session
         .spawn_agent(spawn_req(&root, "allowed", "child work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background operation");
-    };
+        .unwrap();
     entered(&allowed_entered).await;
     session.set_writer_fault_hook(Some(fail_writes(1)));
     allowed_release.notify_one();
@@ -543,13 +531,10 @@ async fn sc04_close_during_outbox_write_keeps_event_for_explicit_work_after_reop
         .await
         .unwrap();
     let root = entry_id(&session);
-    let SpawnAgentOutcome::Background(operation) = session
+    let operation = session
         .spawn_agent(spawn_req(&root, "closing-child", "child work"))
         .await
-        .unwrap()
-    else {
-        panic!("expected background operation");
-    };
+        .unwrap();
     entered(&child_entered).await;
     let gate = Gate::new();
     session.set_writer_fault_hook(Some(gate.hook(CommitStage::Write)));

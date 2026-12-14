@@ -63,7 +63,7 @@ impl tars_execution::collaboration::CollaborationBackend for EntryCollaborationB
         &self,
         req: SpawnAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, tars_execution::collaboration::CollaborationError> {
+    ) -> Result<OperationReceipt, tars_execution::collaboration::CollaborationError> {
         use tars_execution::collaboration::CollaborationError;
         let Some(entry) = self.entry.upgrade() else {
             return Err(CollaborationError::Failed(
@@ -85,7 +85,7 @@ impl tars_execution::collaboration::CollaborationBackend for EntryCollaborationB
         &self,
         req: MessageAgentRequest,
         cancel: CancellationToken,
-    ) -> Result<SpawnAgentOutcome, tars_execution::collaboration::CollaborationError> {
+    ) -> Result<OperationReceipt, tars_execution::collaboration::CollaborationError> {
         use tars_execution::collaboration::CollaborationError;
         let Some(entry) = self.entry.upgrade() else {
             return Err(CollaborationError::Failed(

@@ -37,49 +37,6 @@ pub const DEFAULT_MAX_ACTIVE_OPS_PER_AGENT: usize =
 pub const DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION: usize =
     tars_kernel::definition::DEFAULT_SESSION_AGENT_CONCURRENCY;
 
-/// Error returned when parsing an unrecognized [`OperationExecutionMode`] string.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown operation execution mode: '{0}' (expected 'sync' or 'background')")]
-pub struct ParseOperationExecutionModeError(pub String);
-
-/// Whether an operation blocks its caller or executes asynchronously in the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OperationExecutionMode {
-    /// Caller awaits operation completion and receives output directly in `ToolResult`.
-    Sync,
-    /// Caller receives immediate admission metadata and results arrive via `agent_events`.
-    Background,
-}
-
-impl OperationExecutionMode {
-    /// Canonical `snake_case` database and wire representation.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sync => "sync",
-            Self::Background => "background",
-        }
-    }
-}
-
-impl fmt::Display for OperationExecutionMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for OperationExecutionMode {
-    type Err = ParseOperationExecutionModeError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "sync" => Ok(Self::Sync),
-            "background" => Ok(Self::Background),
-            other => Err(ParseOperationExecutionModeError(other.to_owned())),
-        }
-    }
-}
-
 /// Error returned when parsing an unrecognized [`OnParentComplete`] string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown on_parent_complete policy: '{0}' (expected 'continue' or 'cancel')")]

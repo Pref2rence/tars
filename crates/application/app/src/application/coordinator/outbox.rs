@@ -8,7 +8,7 @@ use crate::compact::HistoryRecordEntry;
 use crate::events::{
     AgentNotificationPayload, BackgroundTaskKind, ConsumedInboxEvents,
     DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventPriority, EventSourceKind, NewInboxEvent,
-    OperationExecutionMode, OperationStatus, SessionEvent, WakePolicy, truncate_utf8_boundary,
+    OperationStatus, SessionEvent, WakePolicy, truncate_utf8_boundary,
 };
 use crate::store::{
     AdmitOperationOutcome, AgentMaterialUpdate, OperationTerminalUpdate, OutboxCommitRequest,
@@ -246,7 +246,6 @@ impl SessionCoordinator {
         operation_id: &str,
         target_agent_id: &str,
         parent_agent_id: Option<&str>,
-        execution_mode: OperationExecutionMode,
         status: OperationStatus,
         result_text: Option<String>,
         error: Option<String>,
@@ -257,7 +256,7 @@ impl SessionCoordinator {
     ) {
         let finished_at_ms = crate::time::current_time_ms();
 
-        // Determine wake policy and prepare NewInboxEvent if Background.
+        // Determine wake policy and prepare NewInboxEvent for the parent agent.
         let new_event = {
             let entry_state = entry.lock();
             let entry_closing = matches!(
@@ -284,16 +283,13 @@ impl SessionCoordinator {
                 || parent_dead
                 || entry_closing
                 || self.shutdown.load(Ordering::SeqCst)
-                || execution_mode == OperationExecutionMode::Sync
             {
                 WakePolicy::SuppressWake
             } else {
                 WakePolicy::WakeIfIdle
             };
 
-            if execution_mode == OperationExecutionMode::Background
-                && let Some(parent_id) = parent_agent_id
-            {
+            if let Some(parent_id) = parent_agent_id {
                 let full_text = result_text.as_deref().unwrap_or("");
                 let (summary_prefix, truncated) =
                     truncate_utf8_boundary(full_text, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES);
@@ -602,15 +598,13 @@ impl SessionCoordinator {
         };
         drop(reclaimed_single_work);
 
-        if execution_mode == OperationExecutionMode::Background {
-            let _ = self.background_tasks.transition(operation_id, status);
-            self.bus.publish(SessionEvent::BackgroundTaskChanged {
-                session_id: self.session_id.clone(),
-                task_id: operation_id.to_owned(),
-                kind: BackgroundTaskKind::AgentOperation,
-                status,
-            });
-        }
+        let _ = self.background_tasks.transition(operation_id, status);
+        self.bus.publish(SessionEvent::BackgroundTaskChanged {
+            session_id: self.session_id.clone(),
+            task_id: operation_id.to_owned(),
+            kind: BackgroundTaskKind::AgentOperation,
+            status,
+        });
         self.bus.publish(SessionEvent::OperationStateChanged {
             session_id: self.session_id.clone(),
             operation_id: operation_id.to_owned(),

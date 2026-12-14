@@ -164,17 +164,6 @@ pub(crate) fn normalize_root(root: PathBuf) -> PathBuf {
     normalized
 }
 
-/// Summary of one session discovered while scanning all persisted sessions.
-#[derive(Debug)]
-pub struct ListedSession {
-    /// Canonical session conversation UUID.
-    pub conversation_id: String,
-    /// Decoded session snapshot or structural validation error.
-    pub record: Result<SavedSessionRecord, StoreError>,
-    /// Whether an active writer currently holds this session's advisory lock.
-    pub active: Result<bool, StoreError>,
-}
-
 /// Lightweight validated session metadata decoded without parsing full `Context` ASTs.
 #[derive(Debug, Clone)]
 pub struct SavedSessionSummaryRecord {
