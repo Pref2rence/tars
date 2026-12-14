@@ -162,13 +162,26 @@ impl SessionHost {
                     })
                     .ok_or(ApplicationError::InstanceGone)??
             };
-            repair::admission_check_with_media(
+            let check = repair::PendingAdmissionCheck::prepare(
                 &context,
                 &history,
-                artifacts.as_deref(),
+                artifacts,
                 Some(&entry.media_vault),
-            )
-            .map_err(|err| ApplicationError::ForkNotReady(err.to_string()))?;
+            );
+            if check.has_spilled_checks() {
+                saving::io_semaphore(&self.inner.io, move || check.finish())
+                    .await
+                    .map_err(|err| match err {
+                        ApplicationError::Repair(rep) => {
+                            ApplicationError::ForkNotReady(rep.to_string())
+                        }
+                        other => other,
+                    })?;
+            } else {
+                check
+                    .finish()
+                    .map_err(|err| ApplicationError::ForkNotReady(err.to_string()))?;
+            }
             let fork_guard = {
                 let mut state = entry.lock();
                 verify_fork_ready(&entry, &mut state, &source_id)?;

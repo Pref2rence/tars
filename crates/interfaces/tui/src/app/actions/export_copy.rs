@@ -296,12 +296,17 @@ impl App {
             return;
         }
 
+        let mut child_loading = false;
         let mut replies = if let Some(session) = entry.session.as_ref() {
             let context = match entry.viewed_agent_id.as_deref() {
-                Some(agent_id) => session
-                    .read_agent_materials(agent_id)
-                    .ok()
-                    .map(|snap| snap.context),
+                Some(agent_id) => match session.try_read_resident_agent_materials(agent_id) {
+                    Ok(Some(snap)) => Some(snap.context),
+                    Ok(None) => {
+                        child_loading = true;
+                        None
+                    }
+                    Err(_) => None,
+                },
                 None => session.read_materials().ok().map(|snap| snap.context),
             };
             context
@@ -312,6 +317,12 @@ impl App {
         };
         if replies.is_empty() {
             replies = collect_assistant_replies_from_transcript(&entry.transcript);
+        }
+        if replies.is_empty() && child_loading {
+            self.set_copy_notice(
+                "Child agent materials are still loading; try /copy again in a moment".into(),
+            );
+            return;
         }
 
         match target {

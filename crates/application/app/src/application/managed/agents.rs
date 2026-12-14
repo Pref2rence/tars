@@ -128,6 +128,16 @@ impl ManagedSession {
         self.coordinator()?.read_agent_materials(agent_id)
     }
 
+    /// Read idle materials for `agent_id` only when already resident in memory,
+    /// returning `Ok(None)` without performing SQLite I/O if the child is still cold.
+    pub fn try_read_resident_agent_materials(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<AgentMaterialSnapshot>, CoordinatorError> {
+        self.coordinator()?
+            .try_read_resident_agent_materials(agent_id)
+    }
+
     /// Atomically replace an idle agent's Context blocks bound to `(SessionTarget, agent_id, generation)`.
     pub fn edit_agent_materials(
         &self,

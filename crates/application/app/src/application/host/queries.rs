@@ -416,12 +416,13 @@ impl SessionHost {
             let snapshot = managed.read_materials()?;
             let detached = snapshot.detached_context();
             let refs = crate::media::collect_context_managed_media_refs(&detached);
-            let blobs = managed.media_vault().snapshot_blobs_for_refs(&refs)?;
-            let blob_map: std::collections::BTreeMap<String, Vec<u8>> = blobs
-                .into_iter()
-                .map(|(reference, bytes)| (reference, bytes.to_vec()))
-                .collect();
+            let vault = managed.media_vault();
             return saving::io_semaphore(&self.inner.io, move || {
+                let blobs = vault.snapshot_blobs_for_refs(&refs)?;
+                let blob_map: std::collections::BTreeMap<String, Vec<u8>> = blobs
+                    .into_iter()
+                    .map(|(reference, bytes)| (reference, bytes.to_vec()))
+                    .collect();
                 Ok::<_, ApplicationError>(crate::material::save_new_with_media(
                     &output_path,
                     &detached,

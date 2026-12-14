@@ -7,7 +7,7 @@ use crate::events::{
 };
 use crate::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
 use crate::store::{AgentMaterialUpdate, OutboxCommitRequest};
-use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ControlError, Role};
+use causa::kernel::{BlockContent, BlockMeta, ContextBlock, ControlError, Role};
 use causa::runtime::{TurnInterruption, TurnResult, new_block_id};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -50,25 +50,13 @@ impl SessionCoordinator {
         writer: Arc<crate::store::Writer>,
         agent_id: String,
         expected_material_revision: u64,
-        candidate: Context,
+        context_json: String,
         history_index_json: String,
         usage_json: Option<String>,
         media_blobs: Vec<crate::media::ManagedMediaBlob>,
     ) {
         let coord = self.clone();
         tokio::spawn(async move {
-            let context_json = match serde_json::to_string(&candidate) {
-                Ok(json) => json,
-                Err(_) => {
-                    let mut state = coord.state.lock().expect("coord lock");
-                    if let Some(unit) = state.agents.get_mut(&agent_id) {
-                        unit.saving = false;
-                    }
-                    state.child_saves_in_flight = state.child_saves_in_flight.saturating_sub(1);
-                    coord.state_changed.notify_waiters();
-                    return;
-                }
-            };
             let _writer_guard = coord.writer_gate.lock().await;
             let expected_session_revision = coord
                 .entry
@@ -119,6 +107,7 @@ impl SessionCoordinator {
                             QueuedOutbox {
                                 req,
                                 deferred_before_write: true,
+                                media_snapshot_pending: None,
                             },
                             err,
                             false,

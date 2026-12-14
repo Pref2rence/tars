@@ -124,6 +124,7 @@ impl SessionCoordinator {
                         QueuedOutbox {
                             req: outbox_req,
                             deferred_before_write: true,
+                            media_snapshot_pending: None,
                         },
                         store_err,
                         false,

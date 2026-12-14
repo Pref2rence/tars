@@ -440,6 +440,20 @@ fn check_artifact_references(
     history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Result<(), crate::store::StoreError> {
+    check_blocks_artifact_references(
+        record.context.blocks(),
+        &record.history,
+        history,
+        media_vault,
+    )
+}
+
+pub(in crate::application) fn check_blocks_artifact_references(
+    blocks: &[causa::kernel::ContextBlock],
+    history_index: &[crate::compact::HistoryRecordEntry],
+    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    media_vault: Option<&crate::media::MediaVault>,
+) -> Result<(), crate::store::StoreError> {
     let check_media = |block_id: causa::kernel::BlockId,
                        media: &causa::kernel::MediaRef|
      -> Result<(), crate::store::StoreError> {
@@ -499,7 +513,7 @@ fn check_artifact_references(
         Ok(())
     };
 
-    for block in record.context.blocks() {
+    for block in blocks {
         match block.content() {
             causa::kernel::BlockContent::Message { parts, .. } => {
                 for part in parts {
@@ -559,8 +573,7 @@ fn check_artifact_references(
                 }
                 let (record_id, block_id) = tars_kernel::ids::parse_artifact_id(&artifact.id)
                     .map_err(|reason| invalid(reason.into()))?;
-                if !record
-                    .history
+                if !history_index
                     .iter()
                     .any(|entry| entry.record_id == record_id)
                 {

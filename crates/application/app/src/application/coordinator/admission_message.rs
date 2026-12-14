@@ -81,193 +81,221 @@ impl SessionCoordinator {
         self.load_idle_for_admission(&req.target_agent_id).await?;
         let operation_id = uuid::Uuid::now_v7().to_string();
         let counts_as_child = req.target_agent_id != self.entry_agent_id;
-        let (depth, root_turn_id, effective_timeout_secs, created_at_ms) = {
-            let entry_state = entry.lock();
-            let mut state = self.state.lock().expect("coord lock");
-            let entry_unit = state.agents.get(&self.entry_agent_id);
-            let entry_live_mode = entry_unit
-                .and_then(|u| u.permissions.as_ref().map(|p| p.get().0))
-                .or_else(|| {
-                    entry_state
-                        .definition
-                        .as_ref()
-                        .map(|d| d.initial_permission_mode())
-                })
-                .unwrap_or(PermissionMode::Ask);
-            let entry_effective_def = entry_unit
-                .and_then(|u| {
-                    u.runtime_model_slot
-                        .as_ref()
-                        .map(|s| s.effective_definition())
-                })
-                .or_else(|| {
-                    entry_state.definition.as_ref().map(|def| {
-                        def.with_model_override(
-                            entry_state
-                                .saved_model_override
-                                .as_ref()
-                                .and_then(|o| o.as_ref()),
-                        )
+        let mut verified_target_gen: Option<u64> = None;
+        let (depth, root_turn_id, effective_timeout_secs, created_at_ms) = loop {
+            let pending_spilled = {
+                let entry_state = entry.lock();
+                self.check_open_entry_state(&entry_state)?;
+                let mut state = self.state.lock().expect("coord lock");
+                if let Some(err) = &state.save_blocked {
+                    return Err(ApplicationError::SaveBlocked(err.clone()).into());
+                }
+                let entry_unit = state.agents.get(&self.entry_agent_id);
+                let entry_live_mode = entry_unit
+                    .and_then(|u| u.permissions.as_ref().map(|p| p.get().0))
+                    .or_else(|| {
+                        entry_state
+                            .definition
+                            .as_ref()
+                            .map(|d| d.initial_permission_mode())
                     })
-                });
+                    .unwrap_or(PermissionMode::Ask);
+                let entry_effective_def = entry_unit
+                    .and_then(|u| {
+                        u.runtime_model_slot
+                            .as_ref()
+                            .map(|s| s.effective_definition())
+                    })
+                    .or_else(|| {
+                        entry_state.definition.as_ref().map(|def| {
+                            def.with_model_override(
+                                entry_state
+                                    .saved_model_override
+                                    .as_ref()
+                                    .and_then(|o| o.as_ref()),
+                            )
+                        })
+                    });
 
-            // Ancestor cycle detection.
-            if req.target_agent_id == self.entry_agent_id {
-                return Err(CoordinatorError::DelegationCycle);
-            }
-            if has_ancestor_agent(
-                &state.operations,
-                req.caller_operation_id.as_deref(),
-                &req.target_agent_id,
-            ) {
-                return Err(CoordinatorError::DelegationCycle);
-            }
+                // Ancestor cycle detection.
+                if req.target_agent_id == self.entry_agent_id {
+                    return Err(CoordinatorError::DelegationCycle);
+                }
+                if has_ancestor_agent(
+                    &state.operations,
+                    req.caller_operation_id.as_deref(),
+                    &req.target_agent_id,
+                ) {
+                    return Err(CoordinatorError::DelegationCycle);
+                }
 
-            let caller_unit = state
-                .agents
-                .get(&req.caller_agent_id)
-                .ok_or_else(|| CoordinatorError::UnknownAgent(req.caller_agent_id.clone()))?;
-            let target_unit = state
-                .agents
-                .get(&req.target_agent_id)
-                .ok_or_else(|| CoordinatorError::UnknownAgent(req.target_agent_id.clone()))?;
+                let caller_unit = state
+                    .agents
+                    .get(&req.caller_agent_id)
+                    .ok_or_else(|| CoordinatorError::UnknownAgent(req.caller_agent_id.clone()))?;
+                let target_unit = state
+                    .agents
+                    .get(&req.target_agent_id)
+                    .ok_or_else(|| CoordinatorError::UnknownAgent(req.target_agent_id.clone()))?;
 
-            // Depth check (`message_agent` never resets depth).
-            let (depth, root_turn_id) = match &req.caller_operation_id {
-                Some(parent_op_id) => {
-                    let parent_op = state
-                        .operations
-                        .get(parent_op_id)
-                        .ok_or_else(|| CoordinatorError::UnknownOperation(parent_op_id.clone()))?;
-                    if parent_op.target_agent_id != req.caller_agent_id {
-                        return Err(CoordinatorError::CrossAgentOperation {
-                            expected_agent_id: parent_op.target_agent_id.clone(),
-                            actual_agent_id: req.caller_agent_id.clone(),
-                        });
+                // Depth check (`message_agent` never resets depth).
+                let (depth, root_turn_id) = match &req.caller_operation_id {
+                    Some(parent_op_id) => {
+                        let parent_op = state.operations.get(parent_op_id).ok_or_else(|| {
+                            CoordinatorError::UnknownOperation(parent_op_id.clone())
+                        })?;
+                        if parent_op.target_agent_id != req.caller_agent_id {
+                            return Err(CoordinatorError::CrossAgentOperation {
+                                expected_agent_id: parent_op.target_agent_id.clone(),
+                                actual_agent_id: req.caller_agent_id.clone(),
+                            });
+                        }
+                        (parent_op.depth + 1, parent_op.root_turn_id.clone())
                     }
-                    (parent_op.depth + 1, parent_op.root_turn_id.clone())
-                }
-                None => {
-                    let root_turn_id = if req.caller_agent_id == self.entry_agent_id {
-                        state.active_root_turn.clone()
-                    } else {
-                        None
-                    };
-                    (caller_unit.depth + 1, root_turn_id)
-                }
-            };
+                    None => {
+                        let root_turn_id = if req.caller_agent_id == self.entry_agent_id {
+                            state.active_root_turn.clone()
+                        } else {
+                            None
+                        };
+                        (caller_unit.depth + 1, root_turn_id)
+                    }
+                };
 
-            if depth > state.config.max_delegation_depth {
-                return Err(CoordinatorError::DepthExceeded {
-                    depth,
-                    max_depth: state.config.max_delegation_depth,
-                });
-            }
+                if depth > state.config.max_delegation_depth {
+                    return Err(CoordinatorError::DepthExceeded {
+                        depth,
+                        max_depth: state.config.max_delegation_depth,
+                    });
+                }
 
-            // Reusability check (`SingleWork` rejects after initial work or while active).
-            if target_unit.descriptor.interaction == AgentInteraction::SingleWork {
-                let any_prior_op = state
-                    .operations
-                    .values()
-                    .any(|op| op.target_agent_id == req.target_agent_id);
-                if target_unit.confirmed_work_count > 0
-                    || target_unit.active_operation_id.is_some()
-                    || any_prior_op
+                // Reusability check (`SingleWork` rejects after initial work or while active).
+                if target_unit.descriptor.interaction == AgentInteraction::SingleWork {
+                    let any_prior_op = state
+                        .operations
+                        .values()
+                        .any(|op| op.target_agent_id == req.target_agent_id);
+                    if target_unit.confirmed_work_count > 0
+                        || target_unit.active_operation_id.is_some()
+                        || any_prior_op
+                    {
+                        return Err(CoordinatorError::NotReusable(req.target_agent_id.clone()));
+                    }
+                }
+
+                // Idle check (no implicit queueing).
+                if let Some(active_op) = &target_unit.active_operation_id {
+                    return Err(CoordinatorError::AgentBusy {
+                        agent_id: req.target_agent_id.clone(),
+                        active_operation_id: active_op.clone(),
+                    });
+                }
+                if !target_unit.is_idle_for_wakeup() {
+                    return Err(CoordinatorError::AgentBusy {
+                        agent_id: req.target_agent_id.clone(),
+                        active_operation_id: "saving_or_compacting".to_owned(),
+                    });
+                }
+
+                // Repair check (in-memory scan under lock; spilled artifacts verified outside locks).
+                let check = target_unit.prepare_admission_check().map_err(|()| {
+                    CoordinatorError::AgentNeedsRepair(req.target_agent_id.clone())
+                })?;
+                if check.has_immediate_failure() {
+                    return Err(CoordinatorError::AgentNeedsRepair(
+                        req.target_agent_id.clone(),
+                    ));
+                }
+                if check.has_spilled_checks() && verified_target_gen != Some(target_unit.generation)
                 {
-                    return Err(CoordinatorError::NotReusable(req.target_agent_id.clone()));
-                }
-            }
-
-            // Idle check (no implicit queueing).
-            if let Some(active_op) = &target_unit.active_operation_id {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: req.target_agent_id.clone(),
-                    active_operation_id: active_op.clone(),
-                });
-            }
-            if !target_unit.is_idle_for_wakeup() {
-                return Err(CoordinatorError::AgentBusy {
-                    agent_id: req.target_agent_id.clone(),
-                    active_operation_id: "saving_or_compacting".to_owned(),
-                });
-            }
-
-            // Repair check (must not mutate target Context).
-            if target_unit.needs_repair() {
-                return Err(CoordinatorError::AgentNeedsRepair(
-                    req.target_agent_id.clone(),
-                ));
-            }
-
-            // Capability compatibility check: caller's capabilities must cover target's.
-            let caller_def = if req.caller_agent_id == self.entry_agent_id {
-                entry_effective_def.unwrap_or_else(|| caller_unit.descriptor.definition.clone())
-            } else {
-                caller_unit.descriptor.definition.clone()
-            };
-            let clamp_to_entry = |mode: PermissionMode| {
-                if permission_mode_rank(mode) <= permission_mode_rank(entry_live_mode) {
-                    mode
+                    Some((target_unit.generation, check))
                 } else {
-                    entry_live_mode
+                    // Capability compatibility check: caller's capabilities must cover target's.
+                    let caller_def = if req.caller_agent_id == self.entry_agent_id {
+                        entry_effective_def
+                            .unwrap_or_else(|| caller_unit.descriptor.definition.clone())
+                    } else {
+                        caller_unit.descriptor.definition.clone()
+                    };
+                    let clamp_to_entry = |mode: PermissionMode| {
+                        if permission_mode_rank(mode) <= permission_mode_rank(entry_live_mode) {
+                            mode
+                        } else {
+                            entry_live_mode
+                        }
+                    };
+                    let caller_live_mode = if req.caller_agent_id == self.entry_agent_id {
+                        entry_live_mode
+                    } else {
+                        caller_unit.permissions.as_ref().map_or_else(
+                            || clamp_to_entry(caller_def.initial_permission_mode()),
+                            |p| p.get().0,
+                        )
+                    };
+                    let target_def = &target_unit.descriptor.definition;
+                    let target_live_mode = target_unit.permissions.as_ref().map_or_else(
+                        || clamp_to_entry(target_def.initial_permission_mode()),
+                        |p| p.get().0,
+                    );
+
+                    verify_capability_coverage(
+                        &caller_def,
+                        caller_live_mode,
+                        target_def,
+                        target_live_mode,
+                        req.timeout_secs,
+                        req.max_rounds,
+                    )?;
+
+                    let effective_timeout = match (req.timeout_secs, target_def.work_timeout_secs) {
+                        (Some(t), Some(tt)) => t.min(tt),
+                        (Some(t), None) => t,
+                        (None, Some(t)) => t,
+                        (None, None) => match caller_def.work_timeout_secs {
+                            Some(pt) => state.config.default_operation_timeout_secs.min(pt),
+                            None => state.config.default_operation_timeout_secs,
+                        },
+                    };
+                    let effective_timeout = caller_def
+                        .work_timeout_secs
+                        .map_or(effective_timeout, |pt| effective_timeout.min(pt));
+
+                    // Atomically reserve concurrency & the target agent as the final step before
+                    // releasing Coordinator::state so early errors never re-lock `state`.
+                    reserve_concurrency_slot_in_state(
+                        &mut state,
+                        &req.caller_agent_id,
+                        &self.entry_agent_id,
+                        counts_as_child,
+                    )?;
+                    let target_unit_mut = state
+                        .agents
+                        .get_mut(&req.target_agent_id)
+                        .expect("checked target agent exists");
+                    target_unit_mut.active_operation_id = Some(operation_id.clone());
+
+                    break (
+                        depth,
+                        root_turn_id,
+                        effective_timeout,
+                        crate::time::current_time_ms(),
+                    );
                 }
             };
-            let caller_live_mode = if req.caller_agent_id == self.entry_agent_id {
-                entry_live_mode
-            } else {
-                caller_unit.permissions.as_ref().map_or_else(
-                    || clamp_to_entry(caller_def.initial_permission_mode()),
-                    |p| p.get().0,
-                )
-            };
-            let target_def = &target_unit.descriptor.definition;
-            let target_live_mode = target_unit.permissions.as_ref().map_or_else(
-                || clamp_to_entry(target_def.initial_permission_mode()),
-                |p| p.get().0,
-            );
 
-            verify_capability_coverage(
-                &caller_def,
-                caller_live_mode,
-                target_def,
-                target_live_mode,
-                req.timeout_secs,
-                req.max_rounds,
-            )?;
-
-            let effective_timeout = match (req.timeout_secs, target_def.work_timeout_secs) {
-                (Some(t), Some(tt)) => t.min(tt),
-                (Some(t), None) => t,
-                (None, Some(t)) => t,
-                (None, None) => match caller_def.work_timeout_secs {
-                    Some(pt) => state.config.default_operation_timeout_secs.min(pt),
-                    None => state.config.default_operation_timeout_secs,
-                },
-            };
-            let effective_timeout = caller_def
-                .work_timeout_secs
-                .map_or(effective_timeout, |pt| effective_timeout.min(pt));
-
-            // Atomically reserve concurrency & the target agent as the final step before
-            // releasing Coordinator::state so early errors never re-lock `state`.
-            reserve_concurrency_slot_in_state(
-                &mut state,
-                &req.caller_agent_id,
-                &self.entry_agent_id,
-                counts_as_child,
-            )?;
-            let target_unit_mut = state
-                .agents
-                .get_mut(&req.target_agent_id)
-                .expect("checked target agent exists");
-            target_unit_mut.active_operation_id = Some(operation_id.clone());
-
-            (
-                depth,
-                root_turn_id,
-                effective_timeout,
-                crate::time::current_time_ms(),
-            )
+            if let Some((gen_to_check, check)) = pending_spilled {
+                match saving::io_semaphore(&self.entry_io_or_host(), move || check.finish()).await {
+                    Ok(()) => {
+                        verified_target_gen = Some(gen_to_check);
+                    }
+                    Err(ApplicationError::Repair(_)) => {
+                        return Err(CoordinatorError::AgentNeedsRepair(
+                            req.target_agent_id.clone(),
+                        ));
+                    }
+                    Err(other) => return Err(other.into()),
+                }
+            }
         };
 
         let mut concurrency_guard =

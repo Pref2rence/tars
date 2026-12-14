@@ -15,8 +15,19 @@ use crate::record::{PreparedCommit, SavedSessionRecord, canonical_uuid};
 use crate::schema::ImmediateTx;
 use crate::types::NewCheckpointCommit;
 use causa::kernel::Context;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::Ordering};
+use tars_kernel::definition::SessionDefinition;
+
+/// Pre-validated materials decoded once during cold child reopen media scanning.
+///
+/// `Ok(None)` indicates a valid idle child whose `plain_agents` summary was
+/// persisted during reopen cleanup, allowing the coordinator to use `Slot::Stored`
+/// without retaining the decoded `Context` in memory.
+pub type DecodedChildMap = HashMap<
+    String,
+    Result<Option<(Context, SessionDefinition, Vec<HistoryRecordEntry>)>, Arc<StoreError>>,
+>;
 
 impl Writer {
     /// Read the latest saved session snapshot for this writer's session and seed
@@ -60,12 +71,27 @@ impl Writer {
         &self,
         record: &SavedSessionRecord,
         children: &[crate::StoredAgentRow<Option<String>>],
+        verify: impl FnMut(&str, Vec<(String, Vec<u8>)>, Vec<(String, usize)>) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        self.restore_session_media_and_children(record, children, |_| false, verify)
+            .map(|_| ())
+    }
+
+    /// Like [`Self::restore_session_media`], returning already-validated materials
+    /// (or validation failures) for cold child rows when `retain_decoded` is true
+    /// or `plain_agents` could not be persisted, while dropping clean idle child
+    /// materials once their `plain_agents` summary is ready.
+    pub fn restore_session_media_and_children(
+        &self,
+        record: &SavedSessionRecord,
+        children: &[crate::StoredAgentRow<Option<String>>],
+        retain_decoded: impl Fn(&str) -> bool,
         mut verify: impl FnMut(
             &str,
             Vec<(String, Vec<u8>)>,
             Vec<(String, usize)>,
         ) -> Result<(), StoreError>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<DecodedChildMap, StoreError> {
         if record.conversation_id != self.id {
             return Err(StoreError::InvalidDatabase(
                 "reopen session mismatch".into(),
@@ -73,6 +99,7 @@ impl Writer {
         }
         let mut retained = Vec::new();
         let mut upgrades = Vec::new();
+        let mut decoded_children: DecodedChildMap = HashMap::new();
         let mut scan =
             |agent_id: &str,
              context: &Context,
@@ -114,6 +141,7 @@ impl Writer {
                 if !blobs.is_empty() || !archived.is_empty() {
                     verify(agent_id, blobs, archived)?;
                 }
+                let wrote_marker = child_marker.is_some();
                 if let (Some(records), Some(artifacts)) = (history, artifacts) {
                     retained.push(Retained {
                         child_marker,
@@ -124,7 +152,7 @@ impl Writer {
                         artifacts,
                     });
                 }
-                Ok::<_, StoreError>(())
+                Ok::<_, StoreError>(wrote_marker)
             };
         for child in children {
             if child.session_id != self.id || child.agent_id == self.id {
@@ -138,13 +166,60 @@ impl Writer {
                 upgrades.push((child.agent_id.as_str(), revision, tail));
             }
             // Preserve best-effort child recovery. A failed decode cannot
-            // establish that a history record or artifact is unreferenced.
-            if let Some(raw) = &child.context_json
-                && let Ok(ctx) = tars_context::material::decode_stored(raw.as_bytes())
-            {
-                let history =
-                    serde_json::from_str::<Vec<HistoryRecordEntry>>(&child.history_index_json).ok();
-                scan(&child.agent_id, &ctx, history.as_deref(), Some(child))?;
+            // establish that a history record or artifact is unreferenced, and
+            // malformed definitions are skipped by the coordinator.
+            if let Some(raw) = &child.context_json {
+                let valid_def = child
+                    .definition_json
+                    .as_deref()
+                    .and_then(|def_raw| crate::idle_agents::parse_valid_definition(def_raw).ok());
+                match tars_context::material::decode_stored(raw.as_bytes()) {
+                    Ok(ctx) => {
+                        let Some(definition) = valid_def else {
+                            let history = serde_json::from_str::<Vec<HistoryRecordEntry>>(
+                                &child.history_index_json,
+                            )
+                            .ok();
+                            scan(&child.agent_id, &ctx, history.as_deref(), Some(child))?;
+                            continue;
+                        };
+                        let parsed_history = serde_json::from_str::<Vec<HistoryRecordEntry>>(
+                            &child.history_index_json,
+                        )
+                        .map_err(StoreError::from)
+                        .and_then(|entries| {
+                            validate_index(&entries)?;
+                            tars_context::material::validate_managed_references(&ctx, &entries)
+                                .map_err(|err| StoreError::References(Arc::new(err)))?;
+                            Ok(entries)
+                        });
+                        match parsed_history {
+                            Ok(entries) => {
+                                let wrote_marker =
+                                    scan(&child.agent_id, &ctx, Some(&entries), Some(child))?;
+                                let keep = !wrote_marker || retain_decoded(&child.agent_id);
+                                decoded_children.insert(
+                                    child.agent_id.clone(),
+                                    Ok(keep.then_some((ctx, definition, entries))),
+                                );
+                            }
+                            Err(err) => {
+                                scan(&child.agent_id, &ctx, None, Some(child))?;
+                                decoded_children.insert(child.agent_id.clone(), Err(Arc::new(err)));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if valid_def.is_some() {
+                            decoded_children.insert(
+                                child.agent_id.clone(),
+                                Err(Arc::new(StoreError::InvalidDatabase(format!(
+                                    "invalid child agent context: {err}"
+                                )))),
+                            );
+                        }
+                    }
+                }
             }
         }
         scan(&self.id, &record.context, Some(&record.history), None)?;
@@ -154,7 +229,8 @@ impl Writer {
             }
         }
         let (_state, conn) = self.lock_state_and_conn()?;
-        cleanup_reopened(&conn, &self.id, retained, upgrades)
+        cleanup_reopened(&conn, &self.id, retained, upgrades)?;
+        Ok(decoded_children)
     }
 
     /// Commit `operation` without consumed inbox events, media blobs, or checkpoints.

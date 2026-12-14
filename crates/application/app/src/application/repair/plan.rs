@@ -146,7 +146,7 @@ pub(in crate::application) fn definition_allows_builtin_tool(
 fn validate_original(
     context: &Context,
     definition: &SessionDefinition,
-    batch: &ToolBatch,
+    batch: &CapturedBatch,
     unpaired: &[BlockId],
 ) -> Result<(), RepairError> {
     let declarations: HashMap<_, _> = context
@@ -160,7 +160,7 @@ fn validate_original(
             }
         })
         .collect();
-    let ids: HashSet<_> = batch.declaration_ids().into_iter().collect();
+    let ids = &batch.declaration_ids;
     if ids.is_empty() || ids.len() != unpaired.len() || unpaired.iter().any(|id| !ids.contains(id))
     {
         return Err(RepairError::InvalidOriginal);
@@ -175,14 +175,13 @@ fn validate_original(
     }) {
         return Err(RepairError::InvalidOriginal);
     }
-    for entry in batch.results().iter().chain(batch.calls()) {
-        let call = entry.call();
-        if declarations.get(&call.call_block_id).copied() != Some(&call.input)
-            || !call.result_notes.is_empty()
+    for (call_block_id, input, has_result_notes) in &batch.entries {
+        if declarations.get(call_block_id).copied() != Some(input)
+            || *has_result_notes
             // The allow-list in `is_builtin_tool` is the reviewed adoption
             // scope; extending WorkspaceTool alone cannot grant result adoption.
-            || !is_builtin_tool(&call.input.tool_name)
-            || !definition_allows_builtin_tool(definition, &call.input.tool_name)
+            || !is_builtin_tool(&input.tool_name)
+            || !definition_allows_builtin_tool(definition, &input.tool_name)
         {
             return Err(RepairError::InvalidOriginal);
         }
@@ -195,37 +194,45 @@ pub(in crate::application) struct BuiltRepairPlan {
     pub(in crate::application) summary: RepairSummary,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(in crate::application) fn build_repair_plan(
-    context: &Context,
-    history: &[crate::compact::HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
-    definition: &SessionDefinition,
+pub(in crate::application) struct CapturedBatch {
+    declaration_ids: HashSet<BlockId>,
+    entries: Vec<(BlockId, ToolCallPayload, bool)>,
+    results: HashMap<BlockId, ContextBlock>,
+}
+
+pub(in crate::application) type UncommittedSnapshot =
+    Option<Result<CapturedBatch, ApplicationError>>;
+
+/// Capture any uncommitted [`ToolBatch`] required by `mode` while holding the
+/// engine lock, deferring error reporting until `scan_with_media` establishes
+/// that repair is actually needed.
+pub(in crate::application) fn capture_uncommitted_for_mode(
     engine: Option<&crate::session::TurnEngine>,
     mode: &RepairMode,
-) -> Result<BuiltRepairPlan, ApplicationError> {
-    let scan = scan_with_media(context, history, artifacts, media_vault);
-    if scan.fatal {
-        return Err(RepairError::Materials(scan.diagnosis).into());
-    }
-    if scan.unpaired.is_empty() {
-        let diagnosis = diagnose_with_media(context, history, artifacts, media_vault, definition);
-        if !diagnosis.is_ready() {
-            return Err(RepairError::Materials(diagnosis).into());
-        }
-        return Err(RepairError::NotNeeded.into());
-    }
-    let results = match mode {
-        RepairMode::RemoveUnpaired => HashMap::new(),
-        RepairMode::AdoptOriginal(work) => {
-            let engine = engine.ok_or(RepairError::OriginalUnavailable)?;
-            engine.inspect_uncommitted(work, |standard, result, batch| {
-                source_check(standard, result, batch)?;
-                let batch = batch.expect("checked original");
-                validate_original(context, definition, batch, &scan.unpaired)?;
-                Ok::<_, RepairError>(
-                    batch
+) -> UncommittedSnapshot {
+    match mode {
+        RepairMode::RemoveUnpaired => None,
+        RepairMode::AdoptOriginal(work) => Some(match engine {
+            None => Err(RepairError::OriginalUnavailable.into()),
+            Some(engine) => engine
+                .inspect_uncommitted(work, |standard, result, batch| {
+                    source_check(standard, result, batch)?;
+                    let batch = batch.expect("checked original");
+                    let declaration_ids = batch.declaration_ids().into_iter().collect();
+                    let entries = batch
+                        .results()
+                        .iter()
+                        .chain(batch.calls())
+                        .map(|entry| {
+                            let call = entry.call();
+                            (
+                                call.call_block_id,
+                                call.input.clone(),
+                                !call.result_notes.is_empty(),
+                            )
+                        })
+                        .collect();
+                    let results = batch
                         .results()
                         .iter()
                         .map(|entry| {
@@ -239,9 +246,46 @@ pub(in crate::application) fn build_repair_plan(
                                 ),
                             )
                         })
-                        .collect::<HashMap<_, _>>(),
-                )
-            })??
+                        .collect();
+                    Ok::<_, RepairError>(CapturedBatch {
+                        declaration_ids,
+                        entries,
+                        results,
+                    })
+                })
+                .map_err(ApplicationError::from)
+                .and_then(|inner| inner.map_err(ApplicationError::from)),
+        }),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::application) fn build_repair_plan_from_snapshot(
+    context: &Context,
+    history: &[crate::compact::HistoryRecordEntry],
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    media_vault: Option<&crate::media::MediaVault>,
+    definition: &SessionDefinition,
+    uncommitted: UncommittedSnapshot,
+    mode: &RepairMode,
+) -> Result<BuiltRepairPlan, ApplicationError> {
+    let scan = scan_with_media(context, history, artifacts, media_vault);
+    if scan.fatal {
+        return Err(RepairError::Materials(scan.diagnosis).into());
+    }
+    if scan.unpaired.is_empty() {
+        let diagnosis = diagnose_with_media(context, history, artifacts, media_vault, definition);
+        if !diagnosis.is_ready() {
+            return Err(RepairError::Materials(diagnosis).into());
+        }
+        return Err(RepairError::NotNeeded.into());
+    }
+    let results = match uncommitted {
+        None => HashMap::new(),
+        Some(batch_res) => {
+            let batch = batch_res?;
+            validate_original(context, definition, &batch, &scan.unpaired)?;
+            batch.results
         }
     };
     let declarations: HashMap<BlockId, ToolCallPayload> = context
@@ -371,7 +415,7 @@ impl ManagedSession {
             .entry
             .effective_definition(&state)
             .expect("published definition");
-        let (claims_revision, built) = self
+        let (claims_revision, context, history, artifacts, media_vault, uncommitted) = self
             .entry
             .with_root_unit_mut(|unit| {
                 let history = unit.history_entries();
@@ -383,21 +427,27 @@ impl ManagedSession {
                     self.entry.cloned_snapshot();
                     context.clone()
                 })?;
-                // Prepare local plan from a cloned snapshot; inspect_uncommitted needs engine
-                // only when adopting original results.
-                let built = build_repair_plan(
-                    &context,
-                    &history,
-                    artifacts.as_deref(),
-                    Some(&media_vault),
-                    &definition,
-                    Some(engine),
-                    &mode,
-                )?;
-                Ok::<_, ApplicationError>((claims_revision, built))
+                let uncommitted = capture_uncommitted_for_mode(Some(engine), &mode);
+                Ok::<_, ApplicationError>((
+                    claims_revision,
+                    context,
+                    history,
+                    artifacts,
+                    media_vault,
+                    uncommitted,
+                ))
             })
             .ok_or(ApplicationError::InstanceGone)??;
         drop(state);
+        let built = build_repair_plan_from_snapshot(
+            &context,
+            &history,
+            artifacts.as_deref(),
+            Some(&media_vault),
+            &definition,
+            uncommitted,
+            &mode,
+        )?;
         Ok(RepairPlan {
             base,
             claims_revision,

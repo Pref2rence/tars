@@ -12,6 +12,14 @@ use tars_kernel::history::HistoryRecordEntry;
 
 type Child = StoredAgentRow<Option<String>>;
 
+pub(crate) fn parse_valid_definition(raw: &str) -> Result<SessionDefinition, StoreError> {
+    let definition: SessionDefinition = serde_json::from_str(raw)?;
+    definition
+        .validate()
+        .map_err(|err| StoreError::Definition(std::sync::Arc::new(err)))?;
+    Ok(definition)
+}
+
 // The primary key covers this scan even in pre-index databases. Triggers evict
 // the marker on every agent write, including same-revision replacements.
 pub(crate) const CHILD_HEADERS: &str = "
@@ -83,7 +91,7 @@ pub(crate) fn encode_summary(
     let Some(raw) = &row.definition_json else {
         return Ok(None);
     };
-    if serde_json::from_str::<SessionDefinition>(raw).is_err() {
+    if parse_valid_definition(raw).is_err() {
         return Ok(None);
     }
     let extended = dependencies.is_some();
@@ -132,7 +140,7 @@ fn legacy_child(
     if child
         .definition_json
         .as_deref()
-        .is_none_or(|raw| serde_json::from_str::<SessionDefinition>(raw).is_err())
+        .is_none_or(|raw| parse_valid_definition(raw).is_err())
     {
         return Ok(None);
     }
@@ -276,10 +284,13 @@ impl Writer {
                 "idle agent metadata mismatch".into(),
             ));
         }
+        let definition = parse_valid_definition(&definition)?;
         let context = tars_context::material::decode_stored(raw.as_bytes())
             .map_err(|e| StoreError::InvalidDatabase(format!("invalid idle agent context: {e}")))?;
         let history: Vec<HistoryRecordEntry> = serde_json::from_str(&history)?;
         crate::history::validate_index(&history)?;
-        Ok((context, serde_json::from_str(&definition)?, history))
+        tars_context::material::validate_managed_references(&context, &history)
+            .map_err(|err| StoreError::References(std::sync::Arc::new(err)))?;
+        Ok((context, definition, history))
     }
 }

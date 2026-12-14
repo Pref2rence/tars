@@ -21,6 +21,48 @@ impl SessionCoordinator {
             .map(|(snapshot, _)| snapshot)
     }
 
+    pub(crate) fn try_read_resident_agent_materials(
+        &self,
+        agent_id: &str,
+    ) -> Result<Option<AgentMaterialSnapshot>, CoordinatorError> {
+        let Some(entry) = self.entry.upgrade() else {
+            return Err(ApplicationError::InstanceGone.into());
+        };
+        if agent_id == self.entry_agent_id {
+            return self.read_agent_materials(agent_id).map(Some);
+        }
+        let entry_state = entry.lock();
+        if entry_state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed.into());
+        }
+        let state = self.state.lock().expect("coord lock");
+        if let Some(err) = state.agents.corrupt(agent_id) {
+            return Err(CoordinatorError::Store(err));
+        }
+        if state.agents.stored(agent_id).is_some() {
+            return Ok(None);
+        }
+        let unit = state
+            .agents
+            .get(agent_id)
+            .ok_or_else(|| CoordinatorError::UnknownAgent(agent_id.to_owned()))?;
+        if let Some(active_op) = &unit.active_operation_id {
+            return Err(CoordinatorError::AgentBusy {
+                agent_id: agent_id.to_owned(),
+                active_operation_id: active_op.clone(),
+            });
+        }
+        Ok(Some(AgentMaterialSnapshot {
+            version: AgentMaterialVersion {
+                target: entry.target.clone(),
+                agent_id: agent_id.to_owned(),
+                generation: unit.generation,
+            },
+            context: unit.context.clone(),
+            history: unit.history.clone(),
+        }))
+    }
+
     pub(crate) fn read_agent_materials_with_history(
         &self,
         agent_id: &str,
@@ -154,37 +196,47 @@ impl SessionCoordinator {
         }
 
         self.load_idle(agent_id)?;
-        let entry_state = entry.lock();
-        if entry_state.lifecycle == Lifecycle::Closed {
-            return Err(ApplicationError::Closed.into());
-        }
-        let state = self.state.lock().expect("coord lock");
-        let unit = state
-            .agents
-            .get(agent_id)
-            .ok_or_else(|| CoordinatorError::UnknownAgent(agent_id.to_owned()))?;
-        if let Some(active_op) = &unit.active_operation_id {
-            return Err(CoordinatorError::AgentBusy {
+        let (version, original, context, history, artifacts, media_vault, definition) = {
+            let entry_state = entry.lock();
+            if entry_state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed.into());
+            }
+            let state = self.state.lock().expect("coord lock");
+            let unit = state
+                .agents
+                .get(agent_id)
+                .ok_or_else(|| CoordinatorError::UnknownAgent(agent_id.to_owned()))?;
+            if let Some(active_op) = &unit.active_operation_id {
+                return Err(CoordinatorError::AgentBusy {
+                    agent_id: agent_id.to_owned(),
+                    active_operation_id: active_op.clone(),
+                });
+            }
+            let version = AgentMaterialVersion {
+                target: entry.target.clone(),
                 agent_id: agent_id.to_owned(),
-                active_operation_id: active_op.clone(),
-            });
-        }
-        let version = AgentMaterialVersion {
-            target: entry.target.clone(),
-            agent_id: agent_id.to_owned(),
-            generation: unit.generation,
+                generation: unit.generation,
+            };
+            let original = match (work, &unit.engine) {
+                (Some(work), Some(engine)) => Some(repair::inspect_original_batch(engine, work)?),
+                _ => None,
+            };
+            (
+                version,
+                original,
+                unit.context.clone(),
+                unit.history.clone(),
+                unit.effective_history_store(),
+                unit.media_vault.clone(),
+                unit.descriptor.definition.clone(),
+            )
         };
-        let original = match (work, &unit.engine) {
-            (Some(work), Some(engine)) => Some(repair::inspect_original_batch(engine, work)?),
-            _ => None,
-        };
-        let artifacts = unit.effective_history_store();
         let diagnosis = repair::diagnose_with_media(
-            &unit.context,
-            &unit.history,
+            &context,
+            &history,
             artifacts.as_deref(),
-            Some(&unit.media_vault),
-            &unit.descriptor.definition,
+            Some(&media_vault),
+            &definition,
         );
         Ok(AgentRepairInspection {
             version,
@@ -218,42 +270,63 @@ impl SessionCoordinator {
         }
 
         self.load_idle(agent_id)?;
-        let entry_state = entry.lock();
-        self.check_open_entry_state(&entry_state)?;
-        let state = self.state.lock().expect("coord lock");
-        if let Some(err) = &state.save_blocked {
-            return Err(ApplicationError::SaveBlocked(err.clone()).into());
-        }
-        let unit = state
-            .agents
-            .get(agent_id)
-            .ok_or_else(|| CoordinatorError::UnknownAgent(agent_id.to_owned()))?;
-        if let Some(active_op) = &unit.active_operation_id {
-            return Err(CoordinatorError::AgentBusy {
+        let (
+            base,
+            claims_revision,
+            context,
+            history,
+            artifacts,
+            media_vault,
+            definition,
+            uncommitted,
+        ) = {
+            let entry_state = entry.lock();
+            self.check_open_entry_state(&entry_state)?;
+            let state = self.state.lock().expect("coord lock");
+            if let Some(err) = &state.save_blocked {
+                return Err(ApplicationError::SaveBlocked(err.clone()).into());
+            }
+            let unit = state
+                .agents
+                .get(agent_id)
+                .ok_or_else(|| CoordinatorError::UnknownAgent(agent_id.to_owned()))?;
+            if let Some(active_op) = &unit.active_operation_id {
+                return Err(CoordinatorError::AgentBusy {
+                    agent_id: agent_id.to_owned(),
+                    active_operation_id: active_op.clone(),
+                });
+            }
+            if !unit.is_idle_for_wakeup() {
+                return Err(CoordinatorError::AgentBusy {
+                    agent_id: agent_id.to_owned(),
+                    active_operation_id: "saving_or_compacting".to_owned(),
+                });
+            }
+            let base = AgentMaterialVersion {
+                target: entry.target.clone(),
                 agent_id: agent_id.to_owned(),
-                active_operation_id: active_op.clone(),
-            });
-        }
-        if !unit.is_idle_for_wakeup() {
-            return Err(CoordinatorError::AgentBusy {
-                agent_id: agent_id.to_owned(),
-                active_operation_id: "saving_or_compacting".to_owned(),
-            });
-        }
-        let base = AgentMaterialVersion {
-            target: entry.target.clone(),
-            agent_id: agent_id.to_owned(),
-            generation: unit.generation,
+                generation: unit.generation,
+            };
+            let claims_revision = unit.engine.as_ref().map_or(0, |e| e.claims_revision());
+            let uncommitted = repair::capture_uncommitted_for_mode(unit.engine.as_ref(), &mode);
+            (
+                base,
+                claims_revision,
+                unit.context.clone(),
+                unit.history.clone(),
+                unit.effective_history_store(),
+                unit.media_vault.clone(),
+                unit.descriptor.definition.clone(),
+                uncommitted,
+            )
         };
-        let claims_revision = unit.engine.as_ref().map_or(0, |e| e.claims_revision());
-        let artifacts = unit.effective_history_store();
-        let built = repair::build_repair_plan(
-            &unit.context,
-            &unit.history,
+        let built = repair::build_repair_plan_from_snapshot(
+            &context,
+            &history,
             artifacts.as_deref(),
-            Some(&unit.media_vault),
-            &unit.descriptor.definition,
-            unit.engine.as_ref(),
+            Some(&media_vault),
+            &definition,
+            uncommitted,
             &mode,
         )?;
         Ok(AgentRepairPlan::new(
@@ -327,8 +400,9 @@ impl SessionCoordinator {
         )
     }
 
-    /// Archived media may require SQLite reads. Check the version and repair
-    /// evidence both before releasing the locks and before committing.
+    /// Archived media and spilled artifacts may require SQLite reads. Preflight
+    /// all references, blobs, and wire size limits outside locks before mutating
+    /// the in-memory `AgentUnit`.
     fn commit_child_materials(
         self: &Arc<Self>,
         entry: &Entry,
@@ -337,22 +411,59 @@ impl SessionCoordinator {
         revalidate: impl Fn(&AgentUnit) -> Result<(), CoordinatorError>,
     ) -> Result<AgentMaterialVersion, CoordinatorError> {
         self.load_idle(&base.agent_id)?;
-        let (media_vault, candidate) = {
+        let (
+            media_vault,
+            history_entries,
+            history_store,
+            initial_history_json,
+            initial_usage_json,
+            candidate,
+        ) = {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let mut state = self.state.lock().expect("coord lock");
             let unit = idle_child_unit(&mut state, &base)?;
             revalidate(unit)?;
-            (unit.media_vault.clone(), prepare(unit)?)
+            let (history_json, usage_json) = material_commit_json(unit)?;
+            (
+                unit.media_vault.clone(),
+                unit.history.clone(),
+                unit.effective_history_store(),
+                history_json,
+                usage_json,
+                prepare(unit)?,
+            )
         };
         let next_gen = base
             .generation
             .checked_add(1)
             .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
+        if self.persistent {
+            crate::application::saving::check_blocks_artifact_references(
+                candidate.blocks(),
+                &history_entries,
+                history_store.as_deref(),
+                None,
+            )
+            .map_err(|err| CoordinatorError::Store(Arc::new(err)))?;
+        } else {
+            tars_context::material::validate_managed_references(&candidate, &history_entries)
+                .map_err(|err| {
+                    CoordinatorError::Store(Arc::new(StoreError::References(Arc::new(err))))
+                })?;
+        }
         let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
         let media_blobs = media_vault
             .snapshot_blobs_for_refs(&media_refs)
             .map_err(ApplicationError::from)?;
+        let context_json = if self.persistent {
+            let raw = serde_json::to_string(&candidate)
+                .map_err(|err| CoordinatorError::Store(Arc::new(StoreError::from(err))))?;
+            check_child_record_bytes(&raw, &initial_history_json, initial_usage_json.as_deref())?;
+            Some(raw)
+        } else {
+            None
+        };
 
         let (writer, material_revision, history_json, usage_json) = {
             let entry_state = entry.lock();
@@ -360,12 +471,19 @@ impl SessionCoordinator {
             let mut state = self.state.lock().expect("coord lock");
             let unit = idle_child_unit(&mut state, &base)?;
             revalidate(unit)?;
+            if unit.history != history_entries {
+                return Err(ApplicationError::StaleMaterial.into());
+            }
             let (history_json, usage_json) = material_commit_json(unit)?;
+            if let Some(raw_ctx) = &context_json {
+                check_child_record_bytes(raw_ctx, &history_json, usage_json.as_deref())?;
+            }
             if let Some(engine) = &mut unit.engine {
                 engine.with_context(|ctx| *ctx = candidate.clone())?;
             }
-            unit.context = candidate.clone();
+            unit.context = candidate;
             unit.generation = next_gen;
+            unit.wakeup_repair_blocked_gen = None;
             let writer = entry_state.writer.clone();
             let material_revision = unit.material_revision;
             if self.persistent && writer.is_some() {
@@ -375,13 +493,13 @@ impl SessionCoordinator {
             (writer, material_revision, history_json, usage_json)
         };
         if self.persistent
-            && let Some(writer) = writer
+            && let (Some(writer), Some(context_json)) = (writer, context_json)
         {
             self.spawn_child_material_save(
                 writer,
                 base.agent_id.clone(),
                 material_revision,
-                candidate,
+                context_json,
                 history_json,
                 usage_json,
                 media_blobs,
@@ -436,4 +554,23 @@ fn material_commit_json(unit: &AgentUnit) -> Result<(String, Option<String>), Co
         .transpose()
         .map_err(store_err)?;
     Ok((history_json, usage_json))
+}
+
+fn check_child_record_bytes(
+    context_json: &str,
+    history_json: &str,
+    usage_json: Option<&str>,
+) -> Result<(), CoordinatorError> {
+    let total = context_json
+        .len()
+        .saturating_add(history_json.len())
+        .saturating_add(usage_json.map_or(0, str::len));
+    if total > crate::store::MAX_RECORD_BYTES {
+        return Err(CoordinatorError::Store(Arc::new(
+            StoreError::RecordTooLarge {
+                limit: crate::store::MAX_RECORD_BYTES,
+            },
+        )));
+    }
+    Ok(())
 }

@@ -47,6 +47,8 @@ pub(crate) struct AgentUnit {
     pub(crate) compacting: bool,
     pub(crate) auto_wakeups_in_cycle: usize,
     pub(crate) confirmed_work_count: usize,
+    /// Generation verified outside locks to require repair (prevents repeated wakeup spins).
+    pub(crate) wakeup_repair_blocked_gen: Option<u64>,
     /// Authoritative mirror of pending `agent_events` targeting this agent.
     pub(crate) pending_events: Vec<InboxEvent>,
     pub(crate) history_store: Option<Arc<dyn HistoryArchiveRepository>>,
@@ -113,6 +115,7 @@ impl AgentUnit {
             compacting: false,
             auto_wakeups_in_cycle: 0,
             confirmed_work_count,
+            wakeup_repair_blocked_gen: None,
             pending_events,
             history_store,
             media_vault,
@@ -244,22 +247,37 @@ impl AgentUnit {
         }
     }
 
-    /// Check whether this agent's idle materials require repair before admitting new work.
-    pub(crate) fn needs_repair(&self) -> bool {
+    /// Prepare an in-memory admission repair check without performing any storage I/O.
+    ///
+    /// Returns `Err(())` if the unit's Context cannot currently be inspected (e.g. busy/faulted).
+    pub(crate) fn prepare_admission_check(
+        &self,
+    ) -> Result<super::super::repair::PendingAdmissionCheck, ()> {
         let history = self.history_entries();
         let artifacts = self.effective_history_store();
         let media_vault = &self.media_vault;
-        !matches!(
-            self.inspect_context(|ctx| {
-                super::super::repair::admission_check_with_media(
-                    ctx,
-                    &history,
-                    artifacts.as_deref(),
-                    Some(media_vault),
-                )
-            }),
-            Ok(Ok(()))
-        )
+        self.inspect_context(|ctx| {
+            super::super::repair::PendingAdmissionCheck::prepare(
+                ctx,
+                &history,
+                artifacts,
+                Some(media_vault),
+            )
+        })
+        .map_err(|_| ())
+    }
+
+    /// Pure in-memory check used while holding `Entry`/`Coordinator` locks:
+    /// returns `true` if `Context` has an immediate structural/vault issue or if
+    /// `self.generation` was already marked blocked by an unlocked spilled-artifact check.
+    pub(crate) fn has_known_repair_blocker(&self) -> bool {
+        if self.wakeup_repair_blocked_gen == Some(self.generation) {
+            return true;
+        }
+        match self.prepare_admission_check() {
+            Ok(check) => check.has_immediate_failure(),
+            Err(()) => true,
+        }
     }
 
     /// Update the live approval origin on the assembled resources when starting an operation.

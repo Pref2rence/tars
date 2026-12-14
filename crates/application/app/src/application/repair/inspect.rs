@@ -22,6 +22,204 @@ pub(super) struct Scan {
     pub fatal: bool,
 }
 
+enum DeferredBlockCheck {
+    Immediate {
+        kind: RepairIssueKind,
+        block_id: Option<BlockId>,
+        message: &'static str,
+    },
+    ToolResult {
+        block_id: BlockId,
+        media_spilled_ids: Vec<String>,
+        media_fallback_error: Option<&'static str>,
+        output_spilled_id: Option<String>,
+        output_immediately_unsupported: bool,
+    },
+    MessageMedia {
+        block_id: BlockId,
+        media_spilled_ids: Vec<String>,
+        fallback_error: Option<&'static str>,
+    },
+}
+
+struct InMemoryScan {
+    block_count: usize,
+    items: Vec<DeferredBlockCheck>,
+    unpaired: Vec<BlockId>,
+    has_spilled: bool,
+    has_immediate_issue: bool,
+}
+
+impl InMemoryScan {
+    fn has_immediate_failure(&self) -> bool {
+        self.has_immediate_issue || !self.unpaired.is_empty()
+    }
+
+    fn has_spilled_checks(&self) -> bool {
+        self.has_spilled
+    }
+
+    fn resolve(
+        self,
+        artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    ) -> Scan {
+        let mut diagnosis = RepairDiagnosis {
+            block_count: self.block_count,
+            ..Default::default()
+        };
+        let spilled_missing = |artifact_id: &str| {
+            artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err())
+        };
+        for item in self.items {
+            match item {
+                DeferredBlockCheck::Immediate {
+                    kind,
+                    block_id,
+                    message,
+                } => {
+                    diagnosis.push(kind, block_id, message);
+                }
+                DeferredBlockCheck::ToolResult {
+                    block_id,
+                    media_spilled_ids,
+                    media_fallback_error,
+                    output_spilled_id,
+                    output_immediately_unsupported,
+                } => {
+                    let media_err = if media_spilled_ids.iter().any(|id| spilled_missing(id)) {
+                        Some("Referenced media artifact is missing or unreadable")
+                    } else {
+                        media_fallback_error
+                    };
+                    if let Some(msg) = media_err {
+                        diagnosis.push(RepairIssueKind::UnsupportedReference, Some(block_id), msg);
+                    } else if output_immediately_unsupported
+                        || output_spilled_id.as_deref().is_some_and(spilled_missing)
+                    {
+                        diagnosis.push(
+                            RepairIssueKind::UnsupportedReference,
+                            Some(block_id),
+                            "Repair cannot resolve tool media or artifacts",
+                        );
+                    }
+                }
+                DeferredBlockCheck::MessageMedia {
+                    block_id,
+                    media_spilled_ids,
+                    fallback_error,
+                } => {
+                    let msg = if media_spilled_ids.iter().any(|id| spilled_missing(id)) {
+                        Some("Referenced media artifact is missing or unreadable")
+                    } else {
+                        fallback_error
+                    };
+                    if let Some(msg) = msg {
+                        diagnosis.push(RepairIssueKind::UnsupportedReference, Some(block_id), msg);
+                    }
+                }
+            }
+        }
+        let fatal = diagnosis.issue_count != 0;
+        for &id in &self.unpaired {
+            diagnosis.push(
+                RepairIssueKind::UnpairedDeclaration,
+                Some(id),
+                "Declaration has no result; execution is not inferred",
+            );
+        }
+        diagnosis.unpaired_count = self.unpaired.len();
+        Scan {
+            diagnosis,
+            unpaired: self.unpaired,
+            fatal,
+        }
+    }
+}
+
+/// Pure in-memory admission scan paired with any spilled artifact IDs that must
+/// be verified against [`tars_context::ports::HistoryArchiveRepository`] outside locks.
+pub(crate) struct PendingAdmissionCheck {
+    scan: InMemoryScan,
+    artifacts: Option<std::sync::Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
+}
+
+impl PendingAdmissionCheck {
+    pub(crate) fn prepare(
+        context: &Context,
+        history: &[HistoryRecordEntry],
+        artifacts: Option<std::sync::Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
+        media_vault: Option<&crate::media::MediaVault>,
+    ) -> Self {
+        Self {
+            scan: scan_in_memory(context, history, media_vault),
+            artifacts,
+        }
+    }
+
+    pub(crate) fn has_immediate_failure(&self) -> bool {
+        self.scan.has_immediate_failure()
+    }
+
+    pub(crate) fn has_spilled_checks(&self) -> bool {
+        self.scan.has_spilled_checks()
+    }
+
+    pub(crate) fn finish(self) -> Result<(), RepairError> {
+        let diagnosis = self.scan.resolve(self.artifacts.as_deref()).diagnosis;
+        if diagnosis.is_ready() {
+            Ok(())
+        } else {
+            Err(RepairError::Materials(diagnosis))
+        }
+    }
+}
+
+enum MediaCheckStep {
+    Valid,
+    ImmediateError(&'static str),
+    SpilledArtifact(String),
+}
+
+fn classify_media_ref(
+    media: &causa::kernel::MediaRef,
+    media_vault: Option<&crate::media::MediaVault>,
+) -> MediaCheckStep {
+    if crate::media::validate_managed_media_ref(media).is_err() {
+        return MediaCheckStep::ImmediateError(
+            "Repair cannot resolve unmanaged or invalid media reference",
+        );
+    }
+    if crate::media::is_managed_media_ref(&media.reference) {
+        if let Some(vault) = media_vault
+            && !vault.contains(&media.reference)
+        {
+            return MediaCheckStep::ImmediateError(
+                "Referenced managed media asset is missing from session vault",
+            );
+        }
+        return MediaCheckStep::Valid;
+    }
+    if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference) {
+        return MediaCheckStep::SpilledArtifact(artifact_id.to_owned());
+    }
+    MediaCheckStep::Valid
+}
+
+fn collect_media_steps(
+    media_list: &[causa::kernel::MediaRef],
+    media_vault: Option<&crate::media::MediaVault>,
+) -> (Vec<String>, Option<&'static str>) {
+    let mut spilled = Vec::new();
+    for media in media_list {
+        match classify_media_ref(media, media_vault) {
+            MediaCheckStep::Valid => {}
+            MediaCheckStep::SpilledArtifact(id) => spilled.push(id),
+            MediaCheckStep::ImmediateError(msg) => return (spilled, Some(msg)),
+        }
+    }
+    (spilled, None)
+}
+
 /// Check pairing and references without a session [`crate::media::MediaVault`].
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn scan(
@@ -34,17 +232,24 @@ pub(super) fn scan(
 
 /// Check pairing and references. `history` is the session's rewrite record
 /// index, `artifacts` is the session's artifact store, and `media_vault` is the
-/// session's managed image vault when inspecting the entry agent.
+/// session's managed image vault when inspecting an agent.
 pub(super) fn scan_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
     media_vault: Option<&crate::media::MediaVault>,
 ) -> Scan {
-    let mut diagnosis = RepairDiagnosis {
-        block_count: context.blocks().len(),
-        ..Default::default()
-    };
+    scan_in_memory(context, history, media_vault).resolve(artifacts)
+}
+
+fn scan_in_memory(
+    context: &Context,
+    history: &[HistoryRecordEntry],
+    media_vault: Option<&crate::media::MediaVault>,
+) -> InMemoryScan {
+    let mut items = Vec::new();
+    let mut has_spilled = false;
+    let mut has_immediate_issue = false;
     let mut declarations = HashSet::new();
     let mut completed = HashSet::new();
     let mut wires = HashMap::new();
@@ -54,11 +259,12 @@ pub(super) fn scan_with_media(
             BlockContent::ToolCall(call) => {
                 declarations.insert(block.id());
                 if call.tool_name.trim().is_empty() || !call.arguments.is_object() {
-                    diagnosis.push(
-                        RepairIssueKind::InvalidDeclaration,
-                        id,
-                        "Tool declaration requires a name and object arguments",
-                    );
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::InvalidDeclaration,
+                        block_id: id,
+                        message: "Tool declaration requires a name and object arguments",
+                    });
                 }
                 let wire = block
                     .meta()
@@ -66,112 +272,135 @@ pub(super) fn scan_with_media(
                     .clone()
                     .unwrap_or_else(|| block.id().0.to_string());
                 if wire.is_empty() || wires.insert(wire, block.id()).is_some() {
-                    diagnosis.push(
-                        RepairIssueKind::AmbiguousWireIdentity,
-                        id,
-                        "Tool wire identity is empty or reused",
-                    );
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::AmbiguousWireIdentity,
+                        block_id: id,
+                        message: "Tool wire identity is empty or reused",
+                    });
                 }
             }
             BlockContent::ToolResult(result) => {
                 if !declarations.contains(&result.call_block_id) {
-                    diagnosis.push(
-                        RepairIssueKind::OrphanResult,
-                        id,
-                        "Tool result requires an earlier declaration",
-                    );
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::OrphanResult,
+                        block_id: id,
+                        message: "Tool result requires an earlier declaration",
+                    });
                 }
                 if !completed.insert(result.call_block_id) {
-                    diagnosis.push(
-                        RepairIssueKind::DuplicateResult,
-                        id,
-                        "Multiple results answer the same declaration",
-                    );
-                }
-                let unsupported_artifact =
-                    result.output.artifact.as_ref().is_some_and(|artifact| {
-                        if crate::material::is_history_reference(history, &artifact.id) {
-                            return false;
-                        }
-                        if let Ok(artifact_id) =
-                            tars_kernel::ids::parse_spilled_artifact_id(&artifact.id)
-                        {
-                            return !artifacts.is_some_and(|store| {
-                                store.verify_spilled_artifact(artifact_id).is_ok()
-                            });
-                        }
-                        true
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::DuplicateResult,
+                        block_id: id,
+                        message: "Multiple results answer the same declaration",
                     });
-                let media_error = result
-                    .media
-                    .iter()
-                    .find_map(|media| media_ref_error(media, artifacts, media_vault));
-                if let Some(msg) = media_error {
-                    diagnosis.push(RepairIssueKind::UnsupportedReference, id, msg);
-                } else if unsupported_artifact {
-                    diagnosis.push(
-                        RepairIssueKind::UnsupportedReference,
-                        id,
-                        "Repair cannot resolve tool media or artifacts",
-                    );
+                }
+                let (media_spilled_ids, media_fallback_error) =
+                    collect_media_steps(&result.media, media_vault);
+                let mut output_spilled_id = None;
+                let mut output_immediately_unsupported = false;
+                if let Some(artifact) = &result.output.artifact
+                    && !crate::material::is_history_reference(history, &artifact.id)
+                {
+                    match tars_kernel::ids::parse_spilled_artifact_id(&artifact.id) {
+                        Ok(artifact_id) => output_spilled_id = Some(artifact_id.to_owned()),
+                        Err(_) => output_immediately_unsupported = true,
+                    }
+                }
+                if media_spilled_ids.is_empty()
+                    && let Some(msg) = media_fallback_error
+                {
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::UnsupportedReference,
+                        block_id: id,
+                        message: msg,
+                    });
+                } else if media_spilled_ids.is_empty()
+                    && media_fallback_error.is_none()
+                    && output_immediately_unsupported
+                {
+                    has_immediate_issue = true;
+                    items.push(DeferredBlockCheck::Immediate {
+                        kind: RepairIssueKind::UnsupportedReference,
+                        block_id: id,
+                        message: "Repair cannot resolve tool media or artifacts",
+                    });
+                } else if !media_spilled_ids.is_empty()
+                    || media_fallback_error.is_some()
+                    || output_spilled_id.is_some()
+                    || output_immediately_unsupported
+                {
+                    has_spilled |= !media_spilled_ids.is_empty() || output_spilled_id.is_some();
+                    has_immediate_issue |=
+                        media_fallback_error.is_some() || output_immediately_unsupported;
+                    items.push(DeferredBlockCheck::ToolResult {
+                        block_id: block.id(),
+                        media_spilled_ids,
+                        media_fallback_error,
+                        output_spilled_id,
+                        output_immediately_unsupported,
+                    });
                 }
             }
             // Tool definitions carry no references; their position is checked
             // by the protocol render below.
             BlockContent::ToolChange(_) => {}
             BlockContent::Message { parts, .. } => {
-                if let Some(msg) = parts.iter().find_map(|part| match part {
-                    ContentPart::Media(media) => media_ref_error(media, artifacts, media_vault),
-                    _ => None,
-                }) {
-                    diagnosis.push(RepairIssueKind::UnsupportedReference, id, msg);
+                let mut media_spilled_ids = Vec::new();
+                let mut fallback_error = None;
+                for part in parts {
+                    let ContentPart::Media(media) = part else {
+                        continue;
+                    };
+                    match classify_media_ref(media, media_vault) {
+                        MediaCheckStep::Valid => {}
+                        MediaCheckStep::SpilledArtifact(spilled_id) => {
+                            media_spilled_ids.push(spilled_id);
+                        }
+                        MediaCheckStep::ImmediateError(msg) => {
+                            fallback_error = Some(msg);
+                            break;
+                        }
+                    }
+                }
+                if media_spilled_ids.is_empty() {
+                    if let Some(msg) = fallback_error {
+                        has_immediate_issue = true;
+                        items.push(DeferredBlockCheck::Immediate {
+                            kind: RepairIssueKind::UnsupportedReference,
+                            block_id: id,
+                            message: msg,
+                        });
+                    }
+                } else {
+                    has_spilled = true;
+                    has_immediate_issue |= fallback_error.is_some();
+                    items.push(DeferredBlockCheck::MessageMedia {
+                        block_id: block.id(),
+                        media_spilled_ids,
+                        fallback_error,
+                    });
                 }
             }
         }
     }
-    let fatal = diagnosis.issue_count != 0;
     let mut unpaired = Vec::new();
     for block in context.blocks() {
         if matches!(block.content(), BlockContent::ToolCall(_)) && !completed.contains(&block.id())
         {
             unpaired.push(block.id());
-            diagnosis.push(
-                RepairIssueKind::UnpairedDeclaration,
-                Some(block.id()),
-                "Declaration has no result; execution is not inferred",
-            );
         }
     }
-    diagnosis.unpaired_count = unpaired.len();
-    Scan {
-        diagnosis,
+    InMemoryScan {
+        block_count: context.blocks().len(),
+        items,
         unpaired,
-        fatal,
+        has_spilled,
+        has_immediate_issue,
     }
-}
-
-fn media_ref_error(
-    media: &causa::kernel::MediaRef,
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
-) -> Option<&'static str> {
-    if crate::media::validate_managed_media_ref(media).is_err() {
-        return Some("Repair cannot resolve unmanaged or invalid media reference");
-    }
-    if crate::media::is_managed_media_ref(&media.reference) {
-        if let Some(vault) = media_vault
-            && !vault.contains(&media.reference)
-        {
-            return Some("Referenced managed media asset is missing from session vault");
-        }
-        return None;
-    }
-    if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference)
-        && artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err())
-    {
-        return Some("Referenced media artifact is missing or unreadable");
-    }
-    None
 }
 
 pub(super) fn render(
@@ -271,6 +500,7 @@ pub(super) fn candidate_check_with_media(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn admission_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],

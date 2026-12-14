@@ -526,11 +526,14 @@ impl ManagedSession {
         }
         let coord = self
             .coordinator()
-            .map_err(map_coordinator_error_for_history)?;
-        let (snapshot, history_store) = coord
-            .read_agent_materials_with_history(agent_id)
-            .map_err(map_coordinator_error_for_history)?;
-        saving::io_semaphore(&self.entry.io, move || {
+            .map_err(map_coordinator_error_for_history)?
+            .clone();
+        let io = self.entry.io.clone();
+        let agent_id = agent_id.to_owned();
+        saving::io_semaphore(&io, move || {
+            let (snapshot, history_store) = coord
+                .read_agent_materials_with_history(&agent_id)
+                .map_err(map_coordinator_error_for_history)?;
             Ok::<_, ApplicationError>(expand_snapshot_with_history(
                 snapshot.context.blocks(),
                 &snapshot.history,
@@ -550,7 +553,7 @@ impl ManagedSession {
     /// material still needs repair. A dropped future releases the compaction
     /// barrier; a record file written before the save failed is cleaned up on the next open.
     pub async fn compact(&self) -> Result<CompactionOutcome, ApplicationError> {
-        let (runtime, version, context) = {
+        let (runtime, version, context, pending_spilled_check) = {
             let mut state = self.entry.lock();
             if state.lifecycle == Lifecycle::Closed {
                 return Err(ApplicationError::Closed);
@@ -559,7 +562,7 @@ impl ManagedSession {
                 return Err(ApplicationError::Closing);
             }
             self.entry.new_mutation(&state)?;
-            let (runtime, context) = self
+            let (runtime, context, pending_spilled_check) = self
                 .entry
                 .with_root_unit_mut(|unit| {
                     let runtime = unit
@@ -569,30 +572,51 @@ impl ManagedSession {
                         .ok_or(ApplicationError::CompactionUnavailable)?;
                     let history = unit.history_entries();
                     let artifacts = runtime.history();
-                    let readiness = unit.with_context(|context| {
+                    let check = unit.with_context(|context| {
                         self.entry.cloned_snapshot();
-                        repair::admission_check_with_media(
+                        repair::PendingAdmissionCheck::prepare(
                             context,
                             &history,
-                            artifacts.as_deref(),
+                            artifacts,
                             Some(&self.entry.media_vault),
                         )
-                    });
-                    match readiness {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => return Err(error.into()),
-                        Err(error) => return Err(error.into()),
-                    }
+                    })?;
+                    let deferred = if check.has_spilled_checks() {
+                        if check.has_immediate_failure() {
+                            // Even when spilled checks exist, reject structural/vault issues
+                            // immediately without spawning a blocking task.
+                            let empty_check = unit.with_context(|context| {
+                                repair::PendingAdmissionCheck::prepare(
+                                    context,
+                                    &history,
+                                    None,
+                                    Some(&self.entry.media_vault),
+                                )
+                            })?;
+                            if empty_check.has_immediate_failure()
+                                && !empty_check.has_spilled_checks()
+                            {
+                                empty_check.finish()?;
+                            }
+                        }
+                        Some(check)
+                    } else {
+                        check.finish()?;
+                        None
+                    };
                     let context = unit.with_context(|context| context.clone())?;
-                    Ok::<_, ApplicationError>((runtime, context))
+                    Ok::<_, ApplicationError>((runtime, context, deferred))
                 })
                 .ok_or(ApplicationError::InstanceGone)??;
             let version = self.entry.version(&state);
             state.compacting = true;
             self.entry.changed();
-            (runtime, version, context)
+            (runtime, version, context, pending_spilled_check)
         };
         let guard = CompactingGuard { entry: &self.entry };
+        if let Some(check) = pending_spilled_check {
+            saving::io_semaphore(&self.entry.io, move || check.finish()).await?;
+        }
         let control = CallControl::new(CancellationToken::new(), None);
         let rewrite = match runtime.manual_plan(&context, &control).await {
             Ok(rewrite) => rewrite,

@@ -4,7 +4,45 @@ use super::state::{OperationOutput, OperationRecord, OperationRuntime, SessionCo
 use super::types::CoordinatorError;
 use crate::application::saving;
 use crate::store::{StoreError, StoredOperationRow, Writer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// Resolve whether `agent_id` inherited workspace MCP trust along its persisted
+/// `spawn` parent chain, independent of `(created_at_ms, agent_id)` sort order.
+pub(super) fn resolve_include_workspace<'a>(
+    agent_id: &'a str,
+    entry_agent_id: &str,
+    valid_agents: &HashSet<String>,
+    by_agent: &'a HashMap<String, AgentHistory>,
+    memo: &mut HashMap<String, bool>,
+    visiting: &mut HashSet<&'a str>,
+) -> bool {
+    if agent_id == entry_agent_id {
+        return true;
+    }
+    if !valid_agents.contains(agent_id) {
+        return false;
+    }
+    if let Some(&cached) = memo.get(agent_id) {
+        return cached;
+    }
+    if !visiting.insert(agent_id) {
+        return false;
+    }
+    let resolved = match by_agent.get(agent_id).and_then(|hist| hist.spawn.as_ref()) {
+        Some((Some(parent_id), true)) => resolve_include_workspace(
+            parent_id,
+            entry_agent_id,
+            valid_agents,
+            by_agent,
+            memo,
+            visiting,
+        ),
+        _ => false,
+    };
+    visiting.remove(agent_id);
+    memo.insert(agent_id.to_owned(), resolved);
+    resolved
+}
 
 #[derive(Default)]
 pub(in crate::application) struct RestoredOperations {
@@ -178,20 +216,25 @@ impl SessionCoordinator {
     // the descriptor and builder in place so another request can retry.
     pub(super) fn load_idle(&self, id: &str) -> Result<(), crate::application::ApplicationError> {
         use crate::application::{ApplicationError, Lifecycle};
-        let stored = self.state.lock().expect("coord lock").agents.stored(id);
+        let stored = {
+            let state = self.state.lock().expect("coord lock");
+            if let Some(err) = state.agents.corrupt(id) {
+                return Err(ApplicationError::Store(err));
+            }
+            state.agents.stored(id)
+        };
         let Some((gate, revision)) = stored else {
             return Ok(());
         };
         let _loading = gate.lock().expect("child load gate");
-        if self
-            .state
-            .lock()
-            .expect("coord lock")
-            .agents
-            .stored(id)
-            .is_none()
         {
-            return Ok(());
+            let state = self.state.lock().expect("coord lock");
+            if let Some(err) = state.agents.corrupt(id) {
+                return Err(ApplicationError::Store(err));
+            }
+            if state.agents.stored(id).is_none() {
+                return Ok(());
+            }
         }
         let entry = self.entry.upgrade().ok_or(ApplicationError::InstanceGone)?;
         let writer = entry
@@ -216,15 +259,14 @@ impl SessionCoordinator {
         self: &std::sync::Arc<Self>,
         id: &str,
     ) -> Result<(), CoordinatorError> {
-        if self
-            .state
-            .lock()
-            .expect("coord lock")
-            .agents
-            .stored(id)
-            .is_none()
         {
-            return Ok(());
+            let state = self.state.lock().expect("coord lock");
+            if let Some(err) = state.agents.corrupt(id) {
+                return Err(CoordinatorError::Store(err));
+            }
+            if state.agents.stored(id).is_none() {
+                return Ok(());
+            }
         }
         let coord = self.clone();
         let id = id.to_owned();

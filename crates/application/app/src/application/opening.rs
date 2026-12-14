@@ -30,6 +30,7 @@ pub(super) async fn initialize(
     let (
         record,
         restored_agents,
+        decoded_children,
         restored_operations,
         restored_pending_events,
         checkpoint_prefix_end,
@@ -96,58 +97,64 @@ pub(super) async fn initialize(
             };
         let media_vault = entry.media_vault.clone();
         let writer_for_media = writer.clone();
-        let (record, restored_agents, restored_child_vaults) = saving::io(host, move || {
-            let map_media_err = |err: crate::media::MediaError| {
-                crate::store::StoreError::References(Arc::new(
-                    crate::material::MaterialError::ReferenceUnavailable {
-                        block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
-                        source: std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            err.to_string(),
-                        ),
-                    },
-                ))
-            };
-            let mut child_vaults = HashMap::new();
-            if let Some(rec) = &record {
-                writer_for_media.restore_session_media(
-                    rec,
-                    &restored_agents,
-                    |agent, blobs, archived| {
-                        let vault = if agent == rec.conversation_id {
-                            &media_vault
-                        } else {
-                            child_vaults
-                                .entry(agent.to_owned())
-                                .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
-                        };
-                        if !archived.is_empty() {
-                            let repo = Arc::new(crate::store::SqliteMediaBlobRepository::new(
-                                &store_root,
-                                &rec.conversation_id,
-                                agent,
-                            ));
-                            for (key, size) in archived {
+        let eager_children: std::collections::HashSet<String> =
+            restored_pending_events.keys().cloned().collect();
+        let (record, restored_agents, decoded_children, restored_child_vaults) =
+            saving::io(host, move || {
+                let map_media_err = |err: crate::media::MediaError| {
+                    crate::store::StoreError::References(Arc::new(
+                        crate::material::MaterialError::ReferenceUnavailable {
+                            block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
+                            source: std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                err.to_string(),
+                            ),
+                        },
+                    ))
+                };
+                let mut child_vaults = HashMap::new();
+                let mut decoded_children = crate::store::DecodedChildMap::new();
+                if let Some(rec) = &record {
+                    decoded_children = writer_for_media.restore_session_media_and_children(
+                        rec,
+                        &restored_agents,
+                        |agent| eager_children.contains(agent),
+                        |agent, blobs, archived| {
+                            let vault = if agent == rec.conversation_id {
+                                &media_vault
+                            } else {
+                                child_vaults
+                                    .entry(agent.to_owned())
+                                    .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
+                            };
+                            if !archived.is_empty() {
+                                let repo = Arc::new(crate::store::SqliteMediaBlobRepository::new(
+                                    &store_root,
+                                    &rec.conversation_id,
+                                    agent,
+                                ));
+                                for (key, size) in archived {
+                                    vault
+                                        .register_archived(&key, size, repo.clone())
+                                        .map_err(map_media_err)?;
+                                }
+                            }
+                            for (reference, bytes) in blobs {
                                 vault
-                                    .register_archived(&key, size, repo.clone())
+                                    .load_verified_blob(&reference, bytes)
                                     .map_err(map_media_err)?;
                             }
-                        }
-                        for (reference, bytes) in blobs {
-                            vault
-                                .load_verified_blob(&reference, bytes)
-                                .map_err(map_media_err)?;
-                        }
-                        Ok(())
-                    },
-                )?;
-            }
-            Ok((record, restored_agents, child_vaults))
-        })
-        .await?;
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok((record, restored_agents, decoded_children, child_vaults))
+            })
+            .await?;
         (
             record,
             restored_agents,
+            decoded_children,
             restored_operations,
             restored_pending_events,
             checkpoint_prefix_end,
@@ -157,6 +164,7 @@ pub(super) async fn initialize(
         (
             None,
             Vec::new(),
+            crate::store::DecodedChildMap::new(),
             RestoredOperations::default(),
             HashMap::new(),
             None,
@@ -513,6 +521,7 @@ pub(super) async fn initialize(
         entry.background_shells.clone(),
         entry_unit,
         restored_agents,
+        decoded_children,
         restored_child_vaults,
         restored_operations,
         restored_pending_events,

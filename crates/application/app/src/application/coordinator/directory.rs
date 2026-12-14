@@ -27,12 +27,17 @@ enum Slot {
         workspace: bool,
         unit: DeferredUnit,
     },
+    Corrupt {
+        initial: Box<AgentSnapshot>,
+        workspace: bool,
+        error: Arc<crate::store::StoreError>,
+    },
 }
 
 impl Slot {
     fn initialized(&self) -> Option<&AgentUnit> {
         match self {
-            Self::Stored { .. } => None,
+            Self::Stored { .. } | Self::Corrupt { .. } => None,
             Self::Ready(unit) => Some(unit),
             Self::Deferred { unit, .. } => LazyCell::get(unit).map(Box::as_ref),
         }
@@ -40,7 +45,7 @@ impl Slot {
 
     fn initialized_mut(&mut self) -> Option<&mut AgentUnit> {
         match self {
-            Self::Stored { .. } => None,
+            Self::Stored { .. } | Self::Corrupt { .. } => None,
             Self::Ready(unit) => Some(unit),
             Self::Deferred { unit, .. } => LazyCell::get_mut(unit).map(Box::as_mut),
         }
@@ -89,6 +94,29 @@ impl AgentDirectory {
         );
     }
 
+    pub(super) fn corrupt_slot(
+        &mut self,
+        initial: AgentSnapshot,
+        workspace: bool,
+        error: Arc<crate::store::StoreError>,
+    ) {
+        self.0.insert(
+            initial.agent_id.clone(),
+            Slot::Corrupt {
+                initial: Box::new(initial),
+                workspace,
+                error,
+            },
+        );
+    }
+
+    pub(super) fn corrupt(&self, id: &str) -> Option<Arc<crate::store::StoreError>> {
+        match self.0.get(id)? {
+            Slot::Corrupt { error, .. } => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn stored(&self, id: &str) -> Option<(Arc<Mutex<()>>, u64)> {
         match self.0.get(id)? {
             Slot::Stored { gate, initial, .. } => Some((gate.clone(), initial.material_revision)),
@@ -111,7 +139,9 @@ impl AgentDirectory {
     pub(super) fn snapshot(&self, id: &str) -> Option<AgentSnapshot> {
         let slot = self.0.get(id)?;
         match slot {
-            Slot::Stored { initial, .. } => Some(initial.as_ref().clone()),
+            Slot::Stored { initial, .. } | Slot::Corrupt { initial, .. } => {
+                Some(initial.as_ref().clone())
+            }
             Slot::Deferred { initial, unit, .. } if LazyCell::get(unit).is_none() => {
                 Some(initial.as_ref().clone())
             }
@@ -119,10 +149,15 @@ impl AgentDirectory {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn includes_workspace(&self, id: &str) -> bool {
         match self.0.get(id) {
             Some(Slot::Ready(unit)) => unit.mcp_scope.includes_workspace(),
-            Some(Slot::Stored { workspace, .. } | Slot::Deferred { workspace, .. }) => *workspace,
+            Some(
+                Slot::Stored { workspace, .. }
+                | Slot::Deferred { workspace, .. }
+                | Slot::Corrupt { workspace, .. },
+            ) => *workspace,
             None => false,
         }
     }
@@ -142,7 +177,7 @@ impl AgentDirectory {
     /// reopen data and must never do I/O or acquire the coordinator lock.
     pub(super) fn get(&self, id: &str) -> Option<&AgentUnit> {
         Some(match self.0.get(id)? {
-            Slot::Stored { .. } => return None,
+            Slot::Stored { .. } | Slot::Corrupt { .. } => return None,
             Slot::Ready(unit) => unit,
             Slot::Deferred { unit, .. } => LazyCell::force(unit).as_ref(),
         })
@@ -150,7 +185,7 @@ impl AgentDirectory {
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut AgentUnit> {
         Some(match self.0.get_mut(id)? {
-            Slot::Stored { .. } => return None,
+            Slot::Stored { .. } | Slot::Corrupt { .. } => return None,
             Slot::Ready(unit) => unit,
             Slot::Deferred { unit, .. } => LazyCell::force_mut(unit).as_mut(),
         })

@@ -11,14 +11,14 @@ pub use tars_store_sqlite::schema;
 #[allow(unused_imports)]
 pub use tars_store_sqlite::{
     AdmitOperationOutcome, AdmitOperationRequest, AgentMaterialUpdate, CommitResolution,
-    CommitStage, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES,
-    MAX_RECORD_BYTES, MAX_SESSION_TITLE_CHARS, NewAgentRow, NewCheckpointCommit,
-    OperationTerminalUpdate, OutboxCommitRequest, OutboxCommitResult, PendingWriterKind,
-    PreparedCommit, PromptHistoryItem, ReadAgentPage, RecordMetadata, ReopenReconcileSummary,
-    SavedSessionRecord, SelectorResolution, SessionStore, SqliteMediaBlobRepository, StoreError,
-    StoredAgentRow, StoredCheckpoint, StoredCheckpointFile, StoredOperationRow,
-    TrustedWorkspaceFolder, WireSessionUsage, Writer, read_legacy_v2_4, sha256_hex,
-    validate_session_title,
+    CommitStage, DecodedChildMap, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES,
+    MAX_PROMPT_HISTORY_ENTRIES, MAX_RECORD_BYTES, MAX_SESSION_TITLE_CHARS, NewAgentRow,
+    NewCheckpointCommit, OperationTerminalUpdate, OutboxCommitRequest, OutboxCommitResult,
+    PendingWriterKind, PreparedCommit, PromptHistoryItem, ReadAgentPage, RecordMetadata,
+    ReopenReconcileSummary, SavedSessionRecord, SelectorResolution, SessionStore,
+    SqliteMediaBlobRepository, StoreError, StoredAgentRow, StoredCheckpoint, StoredCheckpointFile,
+    StoredOperationRow, TrustedWorkspaceFolder, WireSessionUsage, Writer, read_legacy_v2_4,
+    sha256_hex, validate_session_title,
 };
 
 #[cfg(test)]

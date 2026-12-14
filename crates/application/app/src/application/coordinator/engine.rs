@@ -2,7 +2,7 @@
 
 use super::delivery::InboxEventSource;
 use super::fingerprint::*;
-use super::restore::RestoredOperations;
+use super::restore::{RestoredOperations, resolve_include_workspace};
 use super::shell_hooks::CoordinatorShellHooks;
 use super::state::*;
 use super::types::*;
@@ -10,15 +10,13 @@ use crate::application::agent::{AgentDescriptor, AgentSnapshot, AgentUnit};
 use crate::application::entry::Entry;
 use crate::application::host::HostInner;
 use crate::application::types::*;
-use crate::compact::HistoryRecordEntry;
-use crate::definition::SessionDefinition;
 use crate::events::{
     BackgroundTaskRegistry, BackgroundTaskSnapshot, ConsumedInboxEvents, EventSourceKind,
     InboxEvent, SessionBus, SessionEvent, WakePolicy,
 };
 use crate::permission::ApprovalsHub;
 use crate::session::{WorkRef, WorkResult};
-use crate::store::{StoreError, StoredAgentRow};
+use crate::store::{DecodedChildMap, StoreError, StoredAgentRow};
 use crate::tools::BackgroundShellRegistry;
 use causa::kernel::CancellationToken;
 use causa::runtime::TurnResult;
@@ -42,6 +40,7 @@ impl SessionCoordinator {
         background_shells: Arc<BackgroundShellRegistry>,
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow<Option<String>>>,
+        mut decoded_children: DecodedChildMap,
         mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
         restored_operations: RestoredOperations,
         mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
@@ -60,22 +59,42 @@ impl SessionCoordinator {
             has_operation_history,
         } = restored_operations;
 
+        let mut valid_agents = HashSet::with_capacity(restored_agents.len() + 1);
+        valid_agents.insert(entry_agent_id.clone());
+        for row in &restored_agents {
+            if row.agent_id == entry_agent_id {
+                continue;
+            }
+            if row.context_json.is_none() || decoded_children.contains_key(&row.agent_id) {
+                valid_agents.insert(row.agent_id.clone());
+            }
+        }
+        let mut workspace_memo: HashMap<String, bool> = HashMap::with_capacity(valid_agents.len());
+        for id in &valid_agents {
+            if id != &entry_agent_id {
+                let mut visiting = HashSet::new();
+                resolve_include_workspace(
+                    id,
+                    &entry_agent_id,
+                    &valid_agents,
+                    &by_agent,
+                    &mut workspace_memo,
+                    &mut visiting,
+                );
+            }
+        }
+
         for row in restored_agents {
             if row.agent_id == entry_agent_id {
                 continue;
             }
-            let materials = match row.context_json {
-                Some(raw) => {
-                    let Some(definition) = row
-                        .definition_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str::<SessionDefinition>(raw).ok())
-                    else {
-                        continue;
-                    };
-                    Some((raw, definition))
-                }
-                None => None,
+            let cold_decoded = if row.context_json.is_some() {
+                let Some(decoded) = decoded_children.remove(&row.agent_id) else {
+                    continue;
+                };
+                Some(decoded)
+            } else {
+                None
             };
             let usage = row
                 .usage_json
@@ -90,16 +109,28 @@ impl SessionCoordinator {
             let history = by_agent.remove(&row.agent_id).unwrap_or_default();
             let confirmed_work_count = history.count;
             let depth = history.max_depth.max(1);
-            let include_workspace = history.spawn.is_some_and(|(parent_id, inherited)| {
-                inherited
-                    && parent_id
-                        .as_deref()
-                        .is_some_and(|pid| agents.includes_workspace(pid))
-            });
+            let include_workspace = workspace_memo.get(&row.agent_id).copied().unwrap_or(false);
             let id = row.agent_id.clone();
             agent_order.push(id.clone());
             let vault = restored_child_vaults.remove(&id);
             let root = store_root.clone();
+            if let Some(Err(err)) = cold_decoded {
+                let snapshot = AgentSnapshot {
+                    agent_id: id,
+                    name: row.name,
+                    preset_name: row.preset_name,
+                    interaction: row.interaction,
+                    material_revision: row.material_revision,
+                    generation: 0,
+                    active_operation_id: None,
+                    pending_inbox_count: pending_events.len(),
+                    executable: false,
+                    assembly_error: Some(err.to_string()),
+                    usage,
+                };
+                agents.corrupt_slot(snapshot, include_workspace, err);
+                continue;
+            }
             let initial = pending_events.is_empty().then(|| AgentSnapshot {
                 agent_id: id.clone(),
                 name: row.name.clone(),
@@ -152,26 +183,22 @@ impl SessionCoordinator {
                 }
                 unit
             };
-            match (initial, materials) {
-                (Some(snapshot), None) => agents.store(snapshot, include_workspace, build),
-                (initial, Some((raw, definition))) => {
-                    let restore = move || {
-                        build((
-                            crate::material::decode_stored(raw.as_bytes()).unwrap_or_default(),
-                            definition,
-                            serde_json::from_str::<Vec<HistoryRecordEntry>>(
-                                &row.history_index_json,
-                            )
-                            .unwrap_or_default(),
-                        ))
-                    };
+            match (initial, cold_decoded) {
+                (Some(snapshot), None | Some(Ok(None))) => {
+                    agents.store(snapshot, include_workspace, build)
+                }
+                (initial, Some(Ok(Some(materials)))) => {
+                    let restore = move || build(materials);
                     if let Some(snapshot) = initial {
                         agents.defer(snapshot, include_workspace, restore);
                     } else {
                         agents.insert(id, restore());
                     }
                 }
-                (None, None) => unreachable!("pending agents are loaded during reopen"),
+                (_, Some(Err(_))) => unreachable!("handled corrupt child branch above"),
+                (None, None | Some(Ok(None))) => {
+                    unreachable!("pending agents retain decoded materials during reopen")
+                }
             }
         }
 
@@ -360,6 +387,25 @@ impl SessionCoordinator {
             .agents
             .initialized_mut()
             .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_includes_workspace(&self, id: &str) -> bool {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .includes_workspace(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resident_unit_includes_workspace(&self, id: &str) -> Option<bool> {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .get(id)
+            .map(|u| u.mcp_scope.includes_workspace())
     }
 
     #[cfg(test)]

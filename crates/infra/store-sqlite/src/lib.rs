@@ -56,3 +56,4 @@ pub use crate::types::{
     ReopenReconcileSummary, StoredAgentRow, StoredCheckpoint, StoredCheckpointFile,
     StoredOperationRow, TrustedWorkspaceFolder,
 };
+pub use crate::writer_repo::DecodedChildMap;

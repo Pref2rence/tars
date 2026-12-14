@@ -120,7 +120,7 @@ impl SessionCoordinator {
             // Read entry revision BEFORE acquiring Coordinator::state to preserve
             // the global Entry::state -> Coordinator::state lock ordering.
             let current_rev = entry.lock().revision.unwrap_or(0);
-            let next_item = {
+            let mut next_item = {
                 let mut state = self.state.lock().expect("coord lock");
                 let Some(mut item) = state.pending_outboxes.pop_front() else {
                     state.save_blocked = None;
@@ -148,6 +148,27 @@ impl SessionCoordinator {
                 }
                 item
             };
+            if let Some((vault, media_refs, block_id)) = next_item.media_snapshot_pending.clone() {
+                match saving::io(&self.host, move || {
+                    vault
+                        .snapshot_blobs_for_refs(&media_refs)
+                        .map_err(|err| map_outbox_media_error(block_id, err))
+                })
+                .await
+                {
+                    Ok(blobs) => {
+                        if let Some(upd) = &mut next_item.req.agent_update {
+                            upd.media_blobs = blobs;
+                        }
+                        next_item.media_snapshot_pending = None;
+                    }
+                    Err(ApplicationError::Store(err)) => {
+                        self.block_outbox(entry, next_item, err.clone(), true);
+                        return Err(ApplicationError::SaveBlocked(err));
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
             let w = writer.clone();
             let req_clone = next_item.req.clone();
             match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
@@ -190,10 +211,12 @@ impl SessionCoordinator {
         error: Arc<StoreError>,
         retrying: bool,
     ) {
-        let refused_before_write = matches!(&*error, StoreError::PendingCommit);
+        let refused_before_write =
+            item.media_snapshot_pending.is_some() || matches!(&*error, StoreError::PendingCommit);
+        let keep_existing_blocker = matches!(&*error, StoreError::PendingCommit);
         item.deferred_before_write &= refused_before_write;
         let mut es = entry.lock();
-        if !refused_before_write || !matches!(es.save, SaveStatus::SaveBlocked { .. }) {
+        if !keep_existing_blocker || !matches!(es.save, SaveStatus::SaveBlocked { .. }) {
             es.save = SaveStatus::SaveBlocked {
                 error: error.clone(),
                 commit_id: item.req.commit_id.clone(),
@@ -202,7 +225,7 @@ impl SessionCoordinator {
             es.error = Some(ApplicationError::SaveBlocked(error.clone()));
         }
         let mut state = self.state.lock().expect("coord lock");
-        if !refused_before_write || state.save_blocked.is_none() {
+        if !keep_existing_blocker || state.save_blocked.is_none() {
             state.save_blocked = Some(error);
         }
         if retrying {
@@ -228,7 +251,7 @@ impl SessionCoordinator {
         result_text: Option<String>,
         error: Option<String>,
         coalesce_key: Option<String>,
-        updated_materials: Option<(Context, Vec<HistoryRecordEntry>, SessionUsage)>,
+        mut updated_materials: Option<(Context, Vec<HistoryRecordEntry>, SessionUsage)>,
         consumed: ConsumedInboxEvents,
         force_suppress_wake: bool,
     ) {
@@ -328,30 +351,104 @@ impl SessionCoordinator {
                     unit.map(|u| u.media_vault.clone()),
                 )
             };
-            let agent_update = if let Some((ctx, hist, usage)) = &updated_materials {
-                let context_json = serde_json::to_string(ctx).unwrap_or_else(|_| "{}".into());
-                let history_index_json =
-                    serde_json::to_string(hist).unwrap_or_else(|_| "[]".into());
-                let wire_usage = crate::store::WireSessionUsage::from_session_usage(usage);
-                let usage_json = (!wire_usage.is_empty())
-                    .then(|| serde_json::to_string(&wire_usage).ok())
-                    .flatten();
-                let media_refs = crate::media::collect_context_managed_media_refs(ctx);
-                let media_blobs = media_vault
-                    .as_ref()
-                    .and_then(|vault| vault.snapshot_blobs_for_refs(&media_refs).ok())
-                    .unwrap_or_default();
-                Some(AgentMaterialUpdate {
-                    agent_id: target_agent_id.to_owned(),
-                    expected_material_revision,
-                    context_json,
-                    history_index_json,
-                    usage_json,
-                    media_blobs,
-                })
-            } else {
-                None
-            };
+            let (agent_update, prewrite_media_err, pending_media_snapshot) =
+                if let Some((ctx, hist, usage)) = updated_materials.take() {
+                    let target_id_owned = target_agent_id.to_owned();
+                    let vault_for_io = media_vault.clone();
+                    match saving::io(&self.host, move || {
+                        let context_json = serde_json::to_string(&ctx).map_err(StoreError::from)?;
+                        let history_index_json =
+                            serde_json::to_string(&hist).map_err(StoreError::from)?;
+                        let wire_usage = crate::store::WireSessionUsage::from_session_usage(&usage);
+                        let usage_json = (!wire_usage.is_empty())
+                            .then(|| serde_json::to_string(&wire_usage))
+                            .transpose()
+                            .map_err(StoreError::from)?;
+                        let media_refs = crate::media::collect_context_managed_media_refs(&ctx);
+                        let first_block_id = first_media_block_id(&ctx, &media_refs);
+                        let blobs_res = if media_refs.is_empty() {
+                            Ok(Vec::new())
+                        } else if let Some(vault) = &vault_for_io {
+                            vault
+                                .snapshot_blobs_for_refs(&media_refs)
+                                .map_err(|err| map_outbox_media_error(first_block_id, err))
+                        } else {
+                            Err(map_outbox_media_error(
+                                first_block_id,
+                                crate::media::MediaError::MissingMedia {
+                                    reference: media_refs
+                                        .iter()
+                                        .next()
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                },
+                            ))
+                        };
+                        Ok((
+                            (ctx, hist, usage),
+                            target_id_owned,
+                            context_json,
+                            history_index_json,
+                            usage_json,
+                            media_refs,
+                            first_block_id,
+                            blobs_res,
+                        ))
+                    })
+                    .await
+                    {
+                        Ok((
+                            restored_triple,
+                            agent_id,
+                            context_json,
+                            history_index_json,
+                            usage_json,
+                            media_refs,
+                            first_block_id,
+                            blobs_res,
+                        )) => {
+                            updated_materials = Some(restored_triple);
+                            match blobs_res {
+                                Ok(media_blobs) => (
+                                    Some(AgentMaterialUpdate {
+                                        agent_id,
+                                        expected_material_revision,
+                                        context_json,
+                                        history_index_json,
+                                        usage_json,
+                                        media_blobs,
+                                    }),
+                                    None,
+                                    None,
+                                ),
+                                Err(err) => {
+                                    let pending = media_vault
+                                        .map(|vault| (vault, media_refs, first_block_id));
+                                    (
+                                        Some(AgentMaterialUpdate {
+                                            agent_id,
+                                            expected_material_revision,
+                                            context_json,
+                                            history_index_json,
+                                            usage_json,
+                                            media_blobs: Vec::new(),
+                                        }),
+                                        Some(Arc::new(err)),
+                                        pending,
+                                    )
+                                }
+                            }
+                        }
+                        Err(ApplicationError::Store(err)) => (None, Some(err), None),
+                        Err(other) => (
+                            None,
+                            Some(Arc::new(StoreError::InvalidDatabase(other.to_string()))),
+                            None,
+                        ),
+                    }
+                } else {
+                    (None, None, None)
+                };
 
             let (delivered_event_ids, dropped_event_ids) = if agent_update.is_some() {
                 (consumed.delivered_ids.clone(), consumed.dropped_ids.clone())
@@ -376,28 +473,42 @@ impl SessionCoordinator {
                 dropped_event_ids,
             };
 
-            let w = writer.clone();
-            let req_clone = outbox_req.clone();
-            match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
-                w.commit_outbox(&req_clone)
-            })
-            .await
-            {
-                Ok(out) => {
-                    entry.lock().reflect_writer_revision(out.session_revision);
-                    new_material_revision = out.agent_material_revision;
-                    inserted_event_ids = out.inserted_event_ids;
-                }
-                Err(store_err) => {
-                    self.block_outbox(
-                        entry,
-                        QueuedOutbox {
-                            req: outbox_req,
-                            deferred_before_write: true,
-                        },
-                        store_err,
-                        false,
-                    );
+            if let Some(pre_err) = prewrite_media_err {
+                self.block_outbox(
+                    entry,
+                    QueuedOutbox {
+                        req: outbox_req,
+                        deferred_before_write: true,
+                        media_snapshot_pending: pending_media_snapshot,
+                    },
+                    pre_err,
+                    false,
+                );
+            } else {
+                let w = writer.clone();
+                let req_clone = outbox_req.clone();
+                match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
+                    w.commit_outbox(&req_clone)
+                })
+                .await
+                {
+                    Ok(out) => {
+                        entry.lock().reflect_writer_revision(out.session_revision);
+                        new_material_revision = out.agent_material_revision;
+                        inserted_event_ids = out.inserted_event_ids;
+                    }
+                    Err(store_err) => {
+                        self.block_outbox(
+                            entry,
+                            QueuedOutbox {
+                                req: outbox_req,
+                                deferred_before_write: true,
+                                media_snapshot_pending: None,
+                            },
+                            store_err,
+                            false,
+                        );
+                    }
                 }
             }
         } else if new_event.is_some() {
@@ -417,6 +528,7 @@ impl SessionCoordinator {
                     unit.history = hist;
                     unit.usage = usage;
                     unit.generation = unit.generation.saturating_add(1);
+                    unit.wakeup_repair_blocked_gen = None;
                 }
                 if let Some(mat_rev) = new_material_revision {
                     unit.material_revision = mat_rev;
@@ -559,4 +671,45 @@ impl SessionCoordinator {
             state.utility_tasks.push(task);
         }
     }
+}
+
+fn map_outbox_media_error(
+    block_id: causa::kernel::BlockId,
+    err: crate::media::MediaError,
+) -> StoreError {
+    let kind = match &err {
+        crate::media::MediaError::MissingMedia { .. } => std::io::ErrorKind::NotFound,
+        _ => std::io::ErrorKind::InvalidData,
+    };
+    StoreError::References(Arc::new(
+        crate::material::MaterialError::ReferenceUnavailable {
+            block_id,
+            source: std::io::Error::new(kind, err.to_string()),
+        },
+    ))
+}
+
+fn first_media_block_id(
+    context: &Context,
+    refs: &std::collections::BTreeSet<String>,
+) -> causa::kernel::BlockId {
+    for block in context.blocks() {
+        match block.content() {
+            causa::kernel::BlockContent::Message { parts, .. } => {
+                if parts.iter().any(|part| {
+                    matches!(part, causa::kernel::ContentPart::Media(m) if refs.contains(&m.reference))
+                }) {
+                    return block.id();
+                }
+            }
+            causa::kernel::BlockContent::ToolResult(result) => {
+                if result.media.iter().any(|m| refs.contains(&m.reference)) {
+                    return block.id();
+                }
+            }
+            causa::kernel::BlockContent::ToolCall(_)
+            | causa::kernel::BlockContent::ToolChange(_) => {}
+        }
+    }
+    causa::kernel::BlockId::new(uuid::Uuid::nil())
 }

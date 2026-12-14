@@ -62,48 +62,162 @@ impl ManagedSession {
         request: SubmitRequest,
         images_to_admit: Option<&[crate::media::PreparedImage]>,
     ) -> Result<WorkReceipt, ManagedSubmitRejection> {
-        let mut state = self.entry.lock();
-        let handle = self.entry.root_handle().expect("published handle");
-        if let Some(result) = handle.inspect_request(&request) {
-            return result.map_err(|reason| ManagedSubmitRejection {
-                reason: reason.into(),
-                request,
-            });
-        }
-        if let Err(reason) = self.entry.new_mutation(&state) {
-            return Err(ManagedSubmitRejection { reason, request });
-        }
-        let (readiness, artifacts) = self
-            .entry
-            .with_root_unit_mut(|unit| {
-                let history = unit.history_entries();
-                let artifacts = unit.effective_history_store();
-                let readiness = unit.with_context(|context| {
-                    repair::admission_check_with_media(
-                        context,
-                        &history,
-                        artifacts.as_deref(),
-                        Some(&self.entry.media_vault),
-                    )
+        let pending_spilled_req = if images_to_admit.is_none() {
+            match collect_request_spilled_media(&request.blocks, &self.entry.media_vault) {
+                Ok(spilled) => spilled,
+                Err(reason) => return Err(ManagedSubmitRejection { reason, request }),
+            }
+        } else {
+            Vec::new()
+        };
+
+        let (mut state, handle, discovered_prelude) = loop {
+            let state = self.entry.lock();
+            let handle = self.entry.root_handle().expect("published handle");
+            if let Some(result) = handle.inspect_request(&request) {
+                return result.map_err(|reason| ManagedSubmitRejection {
+                    reason: reason.into(),
+                    request,
                 });
-                (readiness, artifacts)
-            })
-            .expect("published root unit");
-        let readiness = readiness
-            .map_err(ApplicationError::from)
-            .and_then(|result| result.map_err(Into::into));
-        if let Err(reason) = readiness {
-            return Err(ManagedSubmitRejection { reason, request });
-        }
-        if images_to_admit.is_none()
-            && let Err(reason) = validate_request_media_references(
-                &request.blocks,
-                &self.entry.media_vault,
-                artifacts.as_deref(),
-            )
-        {
-            return Err(ManagedSubmitRejection { reason, request });
-        }
+            }
+            if let Err(reason) = self.entry.new_mutation(&state) {
+                return Err(ManagedSubmitRejection { reason, request });
+            }
+            let (check_res, artifacts) = self
+                .entry
+                .with_root_unit_mut(|unit| {
+                    let history = unit.history_entries();
+                    let artifacts = unit.effective_history_store();
+                    let check_res = unit.with_context(|context| {
+                        (
+                            repair::PendingAdmissionCheck::prepare(
+                                context,
+                                &history,
+                                artifacts.clone(),
+                                Some(&self.entry.media_vault),
+                            ),
+                            crate::prelude::has_prelude(context.blocks()),
+                        )
+                    });
+                    (check_res, artifacts)
+                })
+                .expect("published root unit");
+            let (check, has_prelude) = match check_res {
+                Ok(pair) => pair,
+                Err(error) => {
+                    return Err(ManagedSubmitRejection {
+                        reason: error.into(),
+                        request,
+                    });
+                }
+            };
+            if !check.has_spilled_checks() && pending_spilled_req.is_empty() && !has_prelude {
+                if let Err(err) = check.finish() {
+                    return Err(ManagedSubmitRejection {
+                        reason: err.into(),
+                        request,
+                    });
+                }
+                break (state, handle, None);
+            }
+            if check.has_immediate_failure() && !check.has_spilled_checks() {
+                let err = check
+                    .finish()
+                    .expect_err("immediate failure without spilled checks must fail");
+                return Err(ManagedSubmitRejection {
+                    reason: err.into(),
+                    request,
+                });
+            }
+
+            let checked_version = self.entry.version(&state);
+            let persistent = state.persistent;
+            let definition = self
+                .entry
+                .effective_definition(&state)
+                .expect("published definition");
+            let current_mode = self
+                .entry
+                .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.get().0))
+                .flatten()
+                .unwrap_or_else(|| definition.initial_permission_mode());
+            let trusted_workspace_agents = state.trusted_workspace_agents.clone();
+            let discovered_dirs_snapshot = self
+                .entry
+                .discovered_instruction_dirs
+                .lock()
+                .expect("discovered instruction dirs lock")
+                .clone();
+            drop(state);
+
+            if let Err(err) = check.finish() {
+                return Err(ManagedSubmitRejection {
+                    reason: err.into(),
+                    request,
+                });
+            }
+            if let Err(reason) =
+                verify_request_spilled_media(&pending_spilled_req, artifacts.as_deref())
+            {
+                return Err(ManagedSubmitRejection { reason, request });
+            }
+            let discovered = if has_prelude {
+                let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
+                    &definition,
+                    current_mode,
+                    persistent,
+                );
+                runtime_state.discovered_instruction_dirs = discovered_dirs_snapshot;
+                let (discovered_registry, mut diagnostics) =
+                    crate::prelude::discover_skills_for_prelude(
+                        &definition.prelude,
+                        &runtime_state,
+                    );
+                let agent_registry = if definition.prelude.agents_enabled {
+                    let discovery = crate::agents::AgentDiscovery::discover(
+                        definition.prelude.config_dir.as_deref(),
+                        &definition.prelude.agent_dirs,
+                        &trusted_workspace_agents,
+                    );
+                    diagnostics.extend(
+                        discovery
+                            .diagnostics
+                            .into_iter()
+                            .map(crate::prelude::PreludeDiagnostic::from),
+                    );
+                    discovery.registry
+                } else {
+                    crate::agents::AgentRegistry::new()
+                };
+                Some((
+                    definition,
+                    persistent,
+                    runtime_state,
+                    discovered_registry,
+                    agent_registry,
+                    diagnostics,
+                ))
+            } else {
+                None
+            };
+
+            let state = self.entry.lock();
+            let handle = self.entry.root_handle().expect("published handle");
+            if let Some(result) = handle.inspect_request(&request) {
+                return result.map_err(|reason| ManagedSubmitRejection {
+                    reason: reason.into(),
+                    request,
+                });
+            }
+            if let Err(reason) = self.entry.new_mutation(&state) {
+                return Err(ManagedSubmitRejection { reason, request });
+            }
+            if self.entry.version(&state) != checked_version {
+                continue;
+            }
+            break (state, handle, discovered);
+        };
+
         // Retained works that a caller has already read keep the sheet full.
         // Release the oldest eligible ones before the low-level capacity gate;
         // unread results and unclaimed batches stay observable/repairable.
@@ -139,20 +253,8 @@ impl ManagedSession {
                 request,
             });
         }
-        let persistent = state.persistent;
-        let definition = self
-            .entry
-            .effective_definition(&state)
-            .expect("published definition");
-        let current_mode = self
-            .entry
-            .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.get().0))
-            .flatten()
-            .unwrap_or_else(|| definition.initial_permission_mode());
-        let trusted_workspace_agents = state.trusted_workspace_agents.clone();
         let model_profiles = self.entry.model_profiles.clone();
         let skill_registry = self.entry.skill_registry.clone();
-        let discovered_instruction_dirs = self.entry.discovered_instruction_dirs.clone();
         let prelude_evaluation = self
             .entry
             .with_root_unit_mut(|unit| {
@@ -162,39 +264,17 @@ impl ManagedSession {
                     if let Some(loaded_skills) = loaded_skills {
                         loaded_skills.sync_from_context(blocks);
                     }
+                    let (
+                        definition,
+                        persistent,
+                        runtime_state,
+                        discovered_registry,
+                        agent_registry,
+                        diagnostics,
+                    ) = discovered_prelude?;
                     if !crate::prelude::has_prelude(blocks) {
                         return None;
                     }
-                    let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
-                        &definition,
-                        current_mode,
-                        persistent,
-                    );
-                    runtime_state.discovered_instruction_dirs = discovered_instruction_dirs
-                        .lock()
-                        .expect("discovered instruction dirs lock")
-                        .clone();
-                    let (discovered_registry, mut diagnostics) =
-                        crate::prelude::discover_skills_for_prelude(
-                            &definition.prelude,
-                            &runtime_state,
-                        );
-                    let agent_registry = if definition.prelude.agents_enabled {
-                        let discovery = crate::agents::AgentDiscovery::discover(
-                            definition.prelude.config_dir.as_deref(),
-                            &definition.prelude.agent_dirs,
-                            &trusted_workspace_agents,
-                        );
-                        diagnostics.extend(
-                            discovery
-                                .diagnostics
-                                .into_iter()
-                                .map(crate::prelude::PreludeDiagnostic::from),
-                        );
-                        discovery.registry
-                    } else {
-                        crate::agents::AgentRegistry::new()
-                    };
                     let include_load_skill =
                         definition.prelude.skills_enabled && !discovered_registry.is_empty();
                     let budget = prelude_budget_config(&definition, persistent, include_load_skill);
@@ -634,12 +714,12 @@ impl ManagedSession {
     }
 }
 
-fn validate_request_media_references(
+fn collect_request_spilled_media(
     blocks: &[ContextBlock],
     media_vault: &crate::media::MediaVault,
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-) -> Result<(), ApplicationError> {
-    let check = |media: &causa::kernel::MediaRef| -> Result<(), ApplicationError> {
+) -> Result<Vec<(String, String)>, ApplicationError> {
+    let mut spilled = Vec::new();
+    let mut check = |media: &causa::kernel::MediaRef| -> Result<(), ApplicationError> {
         crate::media::validate_managed_media_ref(media)?;
         if crate::media::is_managed_media_ref(&media.reference) {
             if !media_vault.contains(&media.reference) {
@@ -650,13 +730,8 @@ fn validate_request_media_references(
             }
             return Ok(());
         }
-        if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference)
-            && artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err())
-        {
-            return Err(crate::media::MediaError::MissingMedia {
-                reference: media.reference.clone(),
-            }
-            .into());
+        if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference) {
+            spilled.push((media.reference.clone(), artifact_id.to_owned()));
         }
         Ok(())
     };
@@ -676,6 +751,21 @@ fn validate_request_media_references(
             }
             causa::kernel::BlockContent::ToolCall(_)
             | causa::kernel::BlockContent::ToolChange(_) => {}
+        }
+    }
+    Ok(spilled)
+}
+
+fn verify_request_spilled_media(
+    spilled: &[(String, String)],
+    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+) -> Result<(), ApplicationError> {
+    for (reference, artifact_id) in spilled {
+        if artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err()) {
+            return Err(crate::media::MediaError::MissingMedia {
+                reference: reference.clone(),
+            }
+            .into());
         }
     }
     Ok(())

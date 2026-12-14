@@ -91,12 +91,21 @@ impl OperationRecord {
     }
 }
 
+pub(super) type QueuedMediaSnapshot = (
+    Arc<crate::media::MediaVault>,
+    std::collections::BTreeSet<String>,
+    causa::kernel::BlockId,
+);
+
 pub(super) struct QueuedOutbox {
     pub(super) req: OutboxCommitRequest,
-    /// `true` when queued after `StoreError::PendingCommit` (never touched
-    /// `WriterState::pending_outbox`), so `expected_session_revision` can safely
-    /// refresh on retry once the blocking commit clears.
+    /// `true` when queued before touching `WriterState::pending_outbox`
+    /// (e.g. `StoreError::PendingCommit` or pre-write media snapshot failure),
+    /// so `expected_session_revision` can safely refresh on retry once unblocked.
     pub(super) deferred_before_write: bool,
+    /// Present when pre-write media blob snapshotting failed so `retry_save`
+    /// re-snapshots blobs after the underlying media store is repaired.
+    pub(super) media_snapshot_pending: Option<QueuedMediaSnapshot>,
 }
 
 pub(super) struct PendingReactiveAdmit {
@@ -278,7 +287,7 @@ pub(super) fn passes_agent_guards(
     {
         return false;
     }
-    !unit.needs_repair()
+    !unit.has_known_repair_blocker()
 }
 
 pub(super) fn remove_consumed_from_pending(
