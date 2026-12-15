@@ -179,18 +179,12 @@ struct LockCheckingArchive {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-impl tars_context::ports::HistoryArchiveRepository for LockCheckingArchive {
+impl tars_context::ports::ArtifactArchiveReader for LockCheckingArchive {
     fn entries(&self) -> Vec<tars_context::compact::HistoryRecordEntry> {
         Vec::new()
     }
     fn has_record(&self, _: &str) -> bool {
         false
-    }
-    fn written_records(&self) -> Vec<Arc<tars_kernel::history::HistoryRecord>> {
-        Vec::new()
-    }
-    fn get_written_record(&self, _: &str) -> Option<Arc<tars_kernel::history::HistoryRecord>> {
-        None
     }
     fn read_record(
         &self,
@@ -218,9 +212,6 @@ impl tars_context::ports::HistoryArchiveRepository for LockCheckingArchive {
         _: causa::kernel::BlockId,
     ) -> Result<(), ContextStoreError> {
         Err(ContextStoreError::NotFound(id.to_owned()))
-    }
-    fn persist_spilled_artifact(&self, _: &[u8]) -> Result<String, ContextStoreError> {
-        unreachable!()
     }
     fn read_spilled_artifact(
         &self,
@@ -250,14 +241,6 @@ impl tars_context::ports::HistoryArchiveRepository for LockCheckingArchive {
             Err(ContextStoreError::NotFound(id.to_owned()))
         }
     }
-    fn commit_rewrite(
-        &self,
-        _: &mut Context,
-        _: tars_context::ports::Rewrite,
-    ) -> Result<tars_context::compact::HistoryRecordEntry, tars_context::ports::RewriteError> {
-        unreachable!()
-    }
-    fn rollback_record(&self, _: &str) {}
 }
 
 fn spilled_tool_turn(artifact_uuid: &str, with_unpaired_tail: bool) -> Vec<ContextBlock> {
@@ -333,7 +316,7 @@ async fn spilled_artifact_checks_never_hold_locks_across_repair_message_wakeup_a
         present: AtomicBool::new(true),
         calls: std::sync::atomic::AtomicUsize::new(0),
     });
-    let archive_dyn: Arc<dyn tars_context::ports::HistoryArchiveRepository> = archive.clone();
+    let archive_dyn: Arc<dyn tars_context::ports::ArtifactArchiveReader> = archive.clone();
 
     coord.with_entry_unit_mut(|unit| {
         unit.history_store = Some(archive_dyn.clone());

@@ -144,7 +144,7 @@ impl RecallTool {
                 format!("invalid recall parameters: {error}"),
             )
         })?;
-        let Some(store) = self.runtime.history() else {
+        let Some(store) = self.runtime.artifact_reader() else {
             return Err((
                 ToolResultStatus::Failed,
                 "history store is not available for this session".to_owned(),

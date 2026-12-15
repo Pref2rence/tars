@@ -72,7 +72,7 @@ pub enum MicroCompactGate {
 }
 
 /// Planned micro-compaction rewrite ready to be committed via
-/// [`crate::ports::HistoryArchiveRepository::commit_rewrite`].
+/// [`crate::compact::commit_rewrite`].
 #[derive(Clone, Debug)]
 pub struct MicroCompactPlan {
     /// Rewrite ready for repository commit.

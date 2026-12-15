@@ -1,10 +1,10 @@
-use super::super::entry::{CheckpointRecord, State};
+use super::super::entry::State;
 use super::super::managed::ManagedSession;
 use super::super::saving;
 use super::super::types::ApplicationError;
-use super::capture::load_checkpoints_from_stored;
+use super::capture::sort_checkpoints;
 use std::sync::Arc;
-use tars_store_sqlite::Writer;
+use tars_store_sqlite::{StoredCheckpoint, Writer};
 
 /// Saved turns from earlier opens only. Bounding the query avoids duplicating
 /// turns in the in-memory suffix when a concurrent save commits them.
@@ -33,19 +33,19 @@ impl Prefix {
         &self,
         offset: usize,
         limit: usize,
-    ) -> Result<(Vec<CheckpointRecord>, bool), ApplicationError> {
+    ) -> Result<(Vec<StoredCheckpoint>, bool), ApplicationError> {
         let (mut rows, more) =
             self.writer
                 .checkpoint_page(&self.agent, self.through, offset, limit)?;
         // The stable chronological conversion preserves input order for ties.
         rows.reverse();
-        Ok((load_checkpoints_from_stored(rows), more))
+        Ok((sort_checkpoints(rows), more))
     }
 
     pub(super) fn load(
         &self,
         target: Option<&str>,
-    ) -> Result<Vec<CheckpointRecord>, ApplicationError> {
+    ) -> Result<Vec<StoredCheckpoint>, ApplicationError> {
         let from = match target {
             None => 0,
             Some(id) => {
@@ -55,10 +55,11 @@ impl Prefix {
                 turn
             }
         };
-        Ok(load_checkpoints_from_stored(
-            self.writer
-                .checkpoints_in_range(&self.agent, from, self.through)?,
-        ))
+        Ok(sort_checkpoints(self.writer.checkpoints_in_range(
+            &self.agent,
+            from,
+            self.through,
+        )?))
     }
 }
 

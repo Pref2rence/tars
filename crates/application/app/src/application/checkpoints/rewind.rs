@@ -1,4 +1,4 @@
-use super::super::entry::{CheckpointRecord, Entry};
+use super::super::entry::Entry;
 use super::super::managed::ManagedSession;
 use super::super::saving;
 use super::super::types::{
@@ -10,13 +10,14 @@ use super::capture::{
 };
 use super::git_diff::{MAX_UNTRACKED_FILE_BYTES, git_worktree_diff, synthesize_checkpoint_diff};
 use super::history::Prefix;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tars_execution::session::SessionError;
+use tars_store_sqlite::StoredCheckpoint;
 use tars_tools::workspace::{FileVersion, Workspace, WorkspaceError};
 
-fn rewind_point(cp: CheckpointRecord, conversation_block_reason: Option<String>) -> RewindPoint {
+fn rewind_point(cp: StoredCheckpoint, conversation_block_reason: Option<String>) -> RewindPoint {
     let mut files_changed: Vec<_> = cp.files.into_iter().map(|file| file.rel_path).collect();
     files_changed.sort();
     RewindPoint {
@@ -55,6 +56,7 @@ impl ManagedSession {
             prefix,
             mut checkpoints,
             pending_checkpoints,
+            transient_blobs,
             store,
             session_id,
             max_read_bytes,
@@ -97,6 +99,7 @@ impl ManagedSession {
                 Prefix::snapshot(self, &state)?,
                 state.checkpoints.clone(),
                 state.pending_checkpoints.clone(),
+                state.transient_checkpoint_blobs.clone(),
                 self.entry.store.clone(),
                 self.entry.target.conversation_id.as_str().to_owned(),
                 max_read,
@@ -122,7 +125,8 @@ impl ManagedSession {
             history.append(&mut checkpoints);
             checkpoints = history;
         }
-        let mut collapsed = collapse_checkpoint_files(&checkpoints, &pending_checkpoints);
+        let mut collapsed =
+            collapse_checkpoint_files(&checkpoints, &pending_checkpoints, &transient_blobs);
         if collapsed.is_empty() {
             return Ok(WorkspaceDiffReport {
                 source: WorkspaceDiffSource::Empty,
@@ -315,6 +319,7 @@ impl ManagedSession {
             target_cp,
             range_cps,
             pending_checkpoints,
+            transient_blobs,
             truncated_blocks,
             blocks_removed,
             workspace_root,
@@ -343,6 +348,7 @@ impl ManagedSession {
                 )));
             };
             let pending_checkpoints = state.pending_checkpoints.clone();
+            let transient_blobs = state.transient_checkpoint_blobs.clone();
             let definition = state
                 .definition
                 .as_ref()
@@ -384,6 +390,7 @@ impl ManagedSession {
                 target_cp,
                 range_cps,
                 pending_checkpoints,
+                transient_blobs,
                 truncated_blocks,
                 blocks_removed,
                 definition.workspace_root,
@@ -397,7 +404,8 @@ impl ManagedSession {
         };
         let (restored_files, removed_files) =
             if matches!(mode, RewindMode::FilesOnly | RewindMode::Both) {
-                let mut collapsed = collapse_checkpoint_files(&range_cps, &pending_checkpoints);
+                let mut collapsed =
+                    collapse_checkpoint_files(&range_cps, &pending_checkpoints, &transient_blobs);
                 if collapsed.is_empty() {
                     if let Some(wt) = &workspace_tools {
                         wt.clear_observations();
@@ -559,6 +567,17 @@ impl ManagedSession {
             state
                 .checkpoints
                 .retain(|cp| cp.turn_seq < target_cp.turn_seq);
+            if !state.transient_checkpoint_blobs.is_empty() {
+                let live_blobs: HashSet<String> = state
+                    .checkpoints
+                    .iter()
+                    .flat_map(|cp| cp.files.iter())
+                    .filter_map(|file| file.pre_blob_id.clone())
+                    .collect();
+                state
+                    .transient_checkpoint_blobs
+                    .retain(|blob_id, _| live_blobs.contains(blob_id));
+            }
         }
 
         Ok(RewindOutcome {

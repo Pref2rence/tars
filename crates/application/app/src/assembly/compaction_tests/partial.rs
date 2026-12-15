@@ -292,9 +292,7 @@ async fn test_be14_tool_changes_in_the_interval_fold_into_one_declaration() {
     // round's bound tools in exactly this way and refuses the frame.
     let mut broken = Context::from_blocks(blocks).unwrap();
     let store = HistoryStore::new(directory.path(), "conversation-broken", Vec::new());
-    store
-        .commit_rewrite(&mut broken, without_declaration)
-        .unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut broken, without_declaration).unwrap();
     assert!(!ToolChange::between(&current_tools(broken.blocks()), &tools).is_empty());
     assert!(ToolChange::between(&current_tools(context.blocks()), &tools).is_empty());
 }
@@ -506,18 +504,18 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     // Round 1: the earlier work is summarized, the request put back, x2 kept.
     let first = brief("first brief");
     let blocks = context.blocks().to_vec();
-    let one = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(segment::replacements(
-                &blocks,
-                0,
-                4,
-                &[2],
-                vec![first.clone()],
-            )),
-        )
-        .unwrap();
+    let one = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(segment::replacements(
+            &blocks,
+            0,
+            4,
+            &[2],
+            vec![first.clone()],
+        )),
+    )
+    .unwrap();
     assert_eq!(
         ids(context.blocks()),
         ids(&[first.clone(), request.clone(), x2.clone()])
@@ -532,18 +530,18 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     let second = brief("second brief");
     let blocks = context.blocks().to_vec();
     assert_eq!(segment::head_end(&blocks), 1);
-    let two = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(segment::replacements(
-                &blocks,
-                1,
-                4,
-                &[1],
-                vec![second.clone()],
-            )),
-        )
-        .unwrap();
+    let two = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(segment::replacements(
+            &blocks,
+            1,
+            4,
+            &[1],
+            vec![second.clone()],
+        )),
+    )
+    .unwrap();
     assert_eq!(
         ids(context.blocks()),
         ids(&[first.clone(), second.clone(), request.clone(), x4.clone()])
@@ -576,18 +574,18 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     context.edit().append([y1.clone()]).commit().unwrap();
     let blocks = context.blocks().to_vec();
     assert_eq!(segment::head_end(&blocks), 2);
-    let three = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(segment::replacements(
-                &blocks,
-                2,
-                5,
-                &[],
-                vec![brief("third brief")],
-            )),
-        )
-        .unwrap();
+    let three = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(segment::replacements(
+            &blocks,
+            2,
+            5,
+            &[],
+            vec![brief("third brief")],
+        )),
+    )
+    .unwrap();
     assert_eq!(three.removed_block_count, 3);
     let expanded = expand_conversation(context.blocks(), &store.entries(), None, |id| {
         store.read(id)

@@ -70,8 +70,7 @@ impl SessionCoordinator {
             } else {
                 None
             };
-            let can_delegate =
-                unit.depth < state.config.max_delegation_depth && def.prelude.agents_enabled;
+            let can_delegate = unit.depth < state.config.max_depth && def.prelude.agents_enabled;
             (
                 def,
                 unit.descriptor.name.clone(),

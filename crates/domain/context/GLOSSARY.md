@@ -20,6 +20,10 @@ _Avoid_: Pruning, truncation
 An oversized tool output or compacted original block stored outside the active prompt window and retrievable on demand.
 _Avoid_: Blob, cache file
 
+**Artifact Archive**:
+The read-only lookup boundary over committed **Compaction History** records and **Spilled Artifact** payloads used by recall, media resolution, and reference verification without write authority.
+_Avoid_: History repository, blob cache
+
 **System Reminder**:
 A delta-only synthetic runtime notice injected ahead of a model round to reflect mode changes, discovered instructions, or budget warnings.
 _Avoid_: Notice, system message

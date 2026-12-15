@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use tars_kernel::history::{HistoryRecord, HistoryRecordEntry, HistoryTrigger, RewriteKind};
 
-/// Domain-level storage error returned by [`HistoryArchiveRepository`] and [`MediaBlobRepository`].
+/// Domain-level storage error returned by [`ArtifactArchiveReader`], [`CompactionHistoryStore`], and [`MediaBlobRepository`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ContextStoreError {
     /// Requested history record or artifact does not exist.
@@ -93,19 +93,14 @@ pub enum RewriteError {
     Rejected(String),
 }
 
-/// Repository port for durable compaction history rewrite records and spilled artifacts.
-pub trait HistoryArchiveRepository: Send + Sync {
+/// Read-only lookup and verification port for committed compaction history records,
+/// archived original blocks, and spilled tool-output artifacts.
+pub trait ArtifactArchiveReader: Send + Sync {
     /// Current history index entries in chronological creation order.
     fn entries(&self) -> Vec<HistoryRecordEntry>;
 
     /// Whether `record_id` is in the committed history index.
     fn has_record(&self, record_id: &str) -> bool;
-
-    /// Snapshot of rewrite records written during this session (used by inspection/tests).
-    fn written_records(&self) -> Vec<Arc<HistoryRecord>>;
-
-    /// Look up a cached written record by `record_id`, if written in this session.
-    fn get_written_record(&self, record_id: &str) -> Option<Arc<HistoryRecord>>;
 
     /// Read one committed rewrite record document by `record_id`.
     fn read_record(&self, record_id: &str) -> Result<HistoryRecord, ContextStoreError>;
@@ -131,9 +126,6 @@ pub trait HistoryArchiveRepository: Send + Sync {
         block_id: BlockId,
     ) -> Result<(), ContextStoreError>;
 
-    /// Persist a spilled tool output artifact and return its canonical UUID string.
-    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError>;
-
     /// Read raw bytes (optionally sliced to `range`) of a spilled artifact.
     fn read_spilled_artifact(
         &self,
@@ -151,26 +143,124 @@ pub trait HistoryArchiveRepository: Send + Sync {
     /// Verify that a spilled `artifact_id` exists without exceeding size bounds.
     fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), ContextStoreError>;
 
-    /// Atomically persist the rewrite record, apply edits to `context`, and append to the index.
-    fn commit_rewrite(
-        &self,
-        context: &mut Context,
-        rewrite: Rewrite,
-    ) -> Result<HistoryRecordEntry, RewriteError>;
-
-    /// Roll back a previously committed record from persistent storage and the in-memory index.
-    fn rollback_record(&self, record_id: &str);
-
-    /// Number of persistent history record reads observed by this repository instance (tests).
+    /// Number of persistent history record reads observed by this archive reader (tests).
     #[cfg(any(test, feature = "test-support"))]
     fn read_count(&self) -> usize {
         0
     }
 
-    /// Number of persistent spilled-artifact reads observed by this repository instance (tests).
+    /// Number of persistent spilled-artifact reads observed by this archive reader (tests).
     #[cfg(any(test, feature = "test-support"))]
     fn artifact_read_count(&self) -> usize {
         0
+    }
+}
+
+/// Write and index-mutation port for durable compaction history rewrite records and spilled artifacts.
+pub trait CompactionHistoryStore: ArtifactArchiveReader {
+    /// Owning conversation identifier stored inside persisted [`HistoryRecord`] documents.
+    fn conversation_id(&self) -> &str;
+
+    /// Persist a validated [`HistoryRecord`] document prior to mutating [`Context`].
+    fn write_record(&self, record: &HistoryRecord) -> Result<(), ContextStoreError>;
+
+    /// Append a committed [`HistoryRecordEntry`] to the live in-memory history index.
+    fn append_entry(&self, entry: HistoryRecordEntry);
+
+    /// Roll back a previously written record from persistent storage and the in-memory index.
+    fn rollback_record(&self, record_id: &str);
+
+    /// Persist a spilled tool output artifact and return its canonical UUID string.
+    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError>;
+}
+
+impl<T: ArtifactArchiveReader + ?Sized> ArtifactArchiveReader for Arc<T> {
+    fn entries(&self) -> Vec<HistoryRecordEntry> {
+        (**self).entries()
+    }
+
+    fn has_record(&self, record_id: &str) -> bool {
+        (**self).has_record(record_id)
+    }
+
+    fn read_record(&self, record_id: &str) -> Result<HistoryRecord, ContextStoreError> {
+        (**self).read_record(record_id)
+    }
+
+    fn read_original_block(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<ContextBlock, ContextStoreError> {
+        (**self).read_original_block(record_id, block_id)
+    }
+
+    fn read_original_block_text(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<String, ContextStoreError> {
+        (**self).read_original_block_text(record_id, block_id)
+    }
+
+    fn verify_artifact_reference(
+        &self,
+        record_id: &str,
+        block_id: BlockId,
+    ) -> Result<(), ContextStoreError> {
+        (**self).verify_artifact_reference(record_id, block_id)
+    }
+
+    fn read_spilled_artifact(
+        &self,
+        artifact_id: &str,
+        range: Option<Range<u64>>,
+    ) -> Result<Vec<u8>, ContextStoreError> {
+        (**self).read_spilled_artifact(artifact_id, range)
+    }
+
+    fn read_artifact_bytes(
+        &self,
+        artifact_id: &str,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, ContextStoreError> {
+        (**self).read_artifact_bytes(artifact_id, max_bytes)
+    }
+
+    fn verify_spilled_artifact(&self, artifact_id: &str) -> Result<(), ContextStoreError> {
+        (**self).verify_spilled_artifact(artifact_id)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn read_count(&self) -> usize {
+        (**self).read_count()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn artifact_read_count(&self) -> usize {
+        (**self).artifact_read_count()
+    }
+}
+
+impl<T: CompactionHistoryStore + ?Sized> CompactionHistoryStore for Arc<T> {
+    fn conversation_id(&self) -> &str {
+        (**self).conversation_id()
+    }
+
+    fn write_record(&self, record: &HistoryRecord) -> Result<(), ContextStoreError> {
+        (**self).write_record(record)
+    }
+
+    fn append_entry(&self, entry: HistoryRecordEntry) {
+        (**self).append_entry(entry);
+    }
+
+    fn rollback_record(&self, record_id: &str) {
+        (**self).rollback_record(record_id);
+    }
+
+    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError> {
+        (**self).persist_spilled_artifact(data)
     }
 }
 

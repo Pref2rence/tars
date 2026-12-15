@@ -48,9 +48,11 @@ pub(super) fn new_test_compaction_runtime(
     usage: Arc<UsageTracker>,
 ) -> Option<Arc<CompactionRuntime>> {
     let store_root = store_root?;
-    let store: Arc<dyn tars_context::ports::HistoryArchiveRepository> = Arc::new(
-        HistoryStore::new(store_root, conversation_id.as_str(), history),
-    );
+    let store: Arc<dyn tars_context::ports::CompactionHistoryStore> = Arc::new(HistoryStore::new(
+        store_root,
+        conversation_id.as_str(),
+        history,
+    ));
     Some(CompactionRuntime::with_history(
         definition,
         store,
@@ -1239,21 +1241,21 @@ fn test_be01_shared_commit_path_v1_1_format_multi_range_and_abandonment() {
     let r2b = ContextBlock::text(r2b_id, Role::User, "r2-replacement-b");
 
     // Two ranges around a kept block go through one edit.
-    let entry = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(vec![
-                PlannedReplacement {
-                    range: 0..1,
-                    with: vec![r0.clone()],
-                },
-                PlannedReplacement {
-                    range: 2..4,
-                    with: vec![r2a.clone(), r2b.clone()],
-                },
-            ]),
-        )
-        .unwrap();
+    let entry = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(vec![
+            PlannedReplacement {
+                range: 0..1,
+                with: vec![r0.clone()],
+            },
+            PlannedReplacement {
+                range: 2..4,
+                with: vec![r2a.clone(), r2b.clone()],
+            },
+        ]),
+    )
+    .unwrap();
     let ids = context
         .blocks()
         .iter()
@@ -1345,9 +1347,12 @@ fn test_be01_shared_commit_path_v1_1_format_multi_range_and_abandonment() {
         }],
         Vec::new(),
     ] {
-        let error = store
-            .commit_rewrite(&mut context, summarize_rewrite(replacements))
-            .unwrap_err();
+        let error = tars_context::compact::commit_rewrite(
+            &store,
+            &mut context,
+            summarize_rewrite(replacements),
+        )
+        .unwrap_err();
         assert!(matches!(error, RewriteError::Rejected(_)), "{error}");
     }
     assert_eq!(context.blocks(), before.as_slice());
@@ -1359,15 +1364,15 @@ fn test_be01_shared_commit_path_v1_1_format_multi_range_and_abandonment() {
 
     // Refused by Causa after the record was written: reusing a kept block's
     // identity with other content. The written row is removed again.
-    let error = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(vec![PlannedReplacement {
-                range: 0..1,
-                with: vec![ContextBlock::text(b1.id(), Role::User, "changed")],
-            }]),
-        )
-        .unwrap_err();
+    let error = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(vec![PlannedReplacement {
+            range: 0..1,
+            with: vec![ContextBlock::text(b1.id(), Role::User, "changed")],
+        }]),
+    )
+    .unwrap_err();
     assert!(matches!(error, RewriteError::Rejected(_)), "{error}");
     assert_eq!(context.blocks(), before.as_slice());
     assert_eq!(
@@ -1876,25 +1881,25 @@ fn expansion_puts_back_each_range_of_a_multi_range_record_once() {
     let store = HistoryStore::new(directory.path(), conversation, Vec::new());
     let mut context = Context::from_blocks(originals.clone()).unwrap();
     // Two adjacent ranges (0..1, 1..2) and one after a kept block (3..5).
-    let entry = store
-        .commit_rewrite(
-            &mut context,
-            summarize_rewrite(vec![
-                tars_context::compact::PlannedReplacement {
-                    range: 0..1,
-                    with: vec![x.clone()],
-                },
-                tars_context::compact::PlannedReplacement {
-                    range: 1..2,
-                    with: vec![z.clone()],
-                },
-                tars_context::compact::PlannedReplacement {
-                    range: 3..5,
-                    with: vec![y1.clone(), y2.clone()],
-                },
-            ]),
-        )
-        .unwrap();
+    let entry = tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        summarize_rewrite(vec![
+            tars_context::compact::PlannedReplacement {
+                range: 0..1,
+                with: vec![x.clone()],
+            },
+            tars_context::compact::PlannedReplacement {
+                range: 1..2,
+                with: vec![z.clone()],
+            },
+            tars_context::compact::PlannedReplacement {
+                range: 3..5,
+                with: vec![y1.clone(), y2.clone()],
+            },
+        ]),
+    )
+    .unwrap();
     let current = context.blocks().to_vec();
     let ids = current.iter().map(ContextBlock::id).collect::<Vec<_>>();
     assert_eq!(
@@ -1964,15 +1969,15 @@ fn whole_context_chain(
             &format!("brief {position}"),
         );
         let range = 0..context.blocks().len();
-        let entry = store
-            .commit_rewrite(
-                &mut context,
-                summarize_rewrite(vec![tars_context::compact::PlannedReplacement {
-                    range,
-                    with: vec![brief],
-                }]),
-            )
-            .unwrap();
+        let entry = tars_context::compact::commit_rewrite(
+            store,
+            &mut context,
+            summarize_rewrite(vec![tars_context::compact::PlannedReplacement {
+                range,
+                with: vec![brief],
+            }]),
+        )
+        .unwrap();
         ids.push(entry.record_id);
         let next = text(format!("span {}", position + 1));
         conversation.push(next.clone());
@@ -2251,7 +2256,7 @@ async fn test_be06_history_artifacts_read_range_and_errors() {
         }],
     };
 
-    store.commit_rewrite(&mut context, rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, rewrite).unwrap();
 
     // Verify reading with range = None returns exact block-to-text bytes for each original
     for block in &[&b0, &b1, &b2, &b3] {
@@ -2386,8 +2391,7 @@ fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
         }],
     };
 
-    let entry = store
-        .commit_rewrite(&mut context, rewrite)
+    let entry = tars_context::compact::commit_rewrite(&store, &mut context, rewrite)
         .expect("commit should succeed");
     assert_eq!(entry.record_id, allocated_id);
     assert!(store.read(&allocated_id).is_ok());
@@ -2408,7 +2412,8 @@ fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
             with: vec![brief2.clone()],
         }],
     };
-    let err_dup = store.commit_rewrite(&mut context, dup_rewrite).unwrap_err();
+    let err_dup =
+        tars_context::compact::commit_rewrite(&store, &mut context, dup_rewrite).unwrap_err();
     assert!(matches!(err_dup, RewriteError::Rejected(_)));
 
     // Non-canonical record id is rejected without leaving a row
@@ -2424,7 +2429,8 @@ fn test_be06_record_id_allocation_and_commit_rewrite_validation() {
             with: vec![brief2.clone()],
         }],
     };
-    let err_bad = store.commit_rewrite(&mut context, bad_rewrite).unwrap_err();
+    let err_bad =
+        tars_context::compact::commit_rewrite(&store, &mut context, bad_rewrite).unwrap_err();
     assert!(matches!(err_bad, RewriteError::Rejected(_)));
     assert!(store.read(bad_id).is_err());
 }
@@ -2460,7 +2466,7 @@ fn setup_recall_test_with_reporter(
     let history = Arc::new(HistoryStore::new(dir, "conversation-recall", Vec::new()));
     let runtime = CompactionRuntime::with_history(
         &definition,
-        history.clone() as Arc<dyn tars_context::ports::HistoryArchiveRepository>,
+        history.clone() as Arc<dyn tars_context::ports::CompactionHistoryStore>,
         None,
         None,
         gateway,
@@ -2529,7 +2535,7 @@ async fn test_be07_recall_list_and_paging() {
             with: vec![brief],
         }],
     };
-    store.commit_rewrite(&mut context, rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, rewrite).unwrap();
 
     let control = recall_control();
 
@@ -2610,7 +2616,7 @@ async fn test_be07_recall_read_and_paging_cjk() {
             with: vec![brief],
         }],
     };
-    store.commit_rewrite(&mut context, rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, rewrite).unwrap();
 
     let control = recall_control();
     let block_ref = format!("{record_id}/{}", b0.id().0);
@@ -2704,7 +2710,7 @@ async fn test_be07_recall_search() {
             )],
         }],
     };
-    store.commit_rewrite(&mut context, r1_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, r1_rewrite).unwrap();
 
     // Record 2 (newer)
     let b_user = ContextBlock::text(
@@ -2742,7 +2748,7 @@ async fn test_be07_recall_search() {
             )],
         }],
     };
-    store.commit_rewrite(&mut context, r2_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, r2_rewrite).unwrap();
 
     let control = recall_control();
 
@@ -2859,7 +2865,7 @@ async fn test_be07_recall_search() {
         )])
         .commit()
         .unwrap();
-    store.commit_rewrite(&mut context, r3_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, r3_rewrite).unwrap();
     // Delete r3's file
     store.remove(&r3_id);
 
@@ -2894,26 +2900,26 @@ async fn test_be07_recall_regex_search() {
         .commit()
         .unwrap();
     let record_id = tars_store_sqlite::history::new_record_id();
-    store
-        .commit_rewrite(
-            &mut context,
-            tars_context::compact::Rewrite {
-                record_id: record_id.clone(),
-                trigger: tars_context::compact::HistoryTrigger::Manual,
-                kind: tars_context::compact::RewriteKind::Summarize,
-                estimate_before: 500,
-                estimate_after: 100,
-                replacements: vec![tars_context::compact::PlannedReplacement {
-                    range: 0..2,
-                    with: vec![ContextBlock::text(
-                        BlockId::new(uuid::Uuid::now_v7()),
-                        Role::User,
-                        "brief",
-                    )],
-                }],
-            },
-        )
-        .unwrap();
+    tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        tars_context::compact::Rewrite {
+            record_id: record_id.clone(),
+            trigger: tars_context::compact::HistoryTrigger::Manual,
+            kind: tars_context::compact::RewriteKind::Summarize,
+            estimate_before: 500,
+            estimate_after: 100,
+            replacements: vec![tars_context::compact::PlannedReplacement {
+                range: 0..2,
+                with: vec![ContextBlock::text(
+                    BlockId::new(uuid::Uuid::now_v7()),
+                    Role::User,
+                    "brief",
+                )],
+            }],
+        },
+    )
+    .unwrap();
     let control = recall_control();
     let text = |result: &causa::kernel::ToolResultPayload| match &result.output.content {
         serde_json::Value::String(text) => text.clone(),
@@ -3034,7 +3040,7 @@ async fn test_be07_recall_next_layer_pointers() {
             with: vec![b1.clone()],
         }],
     };
-    store.commit_rewrite(&mut context, r1_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, r1_rewrite).unwrap();
 
     // E: Summarize record replacing tool result T with brief T2
     let t = ContextBlock::new(
@@ -3065,7 +3071,7 @@ async fn test_be07_recall_next_layer_pointers() {
             with: vec![t2.clone()],
         }],
     };
-    store.commit_rewrite(&mut context, e_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, e_rewrite).unwrap();
 
     // R2: Summarize record that removes T2 and a spilled tool result among other blocks
     let spilled_uuid = uuid::Uuid::now_v7().to_string();
@@ -3105,7 +3111,7 @@ async fn test_be07_recall_next_layer_pointers() {
             with: vec![r2_brief.clone()],
         }],
     };
-    store.commit_rewrite(&mut context, r2_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, r2_rewrite).unwrap();
 
     // M: Merge record that removes B1 (and another brief) and inserts B3
     let another_brief = ContextBlock::text(
@@ -3132,7 +3138,7 @@ async fn test_be07_recall_next_layer_pointers() {
             with: vec![b3.clone()],
         }],
     };
-    store.commit_rewrite(&mut context, m_rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, m_rewrite).unwrap();
 
     // 1. Listing M marks B1 with original: recall id=R1
     let call_m = recall_call(serde_json::json!({ "id": m_id }));
@@ -3212,7 +3218,7 @@ async fn test_be07_recall_errors() {
             )],
         }],
     };
-    store.commit_rewrite(&mut context, rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, rewrite).unwrap();
 
     // 1. Neither id nor query
     let res = tool
@@ -3624,7 +3630,7 @@ async fn test_be08_spilled_preview_and_record_pointer_contain_recall_id_and_reca
             )],
         }],
     };
-    store.commit_rewrite(&mut context, rewrite).unwrap();
+    tars_context::compact::commit_rewrite(&store, &mut context, rewrite).unwrap();
 
     let record_recall_id = format!("{record_id}/{}", b0.id().0);
     let call = recall_call(serde_json::json!({ "id": record_recall_id }));

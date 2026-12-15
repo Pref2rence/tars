@@ -333,9 +333,9 @@ impl ManagedSession {
                 .flatten()
                 .ok_or(ApplicationError::CompactionUnavailable)?;
             let history = runtime
-                .history()
+                .artifact_reader()
                 .ok_or(ApplicationError::CompactionUnavailable)?;
-            let cached = history.get_written_record(record_id);
+            let cached = runtime.get_written_record(record_id);
             (history, cached)
         };
         if let Some(record) = cached {
@@ -443,8 +443,7 @@ impl ManagedSession {
                 unit.resources
                     .as_ref()
                     .and_then(|r| r.compaction())
-                    .and_then(|runtime| runtime.history())
-                    .map(|history| history.written_records())
+                    .map(|runtime| runtime.written_records())
             })
             .flatten()
             .unwrap_or_default()
@@ -574,7 +573,7 @@ impl ManagedSession {
                         .and_then(|r| r.compaction())
                         .ok_or(ApplicationError::CompactionUnavailable)?;
                     let history = unit.history_entries();
-                    let artifacts = runtime.history();
+                    let artifacts = runtime.artifact_reader();
                     let check = unit.with_context(|context| {
                         self.entry.cloned_snapshot();
                         repair::PendingAdmissionCheck::prepare(
@@ -751,7 +750,7 @@ fn expand_snapshot_with_history(
     blocks: &[ContextBlock],
     history: &[HistoryRecordEntry],
     last_n: Option<usize>,
-    history_store: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    history_store: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
 ) -> tars_context::compact::ExpandedConversation {
     tars_context::compact::expand_conversation(blocks, history, last_n, |id| match history_store {
         Some(store) => store.read_record(id),

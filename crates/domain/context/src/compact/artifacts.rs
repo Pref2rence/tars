@@ -2,9 +2,9 @@
 //!
 //! Exposes both original blocks from committed history rewrite records
 //! (`<record id>/<block id>`) and spilled oversized tool outputs
-//! (`artifact:<artifact id>`) persisted via [`HistoryArchiveRepository`].
+//! (`artifact:<artifact id>`) persisted via [`CompactionHistoryStore`].
 
-use crate::ports::{ContextStoreError, HistoryArchiveRepository};
+use crate::ports::{CompactionHistoryStore, ContextStoreError};
 use async_trait::async_trait;
 use causa::kernel::{ArtifactHint, ArtifactRef, ArtifactStore, StoreError};
 use std::ops::Range;
@@ -14,12 +14,12 @@ use tars_kernel::ids::{ARTIFACT_ID_PREFIX, parse_artifact_id, parse_spilled_arti
 /// An artifact store bound to one session's history rewrite and artifact archive.
 #[derive(Clone)]
 pub struct HistoryArtifacts {
-    history: Arc<dyn HistoryArchiveRepository>,
+    history: Arc<dyn CompactionHistoryStore>,
 }
 
 impl HistoryArtifacts {
-    /// Bind an artifact store to a session's [`HistoryArchiveRepository`].
-    pub fn new(history: Arc<dyn HistoryArchiveRepository>) -> Self {
+    /// Bind an artifact store to a session's [`CompactionHistoryStore`].
+    pub fn new(history: Arc<dyn CompactionHistoryStore>) -> Self {
         Self { history }
     }
 

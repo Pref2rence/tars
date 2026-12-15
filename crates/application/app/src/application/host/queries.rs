@@ -19,22 +19,10 @@ impl SessionHost {
             .into_iter()
             .map(|item| {
                 let id: ConversationId = item.conversation_id.into();
-                let created_at_ms = tars_kernel::time::created_at_from_id(id.as_str());
                 SessionListing {
                     local: self.lookup(&id),
                     conversation_id: id,
-                    record: item
-                        .record
-                        .map(|record| SavedSessionSummary {
-                            block_count: record.block_count,
-                            definition: record.definition,
-                            model_override: record.model_override,
-                            revision: record.revision,
-                            title: record.title,
-                            created_at_ms,
-                            updated_at_ms: record.updated_at_ms,
-                        })
-                        .map_err(Arc::new),
+                    record: item.record.map_err(Arc::new),
                     active: item.active.map_err(Arc::new),
                 }
             })
@@ -86,11 +74,8 @@ impl SessionHost {
                             Ok(rec) => SessionCandidate {
                                 conversation_id,
                                 short_id,
-                                title: rec.title,
-                                model: rec
-                                    .definition
-                                    .with_model_override(rec.model_override.as_ref())
-                                    .model,
+                                title: rec.title.clone(),
+                                model: rec.effective_definition().model,
                                 updated_at_ms: rec.updated_at_ms,
                             },
                             Err(_) => SessionCandidate {

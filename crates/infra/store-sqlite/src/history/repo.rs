@@ -1,28 +1,19 @@
-//! Hexagonal [`HistoryArchiveRepository`] port implementation for [`HistoryStore`].
+//! Hexagonal [`ArtifactArchiveReader`] and [`CompactionHistoryStore`] implementations for [`HistoryStore`].
 
 use super::helpers::store_error_to_context;
 use super::store::HistoryStore;
-use causa::kernel::{BlockId, Context, ContextBlock};
+use causa::kernel::{BlockId, ContextBlock};
 use std::ops::Range;
-use std::sync::Arc;
-use tars_context::ports::{ContextStoreError, HistoryArchiveRepository, Rewrite, RewriteError};
+use tars_context::ports::{ArtifactArchiveReader, CompactionHistoryStore, ContextStoreError};
 use tars_kernel::history::{HistoryRecord, HistoryRecordEntry};
 
-impl HistoryArchiveRepository for HistoryStore {
+impl ArtifactArchiveReader for HistoryStore {
     fn entries(&self) -> Vec<HistoryRecordEntry> {
         HistoryStore::entries(self)
     }
 
     fn has_record(&self, record_id: &str) -> bool {
         HistoryStore::has_record(self, record_id)
-    }
-
-    fn written_records(&self) -> Vec<Arc<HistoryRecord>> {
-        HistoryStore::written_records(self)
-    }
-
-    fn get_written_record(&self, record_id: &str) -> Option<Arc<HistoryRecord>> {
-        HistoryStore::get_written_record(self, record_id)
     }
 
     fn read_record(&self, record_id: &str) -> Result<HistoryRecord, ContextStoreError> {
@@ -55,10 +46,6 @@ impl HistoryArchiveRepository for HistoryStore {
             .map_err(store_error_to_context)
     }
 
-    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError> {
-        HistoryStore::persist_spilled_artifact(self, data).map_err(store_error_to_context)
-    }
-
     fn read_spilled_artifact(
         &self,
         artifact_id: &str,
@@ -81,19 +68,6 @@ impl HistoryArchiveRepository for HistoryStore {
         HistoryStore::verify_spilled_artifact(self, artifact_id).map_err(store_error_to_context)
     }
 
-    fn commit_rewrite(
-        &self,
-        context: &mut Context,
-        rewrite: Rewrite,
-    ) -> Result<HistoryRecordEntry, RewriteError> {
-        HistoryStore::commit_rewrite(self, context, rewrite)
-    }
-
-    fn rollback_record(&self, record_id: &str) {
-        HistoryStore::remove(self, record_id);
-        HistoryStore::remove_entry(self, record_id);
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     fn read_count(&self) -> usize {
         HistoryStore::read_count(self)
@@ -102,5 +76,28 @@ impl HistoryArchiveRepository for HistoryStore {
     #[cfg(any(test, feature = "test-support"))]
     fn artifact_read_count(&self) -> usize {
         HistoryStore::artifact_read_count(self)
+    }
+}
+
+impl CompactionHistoryStore for HistoryStore {
+    fn conversation_id(&self) -> &str {
+        HistoryStore::conversation_id(self)
+    }
+
+    fn write_record(&self, record: &HistoryRecord) -> Result<(), ContextStoreError> {
+        HistoryStore::write(self, record).map_err(store_error_to_context)
+    }
+
+    fn append_entry(&self, entry: HistoryRecordEntry) {
+        HistoryStore::append(self, entry);
+    }
+
+    fn rollback_record(&self, record_id: &str) {
+        HistoryStore::remove(self, record_id);
+        HistoryStore::remove_entry(self, record_id);
+    }
+
+    fn persist_spilled_artifact(&self, data: &[u8]) -> Result<String, ContextStoreError> {
+        HistoryStore::persist_spilled_artifact(self, data).map_err(store_error_to_context)
     }
 }

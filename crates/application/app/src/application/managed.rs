@@ -4,9 +4,9 @@ mod governance;
 mod shell;
 mod work;
 
-#[cfg(test)]
-use super::coordinator::CoordinatorConfig;
 use super::coordinator::CoordinatorError;
+#[cfg(test)]
+use super::coordinator::CoordinatorSettings;
 use super::entry::Entry;
 use super::saving;
 use super::types::*;
@@ -485,7 +485,7 @@ impl ManagedSession {
 
     /// Override coordinator configuration during unit and integration tests.
     #[cfg(test)]
-    pub(crate) fn set_coordinator_config(&self, config: CoordinatorConfig) {
+    pub(crate) fn set_coordinator_config(&self, config: CoordinatorSettings) {
         if let Some(coord) = self.entry.coordinator.get() {
             coord.set_config(config);
         }

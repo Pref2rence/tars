@@ -34,7 +34,7 @@ mod tests;
 
 pub use crate::codec::MAX_RECORD_BYTES;
 pub use crate::connection::{
-    CommitResolution, ListedSessionSummary, PendingWriterKind, SavedSessionSummaryRecord,
+    CommitResolution, ListedSessionSummary, PendingWriterKind, SavedSessionSummary,
     SelectorResolution, SessionStore, Writer,
 };
 #[cfg(any(test, feature = "test-support"))]

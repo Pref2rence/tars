@@ -1,4 +1,4 @@
-use super::super::CoordinatorConfig;
+use super::super::CoordinatorSettings;
 use super::errors::ApplicationError;
 use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock, ToolChange};
 use std::sync::Arc;
@@ -242,7 +242,7 @@ pub struct HostOptions {
     /// from the process user's `~/.tars/credentials.toml`.
     pub credentials_path: Option<std::path::PathBuf>,
     /// Multi-agent coordinator limits and event scheduling configuration.
-    pub coordinator: CoordinatorConfig,
+    pub coordinator: CoordinatorSettings,
     /// Authorized named model profiles selectable via `spawn_agent` `model.profile`.
     pub model_profiles: std::collections::BTreeMap<String, ModelProfile>,
     /// Whether `<workspace_root>/.tars/mcp.json` should be trusted and persisted on open.
@@ -260,7 +260,7 @@ impl Default for HostOptions {
             connect_mcp_servers: true,
             user_rules_path: None,
             credentials_path: None,
-            coordinator: CoordinatorConfig::default(),
+            coordinator: CoordinatorSettings::default(),
             model_profiles: std::collections::BTreeMap::new(),
             trust_workspace_mcp: false,
             ask_user_enabled: false,

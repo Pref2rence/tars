@@ -6,7 +6,7 @@ use causa::kernel::Context;
 use std::path::Path;
 use std::sync::Arc;
 use tars_context::compact::HistoryRecordEntry;
-use tars_context::ports::HistoryArchiveRepository;
+use tars_context::ports::ArtifactArchiveReader;
 use tars_execution::events::{DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle, InboxEvent};
 use tars_execution::session::{SessionError, SessionHandle, TurnEngine, WorkRef};
 use tars_execution::usage::SessionUsage;
@@ -51,7 +51,7 @@ pub(crate) struct AgentUnit {
     pub(crate) wakeup_repair_blocked_gen: Option<u64>,
     /// Authoritative mirror of pending `agent_events` targeting this agent.
     pub(crate) pending_events: Vec<InboxEvent>,
-    pub(crate) history_store: Option<Arc<dyn HistoryArchiveRepository>>,
+    pub(crate) history_store: Option<Arc<dyn ArtifactArchiveReader>>,
     pub(crate) media_vault: Arc<tars_context::media::MediaVault>,
 }
 
@@ -73,13 +73,13 @@ impl AgentUnit {
             pending_events.clone(),
             DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
         ));
-        let history_store: Option<Arc<dyn HistoryArchiveRepository>> = store_root.map(|root| {
+        let history_store: Option<Arc<dyn ArtifactArchiveReader>> = store_root.map(|root| {
             Arc::new(HistoryStore::new_strict_for_agent(
                 root,
                 session_id,
                 &descriptor.agent_id,
                 history.clone(),
-            )) as Arc<dyn HistoryArchiveRepository>
+            )) as Arc<dyn ArtifactArchiveReader>
         });
         let media_vault = Arc::new(tars_context::media::MediaVault::new());
         if let Some(store) = &history_store {
@@ -124,7 +124,11 @@ impl AgentUnit {
 
     /// Attach a fully assembled runtime (`TurnEngine` + subsystem handles + permissions + model slot).
     pub(crate) fn attach_assembled(&mut self, assembled: AssembledSession) {
-        if let Some(hs) = assembled.resources.compaction().and_then(|c| c.history()) {
+        if let Some(hs) = assembled
+            .resources
+            .compaction()
+            .and_then(|c| c.artifact_reader())
+        {
             self.media_vault.bind_history_store(hs.clone());
             self.history_store = Some(hs);
         }
@@ -153,7 +157,7 @@ impl AgentUnit {
             .resources
             .as_ref()
             .and_then(|r| r.compaction())
-            .and_then(|c| c.history())
+            .and_then(|c| c.artifact_reader())
         {
             self.history_store = Some(hs);
         }
@@ -213,12 +217,12 @@ impl AgentUnit {
             .unwrap_or(self.usage)
     }
 
-    /// Effective history archive store (`CompactionRuntime` store when assembled, else `history_store`).
-    pub(crate) fn effective_history_store(&self) -> Option<Arc<dyn HistoryArchiveRepository>> {
+    /// Effective read-only artifact archive handle (`CompactionRuntime` reader when assembled, else `history_store`).
+    pub(crate) fn effective_history_store(&self) -> Option<Arc<dyn ArtifactArchiveReader>> {
         self.resources
             .as_ref()
             .and_then(|r| r.compaction())
-            .and_then(|c| c.history())
+            .and_then(|c| c.artifact_reader())
             .or_else(|| self.history_store.clone())
     }
 

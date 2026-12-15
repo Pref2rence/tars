@@ -760,7 +760,7 @@ fn collect_request_spilled_media(
 
 fn verify_request_spilled_media(
     spilled: &[(String, String)],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
 ) -> Result<(), ApplicationError> {
     for (reference, artifact_id) in spilled {
         if artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err()) {

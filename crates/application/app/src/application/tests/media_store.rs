@@ -73,7 +73,7 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
     let session_id = uuid::Uuid::now_v7().to_string();
     let store = Arc::new(HistoryStore::new(dir.path(), &session_id, vec![]));
     let artifacts = tars_context::compact::artifacts::HistoryArtifacts::new(
-        store.clone() as Arc<dyn tars_context::ports::HistoryArchiveRepository>
+        store.clone() as Arc<dyn tars_context::ports::CompactionHistoryStore>
     );
 
     let png_bytes = minimal_png();

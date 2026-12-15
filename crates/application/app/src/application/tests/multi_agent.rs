@@ -1,7 +1,7 @@
 use super::support::*;
 use crate::application::agent::{AgentMaterialVersion, AgentRepairPlan};
 use crate::application::{
-    CoordinatorConfig, CoordinatorError, MessageAgentRequest, RepairMode, SpawnAgentRequest,
+    CoordinatorError, CoordinatorSettings, MessageAgentRequest, RepairMode, SpawnAgentRequest,
 };
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind,
@@ -485,11 +485,11 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 1,
-        max_active_child_ops_per_session: 1,
-        max_delegation_depth: 1,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 1,
+        max_concurrent_per_session: 1,
+        max_depth: 1,
+        ..CoordinatorSettings::default()
     });
     let root_id = entry_id(&session);
 
@@ -523,11 +523,11 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
 
     // Concurrent message_agent to busy reusable agent -> AgentConcurrencyLimit or AgentBusy.
     // Raise concurrency limit to 4 so we hit AgentBusy directly.
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 4,
-        max_active_child_ops_per_session: 4,
-        max_delegation_depth: 1,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 4,
+        max_concurrent_per_session: 4,
+        max_depth: 1,
+        ..CoordinatorSettings::default()
     });
     assert!(matches!(
         session
@@ -601,9 +601,9 @@ async fn dedup_precedes_capacity_and_reusable_isolation_gates_enforced() {
     ));
 
     // Raise depth to 2 -> capability widening is now rejected with CapabilityMismatch!
-    session.set_coordinator_config(CoordinatorConfig {
-        max_delegation_depth: 2,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_depth: 2,
+        ..CoordinatorSettings::default()
     });
     assert!(matches!(
         session.message_agent(depth2_msg).await,
@@ -807,10 +807,10 @@ async fn idle_wakeup_debounce_coalesce_and_max_auto_wakeups_limit() {
         .await
         .unwrap();
     // Large debounce (4000ms) proves single child (0 siblings) wakes IMMEDIATELY at 0ms!
-    session.set_coordinator_config(CoordinatorConfig {
+    session.set_coordinator_config(CoordinatorSettings {
         max_auto_wakeups: 2,
-        sibling_debounce: Duration::from_secs(4),
-        ..CoordinatorConfig::default()
+        sibling_debounce_ms: 4_000,
+        ..CoordinatorSettings::default()
     });
     let root_id = entry_id(&session);
 
@@ -830,10 +830,10 @@ async fn idle_wakeup_debounce_coalesce_and_max_auto_wakeups_limit() {
     // B) Two siblings sharing coalesce_key finish within debounce window -> 1 wakeup + older dropped!
     // Use a 2s window so heavy CI CPU contention cannot fire sib1's debounce
     // before sib2 commits; once sib2 finishes, 0 active siblings still wakes immediately.
-    session.set_coordinator_config(CoordinatorConfig {
+    session.set_coordinator_config(CoordinatorSettings {
         max_auto_wakeups: 2,
-        sibling_debounce: Duration::from_secs(2),
-        ..CoordinatorConfig::default()
+        sibling_debounce_ms: 2_000,
+        ..CoordinatorSettings::default()
     });
     let mut r_s1 = spawn_req(&root_id, "sib1", "p1");
     r_s1.coalesce_key = Some("shared-key".into());
@@ -1294,11 +1294,11 @@ async fn cancellation_cascade_on_parent_complete_close_cascade_and_future_drop()
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
-        max_delegation_depth: 4,
-        max_active_ops_per_agent: 8,
-        max_active_child_ops_per_session: 8,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_depth: 4,
+        max_concurrent_per_agent: 8,
+        max_concurrent_per_session: 8,
+        ..CoordinatorSettings::default()
     });
     let root_id = entry_id(&session);
 
@@ -2186,11 +2186,11 @@ async fn concurrent_spawn_agent_batch_enforces_atomic_concurrency_reservation() 
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 2,
-        max_active_child_ops_per_session: 4,
-        max_delegation_depth: 1,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 2,
+        max_concurrent_per_session: 4,
+        max_depth: 1,
+        ..CoordinatorSettings::default()
     });
     let root_id = entry_id(&session);
 

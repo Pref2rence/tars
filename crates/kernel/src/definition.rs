@@ -15,11 +15,11 @@ pub use command::{CommandNetwork, CommandSettings};
 pub use coordinator::{
     CoordinatorSettings, DEFAULT_AGENT_AUTO_WAKEUPS, DEFAULT_AGENT_CONCURRENCY,
     DEFAULT_AGENT_SIBLING_DEBOUNCE_MS, DEFAULT_DELEGATION_MAX_DEPTH,
-    DEFAULT_SESSION_AGENT_CONCURRENCY, MAX_AGENT_AUTO_WAKEUPS, MAX_AGENT_CONCURRENCY,
-    MAX_AGENT_SIBLING_DEBOUNCE_MS, MAX_AGENT_TIMEOUT_SECS, MAX_DELEGATION_DEPTH,
-    MAX_SESSION_AGENT_CONCURRENCY, MIN_AGENT_AUTO_WAKEUPS, MIN_AGENT_CONCURRENCY,
-    MIN_AGENT_SIBLING_DEBOUNCE_MS, MIN_AGENT_TIMEOUT_SECS, MIN_DELEGATION_DEPTH,
-    MIN_SESSION_AGENT_CONCURRENCY,
+    DEFAULT_PERSISTENT_RETAINED_WORK_CAPACITY, DEFAULT_SESSION_AGENT_CONCURRENCY,
+    MAX_AGENT_AUTO_WAKEUPS, MAX_AGENT_CONCURRENCY, MAX_AGENT_SIBLING_DEBOUNCE_MS,
+    MAX_AGENT_TIMEOUT_SECS, MAX_DELEGATION_DEPTH, MAX_SESSION_AGENT_CONCURRENCY,
+    MIN_AGENT_AUTO_WAKEUPS, MIN_AGENT_CONCURRENCY, MIN_AGENT_SIBLING_DEBOUNCE_MS,
+    MIN_AGENT_TIMEOUT_SECS, MIN_DELEGATION_DEPTH, MIN_SESSION_AGENT_CONCURRENCY,
 };
 pub use mcp::{
     McpApproval, McpServerConfig, McpToolSetting, expand_template, expand_template_recording,
@@ -35,8 +35,8 @@ pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
 pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
     MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,
-    STANDARD_REASONING_EFFORTS, SessionDefinition, SessionModelOverride, Temperature,
-    apply_reasoning_effort, canonical_reasoning_efforts, canonicalize_known_effort,
+    STANDARD_REASONING_EFFORTS, SavedSessionSummary, SessionDefinition, SessionModelOverride,
+    Temperature, apply_reasoning_effort, canonical_reasoning_efforts, canonicalize_known_effort,
     is_all_standard_efforts, limit_exceeds, min_limit, normalize_reasoning_efforts,
     valid_credential_name, valid_environment_name, valid_http_endpoint, validate_effort_for_model,
     validate_reasoning_effort,

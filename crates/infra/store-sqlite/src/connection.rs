@@ -17,7 +17,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
+pub use tars_kernel::definition::SavedSessionSummary;
 
 #[derive(Debug, Default)]
 pub(crate) struct Counters {
@@ -164,30 +164,13 @@ pub(crate) fn normalize_root(root: PathBuf) -> PathBuf {
     normalized
 }
 
-/// Lightweight validated session metadata decoded without parsing full `Context` ASTs.
-#[derive(Debug, Clone)]
-pub struct SavedSessionSummaryRecord {
-    /// Immutable execution definition frozen when the session opened.
-    pub definition: SessionDefinition,
-    /// Active runtime model/profile override when switched from the definition.
-    pub model_override: Option<SessionModelOverride>,
-    /// Current validated persistent revision.
-    pub revision: u64,
-    /// Number of Context blocks in the saved entry-agent context.
-    pub block_count: usize,
-    /// Derived or explicit human-readable session title.
-    pub title: Option<String>,
-    /// Last-activity timestamp in Unix epoch milliseconds.
-    pub updated_at_ms: u64,
-}
-
 /// Summary of one session produced by [`SessionStore::list_summaries`].
 #[derive(Debug)]
 pub struct ListedSessionSummary {
     /// Canonical session conversation UUID.
     pub conversation_id: String,
     /// Validated summary metadata or per-row store error.
-    pub record: Result<SavedSessionSummaryRecord, StoreError>,
+    pub record: Result<SavedSessionSummary, StoreError>,
     /// Whether an active writer currently holds this session's advisory lock.
     pub active: Result<bool, StoreError>,
 }

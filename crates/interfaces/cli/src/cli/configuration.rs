@@ -1,11 +1,19 @@
-use std::{collections::HashMap, ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ffi::OsString,
+    path::PathBuf,
+    process::ExitCode,
+};
+use tars_catalog::agents::ModelProfile;
 use tars_config::{
     Config, ConfigSource, DefinitionOverrides, DynamicCustomOverride, PreludeOverrides,
     StaticCustomOverride, parse_mcp, parse_tools,
 };
 use tars_kernel::definition::{
-    CommandNetwork, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, Provider, SessionDefinition,
+    CommandNetwork, CoordinatorSettings, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, Provider,
+    SessionDefinition,
 };
+use tars_tools::external_tools::ExternalTools;
 
 pub(super) type Values<'a> = HashMap<&'a str, &'a OsString>;
 
@@ -196,6 +204,102 @@ pub(super) fn credentials_path_for(config: &Config, no_config: bool) -> Option<P
         })
 }
 
+pub(super) fn parse_permission_mode_override(
+    values: &Values<'_>,
+) -> Result<Option<tars_governance::PermissionMode>, CliError> {
+    string(values, "--permission-mode")?
+        .map(|value| {
+            value
+                .parse::<tars_governance::PermissionMode>()
+                .map_err(|_| {
+                    CliError::argument(
+                        "--permission-mode must be read-only, ask, workspace-access, or full-access",
+                    )
+                })
+        })
+        .transpose()
+}
+
+/// Shared loaded CLI configuration, host environment paths, and definition builder
+/// reused across `tars run`, `tars -p`, and `tars session` subcommands.
+pub(super) struct ResolvedCliConfig {
+    pub config: Config,
+    pub model_profiles: BTreeMap<String, ModelProfile>,
+    pub coordinator: CoordinatorSettings,
+    pub user_rules_path: Option<PathBuf>,
+    pub credentials_path: Option<PathBuf>,
+    no_config: bool,
+}
+
+impl ResolvedCliConfig {
+    pub(super) fn load(values: &Values<'_>, no_config: bool) -> Result<Self, CliError> {
+        let config = load(values, no_config)?;
+        let model_profiles = config.model_profiles();
+        let coordinator = config.coordinator();
+        let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
+        let credentials_path = credentials_path_for(&config, no_config);
+        Ok(Self {
+            config,
+            model_profiles,
+            coordinator,
+            user_rules_path,
+            credentials_path,
+            no_config,
+        })
+    }
+
+    pub(super) fn external_tools(&self) -> ExternalTools {
+        ExternalTools::deferred(&self.config)
+    }
+
+    pub(super) fn recovery_dir(&self, values: &Values<'_>) -> PathBuf {
+        values
+            .get("--recovery-dir")
+            .map(PathBuf::from)
+            .or_else(|| self.config.recovery_dir().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub(super) fn store_dir(
+        &self,
+        values: &Values<'_>,
+        allow_default_fallback: bool,
+    ) -> Result<PathBuf, CliError> {
+        let store = values
+            .get("--store")
+            .map(PathBuf::from)
+            .or_else(|| self.config.store_dir().map(PathBuf::from))
+            .or_else(|| {
+                (allow_default_fallback && !self.no_config)
+                    .then(tars_config::default_store_dir)
+                    .flatten()
+            });
+        match store {
+            Some(dir) => Ok(dir),
+            None if allow_default_fallback && self.no_config => {
+                Err(CliError::argument("--store is required with --no-config"))
+            }
+            None => Err(CliError::argument(
+                "--store or a configured store directory is required",
+            )),
+        }
+    }
+
+    pub(super) fn build_definition(
+        &self,
+        values: &Values<'_>,
+        prelude_cli: PreludeCliOptions,
+        code_execution_enabled: Option<bool>,
+        persistent: bool,
+    ) -> Result<SessionDefinition, CliError> {
+        let mut def = definition(&self.config, values, prelude_cli, code_execution_enabled)?;
+        if !persistent && !values.contains_key("--capacity") {
+            def.retained_work_capacity = self.coordinator.default_retained_work_capacity(false);
+        }
+        Ok(def)
+    }
+}
+
 pub(super) fn load(values: &Values<'_>, disabled: bool) -> Result<Config, CliError> {
     let source = match (values.get("--config"), disabled) {
         (Some(_), true) => {
@@ -215,7 +319,7 @@ pub(super) fn load(values: &Values<'_>, disabled: bool) -> Result<Config, CliErr
     Ok(config)
 }
 
-pub(super) fn definition(
+fn definition(
     config: &Config,
     values: &Values<'_>,
     prelude_cli: PreludeCliOptions,
@@ -455,5 +559,73 @@ fn definition_error(
         CliError::argument(message)
     } else {
         CliError::configuration(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_cli_config_unifies_transient_and_persistent_capacity_invariants() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+version = 1
+default_profile = "dev"
+
+[agents]
+max_auto_wakeups = 40
+
+[profiles.dev]
+provider = "openai-chat"
+model = "gpt-test"
+api_key_env = "TARS_TEST_KEY"
+"#,
+        )
+        .unwrap();
+
+        let cfg_os = cfg_path.into_os_string();
+        let mut values: Values<'_> = HashMap::new();
+        values.insert("--config", &cfg_os);
+
+        let resolved = ResolvedCliConfig::load(&values, false).unwrap();
+        assert_eq!(resolved.coordinator.max_auto_wakeups, 40);
+
+        let transient = resolved
+            .build_definition(&values, PreludeCliOptions::default(), None, false)
+            .unwrap();
+        assert_eq!(transient.retained_work_capacity, 41);
+
+        let persistent = resolved
+            .build_definition(&values, PreludeCliOptions::default(), None, true)
+            .unwrap();
+        assert_eq!(persistent.retained_work_capacity, 256);
+
+        let cap_os = OsString::from("12");
+        values.insert("--capacity", &cap_os);
+        let explicit_cap = resolved
+            .build_definition(&values, PreludeCliOptions::default(), None, true)
+            .unwrap();
+        assert_eq!(explicit_cap.retained_work_capacity, 12);
+    }
+
+    #[test]
+    fn resolved_cli_config_preserves_store_error_exit_classes() {
+        let values: Values<'_> = HashMap::new();
+        let resolved = ResolvedCliConfig::load(&values, true).unwrap();
+
+        let resume_err = resolved.store_dir(&values, true).unwrap_err();
+        assert!(resume_err.is_argument());
+        assert_eq!(resume_err.message(), "--store is required with --no-config");
+
+        let session_err = resolved.store_dir(&values, false).unwrap_err();
+        assert!(session_err.is_argument());
+        assert_eq!(
+            session_err.message(),
+            "--store or a configured store directory is required"
+        );
     }
 }

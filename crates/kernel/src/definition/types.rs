@@ -567,6 +567,33 @@ impl SessionModelOverride {
     }
 }
 
+/// A validated saved session definition and revision without materials or runtime resources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSessionSummary {
+    /// Frozen execution definition; no credentials are resolved by listing.
+    pub definition: SessionDefinition,
+    /// Active runtime model/profile override if switched from the frozen definition.
+    pub model_override: Option<SessionModelOverride>,
+    /// Current validated persistent revision.
+    pub revision: u64,
+    /// Number of Context blocks in the current record.
+    pub block_count: usize,
+    /// Session title derived from first user message or explicit rename, if any.
+    pub title: Option<String>,
+    /// Creation timestamp in milliseconds since Unix epoch, if derived from UUIDv7 ID.
+    pub created_at_ms: Option<u64>,
+    /// Last update timestamp in milliseconds since Unix epoch.
+    pub updated_at_ms: u64,
+}
+
+impl SavedSessionSummary {
+    /// Effective execution definition with any persisted [`SessionModelOverride`] applied.
+    pub fn effective_definition(&self) -> SessionDefinition {
+        self.definition
+            .with_model_override(self.model_override.as_ref())
+    }
+}
+
 mod validation;
 
 pub use validation::{

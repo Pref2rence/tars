@@ -41,6 +41,9 @@ pub const MIN_AGENT_TIMEOUT_SECS: u64 = 1;
 /// Maximum allowed default subagent operation timeout (in seconds).
 pub const MAX_AGENT_TIMEOUT_SECS: u64 = 86_400;
 
+/// Default retained-work record capacity for persistent sessions (`session create`, TUI).
+pub const DEFAULT_PERSISTENT_RETAINED_WORK_CAPACITY: usize = 256;
+
 /// Validated multi-agent coordinator limits configured under `[agents]` in `config.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +82,33 @@ impl Default for CoordinatorSettings {
 }
 
 impl CoordinatorSettings {
+    /// Sibling debounce window as a [`std::time::Duration`].
+    pub const fn sibling_debounce(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.sibling_debounce_ms)
+    }
+
+    /// Minimum retained-work capacity required so one initial user submission plus up to
+    /// `max_auto_wakeups` reactive wakeups remain inspectable until convergence completes.
+    pub const fn min_retained_work_capacity(&self) -> usize {
+        let needed = self.max_auto_wakeups.saturating_add(1);
+        let floor = DEFAULT_AGENT_AUTO_WAKEUPS + 1;
+        if needed > floor { needed } else { floor }
+    }
+
+    /// Default retained-work capacity when neither `--capacity` nor `profile.capacity` is set.
+    ///
+    /// Persistent sessions default to [`DEFAULT_PERSISTENT_RETAINED_WORK_CAPACITY`] (`256`,
+    /// bounded below by [`Self::min_retained_work_capacity`]); transient runs stay bounded to
+    /// [`Self::min_retained_work_capacity`].
+    pub const fn default_retained_work_capacity(&self, persistent: bool) -> usize {
+        let min = self.min_retained_work_capacity();
+        if persistent && DEFAULT_PERSISTENT_RETAINED_WORK_CAPACITY > min {
+            DEFAULT_PERSISTENT_RETAINED_WORK_CAPACITY
+        } else {
+            min
+        }
+    }
+
     /// Reject settings outside supported floors/ceilings or with inverted concurrency limits.
     pub fn validate(&self) -> Result<(), DefinitionError> {
         if !(MIN_DELEGATION_DEPTH..=MAX_DELEGATION_DEPTH).contains(&self.max_depth)
@@ -135,6 +165,13 @@ mod tests {
         assert_eq!(settings.max_concurrent_per_session, 4);
         assert_eq!(settings.max_auto_wakeups, 16);
         assert_eq!(settings.sibling_debounce_ms, 50);
+        assert_eq!(
+            settings.sibling_debounce(),
+            std::time::Duration::from_millis(50)
+        );
+        assert_eq!(settings.min_retained_work_capacity(), 17);
+        assert_eq!(settings.default_retained_work_capacity(false), 17);
+        assert_eq!(settings.default_retained_work_capacity(true), 256);
         assert_eq!(settings.default_timeout_secs, 600);
         assert!(settings.validate().is_ok());
 
@@ -147,6 +184,15 @@ mod tests {
             default_timeout_secs: MAX_AGENT_TIMEOUT_SECS,
         };
         assert!(max_bounds.validate().is_ok());
+        assert_eq!(
+            max_bounds.min_retained_work_capacity(),
+            MAX_AGENT_AUTO_WAKEUPS + 1
+        );
+        let low_wakeups = CoordinatorSettings {
+            max_auto_wakeups: 4,
+            ..CoordinatorSettings::default()
+        };
+        assert_eq!(low_wakeups.min_retained_work_capacity(), 17);
 
         let min_bounds = CoordinatorSettings {
             max_depth: MIN_DELEGATION_DEPTH,

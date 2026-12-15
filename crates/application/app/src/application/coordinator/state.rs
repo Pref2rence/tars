@@ -121,7 +121,7 @@ pub(super) struct ShellDeliveryState {
 }
 
 pub(super) struct CoordinatorState {
-    pub(super) config: CoordinatorConfig,
+    pub(super) config: CoordinatorSettings,
     pub(super) agents: AgentDirectory,
     pub(super) agent_order: Vec<String>,
     pub(super) operations: HashMap<String, OperationRecord>,
@@ -487,9 +487,9 @@ pub(super) fn reserve_concurrency_slot_in_state(
         })
         .count()
         + caller_pending;
-    if caller_active >= state.config.max_active_ops_per_agent {
+    if caller_active >= state.config.max_concurrent_per_agent {
         return Err(CoordinatorError::AgentConcurrencyLimit {
-            limit: state.config.max_active_ops_per_agent,
+            limit: state.config.max_concurrent_per_agent,
         });
     }
     let session_child_active = state
@@ -498,9 +498,9 @@ pub(super) fn reserve_concurrency_slot_in_state(
         .filter(|op| op.status.is_active() && op.target_agent_id != entry_agent_id)
         .count()
         + state.pending_child_ops;
-    if session_child_active >= state.config.max_active_child_ops_per_session {
+    if session_child_active >= state.config.max_concurrent_per_session {
         return Err(CoordinatorError::SessionConcurrencyLimit {
-            limit: state.config.max_active_child_ops_per_session,
+            limit: state.config.max_concurrent_per_session,
         });
     }
     *state

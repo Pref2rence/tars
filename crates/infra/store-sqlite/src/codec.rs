@@ -1,6 +1,6 @@
 //! SQLite row serialization and decoding codecs for [`SavedSessionRecord`].
 
-use crate::connection::{RecordMeasurement, SavedSessionSummaryRecord};
+use crate::connection::RecordMeasurement;
 use crate::error::StoreError;
 use crate::record::{RECORD_FORMAT, SavedSessionRecord, WireSessionUsage};
 use crate::schema::read_user_version;
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use tars_context::material::decode_stored;
 use tars_kernel::definition::{
-    DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, SessionDefinition,
-    SessionModelOverride, validate_reasoning_effort,
+    DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, SavedSessionSummary,
+    SessionDefinition, SessionModelOverride, validate_reasoning_effort,
 };
 use tars_kernel::history::HistoryRecordEntry;
 use tars_kernel::policy::PermissionMode;
@@ -479,7 +479,7 @@ pub(crate) fn session_summary_select_sql(
 pub(crate) fn decode_session_summary_row(
     row: RawSessionSummaryRow,
     expected_id: &str,
-) -> Result<SavedSessionSummaryRecord, StoreError> {
+) -> Result<SavedSessionSummary, StoreError> {
     if row.session_id != expected_id {
         return Err(StoreError::IdentityMismatch {
             expected: expected_id.into(),
@@ -565,12 +565,13 @@ pub(crate) fn decode_session_summary_row(
         usage.validate()?;
     }
 
-    Ok(SavedSessionSummaryRecord {
+    Ok(SavedSessionSummary {
         definition,
         model_override,
         revision: scalars.revision,
         block_count,
         title: row.title,
+        created_at_ms: tars_kernel::time::created_at_from_id(expected_id),
         updated_at_ms: scalars.updated_at_ms,
     })
 }

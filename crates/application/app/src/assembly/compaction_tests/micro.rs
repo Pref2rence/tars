@@ -1036,9 +1036,8 @@ fn mc04_be24_sealed_stripping_and_format_enums() {
     let dir = tempfile::tempdir().unwrap();
     let conv_id = uuid::Uuid::now_v7().to_string();
     let store = HistoryStore::new(dir.path(), &conv_id, Vec::new());
-    let entry = store
-        .commit_rewrite(&mut context, micro_plan.rewrite)
-        .unwrap();
+    let entry =
+        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
     assert_eq!(entry.kind, RewriteKind::MicroCompact);
 
     let after = context.blocks();
@@ -1184,9 +1183,8 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
         permissive_cold_gate(),
     )
     .expect("should plan micro-compaction");
-    let mc_entry = store
-        .commit_rewrite(&mut context, micro_plan.rewrite)
-        .unwrap();
+    let mc_entry =
+        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
 
     // 1. In-place expansion: 0 dividers, originals restored, MicroCompacted on folded results, Original on stripped reply
     let mut cursor = ExpansionCursor::new(context.blocks(), store.entries());
@@ -1356,7 +1354,8 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
             with: vec![brief],
         }],
     };
-    let sum_entry = store.commit_rewrite(&mut context, sum_rewrite).unwrap();
+    let sum_entry =
+        tars_context::compact::commit_rewrite(&store, &mut context, sum_rewrite).unwrap();
     assert_eq!(context.blocks().len(), 3, "[sys, brief, tail_user]");
 
     let mut nested_cursor = ExpansionCursor::new(context.blocks(), store.entries());
@@ -1588,9 +1587,8 @@ fn mc05_deleted_micro_compact_record_reports_unreadable_without_divider() {
     assert_eq!(micro_plan.cleared_results, 2);
     assert_eq!(micro_plan.rewrite.replacements.len(), 2);
 
-    let mc_entry = store
-        .commit_rewrite(&mut context, micro_plan.rewrite)
-        .unwrap();
+    let mc_entry =
+        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
     let stub1_id = context.blocks()[3].id();
     let stub2_id = context.blocks()[6].id();
 
@@ -1798,8 +1796,7 @@ fn sr07_micro_compact_piggybacks_stale_reminder_removal_and_expands_cleanly() {
 
     let temp = tempfile::tempdir().unwrap();
     let store = HistoryStore::new(temp.path(), "conv-sr07", Vec::new());
-    let entry = store
-        .commit_rewrite(&mut context, micro_plan.rewrite)
+    let entry = tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite)
         .expect("commit_rewrite must validate non-empty inserted_ids and apply cleanly");
 
     // Both stale reminders were removed from the live Context.

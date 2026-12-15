@@ -388,7 +388,7 @@ pub(super) async fn write_io<T: Send + 'static>(
 
 fn prepare_references(
     record: &SavedSessionRecord,
-    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: &tars_context::media::MediaVault,
 ) -> Result<Vec<tars_context::media::ManagedMediaBlob>, tars_store_sqlite::StoreError> {
     check_artifact_references(record, history, Some(media_vault))?;
@@ -439,7 +439,7 @@ pub(super) async fn io_semaphore<T: Send + 'static, E: Into<ApplicationError> + 
 /// Runs on the blocking pool.
 fn check_artifact_references(
     record: &SavedSessionRecord,
-    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Result<(), tars_store_sqlite::StoreError> {
     check_blocks_artifact_references(
@@ -453,7 +453,7 @@ fn check_artifact_references(
 pub(in crate::application) fn check_blocks_artifact_references(
     blocks: &[causa::kernel::ContextBlock],
     history_index: &[tars_context::compact::HistoryRecordEntry],
-    history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Result<(), tars_store_sqlite::StoreError> {
     let check_media = |block_id: causa::kernel::BlockId,

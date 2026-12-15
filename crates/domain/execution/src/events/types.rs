@@ -19,24 +19,6 @@ pub const MAX_OPERATION_INPUT_BYTES: usize = 128 * 1024;
 /// Maximum UTF-8 byte length accepted for an agent delegation prompt.
 pub const MAX_PROMPT_BYTES: usize = 16 * 1024;
 
-/// Default automatic idle-wakeup budget per user interaction cycle.
-pub const DEFAULT_MAX_AUTO_WAKEUPS: usize = tars_kernel::definition::DEFAULT_AGENT_AUTO_WAKEUPS;
-
-/// Default debounce window (in milliseconds) while sibling finite background tasks remain active.
-pub const DEFAULT_SIBLING_DEBOUNCE_MS: u64 =
-    tars_kernel::definition::DEFAULT_AGENT_SIBLING_DEBOUNCE_MS;
-
-/// Default maximum delegation depth (`operations.depth`) from the entry agent.
-pub const DEFAULT_DELEGATION_MAX_DEPTH: u32 = tars_kernel::definition::DEFAULT_DELEGATION_MAX_DEPTH;
-
-/// Default maximum concurrent active delegated operations initiated by a single agent.
-pub const DEFAULT_MAX_ACTIVE_OPS_PER_AGENT: usize =
-    tars_kernel::definition::DEFAULT_AGENT_CONCURRENCY;
-
-/// Default maximum concurrent active child operations across a single session.
-pub const DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION: usize =
-    tars_kernel::definition::DEFAULT_SESSION_AGENT_CONCURRENCY;
-
 /// Error returned when parsing an unrecognized [`OnParentComplete`] string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown on_parent_complete policy: '{0}' (expected 'continue' or 'cancel')")]

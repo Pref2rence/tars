@@ -1,6 +1,6 @@
 //! Recall request parsing, string/regex matchers, formatting, and error sanitization.
 
-use crate::ports::{ContextStoreError, HistoryArchiveRepository};
+use crate::ports::{ArtifactArchiveReader, ContextStoreError};
 use causa::kernel::{BlockContent, BlockId, ContextBlock, Truncation};
 use serde::Deserialize;
 use tars_kernel::ids::{
@@ -261,7 +261,7 @@ impl Request {
     /// Check the parameters against the live index, or explain the refusal.
     pub(crate) fn parse(
         params: RecallParams,
-        store: &dyn HistoryArchiveRepository,
+        store: &dyn ArtifactArchiveReader,
     ) -> Result<Self, String> {
         let offset = params.offset.unwrap_or(0).try_into().unwrap_or(usize::MAX);
         match (params.id, params.query) {

@@ -65,7 +65,7 @@ pub(super) struct RunOptions {
     /// Resolved once from the loaded configuration and handed to the host.
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
-    pub coordinator: tars_app::application::CoordinatorConfig,
+    pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,
@@ -206,27 +206,10 @@ impl RunOptions {
                 }
             }
         }
-        let string = |key| -> Result<Option<String>, CliError> {
-            values
-                .get(key)
-                .map(|value| {
-                    value
-                        .to_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| CliError::argument("text option must be UTF-8"))
-                })
-                .transpose()
-        };
         let code_execution_enabled =
             configuration::resolve_code_execution(code_execution, no_code_execution)?;
-        let config = configuration::load(&values, no_config)?;
-        let external_tools = ExternalTools::deferred(&config);
-        let model_profiles = config.model_profiles();
-        let coordinator = tars_app::application::CoordinatorConfig::from(config.coordinator());
-        let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
-        let credentials_path = configuration::credentials_path_for(&config, no_config);
-        let mut definition = configuration::definition(
-            &config,
+        let resolved = configuration::ResolvedCliConfig::load(&values, no_config)?;
+        let definition = resolved.build_definition(
             &values,
             PreludeCliOptions {
                 skill_dirs,
@@ -234,12 +217,10 @@ impl RunOptions {
                 no_agents,
             },
             code_execution_enabled,
+            false,
         )?;
-        // Transient `tars run` executes one initial user work plus up to `max_auto_wakeups`
-        // reactive auto-wakeups; keep retained work bounded while preserving all
-        // observations until convergence completes.
-        definition.retained_work_capacity = (coordinator.max_auto_wakeups + 1).max(17);
-        let input = string("--input")?;
+        let external_tools = resolved.external_tools();
+        let input = configuration::string(&values, "--input")?;
         super::managed_execution::validate_prompt_options(
             input.as_deref(),
             stdin,
@@ -248,10 +229,10 @@ impl RunOptions {
         Ok(Self {
             definition,
             external_tools,
-            model_profiles,
-            coordinator,
-            user_rules_path,
-            credentials_path,
+            model_profiles: resolved.model_profiles,
+            coordinator: resolved.coordinator,
+            user_rules_path: resolved.user_rules_path,
+            credentials_path: resolved.credentials_path,
             input,
             stdin,
             images,

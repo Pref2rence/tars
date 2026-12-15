@@ -15,8 +15,8 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
         .await
         .unwrap();
     session.wait_saved().await.unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
-        max_delegation_depth: 4,
+    session.set_coordinator_config(CoordinatorSettings {
+        max_depth: 4,
         max_auto_wakeups: 0,
         ..Default::default()
     });
@@ -70,8 +70,8 @@ async fn reopen_loads_only_requested_lineages_and_scopes_replay_to_the_parent() 
         }
     })));
     let reopened = host.open(target.conversation_id().clone()).await.unwrap();
-    reopened.set_coordinator_config(CoordinatorConfig {
-        max_delegation_depth: 4,
+    reopened.set_coordinator_config(CoordinatorSettings {
+        max_depth: 4,
         ..Default::default()
     });
     let coord = reopened.entry.coordinator.get().unwrap();

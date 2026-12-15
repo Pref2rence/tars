@@ -1,11 +1,11 @@
-//! Blocking worker executing validated `recall` operations against [`HistoryArchiveRepository`].
+//! Blocking worker executing validated `recall` operations against [`ArtifactArchiveReader`].
 
 use super::query::{
     Matcher, PREVIEW_CHARS, Request, block_role_and_kind, format_paged_read, label, preview,
     sanitize_store_error,
 };
 use crate::compact::block_text::block_to_text;
-use crate::ports::{ContextStoreError, HistoryArchiveRepository};
+use crate::ports::{ArtifactArchiveReader, ContextStoreError};
 use causa::kernel::{BlockContent, BlockId, CallControl, ContextBlock};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub(crate) enum Outcome {
 
 /// Everything one blocking worker needs.
 pub(crate) struct Worker {
-    pub(crate) store: Arc<dyn HistoryArchiveRepository>,
+    pub(crate) store: Arc<dyn ArtifactArchiveReader>,
     pub(crate) entries: Vec<HistoryRecordEntry>,
     /// Inserted block id → id of the record that inserted it.
     pub(crate) inserted: HashMap<BlockId, String>,

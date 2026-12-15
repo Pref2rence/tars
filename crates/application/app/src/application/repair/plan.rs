@@ -263,7 +263,7 @@ pub(in crate::application) fn capture_uncommitted_for_mode(
 pub(in crate::application) fn build_repair_plan_from_snapshot(
     context: &Context,
     history: &[tars_context::compact::HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
     uncommitted: UncommittedSnapshot,

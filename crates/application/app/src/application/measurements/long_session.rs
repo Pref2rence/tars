@@ -193,9 +193,9 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
         assert_eq!(replay_out.result_bytes, bytes);
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 5,
-        max_active_child_ops_per_session: 5,
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 5,
+        max_concurrent_per_session: 5,
         ..Default::default()
     });
     let mut first_admit_ns = None;

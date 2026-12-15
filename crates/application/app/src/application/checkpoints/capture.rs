@@ -1,6 +1,4 @@
-use super::super::entry::{
-    CheckpointFileRecord, CheckpointRecord, Entry, PendingTurnAnchor, State,
-};
+use super::super::entry::{Entry, PendingTurnAnchor, State};
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -61,41 +59,13 @@ pub(crate) fn sanitize_prompt_preview(blocks: &[ContextBlock]) -> String {
     truncated
 }
 
-pub(crate) fn load_checkpoints_from_stored(stored: Vec<StoredCheckpoint>) -> Vec<CheckpointRecord> {
-    let mut records: Vec<CheckpointRecord> = stored
-        .into_iter()
-        .map(|cp| CheckpointRecord {
-            checkpoint_id: cp.checkpoint_id,
-            turn_seq: cp.turn_seq,
-            work_id: cp.work_id,
-            prompt_preview: cp.prompt_preview,
-            anchor_block_id: cp.anchor_block_id,
-            context_block_count: cp.context_block_count,
-            history_record_count: cp.history_record_count,
-            last_history_record_id: cp.last_history_record_id,
-            created_at_ms: cp.created_at_ms,
-            files: cp
-                .files
-                .into_iter()
-                .map(|file| CheckpointFileRecord {
-                    rel_path: file.rel_path,
-                    existed: file.existed,
-                    file_mode: file.file_mode,
-                    pre_sha256: file.pre_sha256,
-                    post_sha256: file.post_sha256,
-                    pre_blob_id: file.pre_blob_id,
-                    pre_bytes: None,
-                    size_bytes: file.size_bytes,
-                })
-                .collect(),
-        })
-        .collect();
-    records.sort_by(|a, b| {
+pub(crate) fn sort_checkpoints(mut stored: Vec<StoredCheckpoint>) -> Vec<StoredCheckpoint> {
+    stored.sort_by(|a, b| {
         a.turn_seq
             .cmp(&b.turn_seq)
             .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
     });
-    records
+    stored
 }
 
 pub(crate) fn finalize_turn_checkpoint(
@@ -117,88 +87,58 @@ pub(crate) fn finalize_turn_checkpoint(
     let session_id = entry.target.conversation_id.as_str().to_owned();
     let persistent = state.persistent;
 
-    let mut memory_files = Vec::with_capacity(staged_files.len());
     let mut stored_files = Vec::with_capacity(staged_files.len());
     let mut blobs = Vec::new();
 
     for file in staged_files {
         let size_bytes = u64::try_from(file.size_bytes).unwrap_or(u64::MAX);
-        if persistent {
-            let pre_blob_id = if file.existed {
-                let blob_id = uuid::Uuid::now_v7().to_string();
-                if let Some(bytes) = file.original_bytes {
+        let pre_blob_id = if file.existed {
+            let blob_id = uuid::Uuid::now_v7().to_string();
+            if let Some(bytes) = file.original_bytes {
+                if persistent {
                     blobs.push((blob_id.clone(), bytes));
+                } else {
+                    state
+                        .transient_checkpoint_blobs
+                        .insert(blob_id.clone(), bytes);
                 }
-                Some(blob_id)
-            } else {
-                None
-            };
-            stored_files.push(StoredCheckpointFile {
-                rel_path: file.rel_path.clone(),
-                existed: file.existed,
-                file_mode: file.file_mode,
-                pre_sha256: file.pre_sha256.clone(),
-                post_sha256: Some(file.post_sha256.clone()),
-                pre_blob_id: pre_blob_id.clone(),
-                size_bytes,
-            });
-            memory_files.push(CheckpointFileRecord {
-                rel_path: file.rel_path,
-                existed: file.existed,
-                file_mode: file.file_mode,
-                pre_sha256: file.pre_sha256,
-                post_sha256: Some(file.post_sha256),
-                pre_blob_id,
-                pre_bytes: None,
-                size_bytes,
-            });
+            }
+            Some(blob_id)
         } else {
-            memory_files.push(CheckpointFileRecord {
-                rel_path: file.rel_path,
-                existed: file.existed,
-                file_mode: file.file_mode,
-                pre_sha256: file.pre_sha256,
-                post_sha256: Some(file.post_sha256),
-                pre_blob_id: None,
-                pre_bytes: file.original_bytes,
-                size_bytes,
-            });
-        }
+            None
+        };
+        stored_files.push(StoredCheckpointFile {
+            rel_path: file.rel_path,
+            existed: file.existed,
+            file_mode: file.file_mode,
+            pre_sha256: file.pre_sha256,
+            post_sha256: Some(file.post_sha256),
+            pre_blob_id,
+            size_bytes,
+        });
     }
 
-    let record = CheckpointRecord {
-        checkpoint_id: checkpoint_id.clone(),
+    let checkpoint = StoredCheckpoint {
+        checkpoint_id,
+        session_id: session_id.clone(),
+        agent_id: session_id,
         turn_seq: anchor.turn_seq,
         work_id: Some(work.turn_id.0.clone()),
-        prompt_preview: anchor.prompt_preview.clone(),
-        anchor_block_id: anchor.anchor_block_id.clone(),
+        prompt_preview: anchor.prompt_preview,
+        anchor_block_id: anchor.anchor_block_id,
         context_block_count: anchor.context_block_count,
         history_record_count: anchor.history_record_count,
-        last_history_record_id: anchor.last_history_record_id.clone(),
+        last_history_record_id: anchor.last_history_record_id,
         created_at_ms,
-        files: memory_files,
+        files: stored_files,
     };
-    state.checkpoints.push(record);
-
     if persistent {
         state.pending_checkpoints.push(NewCheckpointCommit {
-            checkpoint: StoredCheckpoint {
-                checkpoint_id,
-                session_id: session_id.clone(),
-                agent_id: session_id,
-                turn_seq: anchor.turn_seq,
-                work_id: Some(work.turn_id.0.clone()),
-                prompt_preview: anchor.prompt_preview,
-                anchor_block_id: anchor.anchor_block_id,
-                context_block_count: anchor.context_block_count,
-                history_record_count: anchor.history_record_count,
-                last_history_record_id: anchor.last_history_record_id,
-                created_at_ms,
-                files: stored_files,
-            },
+            checkpoint: checkpoint.clone(),
             blobs,
         });
     }
+    state.checkpoints.push(checkpoint);
 }
 
 pub(crate) fn build_pending_anchor(
@@ -242,7 +182,7 @@ fn has_unpaired_tool_call(prefix: &[ContextBlock]) -> bool {
 }
 
 pub(super) fn validate_conversation_rewind(
-    cp: &CheckpointRecord,
+    cp: &StoredCheckpoint,
     context: &Context,
     history: &[HistoryRecordEntry],
 ) -> Result<usize, String> {
@@ -280,8 +220,9 @@ pub(super) struct CollapsedFilePlan {
 }
 
 pub(super) fn collapse_checkpoint_files(
-    checkpoints: &[CheckpointRecord],
+    checkpoints: &[StoredCheckpoint],
     pending_checkpoints: &[NewCheckpointCommit],
+    transient_blobs: &HashMap<String, Vec<u8>>,
 ) -> BTreeMap<String, CollapsedFilePlan> {
     let mut pending_blobs: HashMap<&str, &[u8]> = HashMap::new();
     for pending in pending_checkpoints {
@@ -296,10 +237,11 @@ pub(super) fn collapse_checkpoint_files(
             if let Some(existing) = collapsed.get_mut(&file.rel_path) {
                 existing.latest_post_sha256 = file.post_sha256.clone();
             } else {
-                let pre_bytes = file.pre_bytes.clone().or_else(|| {
-                    file.pre_blob_id
-                        .as_deref()
-                        .and_then(|id| pending_blobs.get(id).map(|b| (*b).to_vec()))
+                let pre_bytes = file.pre_blob_id.as_deref().and_then(|id| {
+                    transient_blobs
+                        .get(id)
+                        .cloned()
+                        .or_else(|| pending_blobs.get(id).map(|b| (*b).to_vec()))
                 });
                 collapsed.insert(
                     file.rel_path.clone(),

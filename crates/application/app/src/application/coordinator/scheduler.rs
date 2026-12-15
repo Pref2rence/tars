@@ -41,7 +41,7 @@ impl SessionCoordinator {
                 .lock()
                 .expect("coord lock")
                 .config
-                .sibling_debounce;
+                .sibling_debounce();
             if self
                 .background_tasks
                 .active_sibling_count(&target_agent_id, None)
@@ -290,7 +290,7 @@ impl SessionCoordinator {
                     return;
                 }
                 let max_auto = state.config.max_auto_wakeups;
-                let timeout_secs = state.config.default_operation_timeout_secs;
+                let timeout_secs = state.config.default_timeout_secs;
                 let (is_overflow, spilled_check) = {
                     let Some(unit) = state.agents.get(target_agent_id) else {
                         return;

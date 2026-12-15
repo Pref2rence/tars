@@ -565,7 +565,7 @@ impl App {
                     .with_user_rules_path(user_rules_path)
                     .with_credentials_path(self.credentials_path.clone())
                     .with_model_profiles(self.options.config.model_profiles())
-                    .with_coordinator_config(self.options.config.coordinator().into())
+                    .with_coordinator_config(self.options.config.coordinator())
                     .with_ask_user_enabled(true);
             if let Some(tools) = tools {
                 host = host.with_external_tools(tools.clone());

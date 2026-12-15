@@ -1,6 +1,6 @@
 # Hexagonal Ports for Storage, Tool Progress, and Collaboration
 
-Domain crates (`tars-kernel`, `tars-governance`, `tars-context`, `tars-execution`) define thin trait ports—`ToolProgressPort`, `EffectiveModelReader`, `HistoryArchiveRepository`, `MediaBlobRepository`, `FolderTrustStore`/`WorkspaceArtifactTrustStore`/`CommandRulesRepository`, and `CollaborationBackend`—implemented by `tars-store-sqlite`, `tars-config`, `tars-execution`, and `tars-app`. This inverts compile-time dependencies so pure domain logic never depends on SQLite, TOML parsers, or the multi-agent coordinator.
+Domain crates (`tars-kernel`, `tars-governance`, `tars-context`, `tars-execution`) define thin trait ports—`ToolProgressPort`, `EffectiveModelReader`, `ArtifactArchiveReader`/`CompactionHistoryStore`, `MediaBlobRepository`, `FolderTrustStore`/`WorkspaceArtifactTrustStore`/`CommandRulesRepository`, and `CollaborationBackend`—implemented by `tars-store-sqlite`, `tars-config`, `tars-execution`, and `tars-app`. This inverts compile-time dependencies so pure domain logic never depends on SQLite, TOML parsers, or the multi-agent coordinator.
 
 ## Considered Options
 
@@ -11,4 +11,5 @@ Domain crates (`tars-kernel`, `tars-governance`, `tars-context`, `tars-execution
 
 - `rusqlite` exists solely in `tars-store-sqlite`, and `toml` exists solely in `tars-config`.
 - Each port currently has one production implementation and is kept minimal (no generic repository framework) to avoid speculative abstraction overhead.
+- Read-only archive lookup (`ArtifactArchiveReader`) is separated from compaction history mutation (`CompactionHistoryStore`), keeping in-memory `Context` block-replacement edits inside `tars-context` while narrowing `MediaVault`, `RecallTool`, and material repair to read-only access.
 - `tars-app` acts as the composition root wiring concrete adapters into domain services when opening or assembling a session.

@@ -519,7 +519,7 @@ pub(super) async fn initialize(
     let timer = std::time::Instant::now();
     let coordinator = SessionCoordinator::new(
         entry_id,
-        host.options.coordinator.clone(),
+        host.options.coordinator,
         persistent,
         host.clone(),
         Arc::downgrade(entry),

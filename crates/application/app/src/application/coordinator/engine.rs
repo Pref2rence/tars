@@ -30,7 +30,7 @@ impl SessionCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::application) fn new(
         session_id: String,
-        config: CoordinatorConfig,
+        config: CoordinatorSettings,
         persistent: bool,
         host: Arc<HostInner>,
         entry: Weak<Entry>,
@@ -275,7 +275,7 @@ impl SessionCoordinator {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_config(&self, config: CoordinatorConfig) {
+    pub(crate) fn set_config(&self, config: CoordinatorSettings) {
         self.state.lock().expect("coord lock").config = config;
     }
 

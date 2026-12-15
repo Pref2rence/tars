@@ -20,7 +20,7 @@ mod types;
 
 pub use crate::assembly::{AssemblyError, CredentialUnavailableReason};
 pub use coordinator::{
-    CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
+    CoordinatorError, CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 #[cfg(test)]

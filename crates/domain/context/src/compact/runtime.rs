@@ -13,11 +13,13 @@ use super::artifacts::HistoryArtifacts;
 use super::estimate::{self, UsageTracker};
 use super::micro::{self, COLD_CACHE_IDLE_MS, MicroCompactGate, MicroCompactPlan};
 use super::planning::{SummaryInterval, build_summary_replacements, compute_interval_bounds};
+use super::rewrite::{WrittenRecordCache, commit_rewrite_record};
 use super::summary::{self, SUMMARY_MAX_TOKENS};
 use super::trim::{self, ProtectedInputs, TrimResult, trim_frame};
 use super::{sealed, segment};
 use crate::ports::{
-    HistoryArchiveRepository, LastCallClock, PlannedReplacement, Rewrite, RewriteError,
+    ArtifactArchiveReader, CompactionHistoryStore, LastCallClock, PlannedReplacement, Rewrite,
+    RewriteError,
 };
 use causa::kernel::{
     BlockContent, BlockId, CallControl, Context, ContextBlock, GenerationOptions, InvocationId,
@@ -27,7 +29,9 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tars_kernel::definition::SessionDefinition;
-use tars_kernel::history::{CompactionAbandon, HistoryRecordEntry, HistoryTrigger, RewriteKind};
+use tars_kernel::history::{
+    CompactionAbandon, HistoryRecord, HistoryRecordEntry, HistoryTrigger, RewriteKind,
+};
 
 /// Share of the window a brief request is trimmed to when its material is
 /// over the whole window.
@@ -55,7 +59,8 @@ struct CompactionModelConfig {
 pub struct CompactionRuntime {
     settings: Mutex<Settings>,
     model_config: std::sync::RwLock<CompactionModelConfig>,
-    history: Option<Arc<dyn HistoryArchiveRepository>>,
+    history: Option<Arc<dyn CompactionHistoryStore>>,
+    written_records: WrittenRecordCache,
     usage: Arc<UsageTracker>,
     last_call_clock: OnceLock<Arc<dyn LastCallClock>>,
     clock: Mutex<ClockFn>,
@@ -69,7 +74,7 @@ impl CompactionRuntime {
     /// Construct a [`CompactionRuntime`] backed by `history`.
     pub fn with_history(
         definition: &SessionDefinition,
-        history: Arc<dyn HistoryArchiveRepository>,
+        history: Arc<dyn CompactionHistoryStore>,
         current_auto_compact: Option<bool>,
         current_threshold: Option<u8>,
         gateway: Arc<dyn ModelGateway>,
@@ -89,6 +94,7 @@ impl CompactionRuntime {
                 generation: definition.generation_options(),
             }),
             history: Some(history),
+            written_records: WrittenRecordCache::default(),
             usage,
             last_call_clock: OnceLock::new(),
             clock: Mutex::new(Arc::new(tars_kernel::time::current_time_ms)),
@@ -217,9 +223,26 @@ impl CompactionRuntime {
             .unwrap_or_default()
     }
 
-    /// History archive repository handle for display and inspection reads.
-    pub fn history(&self) -> Option<Arc<dyn HistoryArchiveRepository>> {
+    /// Compaction history store handle.
+    pub fn history(&self) -> Option<Arc<dyn CompactionHistoryStore>> {
         self.history.clone()
+    }
+
+    /// Read-only artifact and archived-block reader handle.
+    pub fn artifact_reader(&self) -> Option<Arc<dyn ArtifactArchiveReader>> {
+        self.history
+            .as_ref()
+            .map(|history| Arc::clone(history) as Arc<dyn ArtifactArchiveReader>)
+    }
+
+    /// Snapshot of rewrite records committed by this runtime instance in memory.
+    pub fn written_records(&self) -> Vec<Arc<HistoryRecord>> {
+        self.written_records.list()
+    }
+
+    /// Look up a cached written rewrite record by `record_id`, if committed by this runtime.
+    pub fn get_written_record(&self, record_id: &str) -> Option<Arc<HistoryRecord>> {
+        self.written_records.get(record_id)
     }
 
     /// Artifact store backed by this session's rewrite records and spilled artifacts.
@@ -648,12 +671,13 @@ impl CompactionRuntime {
         let Some(history) = &self.history else {
             return Err(CompactionAbandon::Unavailable);
         };
-        let entry = history
-            .commit_rewrite(context, rewrite)
-            .map_err(|error| match error {
+        let (record, entry) = commit_rewrite_record(history.as_ref(), context, rewrite).map_err(
+            |error| match error {
                 RewriteError::Rejected(_) => CompactionAbandon::EditRejected,
                 RewriteError::Store(_) => CompactionAbandon::UnwritableHistory,
-            })?;
+            },
+        )?;
+        self.written_records.insert(record);
         self.usage.reset();
         // The Context changed shape, so the rejected brief no longer predicts
         // the next summary.
@@ -708,6 +732,7 @@ impl CompactionRuntime {
 
     /// Undo a committed rewrite whose Context was then not saved.
     pub fn rollback_record(&self, record_id: &str) {
+        self.written_records.remove(record_id);
         if let Some(history) = &self.history {
             history.rollback_record(record_id);
         }

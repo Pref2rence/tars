@@ -256,10 +256,10 @@ impl SessionCoordinator {
                 }
             };
 
-            if depth > state.config.max_delegation_depth {
+            if depth > state.config.max_depth {
                 return Err(CoordinatorError::DepthExceeded {
                     depth,
-                    max_depth: state.config.max_delegation_depth,
+                    max_depth: state.config.max_depth,
                 });
             }
 
@@ -311,8 +311,8 @@ impl SessionCoordinator {
                 (Some(t), None) => Some(t),
                 (None, Some(t)) => Some(t),
                 (None, None) => Some(match caller_def.work_timeout_secs {
-                    Some(parent_t) => state.config.default_operation_timeout_secs.min(parent_t),
-                    None => state.config.default_operation_timeout_secs,
+                    Some(parent_t) => state.config.default_timeout_secs.min(parent_t),
+                    None => state.config.default_timeout_secs,
                 }),
             };
             if effective_narrowing.work_timeout_secs.is_none() {
@@ -342,7 +342,7 @@ impl SessionCoordinator {
                 root_turn_id,
                 child_def,
                 child_mcp_scope,
-                effective_timeout.unwrap_or(state.config.default_operation_timeout_secs),
+                effective_timeout.unwrap_or(state.config.default_timeout_secs),
                 tars_kernel::time::current_time_ms(),
             )
         };

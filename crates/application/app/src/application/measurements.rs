@@ -1,7 +1,7 @@
 //! Opt-in resource probe and multi-agent quota / cycle tests of managed host and SQLite store operations.
 
 use super::coordinator::{
-    CoordinatorConfig, CoordinatorError, MessageAgentRequest, SpawnAgentRequest,
+    CoordinatorError, CoordinatorSettings, MessageAgentRequest, SpawnAgentRequest,
 };
 use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
 use crate::assembly::SessionDefinitionRuntimeExt;
@@ -570,10 +570,10 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
         .unwrap();
     // Keep tight per-agent quota (2 per agent, 4 per session) while enabling depth=2
     // so we can exhaust both the per-agent limit and the session-wide limit deterministically.
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 2,
-        max_delegation_depth: 2,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 2,
+        max_depth: 2,
+        ..CoordinatorSettings::default()
     });
     let root_id = session.target().conversation_id().as_str().to_owned();
 
@@ -790,10 +790,10 @@ async fn multi_agent_resource_probe() {
         .unwrap();
     session.wait_saved().await.unwrap();
 
-    session.set_coordinator_config(CoordinatorConfig {
-        max_active_ops_per_agent: 4,
-        max_active_child_ops_per_session: 4,
-        ..CoordinatorConfig::default()
+    session.set_coordinator_config(CoordinatorSettings {
+        max_concurrent_per_agent: 4,
+        max_concurrent_per_session: 4,
+        ..CoordinatorSettings::default()
     });
 
     let db_path = directory.path().join("tars.db");

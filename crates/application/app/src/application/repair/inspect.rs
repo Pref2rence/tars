@@ -61,10 +61,7 @@ impl InMemoryScan {
         self.has_spilled
     }
 
-    fn resolve(
-        self,
-        artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    ) -> Scan {
+    fn resolve(self, artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>) -> Scan {
         let mut diagnosis = RepairDiagnosis {
             block_count: self.block_count,
             ..Default::default()
@@ -139,17 +136,17 @@ impl InMemoryScan {
 }
 
 /// Pure in-memory admission scan paired with any spilled artifact IDs that must
-/// be verified against [`tars_context::ports::HistoryArchiveRepository`] outside locks.
+/// be verified against [`tars_context::ports::ArtifactArchiveReader`] outside locks.
 pub(crate) struct PendingAdmissionCheck {
     scan: InMemoryScan,
-    artifacts: Option<std::sync::Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
+    artifacts: Option<std::sync::Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
 }
 
 impl PendingAdmissionCheck {
     pub(crate) fn prepare(
         context: &Context,
         history: &[HistoryRecordEntry],
-        artifacts: Option<std::sync::Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
+        artifacts: Option<std::sync::Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
         media_vault: Option<&tars_context::media::MediaVault>,
     ) -> Self {
         Self {
@@ -227,7 +224,7 @@ fn collect_media_steps(
 pub(super) fn scan(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
 ) -> Scan {
     scan_with_media(context, history, artifacts, None)
 }
@@ -238,7 +235,7 @@ pub(super) fn scan(
 pub(super) fn scan_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Scan {
     scan_in_memory(context, history, media_vault).resolve(artifacts)
@@ -452,7 +449,7 @@ pub(super) fn render(
 pub(in crate::application) fn diagnose_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> RepairDiagnosis {
@@ -462,7 +459,7 @@ pub(in crate::application) fn diagnose_with_media(
 fn diagnose_frame(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
     require_frame: bool,
@@ -490,7 +487,7 @@ fn diagnose_frame(
 pub(super) fn candidate_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> Result<(), RepairError> {
@@ -506,7 +503,7 @@ pub(super) fn candidate_check_with_media(
 pub(crate) fn admission_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
+    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
     media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Result<(), RepairError> {
     // New-key admission only needs the linear material pairing check. Full

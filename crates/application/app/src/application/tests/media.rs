@@ -440,8 +440,7 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
             .flatten()
             .unwrap()
     };
-    let artifacts =
-        tars_context::compact::artifacts::HistoryArtifacts::new(history_store_for_check.clone());
+    let artifacts = session.artifacts().unwrap();
     let art_ref = artifacts
         .persist(
             &minimal_jpeg(),

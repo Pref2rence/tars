@@ -17,7 +17,7 @@ pub(super) struct TransientRunRequest {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
-    pub coordinator: tars_app::application::CoordinatorConfig,
+    pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub input: Option<String>,

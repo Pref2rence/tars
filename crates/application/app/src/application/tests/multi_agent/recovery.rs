@@ -127,9 +127,9 @@ async fn child_delivery(order: SaveOrder) {
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
+    session.set_coordinator_config(CoordinatorSettings {
         max_auto_wakeups: 0,
-        ..CoordinatorConfig::default()
+        ..CoordinatorSettings::default()
     });
     let root = entry_id(&session);
     let initial = session.submit(request("initial parent work")).unwrap();
@@ -292,9 +292,9 @@ async fn sc03_repeated_shell_and_child_outbox_retries_deliver_each_event_once() 
         .create(PreparedCreate::persistent(def, Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
+    session.set_coordinator_config(CoordinatorSettings {
         max_auto_wakeups: 0,
-        ..CoordinatorConfig::default()
+        ..CoordinatorSettings::default()
     });
     let root = entry_id(&session);
     let shell_work = session.submit(request("start background shell")).unwrap();
@@ -409,9 +409,9 @@ async fn sc04_cancel_during_write_suppresses_retry_but_allowed_event_uses_wake_b
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
         .unwrap();
-    session.set_coordinator_config(CoordinatorConfig {
+    session.set_coordinator_config(CoordinatorSettings {
         max_auto_wakeups: 1,
-        ..CoordinatorConfig::default()
+        ..CoordinatorSettings::default()
     });
     let root = entry_id(&session);
     let cancelled = session

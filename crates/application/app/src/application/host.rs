@@ -189,7 +189,7 @@ impl SessionHost {
     #[must_use]
     pub fn with_coordinator_config(
         mut self,
-        coordinator: super::coordinator::CoordinatorConfig,
+        coordinator: super::coordinator::CoordinatorSettings,
     ) -> Self {
         coordinator
             .validate()
@@ -228,7 +228,10 @@ impl SessionHost {
         {
             return Err(ApplicationError::InvalidOptions);
         }
-        options.coordinator.validate()?;
+        options
+            .coordinator
+            .validate()
+            .map_err(|_| ApplicationError::InvalidOptions)?;
         let runtime_config = HostRuntimeConfig {
             credentials_path: options.credentials_path.clone(),
             user_rules_path: options.user_rules_path.clone(),

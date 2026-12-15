@@ -3,7 +3,7 @@ use super::types::{
     is_managed_media_ref, is_supported_artifact_media_mime, is_supported_image_mime,
     parse_managed_media_sha256, verify_managed_blob,
 };
-use crate::ports::HistoryArchiveRepository;
+use crate::ports::ArtifactArchiveReader;
 use base64::Engine as _;
 use causa::kernel::MediaRef;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -51,7 +51,7 @@ fn quota_exceeded(current_bytes: usize, additional_bytes: usize) -> MediaError {
 
 struct VaultInner {
     state: RwLock<VaultState>,
-    history_store: RwLock<Option<Arc<dyn HistoryArchiveRepository>>>,
+    history_store: RwLock<Option<Arc<dyn ArtifactArchiveReader>>>,
 }
 
 /// Thread-safe, cloneable in-memory media vault backing one session instance.
@@ -95,8 +95,8 @@ impl MediaVault {
         }
     }
 
-    /// Bind the session's [`HistoryArchiveRepository`] for resolving MCP `artifact:<uuid>` media.
-    pub fn bind_history_store(&self, store: Arc<dyn HistoryArchiveRepository>) {
+    /// Bind the session's [`ArtifactArchiveReader`] for resolving MCP `artifact:<uuid>` media.
+    pub fn bind_history_store(&self, store: Arc<dyn ArtifactArchiveReader>) {
         if let Ok(mut slot) = self.inner.history_store.write() {
             *slot = Some(store);
         }

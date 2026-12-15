@@ -3,25 +3,21 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::helpers::ensure_stub_parent;
 use super::helpers::{
-    canonical_record_id, is_primary_key_violation, missing_block, not_found_error, now_ms,
-    store_error_to_context, validate_history_record,
+    canonical_record_id, is_primary_key_violation, missing_block, not_found_error,
+    validate_history_record,
 };
 use crate::error::StoreError;
 use crate::schema;
-use causa::kernel::{BlockId, Context, ContextBlock};
+use causa::kernel::{BlockId, ContextBlock};
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use tars_context::compact::block_to_text;
-use tars_context::ports::{Rewrite, RewriteError};
-use tars_kernel::history::{
-    HISTORY_FORMAT, HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, RangeReplacement,
-};
-use tars_kernel::ids::is_canonical_uuid;
+use tars_kernel::history::{HISTORY_FORMAT, HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES};
 
 /// Bound on the number of records whose original block ID sets are cached.
 ///
@@ -30,13 +26,6 @@ use tars_kernel::ids::is_canonical_uuid;
 /// record is removed.
 const MAX_CACHED_ORIGINAL_IDS: usize = 512;
 
-/// Bound on the number of records written by this process cached in memory per session.
-///
-/// Limits heap memory for sessions that perform many rewrites.
-const MAX_CACHED_WRITTEN_RECORDS: usize = 64;
-
-type WrittenRecordCache = (VecDeque<String>, HashMap<String, Arc<HistoryRecord>>);
-
 /// SQLite-backed history rewrite records, spilled artifacts, and index for one conversation.
 pub struct HistoryStore {
     pub(super) db_path: PathBuf,
@@ -44,7 +33,6 @@ pub struct HistoryStore {
     pub(super) agent_id: String,
     entries: Mutex<Vec<HistoryRecordEntry>>,
     original_ids: Mutex<HashMap<String, HashSet<BlockId>>>,
-    written_records: Mutex<WrittenRecordCache>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) allow_stub_parent: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -101,7 +89,6 @@ impl HistoryStore {
             agent_id: agent_id.to_owned(),
             entries: Mutex::new(entries),
             original_ids: Mutex::new(HashMap::new()),
-            written_records: Mutex::new((VecDeque::new(), HashMap::new())),
             #[cfg(any(test, feature = "test-support"))]
             allow_stub_parent,
             #[cfg(any(test, feature = "test-support"))]
@@ -109,6 +96,11 @@ impl HistoryStore {
             #[cfg(any(test, feature = "test-support"))]
             artifact_read_count: AtomicUsize::new(0),
         }
+    }
+
+    /// Owning conversation identifier of this store.
+    pub fn conversation_id(&self) -> &str {
+        &self.conversation_id
     }
 
     /// Copy of the current index, in creation order.
@@ -150,46 +142,6 @@ impl HistoryStore {
             .lock()
             .expect("cache has no callbacks")
             .remove(record_id);
-    }
-
-    fn cache_written_record(&self, record: Arc<HistoryRecord>) {
-        let mut written = self
-            .written_records
-            .lock()
-            .expect("written records cache has no callbacks");
-        let (order, records) = &mut *written;
-        if !records.contains_key(&record.record_id) {
-            while records.len() >= MAX_CACHED_WRITTEN_RECORDS {
-                if let Some(evicted) = order.pop_front() {
-                    records.remove(&evicted);
-                } else {
-                    break;
-                }
-            }
-            order.push_back(record.record_id.clone());
-        }
-        records.insert(record.record_id.clone(), record);
-    }
-
-    /// Return all rewrite records written by this process for this session.
-    pub fn written_records(&self) -> Vec<Arc<HistoryRecord>> {
-        self.written_records
-            .lock()
-            .expect("written records cache has no callbacks")
-            .1
-            .values()
-            .cloned()
-            .collect()
-    }
-
-    /// Return a rewrite record written by this process for this session by its ID, if cached.
-    pub fn get_written_record(&self, record_id: &str) -> Option<Arc<HistoryRecord>> {
-        self.written_records
-            .lock()
-            .expect("written records cache has no callbacks")
-            .1
-            .get(record_id)
-            .cloned()
     }
 
     /// Check that an indexed record row still exists before trusting it.
@@ -356,99 +308,8 @@ impl HistoryStore {
             return Err(err.into());
         }
         tx.commit()?;
+        self.cache_original_ids(document);
         Ok(())
-    }
-
-    /// Shared commit path for every Context rewrite.
-    ///
-    /// Builds the record from the current Context, inserts it transactionally,
-    /// applies all replacements in one `context.edit()` … `commit()`, and only
-    /// then appends the index entry. A refused edit removes the written row
-    /// and leaves the Context and the index unchanged.
-    pub fn commit_rewrite(
-        &self,
-        context: &mut Context,
-        rewrite: Rewrite,
-    ) -> Result<HistoryRecordEntry, RewriteError> {
-        if !is_canonical_uuid(&rewrite.record_id) {
-            return Err(RewriteError::Rejected(format!(
-                "record identity is not a canonical UUID: {}",
-                rewrite.record_id
-            )));
-        }
-        if self.has_record(&rewrite.record_id) {
-            return Err(RewriteError::Rejected(format!(
-                "record {} is already in the history index",
-                rewrite.record_id
-            )));
-        }
-        let record = Arc::new(self.record_for(context.blocks(), &rewrite)?);
-        self.write(&record).map_err(store_error_to_context)?;
-        let mut edit = context.edit();
-        for replacement in rewrite.replacements {
-            edit = edit.replace(replacement.range, replacement.with);
-        }
-        if let Err(failure) = edit.commit() {
-            self.remove(&record.record_id);
-            return Err(RewriteError::Rejected(format!("{:?}", failure.reason)));
-        }
-        self.cache_original_ids(&record);
-        self.cache_written_record(record.clone());
-        let entry = record.index_entry();
-        self.append(entry.clone());
-        Ok(entry)
-    }
-
-    fn record_for(
-        &self,
-        blocks: &[ContextBlock],
-        rewrite: &Rewrite,
-    ) -> Result<HistoryRecord, RewriteError> {
-        if rewrite.replacements.is_empty() {
-            return Err(RewriteError::Rejected(
-                "a rewrite replaces at least one range".into(),
-            ));
-        }
-        let mut replacements = Vec::with_capacity(rewrite.replacements.len());
-        let mut previous_end = 0;
-        for (index, planned) in rewrite.replacements.iter().enumerate() {
-            let range = planned.range.clone();
-            if range.start > range.end
-                || range.start < previous_end
-                || (index > 0 && range.start == range.end && range.start == previous_end)
-                || range.end > blocks.len()
-            {
-                return Err(RewriteError::Rejected(format!(
-                    "range {}..{} is inverted, out of order or past the end of {} blocks",
-                    range.start,
-                    range.end,
-                    blocks.len()
-                )));
-            }
-            if planned.with.is_empty() {
-                return Err(RewriteError::Rejected(format!(
-                    "range {}..{} inserts no blocks",
-                    range.start, range.end
-                )));
-            }
-            previous_end = range.end;
-            replacements.push(RangeReplacement {
-                originals: blocks[range.clone()].to_vec(),
-                inserted_ids: planned.with.iter().map(ContextBlock::id).collect(),
-                range,
-            });
-        }
-        Ok(HistoryRecord {
-            format: HISTORY_FORMAT.to_owned(),
-            conversation_id: self.conversation_id.clone(),
-            record_id: rewrite.record_id.clone(),
-            created_at_ms: now_ms(),
-            trigger: rewrite.trigger,
-            kind: rewrite.kind,
-            estimate_before: rewrite.estimate_before,
-            estimate_after: rewrite.estimate_after,
-            replacements,
-        })
     }
 
     /// Append one index entry after its document and Context edit are in place.
@@ -511,13 +372,6 @@ impl HistoryStore {
     /// Drop one index entry after its Context edit turned out not to happen.
     pub fn remove_entry(&self, record_id: &str) {
         self.uncache(record_id);
-        let mut written = self
-            .written_records
-            .lock()
-            .expect("written records cache has no callbacks");
-        written.1.remove(record_id);
-        written.0.retain(|id| id != record_id);
-        drop(written);
         self.entries
             .lock()
             .expect("history index has no callbacks")
@@ -527,13 +381,6 @@ impl HistoryStore {
     /// Delete one record row from SQLite `history_records`, ignoring absence.
     pub fn remove(&self, record_id: &str) {
         self.uncache(record_id);
-        let mut written = self
-            .written_records
-            .lock()
-            .expect("written records cache has no callbacks");
-        written.1.remove(record_id);
-        written.0.retain(|id| id != record_id);
-        drop(written);
         if self.db_path.exists()
             && let Ok(conn) = schema::open_read_write(&self.db_path)
             && let Ok(tx) = schema::ImmediateTx::begin(&conn)

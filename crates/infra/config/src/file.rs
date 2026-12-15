@@ -322,6 +322,7 @@ impl Config {
                 &self.mcp_servers,
                 &self.prelude_defaults,
                 self.code_execution_defaults.as_ref(),
+                self.coordinator,
             )?;
         }
         self.selected(None)?;
@@ -542,6 +543,7 @@ impl Config {
                     &self.mcp_servers,
                     &self.prelude_defaults,
                     self.code_execution_defaults.as_ref(),
+                    self.coordinator,
                 )
             })
             .transpose()
@@ -560,6 +562,7 @@ impl Config {
             &self.mcp_servers,
             &self.prelude_defaults,
             self.code_execution_defaults.as_ref(),
+            self.coordinator,
         )
     }
 

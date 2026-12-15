@@ -4,7 +4,8 @@
 //! the model's context window. Compaction replaces an older part of the
 //! Context with a brief written by the same model, keeps the newest material
 //! verbatim, and keeps the replaced original blocks as one read-only rewrite
-//! record behind [`crate::ports::HistoryArchiveRepository`]. Briefs collect into
+//! record behind [`crate::ports::CompactionHistoryStore`] and
+//! [`crate::ports::ArtifactArchiveReader`]. Briefs collect into
 //! a chain after the fixed prefix; a chain grown too long is merged into one
 //! brief. The leading system blocks and the tool state are never rewritten.
 
@@ -15,6 +16,7 @@ pub mod expansion;
 pub mod micro;
 pub mod planning;
 pub mod recall;
+mod rewrite;
 pub mod runtime;
 pub mod sealed;
 pub mod segment;
@@ -31,6 +33,7 @@ pub use expansion::{
     UnreadableRecord, expand_conversation,
 };
 pub use recall::RecallTool;
+pub use rewrite::commit_rewrite;
 pub use runtime::{CompactionOutcome, CompactionRuntime};
 pub use segment::fixed_prefix_end;
 pub use spill::OutputSpillProcessor;

@@ -69,7 +69,7 @@ impl SessionCoordinator {
     ) -> Result<
         (
             AgentMaterialSnapshot,
-            Option<Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
+            Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
         ),
         CoordinatorError,
     > {

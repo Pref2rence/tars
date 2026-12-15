@@ -160,7 +160,7 @@ pub(crate) fn assemble(
         .then_some(storage_for_history.as_deref())
         .flatten()
         .map(|store_root| {
-            let history_store: Arc<dyn tars_context::ports::HistoryArchiveRepository> = Arc::new(
+            let history_store: Arc<dyn tars_context::ports::CompactionHistoryStore> = Arc::new(
                 tars_store_sqlite::history::HistoryStore::new_strict_for_agent(
                     store_root,
                     conversation_id.as_str(),

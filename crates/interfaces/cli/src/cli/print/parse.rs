@@ -99,7 +99,7 @@ pub(in crate::cli) struct TransientPrintOptions {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
-    pub coordinator: tars_app::application::CoordinatorConfig,
+    pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub positional: Option<String>,
@@ -116,7 +116,7 @@ pub(in crate::cli) struct ResumePrintOptions {
     pub selector: String,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
-    pub coordinator: tars_app::application::CoordinatorConfig,
+    pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
     pub trust_workspace_rules: bool,
@@ -416,12 +416,8 @@ impl PrintCommand {
             return Err(CliError::argument("input must not be blank"));
         }
 
-        let config = configuration::load(&values, no_config)?;
-        let external_tools = ExternalTools::deferred(&config);
-        let model_profiles = config.model_profiles();
-        let coordinator = tars_app::application::CoordinatorConfig::from(config.coordinator());
-        let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
-        let credentials_path = configuration::credentials_path_for(&config, no_config);
+        let resolved = configuration::ResolvedCliConfig::load(&values, no_config)?;
+        let external_tools = resolved.external_tools();
         let output_format = format_builder.build();
 
         if is_resume {
@@ -429,51 +425,24 @@ impl PrintCommand {
                 Some(selector) => selector,
                 None => "latest".to_owned(),
             };
-            let store = values
-                .get("--store")
-                .map(PathBuf::from)
-                .or_else(|| config.store_dir().map(PathBuf::from))
-                .or_else(|| (!no_config).then(tars_config::default_store_dir).flatten());
-            let store = match store {
-                Some(dir) => dir,
-                None if no_config => {
-                    return Err(CliError::argument("--store is required with --no-config"));
-                }
-                None => {
-                    return Err(CliError::argument(
-                        "--store or a configured store directory is required",
-                    ));
-                }
-            };
-            let permission_mode = configuration::string(&values, "--permission-mode")?
-                .map(|value| {
-                    value.parse::<PermissionMode>().map_err(|_| {
-                        CliError::argument(
-                            "--permission-mode must be read-only, ask, workspace-access, or full-access",
-                        )
-                    })
-                })
-                .transpose()?;
+            let store = resolved.store_dir(&values, true)?;
+            let permission_mode = configuration::parse_permission_mode_override(&values)?;
             let reasoning_effort = configuration::string(&values, "--reasoning-effort")?
                 .map(|value| {
                     tars_kernel::definition::validate_reasoning_effort(&value)
                         .map_err(|err| CliError::argument(err.to_string()))
                 })
                 .transpose()?;
-            let recovery_dir = values
-                .get("--recovery-dir")
-                .map(PathBuf::from)
-                .or_else(|| config.recovery_dir().map(PathBuf::from))
-                .unwrap_or_else(|| PathBuf::from("."));
+            let recovery_dir = resolved.recovery_dir(&values);
 
             return Ok(Self::Resume(Box::new(ResumePrintOptions {
                 store,
                 selector,
                 external_tools,
-                model_profiles,
-                coordinator,
-                user_rules_path,
-                credentials_path,
+                model_profiles: resolved.model_profiles,
+                coordinator: resolved.coordinator,
+                user_rules_path: resolved.user_rules_path,
+                credentials_path: resolved.credentials_path,
                 trust_workspace_rules,
                 trust_workspace_agents,
                 trust_workspace_mcp,
@@ -490,8 +459,7 @@ impl PrintCommand {
 
         let code_execution_enabled =
             configuration::resolve_code_execution(code_execution, no_code_execution)?;
-        let mut definition = configuration::definition(
-            &config,
+        let definition = resolved.build_definition(
             &values,
             PreludeCliOptions {
                 skill_dirs,
@@ -499,16 +467,16 @@ impl PrintCommand {
                 no_agents,
             },
             code_execution_enabled,
+            false,
         )?;
-        definition.retained_work_capacity = (coordinator.max_auto_wakeups + 1).max(17);
 
         Ok(Self::Transient(Box::new(TransientPrintOptions {
             definition,
             external_tools,
-            model_profiles,
-            coordinator,
-            user_rules_path,
-            credentials_path,
+            model_profiles: resolved.model_profiles,
+            coordinator: resolved.coordinator,
+            user_rules_path: resolved.user_rules_path,
+            credentials_path: resolved.credentials_path,
             positional: positional_prompt,
             input,
             stdin,

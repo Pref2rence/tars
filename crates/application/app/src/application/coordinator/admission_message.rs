@@ -161,10 +161,10 @@ impl SessionCoordinator {
                     }
                 };
 
-                if depth > state.config.max_delegation_depth {
+                if depth > state.config.max_depth {
                     return Err(CoordinatorError::DepthExceeded {
                         depth,
-                        max_depth: state.config.max_delegation_depth,
+                        max_depth: state.config.max_depth,
                     });
                 }
 
@@ -251,8 +251,8 @@ impl SessionCoordinator {
                         (Some(t), None) => t,
                         (None, Some(t)) => t,
                         (None, None) => match caller_def.work_timeout_secs {
-                            Some(pt) => state.config.default_operation_timeout_secs.min(pt),
-                            None => state.config.default_operation_timeout_secs,
+                            Some(pt) => state.config.default_timeout_secs.min(pt),
+                            None => state.config.default_timeout_secs,
                         },
                     };
                     let effective_timeout = caller_def

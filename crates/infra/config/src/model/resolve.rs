@@ -11,10 +11,10 @@ use std::{
     path::{Path, PathBuf},
 };
 use tars_kernel::definition::{
-    CodeExecutionSettings, CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError,
-    DynamicCustomSlot, McpServerConfig, PreludeDefinition, SessionDefinition, StaticCustomSlot,
-    Temperature, WorkspaceTool, is_all_standard_efforts, normalize_reasoning_efforts,
-    validate_effort_for_model,
+    CodeExecutionSettings, CoordinatorSettings, CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS,
+    DefinitionError, DynamicCustomSlot, McpServerConfig, PreludeDefinition, SessionDefinition,
+    StaticCustomSlot, Temperature, WorkspaceTool, is_all_standard_efforts,
+    normalize_reasoning_efforts, validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -26,6 +26,7 @@ pub(crate) fn resolve(
     servers: &BTreeMap<String, McpServerConfig>,
     prelude_defaults: &ResolvedPreludeDefaults,
     code_execution_defaults: Option<&ProfileCodeExecution>,
+    coordinator: CoordinatorSettings,
 ) -> Result<SessionDefinition, ConfigError> {
     let (profile_name, profile) = match selected_profile {
         Some((name, profile)) => (Some(name), Some(profile)),
@@ -184,7 +185,7 @@ pub(crate) fn resolve(
         retained_work_capacity: options
             .capacity
             .or(profile.and_then(|p| p.capacity))
-            .unwrap_or(256),
+            .unwrap_or_else(|| coordinator.default_retained_work_capacity(true)),
         max_model_rounds: options
             .max_model_rounds
             .or(profile.and_then(|p| p.max_model_rounds)),

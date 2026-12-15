@@ -1,13 +1,13 @@
 use super::coordinator::SessionCoordinator;
 use super::types::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use tars_catalog::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
 use tars_execution::events::ConsumedInboxEvents;
 use tars_execution::session::{SessionHandle, WorkRef};
 use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
-use tars_store_sqlite::{PreparedCommit, SessionStore, Writer};
+use tars_store_sqlite::{PreparedCommit, SessionStore, StoredCheckpoint, Writer};
 use tokio::sync::{Notify, Semaphore};
 
 #[derive(Clone, Debug)]
@@ -26,32 +26,6 @@ pub(crate) struct PendingTurnAnchor {
     pub context_block_count: usize,
     pub history_record_count: usize,
     pub last_history_record_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CheckpointFileRecord {
-    pub rel_path: String,
-    pub existed: bool,
-    pub file_mode: Option<u32>,
-    pub pre_sha256: Option<String>,
-    pub post_sha256: Option<String>,
-    pub pre_blob_id: Option<String>,
-    pub pre_bytes: Option<Vec<u8>>,
-    pub size_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CheckpointRecord {
-    pub checkpoint_id: String,
-    pub turn_seq: u64,
-    pub work_id: Option<String>,
-    pub prompt_preview: String,
-    pub anchor_block_id: String,
-    pub context_block_count: usize,
-    pub history_record_count: usize,
-    pub last_history_record_id: Option<String>,
-    pub created_at_ms: u64,
-    pub files: Vec<CheckpointFileRecord>,
 }
 
 pub(crate) struct Entry {
@@ -104,8 +78,10 @@ pub(crate) struct State {
     pub pending_turn_anchor: Option<PendingTurnAnchor>,
     /// Latest turn from before open. New turns stay in the suffix even after save.
     pub checkpoint_prefix_end: Option<u64>,
-    pub checkpoints: Vec<CheckpointRecord>,
+    pub checkpoints: Vec<StoredCheckpoint>,
     pub pending_checkpoints: Vec<tars_store_sqlite::NewCheckpointCommit>,
+    /// Pre-write file payloads for transient sessions that have no SQLite `checkpoint_blobs` store.
+    pub transient_checkpoint_blobs: HashMap<String, Vec<u8>>,
     pub save_requested: bool,
     pub save_in_flight: bool,
     pub pending_attempted: bool,
@@ -196,6 +172,7 @@ impl Entry {
                 checkpoint_prefix_end: None,
                 checkpoints: Vec::new(),
                 pending_checkpoints: Vec::new(),
+                transient_checkpoint_blobs: HashMap::new(),
                 save_requested: false,
                 save_in_flight: false,
                 pending_attempted: false,

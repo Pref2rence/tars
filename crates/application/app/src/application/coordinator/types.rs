@@ -3,90 +3,14 @@
 use crate::application::ApplicationError;
 use crate::application::repair::RepairError;
 use std::sync::Arc;
-use std::time::Duration;
 pub use tars_execution::collaboration::{
     MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
-};
-use tars_execution::events::{
-    DEFAULT_DELEGATION_MAX_DEPTH, DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
-    DEFAULT_MAX_ACTIVE_OPS_PER_AGENT, DEFAULT_MAX_AUTO_WAKEUPS, DEFAULT_SIBLING_DEBOUNCE_MS,
 };
 use tars_execution::session::SessionError;
 use tars_kernel::definition::NarrowingError;
 use tars_store_sqlite::StoreError;
 
-pub use tars_kernel::definition::{
-    CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MAX_AGENT_AUTO_WAKEUPS,
-    MAX_AGENT_CONCURRENCY, MAX_AGENT_SIBLING_DEBOUNCE_MS, MAX_AGENT_TIMEOUT_SECS,
-    MAX_DELEGATION_DEPTH, MAX_SESSION_AGENT_CONCURRENCY, MIN_AGENT_AUTO_WAKEUPS,
-    MIN_AGENT_CONCURRENCY, MIN_AGENT_SIBLING_DEBOUNCE_MS, MIN_AGENT_TIMEOUT_SECS,
-    MIN_DELEGATION_DEPTH, MIN_SESSION_AGENT_CONCURRENCY,
-};
-
-/// Resource limits and scheduling parameters for a session's `SessionCoordinator`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CoordinatorConfig {
-    /// Maximum delegation depth (`operations.depth`) from the entry agent.
-    pub max_delegation_depth: u32,
-    /// Maximum concurrent active delegated operations initiated by a single agent.
-    pub max_active_ops_per_agent: usize,
-    /// Maximum concurrent active child operations across a single session.
-    pub max_active_child_ops_per_session: usize,
-    /// Maximum automatic idle wakeups per agent per user interaction cycle.
-    pub max_auto_wakeups: usize,
-    /// Debounce window while sibling finite background tasks remain active.
-    pub sibling_debounce: Duration,
-    /// Default operation timeout in seconds.
-    pub default_operation_timeout_secs: u64,
-}
-
-impl Default for CoordinatorConfig {
-    fn default() -> Self {
-        Self {
-            max_delegation_depth: DEFAULT_DELEGATION_MAX_DEPTH,
-            max_active_ops_per_agent: DEFAULT_MAX_ACTIVE_OPS_PER_AGENT,
-            max_active_child_ops_per_session: DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
-            max_auto_wakeups: DEFAULT_MAX_AUTO_WAKEUPS,
-            sibling_debounce: Duration::from_millis(DEFAULT_SIBLING_DEBOUNCE_MS),
-            default_operation_timeout_secs: DEFAULT_OPERATION_TIMEOUT_SECS,
-        }
-    }
-}
-
-impl From<CoordinatorSettings> for CoordinatorConfig {
-    fn from(settings: CoordinatorSettings) -> Self {
-        Self {
-            max_delegation_depth: settings.max_depth,
-            max_active_ops_per_agent: settings.max_concurrent_per_agent,
-            max_active_child_ops_per_session: settings.max_concurrent_per_session,
-            max_auto_wakeups: settings.max_auto_wakeups,
-            sibling_debounce: Duration::from_millis(settings.sibling_debounce_ms),
-            default_operation_timeout_secs: settings.default_timeout_secs,
-        }
-    }
-}
-
-impl CoordinatorConfig {
-    pub(crate) fn validate(&self) -> Result<(), ApplicationError> {
-        let debounce_ms = u64::try_from(self.sibling_debounce.as_millis())
-            .map_err(|_| ApplicationError::InvalidOptions)?;
-        if !(MIN_DELEGATION_DEPTH..=MAX_DELEGATION_DEPTH).contains(&self.max_delegation_depth)
-            || !(MIN_AGENT_CONCURRENCY..=MAX_AGENT_CONCURRENCY)
-                .contains(&self.max_active_ops_per_agent)
-            || !(MIN_SESSION_AGENT_CONCURRENCY..=MAX_SESSION_AGENT_CONCURRENCY)
-                .contains(&self.max_active_child_ops_per_session)
-            || self.max_active_ops_per_agent > self.max_active_child_ops_per_session
-            || !(MIN_AGENT_AUTO_WAKEUPS..=MAX_AGENT_AUTO_WAKEUPS).contains(&self.max_auto_wakeups)
-            || !(MIN_AGENT_SIBLING_DEBOUNCE_MS..=MAX_AGENT_SIBLING_DEBOUNCE_MS)
-                .contains(&debounce_ms)
-            || !(MIN_AGENT_TIMEOUT_SECS..=MAX_AGENT_TIMEOUT_SECS)
-                .contains(&self.default_operation_timeout_secs)
-        {
-            return Err(ApplicationError::InvalidOptions);
-        }
-        Ok(())
-    }
-}
+pub use tars_kernel::definition::{CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS};
 
 /// Typed failures produced by multi-agent coordination, admission, isolation, and repair.
 #[derive(Clone, Debug, thiserror::Error)]

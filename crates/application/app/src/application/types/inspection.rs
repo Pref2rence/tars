@@ -142,32 +142,7 @@ pub struct SessionListing {
     /// This host's opening or active state, when present.
     pub local: Option<SessionStatus>,
 }
-/// A validated saved definition and revision without materials or runtime resources.
-#[derive(Clone, Debug)]
-pub struct SavedSessionSummary {
-    /// Frozen execution definition; no credentials are resolved by listing.
-    pub definition: SessionDefinition,
-    /// Active runtime model/profile override if switched from the frozen definition.
-    pub model_override: Option<tars_kernel::definition::SessionModelOverride>,
-    /// Current validated persistent revision.
-    pub revision: u64,
-    /// Number of Context blocks in the current record.
-    pub block_count: usize,
-    /// Session title derived from first user message, if any.
-    pub title: Option<String>,
-    /// Creation timestamp in milliseconds since Unix epoch, if derived from UUIDv7 ID.
-    pub created_at_ms: Option<u64>,
-    /// Last update timestamp in milliseconds since Unix epoch.
-    pub updated_at_ms: u64,
-}
-
-impl SavedSessionSummary {
-    /// Effective execution definition with any persisted [`tars_kernel::definition::SessionModelOverride`] applied.
-    pub fn effective_definition(&self) -> SessionDefinition {
-        self.definition
-            .with_model_override(self.model_override.as_ref())
-    }
-}
+pub use tars_kernel::definition::SavedSessionSummary;
 
 /// Read-only inspection of one saved session record without resolving credentials or locking.
 #[derive(Clone, Debug)]

@@ -22,7 +22,7 @@ pub(crate) use port_impl::EntryCollaborationBackend;
 pub(super) use restore::RestoredOperations;
 pub(super) use state::SessionCoordinator;
 pub use types::{
-    CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
+    CoordinatorError, CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 
