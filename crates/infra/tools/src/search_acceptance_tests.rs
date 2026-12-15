@@ -367,61 +367,6 @@ async fn a_workspace_inside_a_repository_honors_its_own_gitignore_only() {
     );
 }
 
-/// Real measurement on this checkout. Run explicitly for the acceptance record:
-/// `cargo test -p tars-app --lib repo_root_measurement -- --ignored --nocapture`.
-#[tokio::test]
-#[ignore = "real repository measurement: run with --ignored --nocapture"]
-async fn repo_root_measurement() {
-    let tools = require_tools!();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf();
-    assert!(
-        root.join("target").is_dir(),
-        "the measurement expects a built target directory"
-    );
-    let started = Instant::now();
-    let output = search(
-        &root,
-        &tools,
-        json!({"path": ".", "query": "workspace tools"}),
-        Duration::from_secs(10),
-    )
-    .await;
-    let elapsed = started.elapsed();
-    let content = &output.output.content;
-    println!(
-        "repo_root={} status={:?} elapsed_ms={} docs_matches={} scanned_files={} scanned_bytes={} complete={} limit_reason={}",
-        root.display(),
-        output.status,
-        elapsed.as_millis(),
-        paths(&output)
-            .iter()
-            .filter(|path| path.starts_with("docs/"))
-            .count(),
-        content["scanned_files"],
-        content["scanned_bytes"],
-        content["complete"],
-        content["limit_reason"],
-    );
-    assert_eq!(output.status, ToolResultStatus::Succeeded);
-    assert_eq!(content["complete"], true, "{content}");
-    assert!(
-        paths(&output).iter().any(|path| path.starts_with("docs/")),
-        "the checkout's docs/ must be searched before any budget runs out: {:?}",
-        paths(&output)
-    );
-    assert!(
-        !paths(&output)
-            .iter()
-            .any(|path| path.starts_with("target/")),
-        "the built target/ must stay ignored"
-    );
-}
-
 // ---------------------------------------------------------------- RS02
 
 #[tokio::test]

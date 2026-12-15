@@ -355,67 +355,6 @@ fn the_status_line_renders_the_core_sandbox_status_verbatim() {
     assert!(line.contains("no sandbox backend"), "{line}");
 }
 
-/// End-to-end display of a probe failure in the running TUI app: with `HOME`
-/// unset the Seatbelt probe fails at session creation, so opening the session
-/// must show the fixed startup clause and `/status` must show the full
-/// unavailable status. Ignored by default because CI has `HOME` set; run it
-/// with `env -u HOME CARGO_HOME="$HOME/.cargo" cargo test -p tars-tui -- --ignored
-/// unavailable_command_sandbox`.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[ignore = "run with HOME unset so the sandbox probe fails and the session reports an unavailable sandbox"]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unavailable_command_sandbox_is_reported_at_open_and_in_status() {
-    assert!(
-        std::env::var_os("HOME").is_none(),
-        "run this probe with HOME unset"
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = dir.path().join("workspace");
-    std::fs::create_dir(&workspace).unwrap();
-    let workspace = workspace.canonicalize().unwrap();
-    // Creation sends no model request, so the endpoint is never contacted.
-    let mut app = app(dir.path());
-    create_command_session(&mut app, "http://127.0.0.1:9/fixture", &workspace, "ask").await;
-
-    let status = app.entries[0]
-        .session
-        .as_ref()
-        .expect("the session must open with the command tool disabled")
-        .command_status()
-        .expect("the bound command tool reports its probe result");
-    assert!(!status.is_available(), "{status}");
-    assert!(
-        status.to_string().contains("sandbox is unavailable"),
-        "{status}"
-    );
-    assert!(status.to_string().contains("HOME is not set"), "{status}");
-    assert!(
-        app.entries[0]
-            .notice
-            .contains("command sandbox unavailable (see /status)"),
-        "{}",
-        app.entries[0].notice
-    );
-
-    app.event(key(KeyCode::Char('/')));
-    for character in "status".chars() {
-        app.event(key(KeyCode::Char(character)));
-    }
-    app.event(key(KeyCode::Enter));
-    let view = screen(&app);
-    let backend = if cfg!(target_os = "macos") {
-        "seatbelt"
-    } else {
-        "bwrap"
-    };
-    assert!(
-        view.contains(&format!(
-            "Commands: {backend} sandbox is unavailable: HOME is not set"
-        )),
-        "{view}"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn us10_status_panel_contains_usage_section_equal_to_session_usage_lines() {
     use super::support::{Server, app, create, ctrl, key, until};

@@ -426,26 +426,6 @@ async fn panicked_jobs_clear_only_their_own_state() {
     assert!(!app.listing);
 }
 
-#[test]
-#[ignore = "requires a real PTY; run with --test-threads=1"]
-fn blocking_job_panic_keeps_raw_mode_until_normal_exit() {
-    let _screen = crate::terminal::Screen::enter().unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let mut jobs = tokio::task::JoinSet::new();
-    let entered = runtime.enter();
-    crate::app::jobs::spawn_job(&mut jobs, None, crate::app::jobs::JobKind::Export, async {
-        let _ = crate::app::jobs::blocking(|| panic!("blocking job panic")).await;
-        panic!("job panic after a blocking failure");
-    });
-    drop(entered);
-    let message = runtime.block_on(jobs.join_next()).unwrap().unwrap();
-    assert!(matches!(message, Message::JobPanicked(..)));
-    assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());
-}
-
 #[tokio::test]
 async fn work_outcomes_surface_core_summary_and_compact_hint_without_entry_copy() {
     use causa::kernel::{

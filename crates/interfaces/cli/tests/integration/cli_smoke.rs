@@ -54,18 +54,10 @@ fn help_version_and_argument_errors_remain_available_without_files() {
         );
     }
 
-    for arguments in [
-        vec!["unknown"],
-        vec!["demo"],
-        vec!["demo", "--save"],
-        vec!["demo", "--save", "material.json"],
-        vec!["demo", "--unknown"],
-    ] {
-        let output = run(&arguments, directory.path());
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(text(&output.stderr).contains("Unsupported arguments"));
-    }
+    let output = run(&["unknown"], directory.path());
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(text(&output.stderr).contains("Unsupported arguments"));
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
 }
 

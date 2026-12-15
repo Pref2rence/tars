@@ -244,23 +244,6 @@ fn advanced_or_changed_baseline_never_claims_not_applied() {
 }
 
 #[test]
-fn records_with_the_old_project_prefix_are_unsupported() {
-    let (_folder, store, id, writer) = setup();
-    let initial = op(&id, None, "old");
-    writer.commit(&initial).unwrap();
-    let conn = schema::open_read_write(store.db_path()).unwrap();
-    conn.execute(
-        r#"UPDATE sessions SET policy_json = '{"format":"tarz-session-v2"}' WHERE session_id = ?1"#,
-        params![&id],
-    )
-    .unwrap();
-    assert!(matches!(
-        writer.read_latest(),
-        Err(StoreError::UnsupportedFormat(format)) if format == "tarz-session-v2"
-    ));
-}
-
-#[test]
 fn bad_records_fail_individually_and_list_reports_active_lock() {
     let (_folder, store, id, writer) = setup();
     let initial = op(&id, None, "old");

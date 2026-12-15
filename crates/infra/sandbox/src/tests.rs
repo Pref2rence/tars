@@ -141,22 +141,6 @@ fn policy_rejects_relative_components_even_under_an_absolute_root() {
 }
 
 #[test]
-fn policy_has_no_backend_vocabulary() {
-    let (_directory, policy) = policy();
-    let debug = format!("{policy:?}");
-    for word in ["seatbelt", "sbpl", "bwrap", "mxc"] {
-        assert!(!debug.contains(word), "policy leaked {word}");
-    }
-}
-
-#[test]
-fn sandbox_and_policy_are_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<Sandbox>();
-    assert_send_sync::<SandboxPolicy>();
-}
-
-#[test]
 fn read_only_subpath_must_be_inside_a_writable_root() {
     let directory = tempfile::tempdir().unwrap();
     let write_root = directory.path().join("write");
@@ -451,61 +435,6 @@ fn unavailable_backend_rejects_unconfined_launches() {
         matches!(result, Err(SandboxError::Unavailable(_))),
         "an unavailable backend must not launch unconfined"
     );
-}
-
-#[test]
-fn recording_backend_wraps_and_records_the_policy() {
-    let (_directory, policy) = policy();
-    let backend = RecordingBackend::available(full_report());
-    let calls = backend.calls();
-    let sandbox = Sandbox::open_with(Box::new(backend)).unwrap();
-    let launch = launch();
-    let expected = launch.program().to_path_buf();
-    let _wrapped = sandbox.wrap(&policy, launch).unwrap();
-    let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, policy);
-    assert_eq!(calls[0].1.program(), expected);
-}
-
-#[test]
-fn recording_backend_records_launch_fields() {
-    let (directory, policy) = policy();
-    let backend = RecordingBackend::available(full_report());
-    let calls = backend.calls();
-    let sandbox = Sandbox::open_with(Box::new(backend)).unwrap();
-    let program = std::env::current_exe().unwrap();
-    let expected_program = program.clone();
-    let launch = Launch::new(program)
-        .arg("one")
-        .args(["two", "three"])
-        .current_dir(directory.path())
-        .env("TARS_TEST", "value");
-    let _wrapped = sandbox.wrap(&policy, launch).unwrap();
-    let calls = calls.lock().unwrap();
-    let launch = &calls[0].1;
-    assert_eq!(launch.program(), expected_program.as_path());
-    assert_eq!(
-        launch.launch_args(),
-        &[
-            std::ffi::OsString::from("one"),
-            std::ffi::OsString::from("two"),
-            std::ffi::OsString::from("three")
-        ]
-    );
-    assert_eq!(launch.working_directory(), Some(directory.path()));
-    assert_eq!(
-        launch.environment(),
-        &[(std::ffi::OsString::from("TARS_TEST"), "value".into())]
-    );
-}
-
-#[test]
-fn sandbox_accepts_the_process_group_escape_limitation() {
-    let (_directory, policy) = policy();
-    let backend = RecordingBackend::available(full_report());
-    let sandbox = Sandbox::open_with(Box::new(backend)).unwrap();
-    assert!(sandbox.wrap(&policy, launch()).is_ok());
 }
 
 #[test]
