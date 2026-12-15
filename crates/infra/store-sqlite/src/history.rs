@@ -27,3 +27,6 @@ pub use tars_kernel::history::{
 pub use tars_kernel::ids::{
     ARTIFACT_ID_PREFIX, is_canonical_uuid, parse_artifact_id, parse_spilled_artifact_id,
 };
+
+#[cfg(test)]
+mod tests;

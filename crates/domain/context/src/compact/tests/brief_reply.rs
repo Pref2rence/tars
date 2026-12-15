@@ -4,19 +4,16 @@
 
 use super::partial::{assistant, brief, user};
 use super::{
-    CompactionRuntime, HistoryTrigger, TinyAlphaTool, UsageTracker, big_block,
-    build_session_with_tool, definition, history_files, is_summary, summary, summary_output,
+    CompactionRuntime, HistoryTrigger, UsageTracker, big_block, definition, is_summary, summary,
+    summary_output,
 };
+use crate::compact::CompactionAbandon;
 use causa::kernel::{
-    CallControl, CancellationToken, Context, ContextBlock, GenerationOptions, ModelGateway,
-    ModelInvokeError, ModelItem, ModelOutput, ModelRef, ModelRequest, ModelResponse,
-    ModelStopReason, ToolCallDraft,
+    CallControl, CancellationToken, Context, GenerationOptions, ModelGateway, ModelInvokeError,
+    ModelItem, ModelOutput, ModelRef, ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-use tars_context::compact::CompactionAbandon;
-use tars_execution::session::{SubmitRequest, WorkState};
 
 fn control() -> CallControl {
     CallControl::new(CancellationToken::new(), None)
@@ -81,7 +78,7 @@ fn runtime_with(
 ) -> Arc<CompactionRuntime> {
     super::new_test_compaction_runtime(
         &definition(Some(1_000), None),
-        &conversation.into(),
+        conversation,
         Some(directory),
         Vec::new(),
         None,
@@ -96,7 +93,7 @@ async fn plan(
     runtime: &CompactionRuntime,
     context: &Context,
     trigger: HistoryTrigger,
-) -> Result<tars_context::compact::Rewrite, CompactionAbandon> {
+) -> Result<crate::compact::Rewrite, CompactionAbandon> {
     runtime
         .plan(
             context,
@@ -146,7 +143,7 @@ async fn a_brief_reply_that_calls_a_tool_is_abandoned_even_with_text() {
             );
         }
         assert_eq!(context.blocks(), before.as_slice());
-        assert!(history_files(directory.path(), "conversation-tool-call").is_empty());
+        assert!(runtime.entries().is_empty());
         assert!(runtime.entries().is_empty());
     }
     assert_eq!(CompactionAbandon::ToolCall.name(), "tool_call");
@@ -177,7 +174,7 @@ async fn a_merge_reply_that_calls_a_tool_is_abandoned() {
         )
         .await;
     assert_eq!(merge.unwrap_err(), CompactionAbandon::ToolCall);
-    assert!(history_files(directory.path(), "conversation-merge-tool-call").is_empty());
+    assert!(runtime.entries().is_empty());
 }
 
 #[tokio::test]
@@ -244,75 +241,4 @@ async fn manual_compaction_neither_sets_nor_obeys_the_remembered_no_shrink() {
         .await
         .unwrap_err();
     assert_eq!(gateway.briefs.load(Ordering::SeqCst), 3);
-}
-
-/// Ordinary rounds 0 and 1 call the fixture tool, later rounds finish; no
-/// usage is reported, so the estimate stays on bytes. Brief requests answer
-/// with a brief far larger than the unprotected material.
-struct LargeBriefToolRounds {
-    main_calls: AtomicUsize,
-    briefs: Arc<AtomicUsize>,
-}
-
-#[async_trait::async_trait]
-impl ModelGateway for LargeBriefToolRounds {
-    async fn invoke(
-        &self,
-        request: &ModelRequest,
-        _: &CallControl,
-    ) -> Result<ModelOutput, ModelInvokeError> {
-        if is_summary(request) {
-            self.briefs.fetch_add(1, Ordering::SeqCst);
-            let mut output = summary_output(&"b".repeat(6_000));
-            output.usage = None;
-            return Ok(output);
-        }
-        if self.main_calls.fetch_add(1, Ordering::SeqCst) < 2 {
-            return Ok(tool_call_output(None));
-        }
-        Ok(ModelOutput::new(
-            ModelResponse {
-                items: vec![ModelItem::text("done")],
-            },
-            ModelStopReason::EndTurn,
-        ))
-    }
-}
-
-#[tokio::test]
-async fn later_rounds_of_a_work_skip_a_brief_that_could_not_shrink() {
-    let directory = tempfile::tempdir().unwrap();
-    let briefs = Arc::new(AtomicUsize::new(0));
-    let gateway = Arc::new(LargeBriefToolRounds {
-        main_calls: AtomicUsize::new(0),
-        briefs: briefs.clone(),
-    });
-    let (mut session, _runtime) = build_session_with_tool(
-        directory.path(),
-        definition(Some(1_000), None),
-        Context::from_blocks(vec![user("earlier question"), assistant("earlier answer")]).unwrap(),
-        gateway.clone(),
-        Arc::new(UsageTracker::default()),
-        Arc::new(TinyAlphaTool),
-    );
-    let handle = session.handle();
-    // The protected request alone is over the 700-token line; only the
-    // earlier exchange and the small tool rounds can be summarized.
-    let request: ContextBlock = big_block(2_400);
-    let receipt = handle
-        .submit(SubmitRequest {
-            request_key: "large-request".into(),
-            blocks: vec![request],
-        })
-        .unwrap();
-    let observation = handle
-        .wait(&receipt.work, Duration::from_secs(5))
-        .await
-        .unwrap();
-    assert!(matches!(observation.state, WorkState::Finished(_)));
-    assert_eq!(gateway.main_calls.load(Ordering::SeqCst), 3);
-    // Round 0 asked for a brief and rejected it; rounds 1 and 2 did not ask.
-    assert_eq!(briefs.load(Ordering::SeqCst), 1);
-    assert!(history_files(directory.path(), "conversation").is_empty());
-    session.shutdown().await;
 }

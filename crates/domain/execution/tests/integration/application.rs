@@ -2,7 +2,6 @@ use crate::common::execution::run_once;
 use crate::common::*;
 use causa::{kernel::*, runtime::*};
 use std::sync::Arc;
-use tars_app::application::text_input;
 use tars_execution::session::*;
 use tokio::sync::Notify;
 
@@ -10,8 +9,8 @@ use tokio::sync::Notify;
 async fn application_cancellation_waits_for_assembly_cleanup_and_retains_typed_result() {
     let started = Arc::new(Notify::new());
     let notify = started.clone();
-    let initial = text_input("initial");
-    let input = text_input("submitted");
+    let initial = block("initial");
+    let input = block("submitted");
     let session = TurnEngine::new(
         "app".into(),
         Context::from_blocks(vec![initial.clone()]).unwrap(),
@@ -57,7 +56,7 @@ async fn application_preserves_uncommitted_model_output_and_materials() {
     let mut output = final_output("uncommitted answer");
     output.stop_reason = ModelStopReason::MaxTokens;
     let session = simple_session(Context::default(), 1, Gateway::new(vec![output]));
-    let input = text_input("question");
+    let input = block("question");
     let report = run_once(session, vec![input.clone()], CancellationToken::new())
         .await
         .unwrap();

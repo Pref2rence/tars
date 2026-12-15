@@ -2610,6 +2610,7 @@ dependencies = [
  "tars-kernel",
  "tempfile",
  "thiserror",
+ "tokio",
  "uuid",
 ]
 

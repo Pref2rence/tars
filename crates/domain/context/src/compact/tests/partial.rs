@@ -1,8 +1,14 @@
 //! Partial summaries: cut points, budgets, tool declarations, the fixed
 //! prefix, notes and expansion of put-back blocks.
 
+use super::in_memory_store::InMemoryCompactionStore as HistoryStore;
 use super::{CompactionRuntime, HistoryTrigger, UsageTracker};
 use super::{ToolThenDone, big_block, definition, summarize_rewrite, tool_change};
+use crate::compact::CompactionAbandon;
+use crate::compact::expansion::{BlockStatus, expand_conversation};
+use crate::compact::segment::{self, PrefixTooLarge};
+use crate::compact::summary;
+use crate::compact::{PlannedReplacement, Rewrite};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, CancellationToken, Context, ContextBlock,
     ModelGateway, Role, ToolCallPayload, ToolChange, ToolOutput, ToolResultPayload,
@@ -10,12 +16,6 @@ use causa::kernel::{
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tars_context::compact::CompactionAbandon;
-use tars_context::compact::expansion::{BlockStatus, expand_conversation};
-use tars_context::compact::segment::{self, PrefixTooLarge};
-use tars_context::compact::summary;
-use tars_context::compact::{PlannedReplacement, Rewrite};
-use tars_store_sqlite::history::HistoryStore;
 
 pub(super) fn text(role: Role, body: &str) -> ContextBlock {
     ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), role, body)
@@ -80,7 +80,7 @@ pub(super) fn runtime_with_inputs(
     }) as Arc<dyn ModelGateway>;
     let runtime = super::new_test_compaction_runtime(
         &definition(window, None),
-        &"conversation-partial".into(),
+        "conversation-partial",
         Some(directory),
         Vec::new(),
         None,
@@ -269,7 +269,7 @@ async fn test_be14_tool_changes_in_the_interval_fold_into_one_declaration() {
     assert_eq!(rewrite.replacements[0].range, 0..6);
     let without_declaration = {
         let mut broken = rewrite.clone();
-        broken.record_id = tars_store_sqlite::history::new_record_id();
+        broken.record_id = crate::compact::new_record_id();
         broken.replacements[0]
             .with
             .retain(|block| !matches!(block.content(), BlockContent::ToolChange(_)));
@@ -292,7 +292,7 @@ async fn test_be14_tool_changes_in_the_interval_fold_into_one_declaration() {
     // round's bound tools in exactly this way and refuses the frame.
     let mut broken = Context::from_blocks(blocks).unwrap();
     let store = HistoryStore::new(directory.path(), "conversation-broken", Vec::new());
-    tars_context::compact::commit_rewrite(&store, &mut broken, without_declaration).unwrap();
+    crate::compact::commit_rewrite(&store, &mut broken, without_declaration).unwrap();
     assert!(!ToolChange::between(&current_tools(broken.blocks()), &tools).is_empty());
     assert!(ToolChange::between(&current_tools(context.blocks()), &tools).is_empty());
 }
@@ -504,7 +504,7 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     // Round 1: the earlier work is summarized, the request put back, x2 kept.
     let first = brief("first brief");
     let blocks = context.blocks().to_vec();
-    let one = tars_context::compact::commit_rewrite(
+    let one = crate::compact::commit_rewrite(
         &store,
         &mut context,
         summarize_rewrite(segment::replacements(
@@ -530,7 +530,7 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     let second = brief("second brief");
     let blocks = context.blocks().to_vec();
     assert_eq!(segment::head_end(&blocks), 1);
-    let two = tars_context::compact::commit_rewrite(
+    let two = crate::compact::commit_rewrite(
         &store,
         &mut context,
         summarize_rewrite(segment::replacements(
@@ -574,7 +574,7 @@ fn test_be12_expansion_follows_a_request_put_back_twice_and_summarized_later() {
     context.edit().append([y1.clone()]).commit().unwrap();
     let blocks = context.blocks().to_vec();
     assert_eq!(segment::head_end(&blocks), 2);
-    let three = tars_context::compact::commit_rewrite(
+    let three = crate::compact::commit_rewrite(
         &store,
         &mut context,
         summarize_rewrite(segment::replacements(
@@ -671,7 +671,7 @@ async fn first_request(
     }) as Arc<dyn ModelGateway>;
     let runtime = super::new_test_compaction_runtime(
         &definition(Some(window), None),
-        &"conversation-trim".into(),
+        "conversation-trim",
         Some(directory.path()),
         Vec::new(),
         None,

@@ -2,15 +2,13 @@
 //! lose them, originals stay in the record, an open tool round is summarized.
 
 use super::partial::{assistant, brief, call, ids, plan, result, runtime, user};
+use crate::compact::PlannedReplacement;
+use crate::compact::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
+use crate::compact::{sealed, segment};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, SealedPart,
     TextPayload,
 };
-use tars_context::compact::PlannedReplacement;
-use tars_context::compact::expansion::{
-    BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation,
-};
-use tars_context::compact::{sealed, segment};
 
 fn sealed_part(thought: &str) -> ContentPart {
     ContentPart::Sealed(SealedPart::new(
@@ -449,9 +447,9 @@ async fn test_be24_a_thinking_only_reply_after_a_tool_result_puts_the_result_bac
 
 #[test]
 fn divider_stands_after_summarized_piece_before_stripped_tail_reply() {
-    use tars_context::compact::HistoryTrigger;
-    use tars_context::compact::expansion::{ExpandedBlock, RewriteMark};
-    use tars_context::compact::{HistoryRecord, RangeReplacement, RewriteKind};
+    use crate::compact::HistoryTrigger;
+    use crate::compact::expansion::{ExpandedBlock, RewriteMark};
+    use crate::compact::{HistoryRecord, RangeReplacement, RewriteKind};
     let u1 = user("U1 summarized");
     let a1 = assistant("A1 summarized");
     let brief = brief("summary of U1 and A1");
@@ -460,7 +458,7 @@ fn divider_stands_after_summarized_piece_before_stripped_tail_reply() {
     let u2_tail = user("U2 tail message");
 
     let record = HistoryRecord {
-        format: tars_store_sqlite::history::HISTORY_FORMAT.into(),
+        format: crate::compact::HISTORY_FORMAT.into(),
         conversation_id: "conversation".into(),
         record_id: "0190a000-0000-7000-8000-000000000011".into(),
         created_at_ms: 100,

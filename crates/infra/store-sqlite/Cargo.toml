@@ -32,6 +32,7 @@ causa = { workspace = true, features = ["runtime"] }
 tars-catalog.workspace = true
 tars-context = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

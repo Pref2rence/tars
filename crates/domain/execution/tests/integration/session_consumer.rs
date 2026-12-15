@@ -5,7 +5,6 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use tars_app::material;
 use tars_execution::session::*;
 
 struct BoundTool {
@@ -209,10 +208,8 @@ async fn public_consumer_runs_tools_summarizes_replays_and_rebuilds_only_materia
     assert!(prepared.lock().unwrap().contains(&second.work));
     assert!(observed.lock().unwrap().contains(&second.work));
     let saved = session.with_context(|c| c.clone()).unwrap();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("materials.json");
-    material::save(&path, &saved).unwrap();
-    let restored = material::load(&path).unwrap();
+    let encoded = serde_json::to_vec(&saved).unwrap();
+    let restored: Context = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(restored.blocks(), saved.blocks());
     let mut rebuilt = TurnEngine::new("conversation".into(), restored, assemble, config(1));
     let rebuilt_handle = rebuilt.handle();

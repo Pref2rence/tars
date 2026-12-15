@@ -15,6 +15,7 @@ mod lifecycle;
 mod mcp;
 mod media;
 mod media_store;
+mod metadata;
 mod model_switch;
 mod multi_agent;
 mod opening;

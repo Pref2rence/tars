@@ -4,16 +4,16 @@
 use super::partial::{assistant, brief, ids, system, user};
 use super::tool_change;
 use super::{CompactionRuntime, HistoryTrigger, ToolThenDone, UsageTracker, definition};
+use crate::compact::RewriteKind;
+use crate::compact::block_to_text as block_text;
+use crate::compact::expansion::{BlockStatus, expand_conversation};
+use crate::compact::segment;
 use causa::kernel::{
     CallControl, CancellationToken, Context, ContextBlock, GenerationOptions, ModelGateway,
     ModelRef, current_tools,
 };
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
-use tars_context::compact::RewriteKind;
-use tars_context::compact::block_to_text as block_text;
-use tars_context::compact::expansion::{BlockStatus, expand_conversation};
-use tars_context::compact::segment;
 
 /// The material of each brief request, in order.
 type Requests = Arc<Mutex<Vec<Vec<ContextBlock>>>>;
@@ -30,7 +30,7 @@ fn runtime(directory: &std::path::Path, window: Option<u64>) -> (Arc<CompactionR
     }) as Arc<dyn ModelGateway>;
     let runtime = super::new_test_compaction_runtime(
         &definition(window, None),
-        &"conversation-merge".into(),
+        "conversation-merge",
         Some(directory),
         Vec::new(),
         None,

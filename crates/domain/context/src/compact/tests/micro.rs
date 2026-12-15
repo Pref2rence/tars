@@ -2,35 +2,30 @@
 //! candidate selection, superseded read_file detection, hot/cold cache-safety
 //! gates, BE24 sealed stripping & format invariants, and expansion/recall/export.
 
+use super::in_memory_store::{InMemoryCompactionStore as HistoryStore, TestProgressPort};
 use super::{ToolThenDone, definition, recall_call, recall_control};
-use crate::material::{DETACHED_HISTORY_NOTE, load_session_materials, save_new};
+use crate::compact::HistoryTrigger;
+use crate::compact::SUMMARY_SOURCE;
+use crate::compact::artifacts::HistoryArtifacts;
+use crate::compact::estimate::{UsageTracker, context_bytes, estimate_bytes};
+use crate::compact::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
+use crate::compact::micro::{
+    COLD_CACHE_IDLE_MS, HOT_TARGET_PERCENT, MIN_COLD_SAVINGS_TOKENS, MIN_FOLD_BLOCK_TOKENS,
+    MIN_HOT_SAVINGS_TOKENS, MIN_SUPERSEDED_READ_TOKENS, MicroCompactGate, plan,
+};
+use crate::compact::{HISTORY_FORMAT, PlannedReplacement, RewriteKind};
+use crate::compact::{sealed, segment};
 use causa::kernel::{
     ArtifactHint, ArtifactKind, ArtifactRef, ArtifactStore, BlockContent, BlockId, BlockMeta,
     ContentPart, Context, ContextBlock, MediaRef, ModelGateway, Role, SealedPart, TextPayload,
     Tool, ToolCallPayload, ToolOutput, ToolOutputMeta, ToolResultPayload, ToolResultStatus,
-    Truncation, TurnId,
+    Truncation,
 };
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use tars_catalog::skills::{SKILL_SOURCE, make_standalone_skill_block};
-use tars_context::compact::HistoryTrigger;
-use tars_context::compact::SUMMARY_SOURCE;
-use tars_context::compact::artifacts::HistoryArtifacts;
-use tars_context::compact::estimate::{UsageTracker, context_bytes, estimate_bytes};
-use tars_context::compact::expansion::{
-    BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation,
-};
-use tars_context::compact::micro::{
-    COLD_CACHE_IDLE_MS, HOT_TARGET_PERCENT, MIN_COLD_SAVINGS_TOKENS, MIN_FOLD_BLOCK_TOKENS,
-    MIN_HOT_SAVINGS_TOKENS, MIN_SUPERSEDED_READ_TOKENS, MicroCompactGate, plan,
-};
-use tars_context::compact::{HISTORY_FORMAT, PlannedReplacement, RewriteKind};
-use tars_context::compact::{sealed, segment};
-use tars_execution::session::{ToolReporter, WorkRef};
-use tars_store_sqlite::history::HistoryStore;
-use tars_store_sqlite::legacy::SavedSessionRecord;
 
 fn sys_block(text: &str) -> ContextBlock {
     ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::System, text)
@@ -1036,8 +1031,7 @@ fn mc04_be24_sealed_stripping_and_format_enums() {
     let dir = tempfile::tempdir().unwrap();
     let conv_id = uuid::Uuid::now_v7().to_string();
     let store = HistoryStore::new(dir.path(), &conv_id, Vec::new());
-    let entry =
-        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
+    let entry = crate::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
     assert_eq!(entry.kind, RewriteKind::MicroCompact);
 
     let after = context.blocks();
@@ -1059,23 +1053,13 @@ fn mc04_be24_sealed_stripping_and_format_enums() {
         "stripped reply keeps its text"
     );
 
-    let doc_json: String = tars_store_sqlite::schema::open_read_only(&dir.path().join("tars.db"))
-        .unwrap()
-        .unwrap()
-        .query_row(
-            "SELECT document_json FROM history_records
-                 WHERE session_id = ?1 AND agent_id = ?1 AND record_id = ?2",
-            rusqlite::params![&conv_id, &entry.record_id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let record_json: serde_json::Value = serde_json::from_str(&doc_json).unwrap();
+    let record_json = serde_json::to_value(store.read(&entry.record_id).unwrap()).unwrap();
     assert_eq!(record_json["format"], HISTORY_FORMAT);
     assert_eq!(record_json["kind"], "micro-compact");
 }
 
 #[tokio::test]
-async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip() {
+async fn mc05_expansion_nested_summarize_and_recall_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let conv_id = uuid::Uuid::now_v7().to_string();
     let mut def = definition(Some(100_000), None);
@@ -1090,7 +1074,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
     });
     let runtime = super::new_test_compaction_runtime(
         &def,
-        &conv_id.as_str().into(),
+        &conv_id,
         Some(dir.path()),
         Vec::new(),
         None,
@@ -1184,7 +1168,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
     )
     .expect("should plan micro-compaction");
     let mc_entry =
-        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
+        crate::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
 
     // 1. In-place expansion: 0 dividers, originals restored, MicroCompacted on folded results, Original on stripped reply
     let mut cursor = ExpansionCursor::new(context.blocks(), store.entries());
@@ -1222,15 +1206,8 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
     assert_eq!(expanded_rev[7].status, BlockStatus::Original);
 
     // 2. Recall reads back both <mc_record_id>/<orig_block_id> and inherited artifact:<id>, plus list & search
-    let reporter = ToolReporter::new(
-        WorkRef {
-            conversation_id: conv_id.as_str().into(),
-            turn_id: TurnId::new(uuid::Uuid::now_v7().to_string()),
-        },
-        tokio::sync::broadcast::channel(128).0,
-    );
-    let recall_tool =
-        tars_context::compact::RecallTool::new(runtime.clone(), Arc::new(reporter), 60);
+    let reporter = TestProgressPort::default();
+    let recall_tool = crate::compact::RecallTool::new(runtime.clone(), Arc::new(reporter), 60);
     let control = recall_control();
 
     let unspilled_recall_id = format!("{}/{}", mc_entry.record_id, unspilled_res.id().0);
@@ -1304,47 +1281,14 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
     assert!(search_text.contains(&unspilled_recall_id));
     assert!(search_text.contains("UNSPILLED_ORIGINAL_LINE"));
 
-    // 3. SavedSessionRecord validation & export-materials (load_session_materials -> save_new -> load)
-    let saved_record = SavedSessionRecord::new_with_compaction(
-        conv_id.clone(),
-        uuid::Uuid::now_v7().to_string(),
-        None,
-        def,
-        context.clone(),
-        None,
-        None,
-        None,
-        store.entries(),
-        None,
-        None,
-        1_000,
-    )
-    .expect("SavedSessionRecord must validate micro-compacted references");
-    assert_eq!(saved_record.format, "tars-session-v2.4");
-
-    let exported_src = dir.path().join("session.json");
-    let exported_out = dir.path().join("exported.json");
-    std::fs::write(&exported_src, serde_json::to_vec(&saved_record).unwrap()).unwrap();
-    let detached = load_session_materials(&exported_src).unwrap();
-    save_new(&exported_out, &detached).unwrap();
-    let imported = crate::material::load(&exported_out).unwrap();
-    assert_eq!(imported.blocks().len(), context.blocks().len());
-    for idx in [3usize, 5usize] {
-        let BlockContent::ToolResult(res) = imported.blocks()[idx].content() else {
-            panic!("expected ToolResult");
-        };
-        assert!(res.output.artifact.is_none());
-        assert!(res.notes.iter().any(|note| note.0 == DETACHED_HISTORY_NOTE));
-    }
-
-    // 4. Nested Summarize -> MicroCompact expansion
+    // 3. Nested Summarize -> MicroCompact expansion
     let brief = ContextBlock::new(
         BlockId::new(uuid::Uuid::now_v7()),
         BlockContent::text(Role::User, "summary brief"),
         BlockMeta::from_source(SUMMARY_SOURCE),
     );
-    let sum_rewrite = tars_context::compact::Rewrite {
-        record_id: tars_store_sqlite::history::new_record_id(),
+    let sum_rewrite = crate::compact::Rewrite {
+        record_id: crate::compact::new_record_id(),
         trigger: HistoryTrigger::Manual,
         kind: RewriteKind::Summarize,
         estimate_before: 10_000,
@@ -1354,8 +1298,7 @@ async fn mc05_expansion_nested_summarize_recall_and_export_materials_roundtrip()
             with: vec![brief],
         }],
     };
-    let sum_entry =
-        tars_context::compact::commit_rewrite(&store, &mut context, sum_rewrite).unwrap();
+    let sum_entry = crate::compact::commit_rewrite(&store, &mut context, sum_rewrite).unwrap();
     assert_eq!(context.blocks().len(), 3, "[sys, brief, tail_user]");
 
     let mut nested_cursor = ExpansionCursor::new(context.blocks(), store.entries());
@@ -1588,7 +1531,7 @@ fn mc05_deleted_micro_compact_record_reports_unreadable_without_divider() {
     assert_eq!(micro_plan.rewrite.replacements.len(), 2);
 
     let mc_entry =
-        tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
+        crate::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite).unwrap();
     let stub1_id = context.blocks()[3].id();
     let stub2_id = context.blocks()[6].id();
 
@@ -1796,7 +1739,7 @@ fn sr07_micro_compact_piggybacks_stale_reminder_removal_and_expands_cleanly() {
 
     let temp = tempfile::tempdir().unwrap();
     let store = HistoryStore::new(temp.path(), "conv-sr07", Vec::new());
-    let entry = tars_context::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite)
+    let entry = crate::compact::commit_rewrite(&store, &mut context, micro_plan.rewrite)
         .expect("commit_rewrite must validate non-empty inserted_ids and apply cleanly");
 
     // Both stale reminders were removed from the live Context.
@@ -1912,9 +1855,8 @@ fn sr07_full_compact_and_trim_frame_do_not_protect_stale_system_reminders() {
 
     // Temporary trim_frame drops stale `tars:system-reminder` in the trimmed prefix.
     let est_before = segment::blocks_estimate(&blocks);
-    let outcome =
-        tars_context::compact::trim::trim_frame(&blocks, 600, Some(100), est_before, &protected)
-            .expect("trim_frame should trim oversized frame");
+    let outcome = crate::compact::trim::trim_frame(&blocks, 600, Some(100), est_before, &protected)
+        .expect("trim_frame should trim oversized frame");
     assert!(outcome.trimmed);
     assert!(
         !outcome

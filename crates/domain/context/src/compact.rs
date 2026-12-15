@@ -53,3 +53,6 @@ pub fn now_ms() -> u64 {
 pub fn new_record_id() -> String {
     uuid::Uuid::now_v7().hyphenated().to_string()
 }
+
+#[cfg(test)]
+mod tests;

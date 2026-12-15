@@ -3,16 +3,14 @@
 
 use super::partial::{assistant, plan, runtime, user};
 use super::{big_block, tool_change};
+use crate::compact::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
+use crate::compact::segment;
+use crate::prelude::{BASE_HOST_CONTRACT, PRELUDE_BASE_SOURCE, PRELUDE_ENV_SOURCE};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, ToolCallPayload,
     ToolOutput, ToolOutputMeta, ToolResultPayload, ToolResultStatus,
 };
 use tars_catalog::skills::{SKILL_SOURCE, parse_standalone_skill_block};
-use tars_context::compact::expansion::{
-    BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation,
-};
-use tars_context::compact::segment;
-use tars_context::prelude::{BASE_HOST_CONTRACT, PRELUDE_BASE_SOURCE, PRELUDE_ENV_SOURCE};
 
 fn prelude_block(role: Role, source: &str, text: &str) -> ContextBlock {
     ContextBlock::new(

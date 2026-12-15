@@ -988,6 +988,85 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
 }
 
 #[test]
+fn test_be23_title_derivation_multiline_overlong_cjk_and_whitespace() {
+    use causa::kernel::Role;
+
+    let empty_record = StoredSessionSnapshot::new(
+        Uuid::now_v7().to_string(),
+        Uuid::now_v7().to_string(),
+        None,
+        definition(),
+        Context::new(),
+        None,
+        None,
+        1_000,
+    )
+    .unwrap();
+    let baseline = super::RecordMetadata::of(&empty_record);
+    let user_ctx = |text: &str| {
+        Context::from_blocks(vec![ContextBlock::new(
+            new_block_id(),
+            BlockContent::text(Role::User, text),
+            BlockMeta::from_source("user"),
+        )])
+        .unwrap()
+    };
+
+    // 1. Multiline with leading blank lines picks the first non-blank line.
+    let (multiline_title, _) = baseline.next(
+        &user_ctx("\n  \n  First actual line of prompt   \nSecond line"),
+        1_000,
+    );
+    assert_eq!(
+        multiline_title.as_deref(),
+        Some("First actual line of prompt")
+    );
+
+    // 2. Internal tabs and repeated spaces collapse cleanly.
+    let (collapsed_title, _) = baseline.next(
+        &user_ctx("   hello \t\t  world   this    is   a \t test   "),
+        1_000,
+    );
+    assert_eq!(
+        collapsed_title.as_deref(),
+        Some("hello world this is a test")
+    );
+
+    // 3. Overlong (>80 chars) multibyte CJK + ASCII truncates at exact 80-char boundary.
+    let cjk_part = "這是一段用來測試長度超過限制的多字節繁體中文文本，確保不會在字符邊界截斷。";
+    let ascii_part = "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let full_prompt = format!("{cjk_part}{ascii_part}");
+    assert!(full_prompt.chars().count() > 80);
+    let expected_80: String = full_prompt.chars().take(80).collect();
+    let (overlong_title, _) = baseline.next(&user_ctx(&full_prompt), 1_000);
+    assert_eq!(overlong_title.as_deref(), Some(expected_80.as_str()));
+
+    // 4. Whitespace-only user message yields None and marks title as settled.
+    let ws_ctx = user_ctx("   \t  \n  \r\n   ");
+    let (ws_title, _) = baseline.next(&ws_ctx, 1_000);
+    assert_eq!(ws_title, None);
+    let settled_none = StoredSessionSnapshot::new(
+        Uuid::now_v7().to_string(),
+        Uuid::now_v7().to_string(),
+        Some(1),
+        definition(),
+        ws_ctx,
+        None,
+        None,
+        1_000,
+    )
+    .unwrap();
+    let meta_settled_none = super::RecordMetadata::of(&settled_none);
+    assert!(meta_settled_none.title_settled);
+    assert_eq!(
+        meta_settled_none
+            .next(&user_ctx("Later real prompt"), 2_000)
+            .0,
+        None
+    );
+}
+
+#[test]
 fn sqlite_schema_has_expected_tables_wal_pragmas_and_rejects_future_user_version() {
     let folder = tempfile::tempdir().unwrap();
     let store = SessionStore::new(folder.path().into());

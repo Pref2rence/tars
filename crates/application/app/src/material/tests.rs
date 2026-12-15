@@ -602,3 +602,137 @@ fn mm05_sidecar_media_round_trip_and_counterexamples() {
     ));
     assert!(!missing_out.exists());
 }
+
+#[test]
+fn saved_materials_roundtrip_into_fresh_turn_engine() {
+    use tars_execution::session::{SessionConfig, SessionError, TurnEngine, WorkRef};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("materials.json");
+    let initial = Context::from_blocks(vec![
+        ContextBlock::text(new_block_id(), causa::kernel::Role::User, "hello"),
+        ContextBlock::text(new_block_id(), causa::kernel::Role::Assistant, "world"),
+    ])
+    .unwrap();
+    save(&path, &initial).unwrap();
+    let restored = load(&path).unwrap();
+    assert_eq!(restored.blocks(), initial.blocks());
+
+    let mut rebuilt = TurnEngine::new(
+        "conversation".into(),
+        restored,
+        |_, _| async {
+            Err(Box::new(std::io::Error::other("not assembled"))
+                as Box<dyn std::error::Error + Send + Sync>)
+        },
+        SessionConfig {
+            retained_work_capacity: 1,
+            work_timeout: None,
+        },
+    );
+    assert_eq!(
+        rebuilt.with_context(|c| c.blocks().to_vec()).unwrap(),
+        initial.blocks()
+    );
+    let old_work = WorkRef {
+        conversation_id: "conversation".into(),
+        turn_id: causa::kernel::TurnId::new("prior-turn"),
+    };
+    assert!(matches!(
+        rebuilt.handle().observe(&old_work),
+        Err(SessionError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn mc05_micro_compacted_saved_record_export_materials_detaches_references() {
+    use tars_context::compact::{HistoryTrigger, PlannedReplacement, Rewrite, RewriteKind};
+    use tars_store_sqlite::history::HistoryStore;
+    use tars_store_sqlite::legacy::SavedSessionRecord;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conv_id = uuid::Uuid::now_v7().to_string();
+    let store = HistoryStore::new(dir.path(), &conv_id, Vec::new());
+
+    let call_id = new_block_id();
+    let call_blk = ContextBlock::new(
+        call_id,
+        BlockContent::ToolCall(causa::kernel::ToolCallPayload::new(
+            "read_file",
+            serde_json::json!({"path": "src/lib.rs"}),
+        )),
+        BlockMeta::default(),
+    );
+    let orig_res = ContextBlock::new(
+        new_block_id(),
+        BlockContent::ToolResult(causa::kernel::ToolResultPayload::new(
+            call_id,
+            causa::kernel::ToolResultStatus::Succeeded,
+            causa::kernel::ToolOutput::new(serde_json::json!({"text": "x".repeat(9_000)})),
+        )),
+        BlockMeta::default(),
+    );
+    let mut context = Context::from_blocks(vec![call_blk, orig_res.clone()]).unwrap();
+
+    let rec_id = tars_context::compact::new_record_id();
+    let mut stub_out = causa::kernel::ToolOutput::new(serde_json::json!("[cleared]"));
+    stub_out.truncation = causa::kernel::Truncation::Middle;
+    stub_out.artifact = Some(causa::kernel::ArtifactRef::new(
+        format!("{rec_id}/{}", orig_res.id().0),
+        9_000,
+        causa::kernel::ArtifactKind::FullOutput,
+        true,
+    ));
+    let stub_res = ContextBlock::new(
+        new_block_id(),
+        BlockContent::ToolResult(causa::kernel::ToolResultPayload::new(
+            call_id,
+            causa::kernel::ToolResultStatus::Succeeded,
+            stub_out,
+        )),
+        BlockMeta::default(),
+    );
+    tars_context::compact::commit_rewrite(
+        &store,
+        &mut context,
+        Rewrite {
+            record_id: rec_id,
+            trigger: HistoryTrigger::Auto,
+            kind: RewriteKind::MicroCompact,
+            estimate_before: 3_000,
+            estimate_after: 100,
+            replacements: vec![PlannedReplacement {
+                range: 1..2,
+                with: vec![stub_res],
+            }],
+        },
+    )
+    .unwrap();
+
+    let saved_record = SavedSessionRecord::new_with_compaction(
+        conv_id,
+        uuid::Uuid::now_v7().to_string(),
+        None,
+        record_definition(),
+        context.clone(),
+        None,
+        None,
+        None,
+        store.entries(),
+        None,
+        None,
+        1_000,
+    )
+    .expect("SavedSessionRecord validates micro-compacted references");
+    let exported_src = dir.path().join("session.json");
+    let exported_out = dir.path().join("exported.json");
+    std::fs::write(&exported_src, serde_json::to_vec(&saved_record).unwrap()).unwrap();
+    let detached = load_session_materials(&exported_src).unwrap();
+    save_new(&exported_out, &detached).unwrap();
+    let imported = load(&exported_out).unwrap();
+    let BlockContent::ToolResult(res) = imported.blocks()[1].content() else {
+        panic!("expected ToolResult");
+    };
+    assert!(res.output.artifact.is_none());
+    assert!(res.notes.iter().any(|note| note.0 == DETACHED_HISTORY_NOTE));
+}

@@ -3,14 +3,14 @@
 
 use super::partial::{assistant, brief, call, ids, result, system, user};
 use super::{big_block, tool_change};
+use crate::compact::sealed;
+use crate::compact::segment;
+use crate::compact::trim::trim_frame;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, ContextBlock, Role, SealedPart, TextPayload,
     ToolChange, current_tools,
 };
 use std::collections::HashSet;
-use tars_context::compact::sealed;
-use tars_context::compact::segment;
-use tars_context::compact::trim::trim_frame;
 
 fn sealed_part(thought: &str) -> ContentPart {
     ContentPart::Sealed(SealedPart::new(
@@ -348,7 +348,7 @@ fn prelude_block(role: Role, source: &str, text: &str) -> ContextBlock {
 
 #[test]
 fn test_si04_trim_frame_protects_latest_prelude_updates_and_preserves_be27() {
-    use tars_context::prelude::{
+    use crate::prelude::{
         BASE_HOST_CONTRACT, DynamicSection, PRELUDE_BASE_SOURCE, PRELUDE_ENV_SOURCE,
         PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE,
     };
@@ -484,7 +484,7 @@ fn test_si04_trim_frame_protects_latest_prelude_updates_and_preserves_be27() {
 
 #[test]
 fn test_si04_be27_rejects_middle_system_after_prelude_or_without_dynamic_prefix() {
-    use tars_context::prelude::{BASE_HOST_CONTRACT, PRELUDE_BASE_SOURCE};
+    use crate::prelude::{BASE_HOST_CONTRACT, PRELUDE_BASE_SOURCE};
 
     let base = prelude_block(Role::System, PRELUDE_BASE_SOURCE, BASE_HOST_CONTRACT);
     let u0 = big_block(600);
@@ -503,7 +503,7 @@ fn test_si04_be27_rejects_middle_system_after_prelude_or_without_dynamic_prefix(
 
 #[test]
 fn oversize_max_tokens_does_not_saturate_window_or_trigger_spurious_trim() {
-    use tars_context::compact::trim::{exceeds_window, reserved_output_tokens};
+    use crate::compact::trim::{exceeds_window, reserved_output_tokens};
 
     // Narrowed window (64K) with large model output ceiling (384K) must clamp
     // output reservation instead of saturating available input to zero.

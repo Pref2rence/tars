@@ -155,3 +155,57 @@ async fn a_failed_probe_binds_an_unavailable_session_and_rejects_every_call() {
         .await
         .unwrap();
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn command_status_is_none_without_the_tool_and_reports_the_probe_with_it() {
+    use tars_kernel::definition::WorkspaceTool;
+
+    let host = SessionHost::new(None);
+    let mut plain_def = definition();
+    plain_def.credential = CredentialRef::Environment("PATH".into());
+    let plain = host
+        .create(PreparedCreate::transient(plain_def, Context::default()))
+        .await
+        .unwrap();
+    assert!(plain.command_status().is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let mut cmd_def = definition();
+    cmd_def.credential = CredentialRef::Environment("PATH".into());
+    cmd_def.workspace_root = Some(root);
+    cmd_def.tools = vec![WorkspaceTool::RunCommand];
+    let with_command = host
+        .create(PreparedCreate::transient(cmd_def, Context::default()))
+        .await
+        .unwrap();
+    let status = with_command
+        .command_status()
+        .expect("a command tool has a probed sandbox");
+    assert!(status.is_available());
+    let expected_prefix = if cfg!(target_os = "macos") {
+        "seatbelt: "
+    } else {
+        "bwrap: "
+    };
+    assert!(
+        status.to_string().starts_with(&format!(
+            "{expected_prefix}file read full; file write full; network full;"
+        )),
+        "{status}"
+    );
+    assert!(
+        status.brief().starts_with(expected_prefix),
+        "{}",
+        status.brief()
+    );
+
+    host.close(&plain.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+    host.close(&with_command.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
+    assert!(with_command.command_status().is_none());
+}

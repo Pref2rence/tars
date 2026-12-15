@@ -3,20 +3,18 @@
 
 use super::partial::{assistant, plan, runtime, user};
 use super::{big_block, tool_change};
-use causa::kernel::{
-    BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, current_tools,
-};
-use std::collections::BTreeSet;
-use tars_context::compact::expansion::{
-    BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation,
-};
-use tars_context::compact::segment;
-use tars_context::prelude::{
+use crate::compact::expansion::{BlockStatus, ExpansionCursor, ExpansionStep, expand_conversation};
+use crate::compact::segment;
+use crate::prelude::{
     BASE_HOST_CONTRACT, DynamicSection, PRELUDE_BASE_SOURCE, PRELUDE_DYNAMIC_CUSTOM_SOURCE,
     PRELUDE_ENV_SOURCE, PRELUDE_SKILLS_SOURCE, PRELUDE_STATIC_CUSTOM_SOURCE,
     PRELUDE_USER_INSTRUCTIONS_SOURCE, PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE, PreludeBudgetConfig,
     PreludeDefinition, PreludeRuntimeState, effective_section_contents, evaluate_dynamic_updates,
 };
+use causa::kernel::{
+    BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, current_tools,
+};
+use std::collections::BTreeSet;
 
 fn prelude_block(role: Role, source: &str, text: &str) -> ContextBlock {
     ContextBlock::new(
