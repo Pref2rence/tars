@@ -4,13 +4,11 @@ use causa::kernel::BlockId;
 #[cfg(test)]
 use causa::runtime::new_block_id;
 use std::path::PathBuf;
-use tars_app::{
-    application::{
-        AutoRepairEligibility, RepairInspection, RepairMode, RepairPlan, RepairWarningKind,
-        RepairWriteWarning, UnpairedDeclarationPreview,
-    },
-    session::WorkRef,
+use tars_app::application::{
+    AutoRepairEligibility, RepairInspection, RepairMode, RepairPlan, RepairWarningKind,
+    RepairWriteWarning, UnpairedDeclarationPreview,
 };
+use tars_execution::session::WorkRef;
 
 #[derive(Clone, Debug)]
 pub(crate) struct PendingRepairSubmit {

@@ -2,24 +2,24 @@
 
 use crate::application::host::HostInner;
 use crate::assembly::{AssembledSession, AssemblyError, SessionResources, assemble};
-use crate::compact::HistoryRecordEntry;
-use crate::compact::estimate::PromptUsageAnchor;
-use crate::definition::{SessionDefinition, SessionModelOverride};
-use crate::events::{BackgroundTaskRegistry, InboxDrainHandle};
-use crate::mcp::{McpRuntime, ScopedMcpRuntime};
-use crate::media::MediaVault;
-use crate::permission::{
-    ApprovalOrigin, ApprovalsHub, CommandRuleSet, PermissionHub, WorkspaceRulesBackend,
-};
-use crate::policy::PermissionMode;
-use crate::session::ConversationId;
-use crate::skills::SkillRegistry;
-use crate::tools::BackgroundShellRegistry;
-use crate::usage::SessionUsage;
 use causa::kernel::{Context, Tool};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use tars_catalog::skills::SkillRegistry;
+use tars_context::compact::HistoryRecordEntry;
+use tars_context::compact::estimate::PromptUsageAnchor;
+use tars_context::media::MediaVault;
+use tars_execution::events::{BackgroundTaskRegistry, InboxDrainHandle};
+use tars_execution::session::ConversationId;
+use tars_execution::usage::SessionUsage;
+use tars_extensions::mcp::{McpRuntime, ScopedMcpRuntime};
+use tars_governance::{
+    ApprovalOrigin, ApprovalsHub, CommandRuleSet, PermissionHub, WorkspaceRulesBackend,
+};
+use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
+use tars_kernel::policy::PermissionMode;
+use tars_tools::BackgroundShellRegistry;
 
 /// Unified parameter bundle for assembling either the root entry agent or a child agent.
 pub(in crate::application) struct AgentAssemblyParams<'a> {

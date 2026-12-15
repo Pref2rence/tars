@@ -40,6 +40,8 @@ uuid.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+base64.workspace = true
+causa = { workspace = true, features = ["extensions"] }
 tars-sandbox = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }

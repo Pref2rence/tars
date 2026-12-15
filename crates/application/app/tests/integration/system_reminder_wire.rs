@@ -12,11 +12,11 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use tars_app::application::{PreparedCreate, SessionHost, text_input};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use tars_app::is_system_reminder_source;
-use tars_app::permission::PermissionMode;
-use tars_app::prelude::PreludeDefinition;
-use tars_app::session::{SubmitRequest, WorkState};
+use tars_context::prelude::PreludeDefinition;
+use tars_execution::session::{SubmitRequest, WorkState};
+use tars_governance::PermissionMode;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
+use tars_kernel::sources::is_system_reminder_source;
 
 const PROTOCOLS: [(&str, Provider); 3] = [
     ("openai-chat", Provider::OpenAiChat),

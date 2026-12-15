@@ -15,16 +15,14 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tars_app::{
-    application::{ClosePolicy, SpawnAgentRequest},
-    definition::ChildNarrowingRequest,
-    events::{AgentInteraction, OnParentComplete},
-    permission::{
-        ApprovalDecision, ApprovalOrigin, ApprovalSubject, ClarificationDecision,
-        ClarificationOption, ClarificationQuestion, PermissionMode, WriteAction,
-    },
-    session::WorkRef,
+use tars_app::application::{ClosePolicy, SpawnAgentRequest};
+use tars_execution::events::{AgentInteraction, OnParentComplete};
+use tars_execution::session::WorkRef;
+use tars_governance::{
+    ApprovalDecision, ApprovalOrigin, ApprovalSubject, ClarificationDecision, ClarificationOption,
+    ClarificationQuestion, PermissionMode, WriteAction,
 };
+use tars_kernel::definition::ChildNarrowingRequest;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,

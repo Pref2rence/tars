@@ -346,7 +346,7 @@ if (data && !data.isNil()) {
     "";
 }
 "#;
-    let max_b64_bytes = (tars_app::media::MAX_IMAGE_BYTES + 1).div_ceil(3) * 4 + 64;
+    let max_b64_bytes = (tars_context::media::MAX_IMAGE_BYTES + 1).div_ceil(3) * 4 + 64;
     let stdout = run_clipboard_command_with_timeout(
         "osascript",
         &["-l", "JavaScript", "-e", JXA_SCRIPT],
@@ -359,7 +359,7 @@ if (data && !data.isNil()) {
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let decoded = decode_base64(trimmed, tars_app::media::MAX_IMAGE_BYTES)?;
+    let decoded = decode_base64(trimmed, tars_context::media::MAX_IMAGE_BYTES)?;
     if decoded.is_empty() {
         Ok(None)
     } else {
@@ -369,7 +369,7 @@ if (data && !data.isNil()) {
 
 #[cfg(target_os = "linux")]
 fn read_linux_clipboard_image() -> ClipboardImageResult {
-    let max_bytes = tars_app::media::MAX_IMAGE_BYTES + 1;
+    let max_bytes = tars_context::media::MAX_IMAGE_BYTES + 1;
     let wl_res = run_clipboard_command_with_timeout(
         "wl-paste",
         &["--no-newline", "--type", "image/png"],

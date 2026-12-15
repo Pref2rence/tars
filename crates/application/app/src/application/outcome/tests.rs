@@ -1,6 +1,4 @@
 use super::*;
-use crate::definition::DefinitionError;
-use crate::workspace::WorkspaceError;
 use async_trait::async_trait;
 use causa::kernel::{
     ArtifactStore, BlockContent, BlockId, BlockMeta, CallControl, Context, ContextBlock,
@@ -14,6 +12,8 @@ use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnLimits, TurnRunOptio
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tars_kernel::definition::DefinitionError;
+use tars_tools::workspace::WorkspaceError;
 use tokio_util::sync::CancellationToken;
 
 struct ScriptedGateway {

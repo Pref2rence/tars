@@ -1,14 +1,14 @@
 use super::super::saving;
 use super::super::types::*;
 use super::ManagedSession;
-use crate::permission::PermissionMode;
+use tars_governance::PermissionMode;
 
 impl ManagedSession {
     /// Snapshot of the instance's MCP servers, in definition order.
     ///
     /// Returns an empty list for instances without an MCP runtime and for an
     /// instance whose session is already closed.
-    pub fn mcp_status(&self) -> Vec<crate::McpServerStatus> {
+    pub fn mcp_status(&self) -> Vec<tars_extensions::mcp::McpServerStatus> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| {
@@ -20,11 +20,11 @@ impl ManagedSession {
     }
 
     /// Reconnect one configured or trusted workspace MCP server in this open session
-    /// without mutating the persisted [`crate::definition::SessionDefinition`].
+    /// without mutating the persisted [`tars_kernel::definition::SessionDefinition`].
     pub async fn reconnect_mcp(
         &self,
         server_id: &str,
-    ) -> Result<crate::McpServerStatus, ApplicationError> {
+    ) -> Result<tars_extensions::mcp::McpServerStatus, ApplicationError> {
         let (mcp, workspace_root) = {
             let state = self.entry.lock();
             if state.lifecycle == Lifecycle::Closed {
@@ -61,12 +61,12 @@ impl ManagedSession {
     }
 
     /// Enable or disable one MCP server for the remainder of this open session
-    /// without mutating the persisted [`crate::definition::SessionDefinition`].
+    /// without mutating the persisted [`tars_kernel::definition::SessionDefinition`].
     pub async fn set_mcp_enabled(
         &self,
         server_id: &str,
         enabled: bool,
-    ) -> Result<crate::McpServerStatus, ApplicationError> {
+    ) -> Result<tars_extensions::mcp::McpServerStatus, ApplicationError> {
         let (mcp, workspace_root) = {
             let state = self.entry.lock();
             if state.lifecycle == Lifecycle::Closed {
@@ -107,7 +107,7 @@ impl ManagedSession {
     /// Returns `None` for instances without the command tool, for an instance
     /// whose session is already closed, and for test fixtures. The status is
     /// frozen at assembly; it does not change while the instance stays open.
-    pub fn command_status(&self) -> Option<crate::sandbox::SandboxStatus> {
+    pub fn command_status(&self) -> Option<tars_sandbox::SandboxStatus> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.command_status()))
@@ -174,7 +174,7 @@ impl ManagedSession {
     /// At most one receiver is connected at any time; calling this again replaces
     /// any previously connected receiver. For instances assembled without permission
     /// state (such as test fixtures), this returns an immediately closed receiver.
-    pub fn connect_approvals(&self) -> crate::permission::ApprovalReceiver {
+    pub fn connect_approvals(&self) -> tars_governance::ApprovalReceiver {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.connect_approvals()))
@@ -190,7 +190,7 @@ impl ManagedSession {
     /// At most one receiver is connected at any time; calling this again replaces
     /// any previously connected receiver. For instances assembled without permission
     /// state (such as test fixtures), this returns an immediately closed receiver.
-    pub fn connect_clarifications(&self) -> crate::permission::ClarificationReceiver {
+    pub fn connect_clarifications(&self) -> tars_governance::ClarificationReceiver {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| {
@@ -224,12 +224,14 @@ impl ManagedSession {
     }
 
     /// Pending workspace `.tars/mcp.json` trust prompt captured when this session opened, if any.
-    pub fn pending_workspace_mcp_trust(&self) -> Option<crate::WorkspaceMcpTrustPrompt> {
+    pub fn pending_workspace_mcp_trust(
+        &self,
+    ) -> Option<tars_extensions::mcp::WorkspaceMcpTrustPrompt> {
         self.entry.lock().pending_workspace_mcp_prompt.clone()
     }
 
-    /// Point-in-time snapshot of the currently active trusted [`crate::agents::AgentRegistry`].
-    pub fn agent_registry_snapshot(&self) -> crate::agents::AgentRegistry {
+    /// Point-in-time snapshot of the currently active trusted [`tars_catalog::agents::AgentRegistry`].
+    pub fn agent_registry_snapshot(&self) -> tars_catalog::agents::AgentRegistry {
         self.entry
             .agent_registry
             .read()
@@ -238,7 +240,7 @@ impl ManagedSession {
     }
 
     /// Snapshot of the currently active three-layer command permission rules.
-    pub fn command_rules_snapshot(&self) -> crate::permission::CommandRuleSet {
+    pub fn command_rules_snapshot(&self) -> tars_governance::CommandRuleSet {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.command_rules()))
@@ -344,7 +346,7 @@ impl ManagedSession {
         let activated = snapshot
             .rules
             .iter()
-            .filter(|rule| rule.decision == crate::permission::RuleDecision::Allow)
+            .filter(|rule| rule.decision == tars_governance::RuleDecision::Allow)
             .count();
         self.entry
             .with_root_unit(|unit| {
@@ -366,7 +368,7 @@ impl ManagedSession {
 
     /// Trust the workspace `.tars/agents/*.md` snapshot captured when this session opened,
     /// write its manifest to the Store trust copy, and activate its presets in the live
-    /// [`crate::agents::AgentRegistry`].
+    /// [`tars_catalog::agents::AgentRegistry`].
     ///
     /// Never re-reads `.tars/agents/*.md` from disk, avoiding TOCTOU races.
     /// Returns the number of newly activated workspace agent presets, or
@@ -421,14 +423,14 @@ impl ManagedSession {
         let def = state.definition.clone().expect("published definition");
         state.trusted_workspace_agents = snapshot.presets;
         let next_registry = if def.prelude.agents_enabled {
-            crate::agents::AgentDiscovery::discover(
+            tars_catalog::agents::AgentDiscovery::discover(
                 def.prelude.config_dir.as_deref(),
                 &def.prelude.agent_dirs,
                 &state.trusted_workspace_agents,
             )
             .registry
         } else {
-            crate::agents::AgentRegistry::new()
+            tars_catalog::agents::AgentRegistry::new()
         };
         *self
             .entry
@@ -450,7 +452,7 @@ impl ManagedSession {
     pub async fn trust_workspace_mcp(
         &self,
         accept: bool,
-    ) -> Result<Vec<crate::McpServerStatus>, ApplicationError> {
+    ) -> Result<Vec<tars_extensions::mcp::McpServerStatus>, ApplicationError> {
         let (store, io, snapshot, mcp) = {
             let mut state = self.entry.lock();
             if state.lifecycle == Lifecycle::Closed {

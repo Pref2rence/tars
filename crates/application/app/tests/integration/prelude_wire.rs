@@ -10,16 +10,16 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use tars_app::application::{PreparedCreate, SessionHost, text_input};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use tars_app::permission::PermissionMode;
-use tars_app::prelude::{
+use tars_context::prelude::{
     BASE_HOST_CONTRACT, DynamicCustomSlot, DynamicSection, PRELUDE_AGENTS_SOURCE,
     PRELUDE_BASE_SOURCE, PRELUDE_DYNAMIC_CUSTOM_SOURCE, PRELUDE_ENV_SOURCE, PRELUDE_SKILLS_SOURCE,
     PRELUDE_STATIC_CUSTOM_SOURCE, PRELUDE_USER_INSTRUCTIONS_SOURCE,
     PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE, PreludeDefinition, PreludeDiagnosticKind,
     StaticCustomSlot, has_prelude,
 };
-use tars_app::session::{SessionError, SubmitRequest, WorkState};
+use tars_execution::session::{SessionError, SubmitRequest, WorkState};
+use tars_governance::PermissionMode;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
 
 const PROTOCOLS: [(&str, Provider); 3] = [
     ("openai-chat", Provider::OpenAiChat),
@@ -354,7 +354,7 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
         b.meta()
             .source
             .as_deref()
-            .is_some_and(tars_app::prelude::is_prelude_update_source)
+            .is_some_and(tars_context::prelude::is_prelude_update_source)
     }));
 
     // Turn 3: modify AGENTS.md & dynamic_context_file -> 2 update blocks right before user input
@@ -478,7 +478,7 @@ async fn test_si03_dynamic_tail_append_reopen_readonly_open_and_request_key_idem
     assert!(text_of(&added_t9[0]).contains("permission_mode: workspace-access"));
     assert_eq!(
         added_t9[2].meta().source.as_deref(),
-        Some(tars_app::SYSTEM_REMINDER_SOURCE)
+        Some(tars_kernel::sources::SYSTEM_REMINDER_SOURCE)
     );
     assert!(
         text_of(&added_t9[2]).contains("[permission-mode]")
@@ -679,7 +679,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
         b.meta()
             .source
             .as_deref()
-            .is_some_and(tars_app::prelude::is_prelude_update_source)
+            .is_some_and(tars_context::prelude::is_prelude_update_source)
     }));
 
     // Turn 3 with unchanged state must append 0 prelude update blocks (only the
@@ -709,7 +709,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
             b.meta()
                 .source
                 .as_deref()
-                .is_some_and(tars_app::prelude::is_prelude_update_source)
+                .is_some_and(tars_context::prelude::is_prelude_update_source)
         }),
         "Turn 3 with unchanged state must append 0 prelude update blocks"
     );
@@ -720,7 +720,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
                 b.meta()
                     .source
                     .as_deref()
-                    .is_some_and(tars_app::is_system_reminder_source)
+                    .is_some_and(tars_kernel::sources::is_system_reminder_source)
             })
             .count(),
         1,
@@ -752,7 +752,7 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
         .unwrap();
     assert_eq!(
         expanded.blocks[ws_v1_pos].status,
-        tars_app::compact::BlockStatus::Original
+        tars_context::compact::BlockStatus::Original
     );
     let upd_pos = expanded
         .blocks
@@ -761,6 +761,6 @@ async fn test_si04_e2e_compaction_folds_dynamic_updates_preserving_static_cache_
         .unwrap();
     assert_eq!(
         expanded.blocks[upd_pos].status,
-        tars_app::compact::BlockStatus::Summarized(outcome.record.record_id)
+        tars_context::compact::BlockStatus::Summarized(outcome.record.record_id)
     );
 }

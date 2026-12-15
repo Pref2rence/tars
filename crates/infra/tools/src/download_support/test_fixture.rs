@@ -43,15 +43,6 @@ impl Reply {
             body: Vec::new(),
         }
     }
-
-    pub(crate) fn not_found() -> Self {
-        Self {
-            status: "404 Not Found",
-            headers: Vec::new(),
-            content_length: Some(0),
-            body: Vec::new(),
-        }
-    }
 }
 
 /// Request handler: the raw request head and the fixture's address.

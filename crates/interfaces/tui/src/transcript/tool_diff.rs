@@ -254,7 +254,7 @@ fn short_media_reference(raw: &str) -> String {
     if clean.starts_with("data:") {
         return "data:<redacted>".to_owned();
     }
-    if let Some(hex) = raw.strip_prefix(tars_app::media::MEDIA_REF_PREFIX) {
+    if let Some(hex) = raw.strip_prefix(tars_context::media::MEDIA_REF_PREFIX) {
         let clean_hex = display_single_line(hex);
         return format!("media:sha256:{}", truncate_chars(&clean_hex, 12));
     }

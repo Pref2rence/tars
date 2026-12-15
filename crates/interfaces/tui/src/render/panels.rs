@@ -96,16 +96,16 @@ pub(super) fn commands_popup(
         match &item.kind {
             SlashCommandKind::Builtin(_) => format!("/{}", item.name),
             SlashCommandKind::Custom { .. } => {
-                let escaped_name = tars_app::permission::escape_untrusted_text(&item.name);
+                let escaped_name = tars_governance::escape_untrusted_text(&item.name);
                 let hint = item
                     .argument_hint
                     .as_deref()
-                    .map(|h| format!(" {}", tars_app::permission::escape_untrusted_text(h)))
+                    .map(|h| format!(" {}", tars_governance::escape_untrusted_text(h)))
                     .unwrap_or_default();
                 format!("/{escaped_name}{hint}")
             }
             SlashCommandKind::Skill { .. } => {
-                let escaped_name = tars_app::permission::escape_untrusted_text(&item.name);
+                let escaped_name = tars_governance::escape_untrusted_text(&item.name);
                 format!("/{escaped_name}")
             }
         }
@@ -128,13 +128,13 @@ pub(super) fn commands_popup(
                 SlashCommandKind::Builtin(_) => item.description.clone().unwrap_or_default(),
                 SlashCommandKind::Custom { scope, .. } => {
                     let scope_tag = match scope {
-                        tars_app::commands::CommandScope::User => "[user]",
-                        tars_app::commands::CommandScope::Workspace => "[workspace]",
+                        tars_catalog::commands::CommandScope::User => "[user]",
+                        tars_catalog::commands::CommandScope::Workspace => "[workspace]",
                     };
                     let desc = item
                         .description
                         .as_deref()
-                        .map(tars_app::permission::escape_untrusted_text)
+                        .map(tars_governance::escape_untrusted_text)
                         .unwrap_or_default();
                     if desc.is_empty() {
                         scope_tag.to_owned()
@@ -146,7 +146,7 @@ pub(super) fn commands_popup(
                     let desc = item
                         .description
                         .as_deref()
-                        .map(tars_app::permission::escape_untrusted_text)
+                        .map(tars_governance::escape_untrusted_text)
                         .unwrap_or_default();
                     if desc.is_empty() {
                         "[skill]".to_owned()
@@ -383,7 +383,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                             None => agent.agent_id == e.id(),
                             Some(id) => *id == agent.agent_id,
                         });
-                        let escaped_name = tars_app::permission::escape_untrusted_text(&agent.name);
+                        let escaped_name = tars_governance::escape_untrusted_text(&agent.name);
                         let name_label = if is_entry && agent.name == "main" {
                             "main (entry)".to_owned()
                         } else if is_entry {
@@ -397,7 +397,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                             .map(|preset| {
                                 format!(
                                     " · preset {}",
-                                    tars_app::permission::escape_untrusted_text(preset)
+                                    tars_governance::escape_untrusted_text(preset)
                                 )
                             })
                             .unwrap_or_default();
@@ -625,7 +625,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             };
             let short_id = entry.id().get(..8).unwrap_or(entry.id());
             let model = display_single_line(entry.model());
-            let time_str = tars_app::format_timestamp_utc(entry.updated_at_ms());
+            let time_str = tars_kernel::time::format_timestamp_utc(entry.updated_at_ms());
             let ws_label = entry.effective_workspace_root().map_or_else(
                 || "(no workspace)".to_owned(),
                 |ws| crate::text::format_workspace_label(&ws, 36),
@@ -634,7 +634,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 Some(title) => (
                     format!(
                         "{}  ·  {short_id}  ·  {time_str}",
-                        tars_app::permission::escape_untrusted_text(&title)
+                        tars_governance::escape_untrusted_text(&title)
                     ),
                     format!("{model}  ·  {ws_label}{waiting}"),
                 ),

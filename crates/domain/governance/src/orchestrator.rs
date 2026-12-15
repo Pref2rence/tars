@@ -728,4 +728,6 @@ pub async fn wait_for_control_stop(control: &CallControl) {
 }
 
 #[cfg(test)]
+mod suite_tests;
+#[cfg(test)]
 mod tests;

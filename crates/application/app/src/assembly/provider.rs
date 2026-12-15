@@ -9,20 +9,21 @@ use super::model_slot::RuntimeModelSlot;
 use super::preparer::{CompactionPreparer, ReminderPreparer, TransientTrimPreparer};
 pub(super) use super::resources::SessionResources;
 use super::workspace_binding::{BoundWorkspaceTools, bind_workspace_tools};
-use crate::compact::estimate::UsageTracker;
-use crate::compact::{CompactionRuntime, ProtectedInputs};
-use crate::definition::{SessionDefinition, SessionDefinitionRuntimeExt};
-use crate::session::TurnEngine;
+use crate::assembly::SessionDefinitionRuntimeExt;
 use causa::kernel::{Context, ToolBatchProcessor};
 use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnRunner};
 use std::sync::Arc;
+use tars_context::compact::estimate::UsageTracker;
+use tars_context::compact::{CompactionRuntime, ProtectedInputs};
+use tars_execution::session::TurnEngine;
+use tars_kernel::definition::SessionDefinition;
 use tars_kernel::ids::ConversationId;
 
 /// Assembled single-agent turn engine paired with its runtime resources, permission hub, and model slot.
 pub(crate) struct AssembledSession {
     pub(crate) engine: TurnEngine,
     pub(crate) resources: AssembledAgentResources,
-    pub(crate) permissions: Arc<crate::permission::PermissionHub>,
+    pub(crate) permissions: Arc<tars_governance::PermissionHub>,
     pub(crate) runtime_model_slot: Arc<RuntimeModelSlot>,
 }
 
@@ -31,8 +32,8 @@ pub(crate) fn assemble(
     conversation_id: ConversationId,
     context: Context,
     resources: SessionResources,
-    current_mode: crate::policy::PermissionMode,
-    mcp: Option<Arc<crate::mcp::McpRuntime>>,
+    current_mode: tars_kernel::policy::PermissionMode,
+    mcp: Option<Arc<tars_extensions::mcp::McpRuntime>>,
     allow_unavailable_command: bool,
 ) -> Result<AssembledSession, AssemblyError> {
     let SessionResources {
@@ -109,16 +110,16 @@ pub(crate) fn assemble(
     // counting layers still wrap the fixture.
     // Compaction summary gateway deliberately omits the MediaResolver so
     // images remain deterministic text placeholders and are never re-uploaded.
-    let initial_context_bytes = crate::compact::estimate::context_bytes(&context);
-    let restored_anchor = crate::compact::resolve_persisted_anchor(
+    let initial_context_bytes = tars_context::compact::estimate::context_bytes(&context);
+    let restored_anchor = crate::assembly::resolve_persisted_anchor(
         initial_context_bytes,
         initial_prompt_anchor,
         initial_usage.as_ref(),
         !history.is_empty(),
     );
     let usage_hub = Arc::new(match initial_usage {
-        Some(usage) => crate::usage::UsageHub::from_session_usage(usage),
-        None => crate::usage::UsageHub::new(),
+        Some(usage) => tars_execution::usage::UsageHub::from_session_usage(usage),
+        None => tars_execution::usage::UsageHub::new(),
     });
     let preview_reset_slot: Arc<std::sync::Mutex<Option<super::StreamRetryHook>>> =
         Arc::new(std::sync::Mutex::new(None));
@@ -159,13 +160,14 @@ pub(crate) fn assemble(
         .then_some(storage_for_history.as_deref())
         .flatten()
         .map(|store_root| {
-            let history_store: Arc<dyn tars_context::ports::HistoryArchiveRepository> =
-                Arc::new(crate::store::history::HistoryStore::new_strict_for_agent(
+            let history_store: Arc<dyn tars_context::ports::HistoryArchiveRepository> = Arc::new(
+                tars_store_sqlite::history::HistoryStore::new_strict_for_agent(
                     store_root,
                     conversation_id.as_str(),
                     &effective_agent_id,
                     history,
-                ));
+                ),
+            );
             CompactionRuntime::with_history(
                 &effective_definition,
                 history_store,
@@ -176,7 +178,7 @@ pub(crate) fn assemble(
             )
         });
     if let Some(runtime) = &compaction {
-        runtime.attach_last_call_clock(Arc::new(crate::compact::UsageHubLastCallClock(
+        runtime.attach_last_call_clock(Arc::new(crate::assembly::UsageHubLastCallClock(
             usage_hub.clone(),
         )));
     }
@@ -198,27 +200,30 @@ pub(crate) fn assemble(
         #[cfg(test)]
         test_gateway_resolver,
     ));
-    let skill_registry = skill_registry
-        .unwrap_or_else(|| Arc::new(std::sync::RwLock::new(crate::skills::SkillRegistry::new())));
-    let loaded_skills = Arc::new(crate::skills::LoadedSkillsState::new());
+    let skill_registry = skill_registry.unwrap_or_else(|| {
+        Arc::new(std::sync::RwLock::new(
+            tars_catalog::skills::SkillRegistry::new(),
+        ))
+    });
+    let loaded_skills = Arc::new(tars_catalog::skills::LoadedSkillsState::new());
     loaded_skills.sync_from_context(context.blocks());
     let skills_enabled = definition.prelude.skills_enabled;
     let selected = definition.tools.clone();
     let has_persistent_compaction = compaction.is_some();
-    let readonly_workspace_tools: Vec<crate::definition::WorkspaceTool> = selected
+    let readonly_workspace_tools: Vec<tars_kernel::definition::WorkspaceTool> = selected
         .iter()
         .copied()
         .filter(|tool| {
             matches!(
                 tool,
-                crate::definition::WorkspaceTool::ListDirectory
-                    | crate::definition::WorkspaceTool::ReadFile
-                    | crate::definition::WorkspaceTool::SearchText
-                    | crate::definition::WorkspaceTool::FindFiles
+                tars_kernel::definition::WorkspaceTool::ListDirectory
+                    | tars_kernel::definition::WorkspaceTool::ReadFile
+                    | tars_kernel::definition::WorkspaceTool::SearchText
+                    | tars_kernel::definition::WorkspaceTool::FindFiles
             )
         })
         .collect();
-    let code_execution_bindings = crate::tools::code_execution::BuiltinBindings::from_session(
+    let code_execution_bindings = tars_extensions::code_execution::BuiltinBindings::from_session(
         &readonly_workspace_tools,
         has_persistent_compaction,
     );
@@ -256,13 +261,13 @@ pub(crate) fn assemble(
     let permissions = match shared_permissions {
         Some(existing) => existing,
         None => Arc::new(match shared_approvals {
-            Some(approvals) => crate::permission::PermissionHub::with_shared_approvals(
+            Some(approvals) => tars_governance::PermissionHub::with_shared_approvals(
                 current_mode,
                 command_rules,
                 workspace_rules_backend,
                 approvals,
             ),
-            None => crate::permission::PermissionHub::with_rules_and_backend(
+            None => tars_governance::PermissionHub::with_rules_and_backend(
                 current_mode,
                 command_rules,
                 workspace_rules_backend,
@@ -291,8 +296,11 @@ pub(crate) fn assemble(
     let loaded_skills_for_work = loaded_skills.clone();
     let permissions_for_work = permissions.clone();
     let mcp_for_work = scoped_mcp.or_else(|| {
-        mcp.as_ref()
-            .map(|rt| Arc::new(crate::mcp::ScopedMcpRuntime::unrestricted(rt.clone())))
+        mcp.as_ref().map(|rt| {
+            Arc::new(tars_extensions::mcp::ScopedMcpRuntime::unrestricted(
+                rt.clone(),
+            ))
+        })
     });
     let inbox_for_work = inbox;
     let approval_origin_slot = Arc::new(std::sync::Mutex::new(approval_origin));
@@ -304,7 +312,7 @@ pub(crate) fn assemble(
         .workspace_root
         .as_deref()
         .and_then(|root| {
-            crate::prelude::SubdirInstructionsProcessor::new(
+            tars_context::prelude::SubdirInstructionsProcessor::new(
                 root,
                 discovered_instruction_dirs.clone(),
             )
@@ -314,21 +322,23 @@ pub(crate) fn assemble(
         reasoning_effort_override.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(None)));
     let reasoning_effort_for_work = reasoning_effort_slot.clone();
     let model_slot_for_work = runtime_model_slot.clone();
-    let reminder_runtime = Arc::new(crate::reminder::ReminderRuntime::from_session_handles(
-        effective_initial_mode,
-        permissions.clone(),
-        definition.workspace_root.clone(),
-        discovered_instruction_dirs.clone(),
-        runtime_model_slot.clone(),
-        reasoning_effort_slot.clone(),
-        background_shells_for_reminder
-            .map(|shells| shells as Arc<dyn tars_context::ports::RunningShellsReader>),
-        background_tasks.map(|tasks| {
-            Arc::new(crate::reminder::ActiveTasksAdapter(tasks))
-                as Arc<dyn tars_context::ports::ActiveTasksReader>
-        }),
-        Some(effective_agent_id),
-    ));
+    let reminder_runtime = Arc::new(
+        tars_context::reminder::ReminderRuntime::from_session_handles(
+            effective_initial_mode,
+            permissions.clone(),
+            definition.workspace_root.clone(),
+            discovered_instruction_dirs.clone(),
+            runtime_model_slot.clone(),
+            reasoning_effort_slot.clone(),
+            background_shells_for_reminder
+                .map(|shells| shells as Arc<dyn tars_context::ports::RunningShellsReader>),
+            background_tasks.map(|tasks| {
+                Arc::new(crate::assembly::ActiveTasksAdapter(tasks))
+                    as Arc<dyn tars_context::ports::ActiveTasksReader>
+            }),
+            Some(effective_agent_id),
+        ),
+    );
     let reminder_for_work = reminder_runtime.clone();
     let lifecycle_slots = Arc::new(AgentLifecycleSlots::default());
     lifecycle_slots.set_reminder_runtime(reminder_runtime);
@@ -364,7 +374,7 @@ pub(crate) fn assemble(
                 .read()
                 .expect("reasoning_effort lock")
                 .clone();
-            let work_model_fp = crate::reminder::ModelFingerprint::from_definition(
+            let work_model_fp = tars_context::reminder::ModelFingerprint::from_definition(
                 &effective_def,
                 runtime_effort.clone(),
             );
@@ -372,7 +382,7 @@ pub(crate) fn assemble(
             let effective_effort =
                 runtime_effort.or_else(|| effective_def.reasoning_effort.clone());
             options.generation.extra_body = effective_def.extra_body.clone();
-            crate::definition::apply_reasoning_effort(
+            tars_kernel::definition::apply_reasoning_effort(
                 effective_def.provider,
                 effective_effort,
                 &mut options.generation,
@@ -401,13 +411,13 @@ pub(crate) fn assemble(
             let mut tools: Vec<Arc<dyn causa::kernel::Tool>> = Vec::new();
             if let Some(wt) = &workspace_tools {
                 tools.extend(wt.bind_work(&selected, reporter.clone()));
-                if selected.contains(&crate::definition::WorkspaceTool::RunCommand) {
+                if selected.contains(&tars_kernel::definition::WorkspaceTool::RunCommand) {
                     tools.extend(wt.bind_background_shell_tools(reporter.clone()));
                 }
             }
             tools.extend(extra_tools_for_work);
             let recall_tool = compact_for_work.as_ref().map(|runtime| {
-                let recall = Arc::new(crate::compact::RecallTool::new(
+                let recall = Arc::new(tars_context::compact::RecallTool::new(
                     runtime.clone(),
                     Arc::new(reporter.clone()),
                     call_timeout_secs,
@@ -416,7 +426,7 @@ pub(crate) fn assemble(
                 recall
             });
             if let Some(ce_settings) = code_execution {
-                let mut host = crate::tools::code_execution::SubcallHost::new(
+                let mut host = tars_extensions::code_execution::SubcallHost::new(
                     ce_settings,
                     code_execution_bindings,
                     workspace_tools.clone(),
@@ -425,7 +435,7 @@ pub(crate) fn assemble(
                 if let Some(mcp_runtime) = &mcp_for_work {
                     host = host.with_extra_provider(mcp_runtime.clone());
                 }
-                let run_code = Arc::new(crate::tools::code_execution::RunCodeTool::new(
+                let run_code = Arc::new(tars_extensions::code_execution::RunCodeTool::new(
                     host,
                     ce_settings,
                     reporter.clone(),
@@ -438,7 +448,7 @@ pub(crate) fn assemble(
                     .expect("skill registry lock")
                     .is_empty();
             if bind_load_skill {
-                let load_skill = Arc::new(crate::skills::LoadSkillTool::new(
+                let load_skill = Arc::new(tars_catalog::skills::LoadSkillTool::new(
                     skill_registry_for_work,
                     loaded_skills_for_work.clone(),
                     Arc::new(reporter.clone()),
@@ -447,7 +457,7 @@ pub(crate) fn assemble(
                 tools.push(load_skill);
             }
             if ask_user_enabled {
-                tools.push(Arc::new(crate::tools::AskUserTool::new(
+                tools.push(Arc::new(tars_tools::AskUserTool::new(
                     work.clone(),
                     approval_origin_for_work.clone(),
                     permissions_for_work.approvals(),
@@ -455,7 +465,7 @@ pub(crate) fn assemble(
                 )));
             }
             let mut before: Vec<Arc<dyn ToolBatchProcessor>> = Vec::new();
-            let orchestrator = crate::permission::ToolPolicyProcessor::new(
+            let orchestrator = tars_governance::ToolPolicyProcessor::new(
                 work,
                 Arc::new(reporter),
                 permissions_for_work.clone(),
@@ -492,15 +502,17 @@ pub(crate) fn assemble(
                 && let Some(artifacts) = runtime.artifacts()
             {
                 let store: Arc<dyn causa::kernel::ArtifactStore> = Arc::new(artifacts);
-                after.push(Arc::new(crate::compact::OutputSpillProcessor::new(
+                after.push(Arc::new(tars_context::compact::OutputSpillProcessor::new(
                     store.clone(),
                 )));
                 artifact_store = Some(store);
             }
             if bind_load_skill {
-                after.push(Arc::new(crate::skills::LoadedSkillTrackerProcessor::new(
-                    loaded_skills_for_work.clone(),
-                )));
+                after.push(Arc::new(
+                    tars_catalog::skills::LoadedSkillTrackerProcessor::new(
+                        loaded_skills_for_work.clone(),
+                    ),
+                ));
             }
             if let Some(processor) = subdir_instructions_for_work {
                 after.push(processor);

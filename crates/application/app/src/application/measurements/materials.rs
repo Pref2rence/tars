@@ -196,7 +196,7 @@ async fn sample(path: &Path, id: String, case: Case) {
     let start = Instant::now();
     session.set_writer_fault_hook(Some(Arc::new(move |stage| {
         events.lock().unwrap().push((stage, millis(start)));
-        crate::store::FaultAction::Continue
+        tars_store_sqlite::FaultAction::Continue
     })));
     complete(&session, "continue").await;
     let save_ms = millis(start);

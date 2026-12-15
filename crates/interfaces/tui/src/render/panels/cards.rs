@@ -18,7 +18,7 @@ pub(in super::super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rec
     let compact = area.height < 16 || area.width < 46;
     let short_path = crate::text::format_workspace_label(&wizard.workspace_root, usize::MAX);
     let full_path =
-        tars_app::permission::escape_untrusted_text(&wizard.workspace_root.display().to_string());
+        tars_governance::escape_untrusted_text(&wizard.workspace_root.display().to_string());
 
     let mut lines = Vec::new();
     lines.push(Line::styled(
@@ -79,7 +79,7 @@ pub(in super::super) fn folder_trust(frame: &mut Frame<'_>, app: &App, area: Rec
             lines.push(Line::default());
         }
         lines.push(Line::styled(
-            tars_app::permission::escape_untrusted_text(&wizard.error),
+            tars_governance::escape_untrusted_text(&wizard.error),
             Style::default().fg(theme.warn),
         ));
     }
@@ -222,8 +222,8 @@ pub(in super::super) fn approval(
     };
     let is_outside_sandbox = matches!(
         &req.subject,
-        tars_app::permission::ApprovalSubject::Command {
-            target: tars_app::permission::CommandTarget::Outside { .. },
+        tars_governance::ApprovalSubject::Command {
+            target: tars_governance::CommandTarget::Outside { .. },
             ..
         }
     );
@@ -240,33 +240,33 @@ pub(in super::super) fn approval(
     }
 
     let title_line = match &req.subject {
-        tars_app::permission::ApprovalSubject::FileWrite { path, action, .. } => {
+        tars_governance::ApprovalSubject::FileWrite { path, action, .. } => {
             let verb = match (action, req.tool_name.as_str()) {
-                (tars_app::permission::WriteAction::Created, _) => "Create file",
-                (tars_app::permission::WriteAction::Updated, "edit_file") => "Edit file",
-                (tars_app::permission::WriteAction::Updated, "write_file") => "Overwrite file",
-                (tars_app::permission::WriteAction::Updated, _) => "Update file",
+                (tars_governance::WriteAction::Created, _) => "Create file",
+                (tars_governance::WriteAction::Updated, "edit_file") => "Edit file",
+                (tars_governance::WriteAction::Updated, "write_file") => "Overwrite file",
+                (tars_governance::WriteAction::Updated, _) => "Update file",
             };
             format!(
                 "{verb} {} (mode: {})",
-                tars_app::permission::escape_untrusted_text(path),
+                tars_governance::escape_untrusted_text(path),
                 req.mode,
             )
         }
-        tars_app::permission::ApprovalSubject::Command {
-            target: tars_app::permission::CommandTarget::Outside { .. },
+        tars_governance::ApprovalSubject::Command {
+            target: tars_governance::CommandTarget::Outside { .. },
             ..
         } => {
             format!("Run command outside the sandbox (mode: {})", req.mode)
         }
-        tars_app::permission::ApprovalSubject::Command { .. } => {
+        tars_governance::ApprovalSubject::Command { .. } => {
             format!("Run command (mode: {})", req.mode)
         }
-        tars_app::permission::ApprovalSubject::McpCall { server, tool, .. } => {
+        tars_governance::ApprovalSubject::McpCall { server, tool, .. } => {
             format!(
                 "Call MCP tool {}/{} (mode: {})",
-                tars_app::permission::escape_untrusted_text(server),
-                tars_app::permission::escape_untrusted_text(tool),
+                tars_governance::escape_untrusted_text(server),
+                tars_governance::escape_untrusted_text(tool),
                 req.mode,
             )
         }
@@ -300,14 +300,14 @@ pub(in super::super) fn approval(
     }
     if entry.approval_queue.len() > 1 && entry.clarification_queue.is_empty() {
         let msg = match &req.subject {
-            tars_app::permission::ApprovalSubject::FileWrite { .. } => {
+            tars_governance::ApprovalSubject::FileWrite { .. } => {
                 format!(
                     "({} more pending write confirmation(s) in queue)",
                     entry.approval_queue.len() - 1
                 )
             }
-            tars_app::permission::ApprovalSubject::Command { .. }
-            | tars_app::permission::ApprovalSubject::McpCall { .. } => {
+            tars_governance::ApprovalSubject::Command { .. }
+            | tars_governance::ApprovalSubject::McpCall { .. } => {
                 format!(
                     "({} more pending confirmation(s) in queue)",
                     entry.approval_queue.len() - 1
@@ -350,8 +350,8 @@ pub(in super::super) fn approval(
 
     let body_height = usize::from(regions[1].height);
     match &req.subject {
-        tars_app::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
-            let escaped_diff = tars_app::permission::escape_untrusted_text(diff);
+        tars_governance::ApprovalSubject::FileWrite { diff, action, .. } => {
+            let escaped_diff = tars_governance::escape_untrusted_text(diff);
             let diff_lines = file_write_diff_lines(&escaped_diff, *action);
             let scroll = entry
                 .approval_scroll
@@ -375,9 +375,8 @@ pub(in super::super) fn approval(
                 .collect();
             frame.render_widget(Paragraph::new(visible_diff), regions[1]);
         }
-        tars_app::permission::ApprovalSubject::Command { .. } => {
-            let body =
-                tars_app::permission::command_body(&req.subject).expect("command approval body");
+        tars_governance::ApprovalSubject::Command { .. } => {
+            let body = tars_governance::command_body(&req.subject).expect("command approval body");
             let scroll = entry
                 .approval_scroll
                 .min(body.len().saturating_sub(body_height));
@@ -404,8 +403,8 @@ pub(in super::super) fn approval(
                 .collect();
             frame.render_widget(Paragraph::new(visible), regions[1]);
         }
-        tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
-            let escaped_args = tars_app::permission::escape_untrusted_text(arguments);
+        tars_governance::ApprovalSubject::McpCall { arguments, .. } => {
+            let escaped_args = tars_governance::escape_untrusted_text(arguments);
             let arg_lines: Vec<&str> = escaped_args.lines().collect();
             let scroll = entry
                 .approval_scroll

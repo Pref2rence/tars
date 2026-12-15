@@ -9,22 +9,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use stream::StreamEmitter;
-use tars_app::McpServerStatus;
 use tars_app::application::{
     ApplicationError, HostOptions, ManagedSession, SaveStatus, SessionHost, text_input,
 };
-use tars_app::media::{MAX_IMAGES_PER_MESSAGE, MediaError, PreparedImage, prepare_image_from_path};
-use tars_app::permission::escape_untrusted_text;
+use tars_context::media::{
+    MAX_IMAGES_PER_MESSAGE, MediaError, PreparedImage, prepare_image_from_path,
+};
 #[cfg(test)]
-use tars_app::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
-use tars_app::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
+use tars_execution::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
+use tars_execution::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
+use tars_extensions::mcp::McpServerStatus;
+use tars_governance::escape_untrusted_text;
 
 pub(super) struct WorkReport {
     pub work: WorkRef,
     pub result: Arc<WorkResult>,
     pub save: SaveWait,
     pub signal_failed: bool,
-    pub usage: Option<tars_app::usage::WorkUsage>,
+    pub usage: Option<tars_execution::usage::WorkUsage>,
     pub streamed_text: bool,
     pub streamed_ends_with_newline: bool,
     pub stream_write_failed: bool,
@@ -184,7 +186,7 @@ pub(super) fn report_mcp_status(session: &ManagedSession) {
 
 /// Writes non-fatal prelude and skill discovery warnings to `stderr` only,
 /// keeping `--json` output on `stdout` valid.
-pub(super) fn report_prelude_diagnostics(diagnostics: &[tars_app::prelude::PreludeDiagnostic]) {
+pub(super) fn report_prelude_diagnostics(diagnostics: &[tars_context::prelude::PreludeDiagnostic]) {
     if diagnostics.is_empty() {
         return;
     }

@@ -1,7 +1,7 @@
 use super::super::repair::RepairError;
-use crate::session::{SessionError, SubmitRequest};
-use crate::store::StoreError;
 use std::sync::Arc;
+use tars_execution::session::{SessionError, SubmitRequest};
+use tars_store_sqlite::StoreError;
 
 /// Structured managed admission, opening, editing and lifecycle failures.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -17,7 +17,7 @@ pub enum ApplicationError {
     Store(#[source] Arc<StoreError>),
     /// Definition rejected before resource resolution.
     #[error(transparent)]
-    Definition(#[from] crate::definition::DefinitionError),
+    Definition(#[from] tars_kernel::definition::DefinitionError),
     /// Runtime resource resolution failed; no model call was made.
     #[error("session assembly failed: {0}")]
     Assembly(#[source] crate::assembly::AssemblyError),
@@ -114,10 +114,10 @@ pub enum ApplicationError {
     PermissionUnavailable,
     /// User-level or workspace-level command permission rules file is invalid.
     #[error(transparent)]
-    PermissionRules(#[from] crate::permission::rules::RulesFileError),
+    PermissionRules(#[from] tars_config::rules_file::RulesFileError),
     /// Media ingestion, quota, reference, or integrity validation failed.
     #[error(transparent)]
-    Media(#[from] crate::media::MediaError),
+    Media(#[from] tars_context::media::MediaError),
     /// Material export or sidecar verification failed.
     #[error("material operation failed: {0}")]
     Material(#[source] Arc<crate::material::MaterialError>),
@@ -138,7 +138,7 @@ pub enum ApplicationError {
     RewindBlocked(String),
     /// Pinned workspace filesystem access failed.
     #[error("workspace access failed: {0}")]
-    Workspace(#[source] Arc<crate::workspace::WorkspaceError>),
+    Workspace(#[source] Arc<tars_tools::workspace::WorkspaceError>),
     /// Runtime MCP management or workspace MCP loading/trust failed.
     #[error("MCP error: {0}")]
     Mcp(String),
@@ -154,8 +154,8 @@ impl From<crate::material::MaterialError> for ApplicationError {
         Self::Material(Arc::new(error))
     }
 }
-impl From<crate::workspace::WorkspaceError> for ApplicationError {
-    fn from(error: crate::workspace::WorkspaceError) -> Self {
+impl From<tars_tools::workspace::WorkspaceError> for ApplicationError {
+    fn from(error: tars_tools::workspace::WorkspaceError) -> Self {
         Self::Workspace(Arc::new(error))
     }
 }

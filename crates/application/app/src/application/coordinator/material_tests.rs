@@ -57,7 +57,10 @@ async fn race_child_media_read(repair: bool) {
         .with_entry_unit(|unit| unit.descriptor.clone())
         .unwrap();
     descriptor.agent_id.clone_from(&child);
-    let key = format!("media:sha256:{}", crate::media::sha256_hex(b"GIF89a"));
+    let key = format!(
+        "media:sha256:{}",
+        tars_context::media::sha256_hex(b"GIF89a")
+    );
     let context = Context::from_blocks(vec![
         ContextBlock::new(
             new_block_id(),
@@ -136,7 +139,7 @@ async fn race_child_media_read(repair: bool) {
         matches!(
             first,
             Err(CoordinatorError::Application(ApplicationError::Media(
-                crate::media::MediaError::MissingMedia { .. }
+                tars_context::media::MediaError::MissingMedia { .. }
             )))
         ),
         "{first:?}"
@@ -177,7 +180,7 @@ struct LockCheckingArchive {
 }
 
 impl tars_context::ports::HistoryArchiveRepository for LockCheckingArchive {
-    fn entries(&self) -> Vec<crate::compact::HistoryRecordEntry> {
+    fn entries(&self) -> Vec<tars_context::compact::HistoryRecordEntry> {
         Vec::new()
     }
     fn has_record(&self, _: &str) -> bool {
@@ -251,7 +254,7 @@ impl tars_context::ports::HistoryArchiveRepository for LockCheckingArchive {
         &self,
         _: &mut Context,
         _: tars_context::ports::Rewrite,
-    ) -> Result<crate::compact::HistoryRecordEntry, tars_context::ports::RewriteError> {
+    ) -> Result<tars_context::compact::HistoryRecordEntry, tars_context::ports::RewriteError> {
         unreachable!()
     }
     fn rollback_record(&self, _: &str) {}
@@ -309,11 +312,11 @@ fn spilled_tool_turn(artifact_uuid: &str, with_unpaired_tail: bool) -> Vec<Conte
 #[tokio::test]
 async fn spilled_artifact_checks_never_hold_locks_across_repair_message_wakeup_and_submit() {
     use crate::application::MessageAgentRequest;
-    use crate::events::{
+    use tars_execution::events::{
         EventDeliveryState, EventPriority, EventSourceKind, InboxEvent, OnParentComplete,
         WakePolicy,
     };
-    use crate::session::SubmitRequest;
+    use tars_execution::session::SubmitRequest;
 
     let host = SessionHost::new(None);
     normal_fixture(&host);
@@ -489,7 +492,7 @@ impl causa::kernel::ModelGateway for OkGateway {
 #[tokio::test]
 async fn commit_child_materials_preflights_references_and_size_before_mutating_generation() {
     use crate::application::ClosePolicy;
-    use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
+    use tars_execution::events::{AgentInteraction, OnParentComplete, OperationStatus};
 
     let dir = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(dir.path().into()));
@@ -514,7 +517,7 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
             prompt: "init".into(),
             interaction: AgentInteraction::Reusable,
             on_parent_complete: OnParentComplete::Continue,
-            narrowing: crate::definition::ChildNarrowingRequest::default(),
+            narrowing: tars_kernel::definition::ChildNarrowingRequest::default(),
             role_prompt: None,
             timeout_secs: None,
             max_rounds: None,
@@ -541,7 +544,7 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
         .edit_agent_materials(initial.version.clone(), bad_blocks)
         .unwrap_err();
     assert!(
-        matches!(err, CoordinatorError::Store(ref e) if matches!(**e, crate::store::StoreError::References(_))),
+        matches!(err, CoordinatorError::Store(ref e) if matches!(**e, tars_store_sqlite::StoreError::References(_))),
         "{err:?}"
     );
     let after_bad_ref = session.read_agent_materials(&child_id).unwrap();
@@ -550,7 +553,7 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
     session.wait_saved().await.unwrap();
 
     // (b) Oversized `> MAX_RECORD_BYTES` candidate fails synchronously before mutating `AgentUnit`.
-    let huge_text = "x".repeat(crate::store::MAX_RECORD_BYTES + 1024);
+    let huge_text = "x".repeat(tars_store_sqlite::MAX_RECORD_BYTES + 1024);
     let huge_blocks = vec![ContextBlock::new(
         new_block_id(),
         BlockContent::text(Role::User, huge_text),
@@ -560,7 +563,7 @@ async fn commit_child_materials_preflights_references_and_size_before_mutating_g
         .edit_agent_materials(initial.version.clone(), huge_blocks)
         .unwrap_err();
     assert!(
-        matches!(err, CoordinatorError::Store(ref e) if matches!(**e, crate::store::StoreError::RecordTooLarge { .. })),
+        matches!(err, CoordinatorError::Store(ref e) if matches!(**e, tars_store_sqlite::StoreError::RecordTooLarge { .. })),
         "{err:?}"
     );
     let after_huge = session.read_agent_materials(&child_id).unwrap();

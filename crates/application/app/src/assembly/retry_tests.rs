@@ -1,9 +1,5 @@
 use super::provider::{SessionResources, assemble};
 use super::retry::StreamRetryGateway;
-use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
-use crate::definition::{CredentialRef, Provider, SessionDefinition};
-use crate::session::{ProgressUpdate, SubmitRequest, WorkProgress, WorkResult, WorkState};
-use crate::usage::{CountingGateway, UsageHub, UsagePurpose};
 use async_trait::async_trait;
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, ContentPart, Context, ContextBlock, ContextFrame,
@@ -18,6 +14,10 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tars_context::compact::estimate::{UsageTracker, UsageTrackingGateway};
+use tars_execution::session::{ProgressUpdate, SubmitRequest, WorkProgress, WorkResult, WorkState};
+use tars_execution::usage::{CountingGateway, UsageHub, UsagePurpose};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -782,7 +782,7 @@ impl Tool for SpyTool {
     }
 
     fn metadata(&self) -> causa::kernel::ToolMetadata {
-        crate::tools::managed_tool_metadata(Arc::new(crate::tools::ReadOnlyManagedTool))
+        tars_tools::managed_tool_metadata(Arc::new(tars_tools::ReadOnlyManagedTool))
     }
 
     async fn execute(
@@ -908,7 +908,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
     let gateway: Arc<dyn ModelGateway> = Arc::new(TwoRoundMidStreamGateway {
         round: AtomicUsize::new(0),
     });
-    let resources = SessionResources::new(crate::tools::ToolResources::new(4))
+    let resources = SessionResources::new(tars_tools::ToolResources::new(4))
         .with_test_gateway(gateway)
         .with_extra_tools(vec![spy_tool]);
 
@@ -917,7 +917,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         "conv-retry-e2e".into(),
         Context::default(),
         resources,
-        crate::permission::PermissionMode::FullAccess,
+        tars_governance::PermissionMode::FullAccess,
         None,
         true,
     )
@@ -1013,10 +1013,10 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
                 truncated: false,
             },
             &ProgressUpdate::ModelOutputReady,
-            &ProgressUpdate::RoundCompleted(crate::session::RoundTelemetry {
+            &ProgressUpdate::RoundCompleted(tars_execution::session::RoundTelemetry {
                 stop_reason: "end_turn",
                 raw_stop_reason: None,
-                usage: Some(crate::usage::CallUsage {
+                usage: Some(tars_execution::usage::CallUsage {
                     input_tokens: 80,
                     cache_read_tokens: None,
                     cache_write_tokens: None,

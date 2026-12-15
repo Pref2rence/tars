@@ -12,17 +12,19 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tars_app::config::{
+use tars_config::{
     ConfiguredMcpServerEntry, list_configured_mcp_servers, remove_mcp_server,
     resolve_mcp_config_path, upsert_mcp_server,
 };
-use tars_app::definition::{McpApproval, McpServerConfig};
-use tars_app::permission::escape_untrusted_text;
-use tars_app::{McpServerStatus, McpTransport, test_mcp_server_connection};
+use tars_extensions::mcp::McpServerStatus;
+use tars_extensions::mcp::McpTransport;
+use tars_extensions::mcp::test_mcp_server_connection;
+use tars_governance::escape_untrusted_text;
+use tars_kernel::definition::{McpApproval, McpServerConfig};
 
 fn load_config_and_path(
     config_flag: Option<&OsString>,
-) -> Result<(tars_app::config::Config, PathBuf), CliError> {
+) -> Result<(tars_config::Config, PathBuf), CliError> {
     let mut values: HashMap<&'static str, &OsString> = HashMap::new();
     if let Some(path) = config_flag {
         values.insert("--config", path);

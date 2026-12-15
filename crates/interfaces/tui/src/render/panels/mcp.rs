@@ -29,7 +29,7 @@ pub(super) fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect
                 true,
                 format!(
                     "Workspace .tars/mcp.json: malformed ({})",
-                    tars_app::permission::escape_untrusted_text(reason)
+                    tars_governance::escape_untrusted_text(reason)
                 ),
             ))
         } else if !report.trusted {
@@ -124,7 +124,7 @@ pub(super) fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect
         let items: Vec<ListItem<'_>> = rows
             .iter()
             .map(|row| {
-                let id_esc = tars_app::permission::escape_untrusted_text(&row.id);
+                let id_esc = tars_governance::escape_untrusted_text(&row.id);
                 let badge_style = match row.status_badge {
                     "connected" => Style::default().fg(theme.ok).add_modifier(Modifier::BOLD),
                     "failed" => Style::default().fg(theme.err).add_modifier(Modifier::BOLD),
@@ -153,10 +153,7 @@ pub(super) fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect
                     && let Some(reason) = &status.reason
                 {
                     spans.push(Span::styled(
-                        format!(
-                            "  · {}",
-                            tars_app::permission::escape_untrusted_text(reason)
-                        ),
+                        format!("  · {}", tars_governance::escape_untrusted_text(reason)),
                         Style::default().fg(if row.enabled { theme.err } else { theme.muted }),
                     ));
                 }

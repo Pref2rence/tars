@@ -4,14 +4,14 @@ use super::inspect::{
 };
 use super::types::*;
 use crate::application::{ApplicationError, ManagedSession, MaterialVersion};
-use crate::definition::{BuiltinTool, SessionDefinition, WorkspaceTool};
-use crate::session::{SessionError, WorkRef, WorkResult};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, ToolBatch,
     ToolCallPayload,
 };
 use causa::runtime::{TurnInterruption, TurnResult, new_block_id};
 use std::collections::{HashMap, HashSet};
+use tars_execution::session::{SessionError, WorkRef, WorkResult};
+use tars_kernel::definition::{BuiltinTool, SessionDefinition, WorkspaceTool};
 
 /// Strip trailing `ContentPart::Sealed` parts from the interrupted assistant tail when all
 /// tail `ToolCall` declarations were removed (`adopted.is_empty()`), leaving no visible
@@ -207,7 +207,7 @@ pub(in crate::application) type UncommittedSnapshot =
 /// engine lock, deferring error reporting until `scan_with_media` establishes
 /// that repair is actually needed.
 pub(in crate::application) fn capture_uncommitted_for_mode(
-    engine: Option<&crate::session::TurnEngine>,
+    engine: Option<&tars_execution::session::TurnEngine>,
     mode: &RepairMode,
 ) -> UncommittedSnapshot {
     match mode {
@@ -262,9 +262,9 @@ pub(in crate::application) fn capture_uncommitted_for_mode(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::application) fn build_repair_plan_from_snapshot(
     context: &Context,
-    history: &[crate::compact::HistoryRecordEntry],
+    history: &[tars_context::compact::HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
     uncommitted: UncommittedSnapshot,
     mode: &RepairMode,

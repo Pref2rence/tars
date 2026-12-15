@@ -3,8 +3,8 @@ use crate::application::{
     SavedSessionSummary, SessionCandidate, SessionListing, SessionSelectorError,
     resolve_session_selector_from_listings,
 };
-use crate::session::ConversationId;
-use crate::store::StoreError;
+use tars_execution::session::ConversationId;
+use tars_store_sqlite::StoreError;
 
 fn listing_ok(id: &str, title: Option<&str>, model: &str, updated_at_ms: u64) -> SessionListing {
     let mut def = definition();

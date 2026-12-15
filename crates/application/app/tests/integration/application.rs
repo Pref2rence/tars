@@ -3,7 +3,7 @@ use crate::common::*;
 use causa::{kernel::*, runtime::*};
 use std::sync::Arc;
 use tars_app::application::text_input;
-use tars_app::session::*;
+use tars_execution::session::*;
 use tokio::sync::Notify;
 
 #[tokio::test]

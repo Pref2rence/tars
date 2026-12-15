@@ -2,8 +2,8 @@ use super::entry::Entry;
 use super::host::HostInner;
 use super::saving;
 use super::types::*;
-use crate::store::CommitResolution;
 use std::sync::Arc;
+use tars_store_sqlite::CommitResolution;
 
 pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: ClosePolicy) -> bool {
     let _writer_guard = entry.writer_gate.lock().await;

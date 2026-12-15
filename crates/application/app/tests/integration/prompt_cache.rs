@@ -1,11 +1,9 @@
 use crate::workspace_http::{Fixture, Reply};
 use causa::kernel::Context;
-use tars_app::{
-    application::{ManagedSession, PreparedCreate, SessionHost, text_input},
-    config::{Config, ConfigSource, DefinitionOverrides},
-    definition::{CredentialRef, Provider, SessionDefinition},
-    session::*,
-};
+use tars_app::application::{ManagedSession, PreparedCreate, SessionHost, text_input};
+use tars_config::{Config, ConfigSource, DefinitionOverrides};
+use tars_execution::session::*;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 
 fn test_definition(
     provider: Provider,
@@ -341,7 +339,7 @@ async fn test_be20_frame_head_is_byte_identical_between_merges() {
         assert!(
             history
                 .iter()
-                .all(|entry| entry.kind == tars_app::compact::RewriteKind::Summarize),
+                .all(|entry| entry.kind == tars_context::compact::RewriteKind::Summarize),
             "{name}: expected only summarize records between merges"
         );
 

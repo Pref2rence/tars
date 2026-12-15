@@ -55,7 +55,7 @@ impl Transcript {
                     .meta()
                     .source
                     .as_deref()
-                    .is_some_and(tars_app::prelude::is_prelude_prefix_source)
+                    .is_some_and(tars_context::prelude::is_prelude_prefix_source)
             {
                 let mut prelude_blocks = Vec::new();
                 while index < blocks.len() {
@@ -68,7 +68,7 @@ impl Transcript {
                         .meta()
                         .source
                         .as_deref()
-                        .is_some_and(tars_app::prelude::is_prelude_prefix_source)
+                        .is_some_and(tars_context::prelude::is_prelude_prefix_source)
                     {
                         prelude_blocks.push(candidate);
                         index += 1;
@@ -89,10 +89,10 @@ impl Transcript {
             }
             if collapse_prelude
                 && let Some(source) = block.meta().source.as_deref()
-                && tars_app::prelude::is_prelude_update_source(source)
+                && tars_context::prelude::is_prelude_update_source(source)
             {
                 let section = source
-                    .strip_prefix(tars_app::prelude::PRELUDE_UPDATE_PREFIX)
+                    .strip_prefix(tars_context::prelude::PRELUDE_UPDATE_PREFIX)
                     .unwrap_or(source);
                 let raw = raw_block_text(block);
                 let label =
@@ -119,7 +119,7 @@ impl Transcript {
                 continue;
             }
             if collapse_prelude
-                && block.meta().source.as_deref() == Some(tars_app::skills::SKILL_SOURCE)
+                && block.meta().source.as_deref() == Some(tars_catalog::skills::SKILL_SOURCE)
                 && matches!(
                     block.content(),
                     BlockContent::Message {
@@ -128,7 +128,7 @@ impl Transcript {
                     }
                 )
             {
-                let notice = match tars_app::skills::skill_block_name(block) {
+                let notice = match tars_catalog::skills::skill_block_name(block) {
                     Some(name) => format!("● Skill loaded: {name}"),
                     None => "● Skill loaded".to_owned(),
                 };
@@ -140,7 +140,7 @@ impl Transcript {
             }
             if collapse_prelude
                 && block.meta().source.as_deref()
-                    == Some(tars_app::events::TASK_NOTIFICATION_SOURCE)
+                    == Some(tars_execution::events::TASK_NOTIFICATION_SOURCE)
                 && let BlockContent::Message { parts, .. } = block.content()
             {
                 let mut raw = String::new();
@@ -162,7 +162,7 @@ impl Transcript {
                     .meta()
                     .source
                     .as_deref()
-                    .is_some_and(tars_app::is_system_reminder_source)
+                    .is_some_and(tars_kernel::sources::is_system_reminder_source)
                 && let BlockContent::Message { parts, .. } = block.content()
             {
                 let mut raw = String::new();
@@ -171,7 +171,7 @@ impl Transcript {
                         raw.push_str(&value.0);
                     }
                 }
-                let kinds = tars_app::reminder::extract_reminder_kinds(&raw);
+                let kinds = tars_context::reminder::extract_reminder_kinds(&raw);
                 let notice = if kinds.is_empty() {
                     "● System reminder · folded".to_owned()
                 } else {
@@ -202,7 +202,7 @@ impl Transcript {
                 continue;
             }
             let is_summary =
-                block.meta().source.as_deref() == Some(tars_app::compact::SUMMARY_SOURCE);
+                block.meta().source.as_deref() == Some(tars_context::compact::SUMMARY_SOURCE);
             if is_summary && let BlockContent::Message { parts, .. } = block.content() {
                 let mut body = String::new();
                 for part in parts {
@@ -332,9 +332,9 @@ impl Transcript {
                     // copy/export and blank-line separation only.
                     segments.push(TranscriptSegment::AssistantHeader);
                 }
-                Some(source) if tars_app::prelude::is_prelude_prefix_source(source) => {
+                Some(source) if tars_context::prelude::is_prelude_prefix_source(source) => {
                     let section = source
-                        .strip_prefix(tars_app::prelude::PRELUDE_SOURCE_PREFIX)
+                        .strip_prefix(tars_context::prelude::PRELUDE_SOURCE_PREFIX)
                         .unwrap_or(source);
                     let header =
                         format!("● Host instructions ({})", prelude_section_label(section));
@@ -342,9 +342,9 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if tars_app::prelude::is_prelude_update_source(source) => {
+                Some(source) if tars_context::prelude::is_prelude_update_source(source) => {
                     let section = source
-                        .strip_prefix(tars_app::prelude::PRELUDE_UPDATE_PREFIX)
+                        .strip_prefix(tars_context::prelude::PRELUDE_UPDATE_PREFIX)
                         .unwrap_or(source);
                     let header = format!(
                         "● Updated instructions ({})",
@@ -354,8 +354,8 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if source == tars_app::skills::SKILL_SOURCE => {
-                    let header = if let Some(name) = tars_app::skills::skill_block_name(block) {
+                Some(source) if source == tars_catalog::skills::SKILL_SOURCE => {
+                    let header = if let Some(name) = tars_catalog::skills::skill_block_name(block) {
                         format!("● Skill ({name})")
                     } else {
                         "● Skill".to_owned()
@@ -364,13 +364,13 @@ impl Transcript {
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if source == tars_app::events::TASK_NOTIFICATION_SOURCE => {
+                Some(source) if source == tars_execution::events::TASK_NOTIFICATION_SOURCE => {
                     let header = format!("● Task notification · {source}");
                     text.push_str(&header);
                     text.push('\n');
                     segments.push(TranscriptSegment::RoleHeader(display(&header)));
                 }
-                Some(source) if tars_app::is_system_reminder_source(source) => {
+                Some(source) if tars_kernel::sources::is_system_reminder_source(source) => {
                     let header = format!("● System reminder · {source}");
                     text.push_str(&header);
                     text.push('\n');
@@ -486,7 +486,7 @@ impl Transcript {
         // Provider text is content, never a stream of terminal control commands.
         // The same escaping as confirmation panels keeps bidi controls and line
         // separators visible without changing ordinary text or newlines.
-        let text = tars_app::permission::escape_untrusted_text(&text).replace('\t', "    ");
+        let text = tars_governance::escape_untrusted_text(&text).replace('\t', "    ");
         Self {
             text,
             segments,

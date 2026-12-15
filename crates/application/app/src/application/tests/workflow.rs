@@ -1,5 +1,5 @@
 use super::support::*;
-use crate::session::ConversationId;
+use tars_execution::session::ConversationId;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wf01_rename_idle_in_flight_save_and_in_flight_turn_reconciliation() {

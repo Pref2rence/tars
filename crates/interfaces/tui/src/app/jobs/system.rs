@@ -42,7 +42,7 @@ impl App {
                         let mut wizard =
                             crate::input::FolderTrustWizard::new(workspace, self.clock.now());
                         if let Some(err) = read_error {
-                            wizard.error = tars_app::permission::escape_untrusted_text(&err);
+                            wizard.error = tars_governance::escape_untrusted_text(&err);
                         }
                         self.folder_trust = Some(wizard);
                         self.refresh_size_flags();
@@ -80,11 +80,11 @@ impl App {
                 Err(error) => {
                     if let Some(wizard) = self.folder_trust.as_mut() {
                         wizard.saving = false;
-                        wizard.error = tars_app::permission::escape_untrusted_text(&error);
+                        wizard.error = tars_governance::escape_untrusted_text(&error);
                     } else {
                         self.notice = format!(
                             "Failed to trust workspace folder: {}",
-                            tars_app::permission::escape_untrusted_text(&error)
+                            tars_governance::escape_untrusted_text(&error)
                         );
                     }
                 }
@@ -252,7 +252,7 @@ impl App {
                                                 .into();
                                         return;
                                     }
-                                    let max = tars_app::media::MAX_IMAGES_PER_MESSAGE;
+                                    let max = tars_context::media::MAX_IMAGES_PER_MESSAGE;
                                     if entry.pending_images.len() >= max {
                                         entry.notice = format!(
                                             "Cannot attach image: max {max} images per message ({} pending)",
@@ -262,7 +262,7 @@ impl App {
                                     }
                                     let seq = entry.next_clipboard_image_seq;
                                     let name = format!("clipboard-{seq}.png");
-                                    match tars_app::media::prepare_image_from_bytes(
+                                    match tars_context::media::prepare_image_from_bytes(
                                         bytes,
                                         Some(&name),
                                     ) {
@@ -317,7 +317,7 @@ impl App {
             }
             Message::AgentOperationCancelled(key, agent_name, result) => {
                 if let Some(entry) = self.entry_mut(&key) {
-                    let escaped = tars_app::permission::escape_untrusted_text(&agent_name);
+                    let escaped = tars_governance::escape_untrusted_text(&agent_name);
                     entry.notice = match result {
                         Ok(true) => format!("Cancelled running operation for agent {escaped}"),
                         Ok(false) => format!("Agent {escaped} has no running operation"),
@@ -336,7 +336,7 @@ impl App {
                             entry.notice = match updated {
                                 Some(title) => format!(
                                     "Renamed session to \"{}\"",
-                                    tars_app::permission::escape_untrusted_text(&title)
+                                    tars_governance::escape_untrusted_text(&title)
                                 ),
                                 None => "Cleared session title".into(),
                             };

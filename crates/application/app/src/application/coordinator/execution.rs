@@ -1,17 +1,17 @@
 use super::fingerprint::*;
 use super::state::*;
 use crate::application::saving;
-use crate::events::{
-    BackgroundTaskKind, ConsumedInboxEvents, DrainedNotification, OnParentComplete,
-    OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
-};
-use crate::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
-use crate::store::{AgentMaterialUpdate, OutboxCommitRequest};
 use causa::kernel::{BlockContent, BlockMeta, ContextBlock, ControlError, Role};
 use causa::runtime::{TurnInterruption, TurnResult, new_block_id};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tars_execution::events::{
+    BackgroundTaskKind, ConsumedInboxEvents, DrainedNotification, OnParentComplete,
+    OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
+};
+use tars_execution::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
+use tars_store_sqlite::{AgentMaterialUpdate, OutboxCommitRequest};
 use tokio::sync::broadcast;
 
 impl SessionCoordinator {
@@ -47,13 +47,13 @@ impl SessionCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_child_material_save(
         self: &Arc<Self>,
-        writer: Arc<crate::store::Writer>,
+        writer: Arc<tars_store_sqlite::Writer>,
         agent_id: String,
         expected_material_revision: u64,
         context_json: String,
         history_index_json: String,
         usage_json: Option<String>,
-        media_blobs: Vec<crate::media::ManagedMediaBlob>,
+        media_blobs: Vec<tars_context::media::ManagedMediaBlob>,
     ) {
         let coord = self.clone();
         tokio::spawn(async move {
@@ -66,7 +66,7 @@ impl SessionCoordinator {
             let req = OutboxCommitRequest {
                 commit_id: uuid::Uuid::now_v7().to_string(),
                 expected_session_revision,
-                updated_at_ms: crate::time::current_time_ms(),
+                updated_at_ms: tars_kernel::time::current_time_ms(),
                 agent_update: Some(AgentMaterialUpdate {
                     agent_id: agent_id.clone(),
                     expected_material_revision,
@@ -213,7 +213,7 @@ impl SessionCoordinator {
         if let Some(writer) = writer {
             let _writer_guard = self.writer_gate.lock().await;
             let op_id_clone = operation_id.clone();
-            let now_ms = crate::time::current_time_ms();
+            let now_ms = tars_kernel::time::current_time_ms();
             match saving::io(&self.host, move || {
                 writer.transition_operation_running(&op_id_clone, now_ms)
             })
@@ -324,7 +324,7 @@ impl SessionCoordinator {
         // Step D: Submit work to the agent's `Session` and bridge progress.
         let submit_res: Result<
             (
-                crate::session::SessionHandle,
+                tars_execution::session::SessionHandle,
                 WorkRef,
                 usize,
                 ActiveOperationSlotGuard,
@@ -357,8 +357,11 @@ impl SessionCoordinator {
                 )
             };
             let max_rounds = max_rounds_override.map(|r| {
-                crate::definition::min_limit(Some(r), unit.descriptor.definition.max_model_rounds)
-                    .unwrap_or(r)
+                tars_kernel::definition::min_limit(
+                    Some(r),
+                    unit.descriptor.definition.max_model_rounds,
+                )
+                .unwrap_or(r)
             });
             match handle.submit_with_max_rounds(
                 SubmitRequest {

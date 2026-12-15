@@ -27,13 +27,13 @@ pub(super) fn export(
 }
 
 impl App {
-    pub(super) fn default_workspace_tools(&self) -> Vec<tars_app::definition::WorkspaceTool> {
+    pub(super) fn default_workspace_tools(&self) -> Vec<tars_kernel::definition::WorkspaceTool> {
         self.sandbox_status
             .as_ref()
-            .map(tars_app::sandbox::SandboxStatus::is_available)
+            .map(tars_sandbox::SandboxStatus::is_available)
             .or_else(|| self.sandbox.as_ref().map(|check| check.available))
-            .map(tars_app::config::default_tools_for_sandbox)
-            .unwrap_or_else(tars_app::config::default_tools_for_current_platform)
+            .map(tars_config::default_tools_for_sandbox)
+            .unwrap_or_else(tars_config::default_tools_for_current_platform)
     }
 
     pub(crate) fn active_or_cli_workspace(&self) -> Option<PathBuf> {
@@ -56,7 +56,7 @@ impl App {
     pub(super) fn profile_matches_definition(
         &self,
         profile_name: &str,
-        def: &tars_app::definition::SessionDefinition,
+        def: &tars_kernel::definition::SessionDefinition,
     ) -> bool {
         self.options
             .config
@@ -69,7 +69,7 @@ impl App {
 
     pub(super) fn unambiguous_profile_for_definition(
         &self,
-        def: &tars_app::definition::SessionDefinition,
+        def: &tars_kernel::definition::SessionDefinition,
     ) -> Option<String> {
         let profiles = self.options.config.model_profiles();
         let matches: Vec<_> = profiles
@@ -98,7 +98,7 @@ impl App {
 
     pub(super) fn infer_profile_for_definition(
         &self,
-        def: &tars_app::definition::SessionDefinition,
+        def: &tars_kernel::definition::SessionDefinition,
         preferred_profile: Option<&str>,
     ) -> Option<String> {
         preferred_profile
@@ -123,14 +123,14 @@ impl App {
 
     pub(super) fn prepare_and_open_definition(
         &mut self,
-        definition: tars_app::definition::SessionDefinition,
+        definition: tars_kernel::definition::SessionDefinition,
     ) -> Result<(String, String), String> {
         self.prepare_and_open_definition_with_profile(definition, None)
     }
 
     pub(super) fn prepare_and_open_definition_with_profile(
         &mut self,
-        definition: tars_app::definition::SessionDefinition,
+        definition: tars_kernel::definition::SessionDefinition,
         explicit_profile: Option<String>,
     ) -> Result<(String, String), String> {
         let profile = explicit_profile
@@ -290,7 +290,7 @@ impl App {
 
     pub(super) fn apply_remembered_reasoning_effort(
         &self,
-        definition: &mut tars_app::definition::SessionDefinition,
+        definition: &mut tars_kernel::definition::SessionDefinition,
     ) {
         if self.options.no_config || definition.reasoning_effort.is_some() {
             return;
@@ -298,7 +298,7 @@ impl App {
         if let Some(remembered) = self
             .model_reasoning_preferences
             .get(definition.model.trim())
-            && let Ok(valid) = tars_app::definition::validate_effort_for_model(
+            && let Ok(valid) = tars_kernel::definition::validate_effort_for_model(
                 remembered,
                 definition.enabled_reasoning_efforts.as_deref(),
             )
@@ -344,16 +344,16 @@ impl App {
     pub(super) fn resolve_preset_definition(
         &self,
         profile: Option<&str>,
-        preset: &tars_app::definition::SessionDefinition,
+        preset: &tars_kernel::definition::SessionDefinition,
         workspace_root: Option<PathBuf>,
-        tools: Option<Vec<tars_app::definition::WorkspaceTool>>,
-    ) -> Result<tars_app::definition::SessionDefinition, String> {
+        tools: Option<Vec<tars_kernel::definition::WorkspaceTool>>,
+    ) -> Result<tars_kernel::definition::SessionDefinition, String> {
         let mut definition = if self.options.config.preset(profile).ok().flatten().is_some() {
             self.options
                 .config
                 .definition(
                     profile,
-                    tars_app::config::DefinitionOverrides {
+                    tars_config::DefinitionOverrides {
                         model: (!preset.model.trim().is_empty()).then(|| preset.model.clone()),
                         workspace_root,
                         tools,
@@ -499,7 +499,7 @@ impl App {
                 .unwrap_or_else(|| session.definition());
             let mut resolved_def = match self.options.config.definition(
                 Some(trimmed),
-                tars_app::config::DefinitionOverrides {
+                tars_config::DefinitionOverrides {
                     model: explicit_model.clone(),
                     workspace_root: current_effective_def.workspace_root.clone(),
                     tools: (!current_effective_def.tools.is_empty())
@@ -521,7 +521,7 @@ impl App {
                 }
             };
             self.apply_remembered_reasoning_effort(&mut resolved_def);
-            let target = tars_app::definition::ModelSwitchTarget::from_definition(
+            let target = tars_kernel::definition::ModelSwitchTarget::from_definition(
                 Some(trimmed.to_owned()),
                 &resolved_def,
             );
@@ -532,7 +532,7 @@ impl App {
                         .config
                         .definition(
                             Some(trimmed),
-                            tars_app::config::DefinitionOverrides {
+                            tars_config::DefinitionOverrides {
                                 model: explicit_model,
                                 code_execution_enabled: self.options.code_execution_enabled,
                                 ..Default::default()
@@ -575,7 +575,7 @@ impl App {
                 Err(error) => {
                     self.notice = match error {
                         tars_app::application::ApplicationError::Session(
-                            tars_app::session::SessionError::Busy { .. },
+                            tars_execution::session::SessionError::Busy { .. },
                         ) => "Cannot switch models while a turn is running; wait or press Esc to interrupt"
                             .into(),
                         tars_app::application::ApplicationError::Compacting => {
@@ -618,7 +618,7 @@ impl App {
         let active_or_cli_ws = self.active_or_cli_workspace();
         let base_def = match self.options.config.definition(
             Some(trimmed),
-            tars_app::config::DefinitionOverrides {
+            tars_config::DefinitionOverrides {
                 model: explicit_model.clone(),
                 workspace_root: active_or_cli_ws.clone(),
                 code_execution_enabled: self.options.code_execution_enabled,
@@ -643,7 +643,7 @@ impl App {
             let tools = needs_tools.then(|| self.default_workspace_tools());
             match self.options.config.definition(
                 Some(trimmed),
-                tars_app::config::DefinitionOverrides {
+                tars_config::DefinitionOverrides {
                     model: explicit_model.clone(),
                     workspace_root,
                     tools,
@@ -674,7 +674,7 @@ impl App {
                     .config
                     .definition(
                         Some(trimmed),
-                        tars_app::config::DefinitionOverrides {
+                        tars_config::DefinitionOverrides {
                             model: explicit_model,
                             code_execution_enabled: self.options.code_execution_enabled,
                             ..Default::default()

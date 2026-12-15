@@ -24,12 +24,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tars_app::{
-    config::Config,
-    external_tools::{
-        ExternalTools, RIPGREP_VERSION, ToolSource, ToolStatus, install_managed_rg, ripgrep_asset,
-    },
-    sandbox::{LazySandbox, SandboxStatus},
+use tars_config::Config;
+use tars_sandbox::{LazySandbox, SandboxStatus};
+use tars_tools::external_tools::{
+    ExternalTools, RIPGREP_VERSION, ToolSource, ToolStatus, install_managed_rg, ripgrep_asset,
 };
 use tokio::time::Instant as TokioInstant;
 

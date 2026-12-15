@@ -22,7 +22,7 @@ fn collect_assistant_replies_skips_system_reminders_in_blocks_and_transcript() {
                 Role::User,
                 "<system-reminder>\n[permission-mode]\nMode changed.\n</system-reminder>",
             ),
-            BlockMeta::from_source(tars_app::SYSTEM_REMINDER_SOURCE),
+            BlockMeta::from_source(tars_kernel::sources::SYSTEM_REMINDER_SOURCE),
         ),
         // Even a hypothetical assistant-role block tagged as system-reminder is skipped.
         ContextBlock::new(

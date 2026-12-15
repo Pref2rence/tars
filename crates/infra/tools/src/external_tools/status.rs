@@ -86,7 +86,7 @@ impl ToolEnvironment {
     }
 }
 
-pub use tars_kernel::ids::{ToolSource, ToolSourceError};
+pub use tars_config::{ToolSource, ToolSourceError};
 
 /// Readiness of one checked tool.
 #[derive(Clone, Debug, PartialEq, Eq)]

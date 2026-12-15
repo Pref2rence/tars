@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub(crate) fn approval_agent_prefix(
-    origin: &tars_app::permission::ApprovalOrigin,
+    origin: &tars_governance::ApprovalOrigin,
     entry_id: &str,
 ) -> String {
     let is_child_id = !origin.agent_id.is_empty() && origin.agent_id != entry_id;
@@ -22,10 +22,7 @@ pub(crate) fn approval_agent_prefix(
         } else {
             origin.agent_name.as_str()
         };
-        format!(
-            "[agent: {}] ",
-            tars_app::permission::escape_untrusted_text(name)
-        )
+        format!("[agent: {}] ", tars_governance::escape_untrusted_text(name))
     } else {
         String::new()
     }
@@ -82,7 +79,7 @@ pub(crate) fn truncate_spans_display_width(
 }
 
 pub(crate) fn approval_hint_text(
-    subject: &tars_app::permission::ApprovalSubject,
+    subject: &tars_governance::ApprovalSubject,
     reason_open: bool,
     width: u16,
 ) -> &'static str {
@@ -95,7 +92,7 @@ pub(crate) fn approval_hint_text(
         };
     }
     match subject {
-        tars_app::permission::ApprovalSubject::Command {
+        tars_governance::ApprovalSubject::Command {
             suggested_prefixes,
             can_save_workspace_rule,
             ..
@@ -106,7 +103,7 @@ pub(crate) fn approval_hint_text(
                 "1/y/Enter allow once · 2/s allow for session · 3/w always in workspace · n deny · r deny with reason\nEsc cancel turn · Shift-Tab mode · ↑↓ PgUp PgDn scroll"
             }
         }
-        tars_app::permission::ApprovalSubject::Command {
+        tars_governance::ApprovalSubject::Command {
             suggested_prefixes, ..
         } if !suggested_prefixes.is_empty() => {
             if compact {
@@ -126,7 +123,7 @@ pub(crate) fn approval_hint_text(
 }
 
 pub(crate) fn approval_hint_rows(
-    subject: &tars_app::permission::ApprovalSubject,
+    subject: &tars_governance::ApprovalSubject,
     reason_open: bool,
     width: u16,
 ) -> u16 {
@@ -135,10 +132,10 @@ pub(crate) fn approval_hint_rows(
 
 pub(crate) fn file_write_diff_lines(
     escaped_diff: &str,
-    action: tars_app::permission::WriteAction,
+    action: tars_governance::WriteAction,
 ) -> Vec<&str> {
     let lines: Vec<&str> = escaped_diff.lines().collect();
-    if action == tars_app::permission::WriteAction::Created {
+    if action == tars_governance::WriteAction::Created {
         let filtered: Vec<&str> = lines
             .iter()
             .copied()
@@ -157,7 +154,7 @@ pub(crate) fn file_write_diff_lines(
 
 fn clarification_hint(
     req: &PendingClarification,
-    question: &tars_app::permission::ClarificationQuestion,
+    question: &tars_governance::ClarificationQuestion,
     compact: bool,
 ) -> &'static str {
     if req.custom_editing {
@@ -239,7 +236,7 @@ pub(crate) fn build_clarification_layout<'a>(
         theme,
     ))];
 
-    let escaped_question = tars_app::permission::escape_untrusted_text(&question.question);
+    let escaped_question = tars_governance::escape_untrusted_text(&question.question);
     for q_line in wrap_text_to_width(&escaped_question, width) {
         header_lines.push(Line::styled(
             q_line,
@@ -278,7 +275,7 @@ pub(crate) fn build_clarification_layout<'a>(
         let text_w = width.saturating_sub(prefix_w).max(6);
         let indent = " ".repeat(prefix_w);
 
-        let escaped_label = tars_app::permission::escape_untrusted_text(&opt.label);
+        let escaped_label = tars_governance::escape_untrusted_text(&opt.label);
         let label_style = if is_focused {
             Style::default()
                 .fg(theme.accent)
@@ -319,7 +316,7 @@ pub(crate) fn build_clarification_layout<'a>(
             }
         }
         if let Some(desc) = &opt.description {
-            let escaped_desc = tars_app::permission::escape_untrusted_text(desc);
+            let escaped_desc = tars_governance::escape_untrusted_text(desc);
             for chunk in wrap_text_to_width(&escaped_desc, text_w) {
                 body_lines.push(Line::from(vec![
                     Span::raw(indent.clone()),

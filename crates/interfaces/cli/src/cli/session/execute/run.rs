@@ -16,8 +16,8 @@ use tars_app::application::{
     ApplicationError, CloseOutcome, ClosePolicy, CommitDisposition, Lifecycle, PreparedCreate,
     SaveStatus, SessionHost, SessionSelectorError,
 };
-use tars_app::definition::SessionDefinition;
-use tars_app::session::ConversationId;
+use tars_execution::session::ConversationId;
+use tars_kernel::definition::SessionDefinition;
 
 pub(in crate::cli::session) async fn resolve_selector(
     host: &SessionHost,
@@ -54,8 +54,8 @@ pub(in crate::cli::session) async fn resolve_selector_with_format(
 pub(super) async fn create(
     store: PathBuf,
     definition: SessionDefinition,
-    external_tools: tars_app::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    external_tools: tars_tools::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -211,8 +211,8 @@ pub(super) fn export_initial_recovery(
 pub(super) async fn run_saved(
     store: PathBuf,
     id: String,
-    external_tools: tars_app::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    external_tools: tars_tools::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -222,7 +222,7 @@ pub(super) async fn run_saved(
     input: Option<String>,
     stdin: bool,
     images: Vec<PathBuf>,
-    permission_mode: Option<tars_app::permission::PermissionMode>,
+    permission_mode: Option<tars_governance::PermissionMode>,
     recovery_dir: PathBuf,
     output_format: OutputFormat,
 ) -> (ExitCode, bool) {
@@ -267,8 +267,8 @@ pub(super) async fn run_saved(
 pub(crate) async fn run_saved_with_format(
     store: PathBuf,
     id: String,
-    external_tools: tars_app::external_tools::ExternalTools,
-    model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    external_tools: tars_tools::external_tools::ExternalTools,
+    model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     coordinator: tars_app::application::CoordinatorConfig,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -277,8 +277,8 @@ pub(crate) async fn run_saved_with_format(
     trust_workspace_mcp: bool,
     input: Option<String>,
     used_stdin_input: bool,
-    prepared_images: Vec<tars_app::media::PreparedImage>,
-    permission_mode: Option<tars_app::permission::PermissionMode>,
+    prepared_images: Vec<tars_context::media::PreparedImage>,
+    permission_mode: Option<tars_governance::PermissionMode>,
     reasoning_effort: Option<String>,
     recovery_dir: PathBuf,
     output_format: OutputFormat,
@@ -384,8 +384,8 @@ pub(crate) async fn run_saved_with_format(
             let is_arg_error = matches!(
                 error,
                 tars_app::application::ApplicationError::Definition(
-                    tars_app::definition::DefinitionError::InvalidReasoningEffort
-                        | tars_app::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+                    tars_kernel::definition::DefinitionError::InvalidReasoningEffort
+                        | tars_kernel::definition::DefinitionError::UnsupportedReasoningEffort { .. }
                 )
             );
             let _ = host

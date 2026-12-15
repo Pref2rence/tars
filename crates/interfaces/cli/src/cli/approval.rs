@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tars_app::permission::{
+use tars_governance::{
     ApprovalDecision, ApprovalRequest, ApprovalSubject, ClarificationAnswer, ClarificationDecision,
     ClarificationQuestion, ClarificationRequest, CommandTarget, PermissionMode, WriteAction,
     command_body, escape_untrusted_text,

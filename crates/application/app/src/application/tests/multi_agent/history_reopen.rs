@@ -263,7 +263,10 @@ async fn idle_child_restores_history_and_verifies_active_images_on_use() {
     host.close(&target, ClosePolicy::Save).await.unwrap();
     let id = target.conversation_id().as_str();
     let child = uuid::Uuid::now_v7().to_string();
-    let key = format!("media:sha256:{}", crate::media::sha256_hex(b"GIF89a"));
+    let key = format!(
+        "media:sha256:{}",
+        tars_context::media::sha256_hex(b"GIF89a")
+    );
     let image = causa::kernel::ContextBlock::new(
         new_block_id(),
         BlockContent::Message {
@@ -718,7 +721,10 @@ async fn outbox_settle_blocks_on_corrupt_archived_media_and_recovers_on_retry_sa
 
     let sid = target.conversation_id().as_str();
     let child = uuid::Uuid::now_v7().to_string();
-    let key = format!("media:sha256:{}", crate::media::sha256_hex(b"GIF89a"));
+    let key = format!(
+        "media:sha256:{}",
+        tars_context::media::sha256_hex(b"GIF89a")
+    );
     let image = causa::kernel::ContextBlock::new(
         new_block_id(),
         BlockContent::Message {

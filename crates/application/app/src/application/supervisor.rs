@@ -138,7 +138,8 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                             }
                         }
                         if let Some(obs) = observation
-                            && let crate::session::WorkState::Finished(work_res) = obs.state
+                            && let tars_execution::session::WorkState::Finished(work_res) =
+                                obs.state
                         {
                             sync_info = Some((work_res, persistent));
                         }

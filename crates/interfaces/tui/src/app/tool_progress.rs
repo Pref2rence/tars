@@ -7,7 +7,7 @@ use ratatui::{
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tars_app::session::{ToolPhase, ToolProgress, ToolProgressSnapshot};
+use tars_execution::session::{ToolPhase, ToolProgress, ToolProgressSnapshot};
 
 const MAX_CALLS: usize = 128;
 

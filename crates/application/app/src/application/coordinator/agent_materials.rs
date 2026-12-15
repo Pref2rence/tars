@@ -7,10 +7,10 @@ use crate::application::agent::{
 use crate::application::entry::Entry;
 use crate::application::repair;
 use crate::application::types::*;
-use crate::session::{SessionError, WorkRef};
-use crate::store::StoreError;
 use causa::kernel::{Context, ContextBlock};
 use std::sync::Arc;
+use tars_execution::session::{SessionError, WorkRef};
+use tars_store_sqlite::StoreError;
 
 impl SessionCoordinator {
     pub(crate) fn read_agent_materials(
@@ -452,7 +452,7 @@ impl SessionCoordinator {
                     CoordinatorError::Store(Arc::new(StoreError::References(Arc::new(err))))
                 })?;
         }
-        let media_refs = crate::media::collect_context_managed_media_refs(&candidate);
+        let media_refs = tars_context::media::collect_context_managed_media_refs(&candidate);
         let media_blobs = media_vault
             .snapshot_blobs_for_refs(&media_refs)
             .map_err(ApplicationError::from)?;
@@ -548,7 +548,7 @@ fn material_commit_json(unit: &AgentUnit) -> Result<(String, Option<String>), Co
     let store_err =
         |err: serde_json::Error| CoordinatorError::Store(Arc::new(StoreError::from(err)));
     let history_json = serde_json::to_string(&unit.history).map_err(store_err)?;
-    let usage = crate::store::WireSessionUsage::from_session_usage(&unit.usage);
+    let usage = tars_store_sqlite::WireSessionUsage::from_session_usage(&unit.usage);
     let usage_json = (!usage.is_empty())
         .then(|| serde_json::to_string(&usage))
         .transpose()
@@ -565,10 +565,10 @@ fn check_child_record_bytes(
         .len()
         .saturating_add(history_json.len())
         .saturating_add(usage_json.map_or(0, str::len));
-    if total > crate::store::MAX_RECORD_BYTES {
+    if total > tars_store_sqlite::MAX_RECORD_BYTES {
         return Err(CoordinatorError::Store(Arc::new(
             StoreError::RecordTooLarge {
-                limit: crate::store::MAX_RECORD_BYTES,
+                limit: tars_store_sqlite::MAX_RECORD_BYTES,
             },
         )));
     }

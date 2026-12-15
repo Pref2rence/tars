@@ -1,10 +1,10 @@
 //! Read-only storage directory, SQLite store, legacy sessions, and recovery directory checks.
 
 use super::types::{DoctorInput, DoctorItem, DoctorStatus, push_item};
-use crate::store::diagnostics::{SqliteProbeOutcome, probe_sqlite_store};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use tars_store_sqlite::diagnostics::{SqliteProbeOutcome, probe_sqlite_store};
 
 pub(super) fn check_storage(input: &DoctorInput<'_>, items: &mut Vec<DoctorItem>) {
     let store_exists_dir = match fs::metadata(input.store_dir) {

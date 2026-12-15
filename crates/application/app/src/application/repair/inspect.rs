@@ -1,10 +1,6 @@
 use super::types::*;
 use crate::application::{ApplicationError, ManagedSession};
-use crate::compact::HistoryRecordEntry;
-use crate::definition::{
-    BuiltinTool, RenderOptions, SessionDefinition, SessionDefinitionRuntimeExt, WorkspaceTool,
-};
-use crate::session::WorkRef;
+use crate::assembly::SessionDefinitionRuntimeExt;
 use causa::kernel::{
     BlockContent, BlockId, CacheDirective, ContentPart, Context, ModelRef, Role, ToolCallPayload,
     ToolResultStatus::{Cancelled, TimedOut, UnknownOutcome},
@@ -15,6 +11,12 @@ use causa::protocol::translation::{
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
+use tars_context::compact::HistoryRecordEntry;
+use tars_execution::session::WorkRef;
+use tars_kernel::definition::BuiltinTool;
+use tars_kernel::definition::RenderOptions;
+use tars_kernel::definition::SessionDefinition;
+use tars_kernel::definition::WorkspaceTool;
 
 pub(super) struct Scan {
     pub diagnosis: RepairDiagnosis,
@@ -148,7 +150,7 @@ impl PendingAdmissionCheck {
         context: &Context,
         history: &[HistoryRecordEntry],
         artifacts: Option<std::sync::Arc<dyn tars_context::ports::HistoryArchiveRepository>>,
-        media_vault: Option<&crate::media::MediaVault>,
+        media_vault: Option<&tars_context::media::MediaVault>,
     ) -> Self {
         Self {
             scan: scan_in_memory(context, history, media_vault),
@@ -182,14 +184,14 @@ enum MediaCheckStep {
 
 fn classify_media_ref(
     media: &causa::kernel::MediaRef,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
 ) -> MediaCheckStep {
-    if crate::media::validate_managed_media_ref(media).is_err() {
+    if tars_context::media::validate_managed_media_ref(media).is_err() {
         return MediaCheckStep::ImmediateError(
             "Repair cannot resolve unmanaged or invalid media reference",
         );
     }
-    if crate::media::is_managed_media_ref(&media.reference) {
+    if tars_context::media::is_managed_media_ref(&media.reference) {
         if let Some(vault) = media_vault
             && !vault.contains(&media.reference)
         {
@@ -207,7 +209,7 @@ fn classify_media_ref(
 
 fn collect_media_steps(
     media_list: &[causa::kernel::MediaRef],
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
 ) -> (Vec<String>, Option<&'static str>) {
     let mut spilled = Vec::new();
     for media in media_list {
@@ -220,7 +222,7 @@ fn collect_media_steps(
     (spilled, None)
 }
 
-/// Check pairing and references without a session [`crate::media::MediaVault`].
+/// Check pairing and references without a session [`tars_context::media::MediaVault`].
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn scan(
     context: &Context,
@@ -237,7 +239,7 @@ pub(super) fn scan_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Scan {
     scan_in_memory(context, history, media_vault).resolve(artifacts)
 }
@@ -245,7 +247,7 @@ pub(super) fn scan_with_media(
 fn scan_in_memory(
     context: &Context,
     history: &[HistoryRecordEntry],
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
 ) -> InMemoryScan {
     let mut items = Vec::new();
     let mut has_spilled = false;
@@ -451,7 +453,7 @@ pub(in crate::application) fn diagnose_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> RepairDiagnosis {
     diagnose_frame(context, history, artifacts, media_vault, definition, false)
@@ -461,7 +463,7 @@ fn diagnose_frame(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
     require_frame: bool,
 ) -> RepairDiagnosis {
@@ -489,7 +491,7 @@ pub(super) fn candidate_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
     definition: &SessionDefinition,
 ) -> Result<(), RepairError> {
     let diagnosis = diagnose_frame(context, history, artifacts, media_vault, definition, true);
@@ -505,7 +507,7 @@ pub(crate) fn admission_check_with_media(
     context: &Context,
     history: &[HistoryRecordEntry],
     artifacts: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
+    media_vault: Option<&tars_context::media::MediaVault>,
 ) -> Result<(), RepairError> {
     // New-key admission only needs the linear material pairing check. Full
     // rendering belongs to inspection/repair, not the synchronous input path.
@@ -518,7 +520,7 @@ pub(crate) fn admission_check_with_media(
 }
 
 pub(in crate::application) fn inspect_original_batch(
-    engine: &crate::session::TurnEngine,
+    engine: &tars_execution::session::TurnEngine,
     work: &WorkRef,
 ) -> Result<OriginalBatchPreview, ApplicationError> {
     Ok(engine.inspect_uncommitted(work, |standard, result, batch| {
@@ -639,7 +641,7 @@ fn build_inspection_extras(
             Some(UnpairedDeclarationPreview {
                 call_block_id: *id,
                 tool_name: call.tool_name.clone(),
-                argument_summary: crate::session::argument_summary(&call.arguments),
+                argument_summary: tars_execution::session::argument_summary(&call.arguments),
                 warning_kind: warning_kind(&call.tool_name),
                 path: extract_call_path(&call.arguments),
             })
@@ -865,8 +867,10 @@ pub(super) fn extract_call_path(arguments: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::render;
-    use crate::definition::{CredentialRef, Provider, SessionDefinition};
     use causa::kernel::{BlockContent, Context, ContextBlock, Role};
+    use tars_kernel::definition::CredentialRef;
+    use tars_kernel::definition::Provider;
+    use tars_kernel::definition::SessionDefinition;
 
     fn definition(render_options: serde_json::Value) -> SessionDefinition {
         SessionDefinition {

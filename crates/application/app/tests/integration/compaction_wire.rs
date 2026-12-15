@@ -6,9 +6,9 @@ use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock, Rol
 use serde_json::Value;
 use std::time::Duration;
 use tars_app::application::{PreparedCreate, SessionHost, text_input};
-use tars_app::compact::{HistoryRecord, RewriteKind, SUMMARY_SOURCE};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use tars_app::session::{SubmitRequest, WorkState};
+use tars_context::compact::{HistoryRecord, RewriteKind, SUMMARY_SOURCE};
+use tars_execution::session::{SubmitRequest, WorkState};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
 
 const PROTOCOLS: [(&str, Provider); 3] = [
     ("openai-chat", Provider::OpenAiChat),
@@ -51,7 +51,7 @@ fn definition(provider: Provider, endpoint: &str, root: &std::path::Path) -> Ses
         auto_compact: true,
         compact_threshold: 50,
         prompt_cache: true,
-        prelude: tars_app::prelude::PreludeDefinition {
+        prelude: tars_context::prelude::PreludeDefinition {
             agents_enabled: false,
             ..Default::default()
         },

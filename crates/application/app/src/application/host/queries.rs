@@ -2,8 +2,8 @@ use super::super::managed::ManagedSession;
 use super::super::saving;
 use super::super::types::*;
 use super::SessionHost;
-use crate::session::ConversationId;
 use std::sync::Arc;
+use tars_execution::session::ConversationId;
 
 impl SessionHost {
     /// List complete final records and individual corruption/lock observations.
@@ -19,7 +19,7 @@ impl SessionHost {
             .into_iter()
             .map(|item| {
                 let id: ConversationId = item.conversation_id.into();
-                let created_at_ms = crate::time::created_at_from_id(id.as_str());
+                let created_at_ms = tars_kernel::time::created_at_from_id(id.as_str());
                 SessionListing {
                     local: self.lookup(&id),
                     conversation_id: id,
@@ -63,15 +63,17 @@ impl SessionHost {
                 ApplicationError::StoreUnavailable => SessionSelectorError::StoreUnavailable,
                 ApplicationError::Store(store_err) => SessionSelectorError::Store(store_err),
                 other => SessionSelectorError::Store(Arc::new(
-                    crate::store::StoreError::InvalidDatabase(other.to_string()),
+                    tars_store_sqlite::StoreError::InvalidDatabase(other.to_string()),
                 )),
             })?;
         match resolution {
-            crate::store::SelectorResolution::Matched(id) => Ok(ConversationId::from(id)),
-            crate::store::SelectorResolution::NotFound => Err(SessionSelectorError::NotFound {
-                selector: trimmed.to_owned(),
-            }),
-            crate::store::SelectorResolution::Ambiguous {
+            tars_store_sqlite::SelectorResolution::Matched(id) => Ok(ConversationId::from(id)),
+            tars_store_sqlite::SelectorResolution::NotFound => {
+                Err(SessionSelectorError::NotFound {
+                    selector: trimmed.to_owned(),
+                })
+            }
+            tars_store_sqlite::SelectorResolution::Ambiguous {
                 total_matches,
                 candidates,
             } => {
@@ -122,21 +124,22 @@ impl SessionHost {
             .clone()
             .ok_or(ApplicationError::StoreUnavailable)?;
         let raw_id = id.as_str().to_owned();
-        let created_at_ms = crate::time::created_at_from_id(id.as_str());
+        let created_at_ms = tars_kernel::time::created_at_from_id(id.as_str());
         let inspection = saving::io(&self.inner, move || {
             let Some(record) = store.read_saved(&raw_id)? else {
                 return Ok(None);
             };
             let effective_definition = record.effective_definition();
             let usage = record.session_usage();
-            let bytes = crate::compact::estimate::context_bytes(&record.context);
-            let anchor = crate::compact::resolve_persisted_anchor(
+            let bytes = tars_context::compact::estimate::context_bytes(&record.context);
+            let anchor = crate::assembly::resolve_persisted_anchor(
                 bytes,
                 record.prompt_anchor(),
                 Some(&usage),
                 !record.history.is_empty(),
             );
-            let estimate_tokens = crate::compact::estimate::estimate_with_anchor(bytes, anchor);
+            let estimate_tokens =
+                tars_context::compact::estimate::estimate_with_anchor(bytes, anchor);
             let context_usage = ContextUsage {
                 estimate_tokens,
                 context_window: effective_definition.context_window,
@@ -152,7 +155,7 @@ impl SessionHost {
                 capacity: record.definition.retained_work_capacity,
             };
             let skills_count = if record.definition.prelude.skills_enabled {
-                crate::skills::SkillDiscovery::discover(
+                tars_catalog::skills::SkillDiscovery::discover(
                     &record.definition.prelude.skill_dirs,
                     record.definition.workspace_root.as_deref(),
                     record.definition.prelude.include_workspace_skills,
@@ -163,7 +166,7 @@ impl SessionHost {
                 0
             };
             let dynamic_context_file_exists = match &record.definition.prelude.dynamic_custom {
-                Some(crate::prelude::DynamicCustomSlot::File(path)) => {
+                Some(tars_context::prelude::DynamicCustomSlot::File(path)) => {
                     Some(std::fs::metadata(path).is_ok_and(|meta| meta.is_file()))
                 }
                 _ => None,
@@ -174,9 +177,9 @@ impl SessionHost {
             for agent in agent_rows {
                 let context: causa::kernel::Context =
                     crate::material::decode_stored(agent.context_json.as_bytes())?;
-                let history: Vec<crate::compact::HistoryRecordEntry> =
+                let history: Vec<tars_context::compact::HistoryRecordEntry> =
                     serde_json::from_str(&agent.history_index_json)
-                        .map_err(crate::store::StoreError::from)?;
+                        .map_err(tars_store_sqlite::StoreError::from)?;
                 let operation_count = op_rows
                     .iter()
                     .filter(|op| op.target_agent_id == agent.agent_id)
@@ -249,32 +252,33 @@ impl SessionHost {
                 let agent_rows = store.list_agents(&raw_id)?;
                 let agent = resolve_agent_row(&agent_rows, &raw_id, Some(&selector))?;
                 let is_entry = agent.agent_id == raw_id;
-                let definition: crate::definition::SessionDefinition =
+                let definition: tars_kernel::definition::SessionDefinition =
                     serde_json::from_str(&agent.definition_json)
-                        .map_err(crate::store::StoreError::from)?;
+                        .map_err(tars_store_sqlite::StoreError::from)?;
                 let context: causa::kernel::Context =
                     crate::material::decode_stored(agent.context_json.as_bytes())
-                        .map_err(crate::store::StoreError::from)?;
-                let history: Vec<crate::compact::HistoryRecordEntry> =
+                        .map_err(tars_store_sqlite::StoreError::from)?;
+                let history: Vec<tars_context::compact::HistoryRecordEntry> =
                     serde_json::from_str(&agent.history_index_json)
-                        .map_err(crate::store::StoreError::from)?;
+                        .map_err(tars_store_sqlite::StoreError::from)?;
                 let (usage, persisted_anchor) = match agent.usage_json.as_deref() {
                     Some(raw) => {
-                        let wire = serde_json::from_str::<crate::store::WireSessionUsage>(raw)
-                            .map_err(crate::store::StoreError::from)?;
+                        let wire = serde_json::from_str::<tars_store_sqlite::WireSessionUsage>(raw)
+                            .map_err(tars_store_sqlite::StoreError::from)?;
                         (wire.to_session_usage(), wire.prompt_anchor())
                     }
                     None if is_entry => (record.session_usage(), record.prompt_anchor()),
-                    None => (crate::usage::SessionUsage::default(), None),
+                    None => (tars_execution::usage::SessionUsage::default(), None),
                 };
-                let bytes = crate::compact::estimate::context_bytes(&context);
-                let anchor = crate::compact::resolve_persisted_anchor(
+                let bytes = tars_context::compact::estimate::context_bytes(&context);
+                let anchor = crate::assembly::resolve_persisted_anchor(
                     bytes,
                     persisted_anchor,
                     Some(&usage),
                     !history.is_empty(),
                 );
-                let estimate_tokens = crate::compact::estimate::estimate_with_anchor(bytes, anchor);
+                let estimate_tokens =
+                    tars_context::compact::estimate::estimate_with_anchor(bytes, anchor);
                 let context_usage = ContextUsage {
                     estimate_tokens,
                     context_window: definition.context_window,
@@ -343,7 +347,7 @@ impl SessionHost {
         id: &ConversationId,
         agent_selector: Option<&str>,
         last_n: Option<usize>,
-    ) -> Result<crate::compact::ExpandedConversation, ApplicationError> {
+    ) -> Result<tars_context::compact::ExpandedConversation, ApplicationError> {
         let store = self
             .inner
             .store
@@ -353,7 +357,7 @@ impl SessionHost {
         let selector = agent_selector.map(str::to_owned);
         saving::io_semaphore(
             &self.inner.io,
-            move || -> Result<crate::compact::ExpandedConversation, ApplicationError> {
+            move || -> Result<tars_context::compact::ExpandedConversation, ApplicationError> {
                 let Some(record) = store.read_saved(&raw_id)? else {
                     return Err(ApplicationError::NotFound);
                 };
@@ -365,21 +369,22 @@ impl SessionHost {
                     } else {
                         let context: causa::kernel::Context =
                             crate::material::decode_stored(agent.context_json.as_bytes())
-                                .map_err(crate::store::StoreError::from)?;
-                        let history: Vec<crate::compact::HistoryRecordEntry> =
+                                .map_err(tars_store_sqlite::StoreError::from)?;
+                        let history: Vec<tars_context::compact::HistoryRecordEntry> =
                             serde_json::from_str(&agent.history_index_json)
-                                .map_err(crate::store::StoreError::from)?;
+                                .map_err(tars_store_sqlite::StoreError::from)?;
                         (agent.agent_id.clone(), context, history)
                     }
                 } else {
                     (raw_id.clone(), record.context, record.history)
                 };
-                let history_store = crate::store::history::HistoryStore::open_read_only_for_agent(
-                    store.root(),
-                    &raw_id,
-                    &agent_id,
-                );
-                Ok(crate::compact::expand_conversation(
+                let history_store =
+                    tars_store_sqlite::history::HistoryStore::open_read_only_for_agent(
+                        store.root(),
+                        &raw_id,
+                        &agent_id,
+                    );
+                Ok(tars_context::compact::expand_conversation(
                     context.blocks(),
                     &history,
                     last_n,
@@ -414,7 +419,7 @@ impl SessionHost {
             let managed = ManagedSession { entry };
             let snapshot = managed.read_materials()?;
             let detached = snapshot.detached_context();
-            let refs = crate::media::collect_context_managed_media_refs(&detached);
+            let refs = tars_context::media::collect_context_managed_media_refs(&detached);
             let vault = managed.media_vault();
             return saving::io_semaphore(&self.inner.io, move || {
                 let blobs = vault.snapshot_blobs_for_refs(&refs)?;
@@ -443,7 +448,7 @@ impl SessionHost {
             };
             let detached =
                 crate::material::detach_history_references(&record.context, &record.history);
-            let refs = crate::media::collect_context_managed_media_refs(&detached);
+            let refs = tars_context::media::collect_context_managed_media_refs(&detached);
             let blobs = store.load_managed_media_blobs(&raw_id, &record)?;
             let blob_map: std::collections::BTreeMap<String, Vec<u8>> = blobs
                 .into_iter()
@@ -460,10 +465,10 @@ impl SessionHost {
 }
 
 fn resolve_agent_row<'a>(
-    agents: &'a [crate::store::StoredAgentRow],
+    agents: &'a [tars_store_sqlite::StoredAgentRow],
     entry_agent_id: &str,
     selector: Option<&str>,
-) -> Result<&'a crate::store::StoredAgentRow, ApplicationError> {
+) -> Result<&'a tars_store_sqlite::StoredAgentRow, ApplicationError> {
     let Some(selector) = selector else {
         return agents
             .iter()
@@ -473,7 +478,7 @@ fn resolve_agent_row<'a>(
     if let Some(exact) = agents.iter().find(|agent| agent.agent_id == selector) {
         return Ok(exact);
     }
-    let named: Vec<&crate::store::StoredAgentRow> = agents
+    let named: Vec<&tars_store_sqlite::StoredAgentRow> = agents
         .iter()
         .filter(|agent| agent.name == selector)
         .collect();

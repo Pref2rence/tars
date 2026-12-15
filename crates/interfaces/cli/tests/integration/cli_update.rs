@@ -2,7 +2,7 @@
 //!
 //! Live GitHub network requests are never made in tests; end-to-end TLS,
 //! redirect allowlist, checksum, tar extraction, and atomic replacement flows
-//! are covered in `tars-tools::self_update::tests` against a local HTTPS fixture.
+//! are covered in `cli::update::engine::tests` against a local HTTPS fixture.
 
 use std::path::Path;
 use std::process::Command;

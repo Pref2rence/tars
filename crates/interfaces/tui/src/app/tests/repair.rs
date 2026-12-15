@@ -6,10 +6,8 @@ use crate::{
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
-use tars_app::{
-    application::{ClosePolicy, PreparedCreate, SaveStatus},
-    definition::{CredentialRef, Provider, SessionDefinition},
-};
+use tars_app::application::{ClosePolicy, PreparedCreate, SaveStatus};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 #[path = "../../../../../application/app/tests/common/workspace_http.rs"]
 #[allow(dead_code)] // This shared fixture also supports tool replies used by core/CLI tests.
 mod wire;
@@ -280,7 +278,7 @@ fn repair_panel_renders_untrusted_paths_escaped() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn er02_er03_readonly_auto_repairs_and_side_effect_submit_prompts_and_persists_workspace() {
-    use tars_app::definition::WorkspaceTool;
+    use tars_kernel::definition::WorkspaceTool;
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");

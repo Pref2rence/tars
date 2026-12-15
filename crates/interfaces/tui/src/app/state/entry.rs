@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use tars_app::application::{ManagedSession, MaterialVersion, PreparedCreate};
-use tars_app::permission::{ApprovalReceiver, ClarificationDecision, ClarificationReceiver};
-use tars_app::session::WorkRef;
+use tars_execution::session::WorkRef;
+use tars_governance::{ApprovalReceiver, ClarificationDecision, ClarificationReceiver};
 
 use super::prompts::{
     Key, MAX_INPUT_HISTORY, MAX_USER_SHELL_CARDS, PendingApproval, PendingClarification, PromptKind,
@@ -28,7 +28,7 @@ pub(crate) struct Entry {
     pub profile: Option<String>,
     pub updated_at_ms: u64,
     pub prompt_cache: bool,
-    pub code_execution: Option<tars_app::definition::CodeExecutionSettings>,
+    pub code_execution: Option<tars_kernel::definition::CodeExecutionSettings>,
     pub workspace_root: Option<std::path::PathBuf>,
     pub session: Option<ManagedSession>,
     pub(in super::super) prepared: Option<PreparedCreate>,
@@ -39,7 +39,7 @@ pub(crate) struct Entry {
     pub(crate) turn_started_at: Option<Instant>,
     pub(crate) queued_prompts: VecDeque<QueuedPrompt>,
     pub(crate) queue_paused: bool,
-    pub(crate) pending_images: Vec<tars_app::media::PreparedImage>,
+    pub(crate) pending_images: Vec<tars_context::media::PreparedImage>,
     pub(crate) next_clipboard_image_seq: usize,
     pub execution: String,
     pub status: String,
@@ -106,9 +106,9 @@ pub(crate) struct Entry {
     pub(crate) workspace_rules_trust: Option<WorkspaceRulesTrustPrompt>,
     pub(crate) workspace_agents_trust: Option<WorkspaceAgentsTrustPrompt>,
     pub(crate) workspace_mcp_trust: Option<WorkspaceMcpTrustPrompt>,
-    pub(crate) mcp_servers: Vec<tars_app::McpServerStatus>,
+    pub(crate) mcp_servers: Vec<tars_extensions::mcp::McpServerStatus>,
     pub(in super::super) session_events_rx:
-        Option<tokio::sync::broadcast::Receiver<Arc<tars_app::events::SessionEvent>>>,
+        Option<tokio::sync::broadcast::Receiver<Arc<tars_execution::events::SessionEvent>>>,
     pub(crate) active_bg_count: usize,
     pub(crate) child_progress: Vec<ChildAgentLiveState>,
     pub(crate) known_agent_names: HashMap<String, String>,
@@ -126,7 +126,7 @@ pub(crate) struct Entry {
 }
 impl Entry {
     pub(in super::super) fn new(id: String, model: String) -> Self {
-        let updated_at_ms = tars_app::created_at_from_id(&id).unwrap_or(0);
+        let updated_at_ms = tars_kernel::time::created_at_from_id(&id).unwrap_or(0);
         Self {
             key: Key { id, generation: 0 },
             title: None,
@@ -390,7 +390,7 @@ impl Entry {
             })
             .unwrap_or(self.prompt_cache)
     }
-    pub fn code_execution(&self) -> Option<tars_app::definition::CodeExecutionSettings> {
+    pub fn code_execution(&self) -> Option<tars_kernel::definition::CodeExecutionSettings> {
         self.session
             .as_ref()
             .and_then(|s| {
@@ -457,7 +457,7 @@ impl Entry {
             return;
         };
         let target_width = view_width.max(24);
-        let escaped = tars_app::permission::escape_untrusted_text(error);
+        let escaped = tars_governance::escape_untrusted_text(error);
         let indent = [ratatui::text::Span::raw("  ")];
         let mut lines = Vec::new();
         for raw_line in escaped.split('\n') {

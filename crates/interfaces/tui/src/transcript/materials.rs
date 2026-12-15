@@ -77,19 +77,19 @@ pub(super) fn collect_prelude_loaded_items(blocks: &[&ContextBlock]) -> Vec<Stri
             continue;
         }
         match source {
-            tars_app::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE => {
+            tars_context::prelude::PRELUDE_USER_INSTRUCTIONS_SOURCE => {
                 push_unique_label(&mut items, "user AGENTS.md");
             }
-            tars_app::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE => {
+            tars_context::prelude::PRELUDE_WORKSPACE_INSTRUCTIONS_SOURCE => {
                 collect_workspace_instruction_labels(&raw, &mut items);
             }
-            tars_app::prelude::PRELUDE_SKILLS_SOURCE => {
+            tars_context::prelude::PRELUDE_SKILLS_SOURCE => {
                 push_unique_label(&mut items, "skills");
             }
-            tars_app::prelude::PRELUDE_AGENTS_SOURCE => {
+            tars_context::prelude::PRELUDE_AGENTS_SOURCE => {
                 push_unique_label(&mut items, "agents");
             }
-            tars_app::prelude::PRELUDE_DYNAMIC_CUSTOM_SOURCE => {
+            tars_context::prelude::PRELUDE_DYNAMIC_CUSTOM_SOURCE => {
                 push_unique_label(&mut items, "custom instructions");
             }
             _ => {}
@@ -102,15 +102,15 @@ impl Transcript {
     /// The current Context, splitting off its fixed prefix and the history run.
     pub fn from_materials(
         context: &Context,
-        index: &[tars_app::compact::HistoryRecordEntry],
+        index: &[tars_context::compact::HistoryRecordEntry],
     ) -> Self {
         let blocks = context.blocks();
-        let fixed_end = tars_app::compact::fixed_prefix_end(blocks);
+        let fixed_end = tars_context::compact::fixed_prefix_end(blocks);
         let fixed_prefix = &blocks[..fixed_end];
 
         let inserted = index
             .iter()
-            .filter(|entry| entry.kind != tars_app::compact::RewriteKind::MicroCompact)
+            .filter(|entry| entry.kind != tars_context::compact::RewriteKind::MicroCompact)
             .flat_map(|entry| entry.inserted_block_ids.iter().copied())
             .collect::<std::collections::HashSet<_>>();
 
@@ -130,7 +130,7 @@ impl Transcript {
                         let mut found = false;
                         for future in &candidates[len + 1..] {
                             if future.meta().source.as_deref()
-                                == Some(tars_app::compact::SUMMARY_SOURCE)
+                                == Some(tars_context::compact::SUMMARY_SOURCE)
                             {
                                 found = true;
                                 break;
@@ -163,7 +163,7 @@ impl Transcript {
 
         // 2. The brief chain in history_run: one folded row per brief, and collect their bodies into summary
         for block in history_run {
-            if block.meta().source.as_deref() == Some(tars_app::compact::SUMMARY_SOURCE) {
+            if block.meta().source.as_deref() == Some(tars_context::compact::SUMMARY_SOURCE) {
                 if let BlockContent::Message { parts, .. } = block.content() {
                     let mut body = String::new();
                     for part in parts {
@@ -290,7 +290,7 @@ impl Transcript {
         next_text.push_str("\n\n");
         next_segments.push(TranscriptSegment::UserTurn(display(&body)));
         Self {
-            text: tars_app::permission::escape_untrusted_text(&next_text).replace('\t', "    "),
+            text: tars_governance::escape_untrusted_text(&next_text).replace('\t', "    "),
             segments: next_segments,
             tool_details: self.tool_details.clone(),
             tool_detail_meta: self.tool_detail_meta.clone(),

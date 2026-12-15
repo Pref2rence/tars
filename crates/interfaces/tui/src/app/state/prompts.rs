@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
-use tars_app::permission::{
+use tars_execution::session::WorkRef;
+use tars_governance::{
     ApprovalDecision, ApprovalOrigin, ApprovalRequest, ApprovalSubject, ClarificationAnswer,
     ClarificationDecision, ClarificationQuestion, ClarificationRequest, PermissionMode,
 };
-use tars_app::session::WorkRef;
 
 pub(crate) const MAX_JOBS: usize = 64;
 pub(crate) const MAX_INPUT_HISTORY: usize = 100;

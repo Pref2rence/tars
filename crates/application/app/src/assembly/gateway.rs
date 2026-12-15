@@ -1,8 +1,6 @@
 //! Protocol gateway construction, credential resolution, and assembly errors.
 
 use super::retry::StreamRetryGateway;
-use crate::compact::estimate::{UsageTracker, UsageTrackingGateway};
-use crate::definition::{CredentialRef, RenderOptions, SessionDefinition};
 use causa::kernel::ModelGateway;
 use causa::providers::{
     AnthropicMessagesGateway, MediaKind, MediaResolver, OpenAiChatCompletionsGateway,
@@ -12,6 +10,10 @@ use causa::runtime::RetryPolicy;
 #[cfg(test)]
 use causa::runtime::TurnRunner;
 use std::sync::Arc;
+use tars_context::compact::estimate::{UsageTracker, UsageTrackingGateway};
+use tars_kernel::definition::CredentialRef;
+use tars_kernel::definition::RenderOptions;
+use tars_kernel::definition::SessionDefinition;
 
 /// Sanitized reason a configured credential reference could not be resolved.
 ///
@@ -80,13 +82,13 @@ impl std::fmt::Display for CredentialUnavailableReason {
 pub enum AssemblyError {
     /// Session definition failed validation.
     #[error("invalid session definition: {0}")]
-    Definition(#[from] crate::definition::DefinitionError),
+    Definition(#[from] tars_kernel::definition::DefinitionError),
     /// Configured credential reference could not be resolved from environment or store.
     #[error("{0}")]
     CredentialUnavailable(CredentialUnavailableReason),
     /// Workspace root could not be opened or validated.
     #[error("workspace resource unavailable: {0}")]
-    Workspace(#[source] Arc<crate::workspace::WorkspaceError>),
+    Workspace(#[source] Arc<tars_tools::workspace::WorkspaceError>),
     /// Command tool or its platform sandbox is unavailable.
     #[error("command tool unavailable: {0}")]
     CommandUnavailable(String),
@@ -95,11 +97,11 @@ pub enum AssemblyError {
     SearchUnavailable(String),
     /// Required MCP server failed to start.
     #[error("{0}")]
-    McpStart(#[source] Arc<crate::mcp::McpStartError>),
+    McpStart(#[source] Arc<tars_extensions::mcp::McpStartError>),
 }
 
-impl From<crate::mcp::McpStartError> for AssemblyError {
-    fn from(error: crate::mcp::McpStartError) -> Self {
+impl From<tars_extensions::mcp::McpStartError> for AssemblyError {
+    fn from(error: tars_extensions::mcp::McpStartError) -> Self {
         Self::McpStart(Arc::new(error))
     }
 }
@@ -117,33 +119,34 @@ pub(crate) struct ProtocolGateways {
 pub(crate) fn build_protocol_gateways(
     definition: &SessionDefinition,
     credentials_path: Option<&std::path::Path>,
-    media_vault: Option<Arc<crate::media::MediaVault>>,
-    usage_hub: &Arc<crate::usage::UsageHub>,
+    media_vault: Option<Arc<tars_context::media::MediaVault>>,
+    usage_hub: &Arc<tars_execution::usage::UsageHub>,
     usage_tracker: &Arc<UsageTracker>,
     preview_reset_hook: &super::StreamRetryHook,
     #[cfg(test)] gateway_override: Option<&Arc<dyn ModelGateway>>,
     #[cfg(test)] test_gateway_resolver: Option<&Arc<TestGatewayResolver>>,
 ) -> Result<ProtocolGateways, AssemblyError> {
     #[cfg(test)]
-    let (main_innermost_gateway, summary_innermost_gateway) = if let Some(gateway) =
-        test_gateway_resolver.and_then(|resolver| resolver(definition))
-    {
-        (gateway.clone(), gateway)
-    } else if let Some(gateway) = gateway_override {
-        (gateway.clone(), gateway.clone())
-    } else {
-        let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
-            Arc::new(crate::media::MediaVaultResolver((*vault).clone())) as Arc<dyn MediaResolver>
-        });
-        (
-            definition_gateway(definition, credentials_path, resolver)?,
-            definition_gateway(definition, credentials_path, None)?,
-        )
-    };
+    let (main_innermost_gateway, summary_innermost_gateway) =
+        if let Some(gateway) = test_gateway_resolver.and_then(|resolver| resolver(definition)) {
+            (gateway.clone(), gateway)
+        } else if let Some(gateway) = gateway_override {
+            (gateway.clone(), gateway.clone())
+        } else {
+            let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
+                Arc::new(crate::assembly::MediaVaultResolver((*vault).clone()))
+                    as Arc<dyn MediaResolver>
+            });
+            (
+                definition_gateway(definition, credentials_path, resolver)?,
+                definition_gateway(definition, credentials_path, None)?,
+            )
+        };
     #[cfg(not(test))]
     let (main_innermost_gateway, summary_innermost_gateway) = {
         let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
-            Arc::new(crate::media::MediaVaultResolver((*vault).clone())) as Arc<dyn MediaResolver>
+            Arc::new(crate::assembly::MediaVaultResolver((*vault).clone()))
+                as Arc<dyn MediaResolver>
         });
         (
             definition_gateway(definition, credentials_path, resolver)?,
@@ -152,14 +155,14 @@ pub(crate) fn build_protocol_gateways(
     };
     let conversation_retry = wrap_retry_and_count(
         main_innermost_gateway,
-        crate::usage::UsagePurpose::Conversation,
+        tars_execution::usage::UsagePurpose::Conversation,
         usage_hub.clone(),
         definition.max_model_attempts,
         Some(preview_reset_hook.clone()),
     );
     let summary_gateway = wrap_retry_and_count(
         summary_innermost_gateway,
-        crate::usage::UsagePurpose::Compaction,
+        tars_execution::usage::UsagePurpose::Compaction,
         usage_hub.clone(),
         definition.max_model_attempts,
         None,
@@ -179,13 +182,14 @@ pub(crate) fn build_protocol_gateways(
 /// rate-limit, and pre-`Done` mid-stream interruptions, never after `Done`.
 fn wrap_retry_and_count(
     innermost: Arc<dyn ModelGateway>,
-    purpose: crate::usage::UsagePurpose,
-    hub: Arc<crate::usage::UsageHub>,
+    purpose: tars_execution::usage::UsagePurpose,
+    hub: Arc<tars_execution::usage::UsageHub>,
     max_attempts: Option<u32>,
     on_stream_retry: Option<super::StreamRetryHook>,
 ) -> Arc<dyn ModelGateway> {
-    let counted: Arc<dyn ModelGateway> =
-        Arc::new(crate::usage::CountingGateway::new(innermost, purpose, hub));
+    let counted: Arc<dyn ModelGateway> = Arc::new(tars_execution::usage::CountingGateway::new(
+        innermost, purpose, hub,
+    ));
     match max_attempts.filter(|attempts| *attempts > 1) {
         Some(attempts) => {
             let mut gateway = StreamRetryGateway::new(counted, RetryPolicy::new(attempts));
@@ -219,14 +223,14 @@ fn read_credential(
                     CredentialUnavailableReason::StoreDisabled { name: name.clone() },
                 ));
             };
-            let store = match crate::config::CredentialsStore::load_optional(path) {
+            let store = match tars_config::CredentialsStore::load_optional(path) {
                 Ok(Some(store)) => store,
                 Ok(None) => {
                     return Err(AssemblyError::CredentialUnavailable(
                         CredentialUnavailableReason::StoreMissing { name: name.clone() },
                     ));
                 }
-                Err(crate::config::CredentialsError::InsecurePermissions { path, .. }) => {
+                Err(tars_config::CredentialsError::InsecurePermissions { path, .. }) => {
                     return Err(AssemblyError::CredentialUnavailable(
                         CredentialUnavailableReason::StoreInsecurePermissions { path },
                     ));
@@ -282,7 +286,7 @@ pub(crate) fn protocol_gateway(
                     .with_media_resolver(resolver)
                     .with_max_inline_media_bytes(
                         MediaKind::Image,
-                        crate::media::GATEWAY_INLINE_IMAGE_LIMIT_BYTES,
+                        tars_context::media::GATEWAY_INLINE_IMAGE_LIMIT_BYTES,
                     ),
                 None => gateway,
             };
@@ -303,11 +307,11 @@ pub(crate) fn assemble_with_runner(
     conversation_id: tars_kernel::ids::ConversationId,
     context: causa::kernel::Context,
     runner: Arc<TurnRunner>,
-) -> crate::session::TurnEngine {
-    use crate::definition::SessionDefinitionRuntimeExt;
+) -> tars_execution::session::TurnEngine {
+    use crate::assembly::SessionDefinitionRuntimeExt;
 
     let options = definition.run_options();
-    crate::session::TurnEngine::new(
+    tars_execution::session::TurnEngine::new(
         conversation_id,
         context,
         move |_, _| {

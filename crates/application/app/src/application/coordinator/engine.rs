@@ -10,19 +10,19 @@ use crate::application::agent::{AgentDescriptor, AgentSnapshot, AgentUnit};
 use crate::application::entry::Entry;
 use crate::application::host::HostInner;
 use crate::application::types::*;
-use crate::events::{
-    BackgroundTaskRegistry, BackgroundTaskSnapshot, ConsumedInboxEvents, EventSourceKind,
-    InboxEvent, SessionBus, SessionEvent, WakePolicy,
-};
-use crate::permission::ApprovalsHub;
-use crate::session::{WorkRef, WorkResult};
-use crate::store::{DecodedChildMap, StoreError, StoredAgentRow};
-use crate::tools::BackgroundShellRegistry;
 use causa::kernel::CancellationToken;
 use causa::runtime::TurnResult;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use tars_execution::events::{
+    BackgroundTaskRegistry, BackgroundTaskSnapshot, ConsumedInboxEvents, EventSourceKind,
+    InboxEvent, SessionBus, SessionEvent, WakePolicy,
+};
+use tars_execution::session::{WorkRef, WorkResult};
+use tars_governance::ApprovalsHub;
+use tars_store_sqlite::{DecodedChildMap, StoreError, StoredAgentRow};
+use tars_tools::BackgroundShellRegistry;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
@@ -41,7 +41,7 @@ impl SessionCoordinator {
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow<Option<String>>>,
         mut decoded_children: DecodedChildMap,
-        mut restored_child_vaults: HashMap<String, Arc<crate::media::MediaVault>>,
+        mut restored_child_vaults: HashMap<String, Arc<tars_context::media::MediaVault>>,
         restored_operations: RestoredOperations,
         mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
     ) -> Arc<Self> {
@@ -99,7 +99,9 @@ impl SessionCoordinator {
             let usage = row
                 .usage_json
                 .as_deref()
-                .and_then(|raw| serde_json::from_str::<crate::store::WireSessionUsage>(raw).ok())
+                .and_then(|raw| {
+                    serde_json::from_str::<tars_store_sqlite::WireSessionUsage>(raw).ok()
+                })
                 .map(|w| w.to_session_usage())
                 .unwrap_or_default();
 
@@ -167,7 +169,7 @@ impl SessionCoordinator {
                     confirmed_work_count,
                     root.as_deref(),
                 );
-                unit.mcp_scope = crate::mcp::McpServerScope::new(
+                unit.mcp_scope = tars_extensions::mcp::McpServerScope::new(
                     unit.descriptor
                         .definition
                         .mcp_servers
@@ -827,7 +829,7 @@ impl SessionCoordinator {
             preset
                 .tools
                 .as_ref()
-                .is_none_or(|tools| tools.contains(&crate::definition::BuiltinTool::AskUser))
+                .is_none_or(|tools| tools.contains(&tars_kernel::definition::BuiltinTool::AskUser))
         })
     }
 }

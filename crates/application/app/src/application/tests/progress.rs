@@ -1,8 +1,8 @@
 use super::support::*;
-use crate::session::progress_tests::{Ending, ScriptGateway, runner};
-use crate::session::{ProgressUpdate, WorkProgress};
 use causa::kernel::StreamDelta;
 use causa::runtime::{RunEvent, RunObserver};
+use tars_execution::session::test_support::{Ending, ScriptGateway, runner};
+use tars_execution::session::{ProgressUpdate, WorkProgress};
 use tokio::sync::broadcast;
 
 fn install(host: &SessionHost, gateway: ScriptGateway, observer: Option<Arc<RunObserver>>) {

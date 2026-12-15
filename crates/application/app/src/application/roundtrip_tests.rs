@@ -1,6 +1,5 @@
 use super::{ClosePolicy, PreparedCreate, SaveStatus, SessionHost, text_input};
-use crate::definition::{CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt};
-use crate::session::{SessionError, SubmitRequest, TurnEngine, WorkResult, WorkState};
+use crate::assembly::SessionDefinitionRuntimeExt;
 use async_trait::async_trait;
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, Context, ContextBlock, ModelGateway, ModelInvokeError,
@@ -13,6 +12,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
+use tars_execution::session::{SessionError, SubmitRequest, TurnEngine, WorkResult, WorkState};
+use tars_kernel::definition::CredentialRef;
+use tars_kernel::definition::Provider;
+use tars_kernel::definition::SessionDefinition;
 
 struct Gateway {
     requests: Arc<Mutex<Vec<ModelRequest>>>,

@@ -18,3 +18,6 @@ pub use types::{
     verify_managed_blob,
 };
 pub use vault::{ManagedMediaBlob, MediaVault};
+
+#[cfg(test)]
+mod tests;

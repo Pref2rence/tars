@@ -1,9 +1,9 @@
 use super::errors::ApplicationError;
 use super::session::{ClosePolicy, ContextUsage, SaveStatus, SessionStatus, WorkCapacity};
-use crate::definition::SessionDefinition;
-use crate::session::ConversationId;
-use crate::store::StoreError;
 use std::sync::Arc;
+use tars_execution::session::ConversationId;
+use tars_kernel::definition::SessionDefinition;
+use tars_store_sqlite::StoreError;
 
 /// Source of a [`WorkspaceDiffReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +148,7 @@ pub struct SavedSessionSummary {
     /// Frozen execution definition; no credentials are resolved by listing.
     pub definition: SessionDefinition,
     /// Active runtime model/profile override if switched from the frozen definition.
-    pub model_override: Option<crate::definition::SessionModelOverride>,
+    pub model_override: Option<tars_kernel::definition::SessionModelOverride>,
     /// Current validated persistent revision.
     pub revision: u64,
     /// Number of Context blocks in the current record.
@@ -162,7 +162,7 @@ pub struct SavedSessionSummary {
 }
 
 impl SavedSessionSummary {
-    /// Effective execution definition with any persisted [`crate::definition::SessionModelOverride`] applied.
+    /// Effective execution definition with any persisted [`tars_kernel::definition::SessionModelOverride`] applied.
     pub fn effective_definition(&self) -> SessionDefinition {
         self.definition
             .with_model_override(self.model_override.as_ref())
@@ -177,7 +177,7 @@ pub struct SavedSessionInspection {
     /// Frozen execution definition.
     pub definition: SessionDefinition,
     /// Active runtime model/profile override if switched from the frozen definition.
-    pub model_override: Option<crate::definition::SessionModelOverride>,
+    pub model_override: Option<tars_kernel::definition::SessionModelOverride>,
     /// Current validated persistent revision.
     pub revision: u64,
     /// Number of Context blocks in the current record.
@@ -189,7 +189,7 @@ pub struct SavedSessionInspection {
     /// Number of rewrite records in the saved history index.
     pub history_records: usize,
     /// Cumulative model usage totals stored in the record.
-    pub usage: crate::usage::SessionUsage,
+    pub usage: tars_execution::usage::SessionUsage,
     /// Session title derived from the first user message, if any.
     pub title: Option<String>,
     /// Creation timestamp in milliseconds since Unix epoch, if derived from UUIDv7 ID.
@@ -205,7 +205,7 @@ pub struct SavedSessionInspection {
 }
 
 impl SavedSessionInspection {
-    /// Effective execution definition with any persisted [`crate::definition::SessionModelOverride`] applied.
+    /// Effective execution definition with any persisted [`tars_kernel::definition::SessionModelOverride`] applied.
     pub fn effective_definition(&self) -> SessionDefinition {
         self.definition
             .with_model_override(self.model_override.as_ref())
@@ -222,7 +222,7 @@ pub struct SavedAgentSummary {
     /// Optional preset name from which the agent was created.
     pub preset_name: Option<String>,
     /// Agent interaction policy (`reusable` or `one_shot`).
-    pub interaction: crate::events::AgentInteraction,
+    pub interaction: tars_execution::events::AgentInteraction,
     /// Whether this agent is the root entry agent of the session.
     pub is_entry: bool,
     /// Monotonic material revision of this agent's stored Context.
@@ -251,11 +251,11 @@ pub struct SavedOperationSummary {
     /// Parent agent identifier that admitted this operation.
     pub parent_agent_id: Option<String>,
     /// Parent-completion lifecycle policy (`cancel` or `continue`).
-    pub on_parent_complete: crate::events::OnParentComplete,
+    pub on_parent_complete: tars_execution::events::OnParentComplete,
     /// Delegation depth relative to the root entry agent.
     pub depth: u32,
     /// Persisted operation status.
-    pub status: crate::events::OperationStatus,
+    pub status: tars_execution::events::OperationStatus,
     /// Byte length of the archived result text, if any.
     pub result_bytes: Option<usize>,
     /// Creation timestamp in milliseconds since Unix epoch.
@@ -276,7 +276,7 @@ pub struct SavedAgentInspection {
     /// Optional preset name from which the agent was created.
     pub preset_name: Option<String>,
     /// Agent interaction policy (`reusable` or `one_shot`).
-    pub interaction: crate::events::AgentInteraction,
+    pub interaction: tars_execution::events::AgentInteraction,
     /// Whether this agent is the root entry agent of the session.
     pub is_entry: bool,
     /// Frozen execution definition of this agent.
@@ -290,7 +290,7 @@ pub struct SavedAgentInspection {
     /// Number of rewrite records in this agent's stored history index.
     pub history_records: usize,
     /// Cumulative model usage totals stored for this agent.
-    pub usage: crate::usage::SessionUsage,
+    pub usage: tars_execution::usage::SessionUsage,
     /// Persisted operations targeting this agent, ordered by creation time.
     pub operations: Vec<SavedOperationSummary>,
     /// Number of pending inbox events targeting this agent.
@@ -379,7 +379,7 @@ pub enum SessionSelectorError {
 }
 
 fn escape_single_line(value: &str) -> String {
-    crate::policy::escape_untrusted_text(value).replace('\n', "\\n")
+    tars_kernel::policy::escape_untrusted_text(value).replace('\n', "\\n")
 }
 
 fn format_ambiguous_selector(

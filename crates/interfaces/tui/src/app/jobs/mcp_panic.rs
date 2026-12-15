@@ -11,7 +11,7 @@ impl App {
             } => {
                 let (notice_text, next_statuses, err_text) = match result {
                     Ok((status, all_statuses)) => {
-                        let escaped = tars_app::permission::escape_untrusted_text(&server_id);
+                        let escaped = tars_governance::escape_untrusted_text(&server_id);
                         let msg = if status.ready {
                             format!(
                                 "Reconnected MCP server '{escaped}' ({} tool(s))",
@@ -21,7 +21,7 @@ impl App {
                             let reason = status.reason.as_deref().unwrap_or("unknown reason");
                             format!(
                                 "MCP server '{escaped}' failed: {}",
-                                tars_app::permission::escape_untrusted_text(reason)
+                                tars_governance::escape_untrusted_text(reason)
                             )
                         };
                         (Some(msg), Some(all_statuses), None)
@@ -29,7 +29,7 @@ impl App {
                     Err(err) => {
                         let msg = format!(
                             "Failed to reconnect MCP server '{}': {err}",
-                            tars_app::permission::escape_untrusted_text(&server_id)
+                            tars_governance::escape_untrusted_text(&server_id)
                         );
                         (Some(msg.clone()), None, Some(msg))
                     }
@@ -66,7 +66,7 @@ impl App {
             } => {
                 let (notice_text, next_statuses, err_text) = match result {
                     Ok((status, all_statuses)) => {
-                        let escaped = tars_app::permission::escape_untrusted_text(&server_id);
+                        let escaped = tars_governance::escape_untrusted_text(&server_id);
                         let msg = if !enabled {
                             format!("Disabled MCP server '{escaped}' in session")
                         } else if status.ready {
@@ -78,7 +78,7 @@ impl App {
                             let reason = status.reason.as_deref().unwrap_or("unknown reason");
                             format!(
                                 "Enabled MCP server '{escaped}', but connection failed: {}",
-                                tars_app::permission::escape_untrusted_text(reason)
+                                tars_governance::escape_untrusted_text(reason)
                             )
                         };
                         (Some(msg), Some(all_statuses), None)
@@ -86,7 +86,7 @@ impl App {
                     Err(err) => {
                         let msg = format!(
                             "Failed to update MCP server '{}': {err}",
-                            tars_app::permission::escape_untrusted_text(&server_id)
+                            tars_governance::escape_untrusted_text(&server_id)
                         );
                         (Some(msg.clone()), None, Some(msg))
                     }
@@ -117,7 +117,7 @@ impl App {
             }
             Message::McpServerSaved { server_id, result } => match result {
                 Ok(entries) => {
-                    let escaped = tars_app::permission::escape_untrusted_text(&server_id);
+                    let escaped = tars_governance::escape_untrusted_text(&server_id);
                     let notice = format!(
                         "Saved MCP server '{escaped}' to mcp.json (applies to new sessions; saved sessions unchanged)"
                     );
@@ -151,7 +151,7 @@ impl App {
                 }
             },
             Message::JobPanicked(key, kind, detail) => {
-                let detail = tars_app::permission::escape_untrusted_text(&detail);
+                let detail = tars_governance::escape_untrusted_text(&detail);
                 let message = format!("Background task failed: {detail}");
                 if kind == JobKind::List {
                     self.listing = false;

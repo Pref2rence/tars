@@ -20,3 +20,6 @@ pub fn workspace_rules_diff(previous_trusted: &str, current_text: &str) -> Strin
         .header("a/.tars/permissions.toml", "b/.tars/permissions.toml")
         .to_string()
 }
+
+#[cfg(test)]
+mod tests;

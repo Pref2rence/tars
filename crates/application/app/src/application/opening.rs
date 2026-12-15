@@ -6,14 +6,14 @@ use super::host::HostInner;
 use super::saving;
 use super::types::*;
 use crate::application::agent::{AgentAssemblyParams, AgentDescriptor, AgentUnit, assemble_agent};
-use crate::events::{
+use std::collections::HashMap;
+use std::sync::Arc;
+use tars_execution::events::{
     AgentInteraction, BackgroundTaskRegistry, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
     InboxDrainHandle,
 };
-use crate::permission::ApprovalsHub;
-use crate::store::{PreparedCommit, SavedSessionRecord};
-use std::collections::HashMap;
-use std::sync::Arc;
+use tars_governance::ApprovalsHub;
+use tars_store_sqlite::{PreparedCommit, SavedSessionRecord};
 use workspace_loads::{load_command_rules, load_workspace_agents, load_workspace_mcp, start_mcp};
 
 pub(super) async fn initialize(
@@ -48,7 +48,7 @@ pub(super) async fn initialize(
         let record = saving::io(host, move || writer_for_read.read_latest()).await?;
         let (restored_agents, restored_operations, restored_pending_events, checkpoint_prefix_end) =
             if record.is_some() {
-                let now_ms = crate::time::current_time_ms();
+                let now_ms = tars_kernel::time::current_time_ms();
                 let writer_for_reconcile = writer.clone();
                 #[cfg(all(test, unix))]
                 let reconcile_start = std::time::Instant::now();
@@ -101,8 +101,8 @@ pub(super) async fn initialize(
             restored_pending_events.keys().cloned().collect();
         let (record, restored_agents, decoded_children, restored_child_vaults) =
             saving::io(host, move || {
-                let map_media_err = |err: crate::media::MediaError| {
-                    crate::store::StoreError::References(Arc::new(
+                let map_media_err = |err: tars_context::media::MediaError| {
+                    tars_store_sqlite::StoreError::References(Arc::new(
                         crate::material::MaterialError::ReferenceUnavailable {
                             block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
                             source: std::io::Error::new(
@@ -113,7 +113,7 @@ pub(super) async fn initialize(
                     ))
                 };
                 let mut child_vaults = HashMap::new();
-                let mut decoded_children = crate::store::DecodedChildMap::new();
+                let mut decoded_children = tars_store_sqlite::DecodedChildMap::new();
                 if let Some(rec) = &record {
                     decoded_children = writer_for_media.restore_session_media_and_children(
                         rec,
@@ -123,16 +123,17 @@ pub(super) async fn initialize(
                             let vault = if agent == rec.conversation_id {
                                 &media_vault
                             } else {
-                                child_vaults
-                                    .entry(agent.to_owned())
-                                    .or_insert_with(|| Arc::new(crate::media::MediaVault::new()))
+                                child_vaults.entry(agent.to_owned()).or_insert_with(|| {
+                                    Arc::new(tars_context::media::MediaVault::new())
+                                })
                             };
                             if !archived.is_empty() {
-                                let repo = Arc::new(crate::store::SqliteMediaBlobRepository::new(
-                                    &store_root,
-                                    &rec.conversation_id,
-                                    agent,
-                                ));
+                                let repo =
+                                    Arc::new(tars_store_sqlite::SqliteMediaBlobRepository::new(
+                                        &store_root,
+                                        &rec.conversation_id,
+                                        agent,
+                                    ));
                                 for (key, size) in archived {
                                     vault
                                         .register_archived(&key, size, repo.clone())
@@ -164,7 +165,7 @@ pub(super) async fn initialize(
         (
             None,
             Vec::new(),
-            crate::store::DecodedChildMap::new(),
+            tars_store_sqlite::DecodedChildMap::new(),
             RestoredOperations::default(),
             HashMap::new(),
             None,
@@ -192,7 +193,7 @@ pub(super) async fn initialize(
             }
             entry.cloned_snapshot();
             let mut definition = prepared.definition.clone();
-            if definition.permission_mode == Some(crate::permission::PermissionMode::Ask) {
+            if definition.permission_mode == Some(tars_governance::PermissionMode::Ask) {
                 definition.permission_mode = None;
             }
             for (reference, bytes) in &prepared.media_blobs {
@@ -200,9 +201,11 @@ pub(super) async fn initialize(
                     .media_vault
                     .load_verified_blob(reference, bytes.clone())?;
             }
-            for reference in crate::media::collect_context_managed_media_refs(&prepared.context) {
+            for reference in
+                tars_context::media::collect_context_managed_media_refs(&prepared.context)
+            {
                 if !entry.media_vault.contains(&reference) {
-                    return Err(crate::media::MediaError::MissingMedia { reference }.into());
+                    return Err(tars_context::media::MediaError::MissingMedia { reference }.into());
                 }
             }
             let initial = definition.initial_permission_mode();
@@ -219,7 +222,7 @@ pub(super) async fn initialize(
                 None,
                 None,
                 None,
-                crate::store::RecordMetadata::unsaved(entry.target.conversation_id.as_str()),
+                tars_store_sqlite::RecordMetadata::unsaved(entry.target.conversation_id.as_str()),
             )
         }
         None => {
@@ -227,14 +230,14 @@ pub(super) async fn initialize(
             let initial_mode = record.definition.initial_permission_mode();
             let mut mode = record.permission_mode.unwrap_or(initial_mode);
             let permission_downgraded = record.permission_mode
-                == Some(crate::permission::PermissionMode::FullAccess)
-                && initial_mode != crate::permission::PermissionMode::FullAccess;
+                == Some(tars_governance::PermissionMode::FullAccess)
+                && initial_mode != tars_governance::PermissionMode::FullAccess;
             if permission_downgraded {
-                mode = crate::permission::PermissionMode::Ask;
+                mode = tars_governance::PermissionMode::Ask;
             }
             let usage = record.session_usage();
             let prompt_anchor = record.prompt_anchor();
-            let saved = crate::store::RecordMetadata::of(&record);
+            let saved = tars_store_sqlite::RecordMetadata::of(&record);
             (
                 record.definition,
                 record.context,
@@ -260,7 +263,7 @@ pub(super) async fn initialize(
         .discovered_instruction_dirs
         .lock()
         .expect("discovered instruction dirs lock") =
-        crate::prelude::extract_discovered_instruction_dirs_from_context(
+        tars_context::prelude::extract_discovered_instruction_dirs_from_context(
             context.blocks(),
             definition.workspace_root.as_deref(),
         );
@@ -284,7 +287,7 @@ pub(super) async fn initialize(
         let ws_presets = trusted_workspace_agents.clone();
         saving::io_semaphore(&host.io, move || {
             Ok::<_, ApplicationError>(
-                crate::agents::AgentDiscovery::discover(
+                tars_catalog::agents::AgentDiscovery::discover(
                     cfg_dir.as_deref(),
                     &agent_dirs,
                     &ws_presets,
@@ -294,7 +297,7 @@ pub(super) async fn initialize(
         })
         .await?
     } else {
-        crate::agents::AgentRegistry::new()
+        tars_catalog::agents::AgentRegistry::new()
     };
     *entry.agent_registry.write().expect("agent registry lock") = initial_agent_registry;
     let pending = if persistent && let Some(prepared) = &prepared {
@@ -343,19 +346,23 @@ pub(super) async fn initialize(
             let include_ws = definition.prelude.include_workspace_skills;
             saving::io_semaphore(&host.io, move || {
                 Ok::<_, ApplicationError>(
-                    crate::skills::SkillDiscovery::discover(&dirs, ws.as_deref(), include_ws)
-                        .registry,
+                    tars_catalog::skills::SkillDiscovery::discover(
+                        &dirs,
+                        ws.as_deref(),
+                        include_ws,
+                    )
+                    .registry,
                 )
             })
             .await?
         }
-        None => crate::skills::SkillRegistry::new(),
+        None => tars_catalog::skills::SkillRegistry::new(),
     };
     *entry.skill_registry.write().expect("skill registry lock") = initial_skill_registry;
     let shared_approvals = Arc::new(ApprovalsHub::new());
     let extra_tools = if definition.prelude.agents_enabled {
-        crate::collaboration::collaboration_tools(
-            crate::collaboration::CollaborationContext::for_entry(
+        tars_execution::collaboration::collaboration_tools(
+            tars_execution::collaboration::CollaborationContext::for_entry(
                 Arc::new(
                     crate::application::coordinator::EntryCollaborationBackend::new(
                         Arc::downgrade(entry),
@@ -369,7 +376,8 @@ pub(super) async fn initialize(
     };
     let background_tasks = Arc::new(BackgroundTaskRegistry::new());
 
-    let created_at_ms = crate::time::created_at_from_id(&entry_id).unwrap_or(saved.updated_at_ms);
+    let created_at_ms =
+        tars_kernel::time::created_at_from_id(&entry_id).unwrap_or(saved.updated_at_ms);
     let entry_descriptor = AgentDescriptor {
         agent_id: entry_id.clone(),
         name: "main".to_owned(),
@@ -389,14 +397,14 @@ pub(super) async fn initialize(
         revision.unwrap_or(0),
         causa::kernel::Context::default(),
         Vec::new(),
-        crate::usage::SessionUsage::default(),
+        tars_execution::usage::SessionUsage::default(),
         entry_pending_events,
         0,
         store_root.as_deref(),
     );
     entry_unit.inbox = entry_inbox.clone();
     entry_unit.media_vault = entry.media_vault.clone();
-    entry_unit.mcp_scope = crate::mcp::McpServerScope::unrestricted();
+    entry_unit.mcp_scope = tars_extensions::mcp::McpServerScope::unrestricted();
 
     #[cfg(test)]
     if let Some(assemble) = fixture {
@@ -502,7 +510,7 @@ pub(super) async fn initialize(
         .as_ref()
         .and_then(|r| r.reminder_runtime())
     {
-        reminder.attach_background_tasks(Arc::new(crate::reminder::ActiveTasksAdapter(
+        reminder.attach_background_tasks(Arc::new(crate::assembly::ActiveTasksAdapter(
             background_tasks.clone(),
         )));
     }

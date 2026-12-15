@@ -10,7 +10,7 @@ use std::{
     process::ExitCode,
 };
 use tars_app::application::{ApplicationError, ClosePolicy, RewindMode, RewindPoint};
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(

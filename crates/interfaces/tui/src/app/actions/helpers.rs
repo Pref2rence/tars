@@ -87,8 +87,10 @@ pub(super) fn upsert_child_agent_progress(
     }
 }
 
-pub(super) fn child_progress_label(update: &tars_app::session::ProgressUpdate) -> Option<String> {
-    use tars_app::session::{ProgressUpdate, ToolPhase};
+pub(super) fn child_progress_label(
+    update: &tars_execution::session::ProgressUpdate,
+) -> Option<String> {
+    use tars_execution::session::{ProgressUpdate, ToolPhase};
     let raw = match update {
         ProgressUpdate::ModelStarted | ProgressUpdate::Reasoning { .. } => "Thinking".to_owned(),
         ProgressUpdate::Text { .. } => "Generating".to_owned(),
@@ -132,7 +134,7 @@ pub(super) fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -
     for _ in 0..MAX_SESSION_EVENTS_PER_TICK {
         match rx.try_recv() {
             Ok(ev) => {
-                use tars_app::events::{OperationStatus, SessionEvent};
+                use tars_execution::events::{OperationStatus, SessionEvent};
                 match ev.as_ref() {
                     SessionEvent::AgentRegistered { agent_id, name, .. } => {
                         if agent_id != entry.id() {
@@ -233,7 +235,7 @@ pub(super) fn drain_session_events(entry: &mut Entry, now: std::time::Instant) -
                         } else {
                             entry.notice = format!(
                                 "Agent {} reached auto-wakeup limit ({max_auto_wakeups}); remaining notifications queued",
-                                tars_app::permission::escape_untrusted_text(agent_id)
+                                tars_governance::escape_untrusted_text(agent_id)
                             );
                         }
                     }
@@ -388,7 +390,7 @@ pub(super) fn collect_assistant_replies_from_blocks(
     let mut replies = Vec::new();
     for block in blocks {
         if let Some(source) = block.meta().source.as_deref()
-            && tars_app::is_synthetic_user_source(source)
+            && tars_kernel::sources::is_synthetic_user_source(source)
         {
             continue;
         }

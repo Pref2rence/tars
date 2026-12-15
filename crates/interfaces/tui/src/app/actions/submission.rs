@@ -3,7 +3,7 @@ use super::helpers::retained_input_notice;
 use crate::{input, transcript::Rows};
 use causa::runtime::new_block_id;
 use std::{sync::Arc, time::Duration};
-use tars_app::session::{SubmitRequest, WorkState};
+use tars_execution::session::{SubmitRequest, WorkState};
 
 impl App {
     pub(in super::super) fn list(&mut self) {
@@ -142,7 +142,7 @@ impl App {
                     .map_or((clean, ""), |(w, r)| (w, r.trim_start()));
                 if let Some(custom_cmd) = self.custom_commands.commands.get(word).cloned() {
                     let expanded =
-                        tars_app::commands::expand_command_template(&custom_cmd.body, raw_args);
+                        tars_catalog::commands::expand_command_template(&custom_cmd.body, raw_args);
                     if expanded.trim().is_empty() {
                         *self.active_editor_mut() = input::editor();
                         self.clear_active_paste_store();
@@ -151,7 +151,7 @@ impl App {
                         }
                         self.set_active_notice(format!(
                             "Custom command '/{}' expanded to an empty prompt.",
-                            tars_app::permission::escape_untrusted_text(&custom_cmd.name)
+                            tars_governance::escape_untrusted_text(&custom_cmd.name)
                         ));
                         return;
                     }
@@ -246,7 +246,7 @@ impl App {
                 entry.active_bg_count = session.active_background_tasks();
                 let has_running_tool_cmd = entry.tools.calls.iter().any(|call| {
                     call.tool_name == "run_command"
-                        && call.phase == tars_app::session::ToolPhase::Running
+                        && call.phase == tars_execution::session::ToolPhase::Running
                 });
                 if entry.user_shell_running.is_some() && !has_running_tool_cmd {
                     entry.user_shell_running = None;
@@ -478,7 +478,7 @@ impl App {
                 let media_refs: Vec<causa::kernel::MediaRef> = prompt
                     .images
                     .iter()
-                    .map(tars_app::media::PreparedImage::media_ref)
+                    .map(tars_context::media::PreparedImage::media_ref)
                     .collect();
                 let echo_text = has_text.then_some(prompt.text.as_str());
                 if entry.refreshing {

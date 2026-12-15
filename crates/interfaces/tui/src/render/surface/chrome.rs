@@ -374,7 +374,7 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
         }
         if let Some(agent_id) = &e.viewed_agent_id {
             let name = e.viewed_agent_label.as_deref().unwrap_or(agent_id.as_str());
-            let escaped_name = tars_app::permission::escape_untrusted_text(name);
+            let escaped_name = tars_governance::escape_untrusted_text(name);
             let display_name = if compact {
                 truncate_display_width(&escaped_name, 16)
             } else {
@@ -403,14 +403,14 @@ fn build_status_spans(e: &Entry, max_width: usize, theme: &Theme) -> Vec<Span<'s
     truncate_spans_display_width(chosen, max_width, theme)
 }
 
-fn permission_mode_style(mode: tars_app::permission::PermissionMode, theme: &Theme) -> Style {
+fn permission_mode_style(mode: tars_governance::PermissionMode, theme: &Theme) -> Style {
     match mode {
-        tars_app::permission::PermissionMode::FullAccess => Style::default()
+        tars_governance::PermissionMode::FullAccess => Style::default()
             .fg(theme.full_access)
             .add_modifier(Modifier::BOLD),
-        tars_app::permission::PermissionMode::WorkspaceAccess => Style::default().fg(theme.accent),
-        tars_app::permission::PermissionMode::Ask => Style::default().fg(theme.primary),
-        tars_app::permission::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
+        tars_governance::PermissionMode::WorkspaceAccess => Style::default().fg(theme.accent),
+        tars_governance::PermissionMode::Ask => Style::default().fg(theme.primary),
+        tars_governance::PermissionMode::ReadOnly => Style::default().fg(theme.muted),
     }
 }
 

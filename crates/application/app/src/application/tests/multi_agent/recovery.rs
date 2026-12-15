@@ -1,5 +1,5 @@
 use super::*;
-use crate::events::InboxEvent;
+use tars_execution::events::InboxEvent;
 
 #[derive(Clone, Copy, Debug)]
 enum SaveOrder {

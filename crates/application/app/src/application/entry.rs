@@ -1,20 +1,20 @@
 use super::coordinator::SessionCoordinator;
 use super::types::*;
-use crate::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
-use crate::definition::{SessionDefinition, SessionModelOverride};
-use crate::events::ConsumedInboxEvents;
-use crate::session::{SessionHandle, WorkRef};
-use crate::store::{PreparedCommit, SessionStore, Writer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use tars_catalog::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
+use tars_execution::events::ConsumedInboxEvents;
+use tars_execution::session::{SessionHandle, WorkRef};
+use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
+use tars_store_sqlite::{PreparedCommit, SessionStore, Writer};
 use tokio::sync::{Notify, Semaphore};
 
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceRulesSnapshot {
     pub workspace_root: PathBuf,
     pub raw_text: String,
-    pub rules: Vec<crate::permission::CommandRule>,
+    pub rules: Vec<tars_governance::CommandRule>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,12 +65,12 @@ pub(crate) struct Entry {
     pub save_retry_gate: tokio::sync::Mutex<()>,
     pub coordinator: OnceLock<Arc<SessionCoordinator>>,
     pub agent_registry: Arc<RwLock<AgentRegistry>>,
-    pub skill_registry: Arc<RwLock<crate::skills::SkillRegistry>>,
+    pub skill_registry: Arc<RwLock<tars_catalog::skills::SkillRegistry>>,
     pub model_profiles: Arc<BTreeMap<String, ModelProfile>>,
-    pub media_vault: Arc<crate::media::MediaVault>,
+    pub media_vault: Arc<tars_context::media::MediaVault>,
     pub discovered_instruction_dirs: Arc<Mutex<BTreeSet<PathBuf>>>,
-    pub background_shells: Arc<crate::tools::BackgroundShellRegistry>,
-    pub on_demand_command_runtime: Mutex<Option<Arc<crate::tools::CommandRuntime>>>,
+    pub background_shells: Arc<tars_tools::BackgroundShellRegistry>,
+    pub on_demand_command_runtime: Mutex<Option<Arc<tars_tools::CommandRuntime>>>,
     #[cfg(test)]
     pub panic_owner: Notify,
     #[cfg(test)]
@@ -105,7 +105,7 @@ pub(crate) struct State {
     /// Latest turn from before open. New turns stay in the suffix even after save.
     pub checkpoint_prefix_end: Option<u64>,
     pub checkpoints: Vec<CheckpointRecord>,
-    pub pending_checkpoints: Vec<crate::store::NewCheckpointCommit>,
+    pub pending_checkpoints: Vec<tars_store_sqlite::NewCheckpointCommit>,
     pub save_requested: bool,
     pub save_in_flight: bool,
     pub pending_attempted: bool,
@@ -117,14 +117,14 @@ pub(crate) struct State {
     pub workspace_rules_snapshot: Option<WorkspaceRulesSnapshot>,
     pub workspace_agents_snapshot: Option<WorkspaceAgentsSnapshot>,
     pub trusted_workspace_agents: Vec<AgentPreset>,
-    pub pending_workspace_mcp_prompt: Option<crate::mcp::WorkspaceMcpTrustPrompt>,
-    pub workspace_mcp_snapshot: Option<crate::mcp::WorkspaceMcpSnapshot>,
+    pub pending_workspace_mcp_prompt: Option<tars_extensions::mcp::WorkspaceMcpTrustPrompt>,
+    pub workspace_mcp_snapshot: Option<tars_extensions::mcp::WorkspaceMcpSnapshot>,
     /// Title and last-activity time of the last stored record.
-    pub saved: crate::store::RecordMetadata,
+    pub saved: tars_store_sqlite::RecordMetadata,
     /// Explicit live title override set by `ManagedSession::rename` (`None` = preserve auto-derive).
     pub desired_title: Option<Option<String>>,
     /// Effective permission mode of the last stored (or reopened-downgraded) record.
-    pub saved_effective_mode: Option<crate::policy::PermissionMode>,
+    pub saved_effective_mode: Option<tars_kernel::policy::PermissionMode>,
     /// Effective compaction settings `(auto_compact, compact_threshold)` of the last stored record.
     pub saved_compaction_settings: Option<(bool, u8)>,
     /// Effective reasoning effort of the last stored record (`None` before initialization).
@@ -132,7 +132,7 @@ pub(crate) struct State {
     /// Runtime model/profile override of the last stored record (`None` before initialization).
     pub saved_model_override: Option<Option<SessionModelOverride>>,
     /// Non-fatal prelude diagnostics recorded during creation or last submit.
-    pub prelude_diagnostics: Vec<crate::prelude::PreludeDiagnostic>,
+    pub prelude_diagnostics: Vec<tars_context::prelude::PreludeDiagnostic>,
 }
 impl Entry {
     pub fn new(
@@ -148,7 +148,7 @@ impl Entry {
             target: target.clone(),
             generation: 0,
         };
-        let saved = crate::store::RecordMetadata::unsaved(target.conversation_id.as_str());
+        let saved = tars_store_sqlite::RecordMetadata::unsaved(target.conversation_id.as_str());
         let prelude_diagnostics = prepared
             .as_ref()
             .map(|p| p.prelude_diagnostics.clone())
@@ -161,11 +161,11 @@ impl Entry {
             save_retry_gate: tokio::sync::Mutex::new(()),
             coordinator: OnceLock::new(),
             agent_registry: Arc::new(RwLock::new(AgentRegistry::new())),
-            skill_registry: Arc::new(RwLock::new(crate::skills::SkillRegistry::new())),
+            skill_registry: Arc::new(RwLock::new(tars_catalog::skills::SkillRegistry::new())),
             model_profiles: Arc::new(model_profiles),
-            media_vault: Arc::new(crate::media::MediaVault::new()),
+            media_vault: Arc::new(tars_context::media::MediaVault::new()),
             discovered_instruction_dirs: Arc::new(Mutex::new(BTreeSet::new())),
-            background_shells: Arc::new(crate::tools::BackgroundShellRegistry::new()),
+            background_shells: Arc::new(tars_tools::BackgroundShellRegistry::new()),
             on_demand_command_runtime: Mutex::new(None),
             snapshot_clones,
             state: Mutex::new(State {
@@ -367,8 +367,8 @@ impl Entry {
             // The application barrier deliberately survives low Finished.
             let handle = handle.as_ref().expect("active handle");
             return match handle.observe(work)?.state {
-                crate::session::WorkState::Finished(_) => Err(ApplicationError::Saving),
-                _ => Err(crate::session::SessionError::Busy { work: work.clone() }.into()),
+                tars_execution::session::WorkState::Finished(_) => Err(ApplicationError::Saving),
+                _ => Err(tars_execution::session::SessionError::Busy { work: work.clone() }.into()),
             };
         }
         Ok(())

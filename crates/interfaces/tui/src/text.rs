@@ -49,7 +49,7 @@ impl GuardWindow {
 }
 
 pub(crate) fn display(value: &str) -> String {
-    tars_app::permission::escape_untrusted_text(value).replace('\t', "    ")
+    tars_governance::escape_untrusted_text(value).replace('\t', "    ")
 }
 
 /// Escape untrusted text and collapse line breaks into spaces for single-line headers/labels.
@@ -227,7 +227,7 @@ pub(crate) fn format_queue_preview(text: &str, max_chars: usize) -> String {
             other => other,
         })
         .collect();
-    let escaped = tars_app::permission::escape_untrusted_text(collapsed.trim());
+    let escaped = tars_governance::escape_untrusted_text(collapsed.trim());
     truncate_chars(&escaped, max_chars)
 }
 

@@ -30,7 +30,7 @@ async fn create_session(
 ) {
     let mut def = fixture_definition("openai-chat", endpoint);
     def.workspace_root = Some(workspace.to_path_buf());
-    def.tools = tars_app::config::parse_tools(tools).expect("tools must parse");
+    def.tools = tars_config::parse_tools(tools).expect("tools must parse");
     create_with_definition(app, def).await;
 }
 
@@ -277,7 +277,7 @@ async fn settle_turn(app: &mut crate::app::App) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_rules() {
     use super::support::advance_past_approval_window;
-    use tars_app::permission::{PermissionDecision, PermissionDecisionKind, RuleScope, RuleSource};
+    use tars_governance::{PermissionDecision, PermissionDecisionKind, RuleScope, RuleSource};
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
@@ -510,7 +510,7 @@ async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_ru
 
     // Also test `ToolView` formatting with `AskedAndAllowed` rule provenance without
     // assuming `tools.calls` has not yet been retired by an async `Message::Materials` refresh.
-    let asked_call = tars_app::session::ToolProgress {
+    let asked_call = tars_execution::session::ToolProgress {
         invocation_id: causa::kernel::InvocationId {
             turn_id: causa::kernel::TurnId::new("asked-provenance-turn"),
             round_id: causa::kernel::RoundId(0),
@@ -518,11 +518,11 @@ async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_ru
         call_block_id: causa::runtime::new_block_id(),
         tool_name: "run_command".into(),
         arguments_summary: "{\"command\":\"git push\"}".into(),
-        phase: tars_app::session::ToolPhase::Committed,
+        phase: tars_execution::session::ToolPhase::Committed,
         status: Some(causa::kernel::ToolResultStatus::Succeeded),
         operation_not_started: false,
         permission_decision: Some(PermissionDecision {
-            mode: tars_app::permission::PermissionMode::FullAccess,
+            mode: tars_governance::PermissionMode::FullAccess,
             revision: 0,
             kind: PermissionDecisionKind::AskedAndAllowed,
             rule: Some(RuleSource {

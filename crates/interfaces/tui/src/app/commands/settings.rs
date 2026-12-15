@@ -25,9 +25,7 @@ impl App {
 
             let mut lines = Vec::new();
             let user_path_label = match &self.user_rules_path {
-                Some(path) => {
-                    tars_app::permission::escape_untrusted_text(&path.display().to_string())
-                }
+                Some(path) => tars_governance::escape_untrusted_text(&path.display().to_string()),
                 None => "(disabled via --no-config)".into(),
             };
             lines.push(format!("User rules (read-only): {user_path_label}"));
@@ -41,9 +39,7 @@ impl App {
 
             lines.push(String::new());
             let ws_path_label = match &report.workspace_rules.file_path {
-                Some(path) => {
-                    tars_app::permission::escape_untrusted_text(&path.display().to_string())
-                }
+                Some(path) => tars_governance::escape_untrusted_text(&path.display().to_string()),
                 None => "(no workspace)".into(),
             };
             let trust_label = if ws_trusted {
@@ -162,7 +158,7 @@ impl App {
                 .reasoning_effort;
             let current_label = effective
                 .as_deref()
-                .map(tars_app::permission::escape_untrusted_text)
+                .map(tars_governance::escape_untrusted_text)
                 .unwrap_or_else(|| "unset".to_owned());
             let source_note = if effective == default_effort {
                 "default"
@@ -329,7 +325,7 @@ impl App {
                 self.command(*idx, clean);
             }
             SlashCommandKind::Custom { body, .. } => {
-                let expanded = tars_app::commands::expand_command_template(body, raw_args);
+                let expanded = tars_catalog::commands::expand_command_template(body, raw_args);
                 if expanded.trim().is_empty() {
                     if clear_editor_on_submit {
                         *self.active_editor_mut() = input::editor();
@@ -340,7 +336,7 @@ impl App {
                     }
                     self.set_active_notice(format!(
                         "Custom command '/{}' expanded to an empty prompt.",
-                        tars_app::permission::escape_untrusted_text(&item.name)
+                        tars_governance::escape_untrusted_text(&item.name)
                     ));
                     return;
                 }
@@ -372,7 +368,7 @@ impl App {
         if !skills.iter().any(|skill| skill.name == skill_name) {
             self.set_active_notice(format!(
                 "Unknown skill '{}'.",
-                tars_app::permission::escape_untrusted_text(skill_name)
+                tars_governance::escape_untrusted_text(skill_name)
             ));
             return None;
         }
@@ -470,7 +466,7 @@ impl App {
         };
         let lines = summary
             .lines()
-            .map(|line| tars_app::permission::escape_untrusted_text(line).replace('\t', "    "))
+            .map(|line| tars_governance::escape_untrusted_text(line).replace('\t', "    "))
             .collect();
         self.panel = Some(Panel::Info {
             title: "Context summary · full text".into(),
@@ -499,7 +495,7 @@ impl App {
                 });
             }
             Err(tars_app::application::ApplicationError::Session(
-                tars_app::session::SessionError::Busy { .. },
+                tars_execution::session::SessionError::Busy { .. },
             )) => {
                 self.notice = "Context breakdown is unavailable while a turn is running.".into();
             }

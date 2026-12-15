@@ -1,8 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
-use tars_app::{
-    config::{Config, ConfigSource, default_store_dir},
-    definition::SessionDefinition,
-};
+use tars_config::{Config, ConfigSource, default_store_dir};
+use tars_kernel::definition::SessionDefinition;
 
 /// Action requested by top-level interactive startup flags.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -176,7 +174,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
             config
                 .definition(
                     profile.as_deref(),
-                    tars_app::config::DefinitionOverrides {
+                    tars_config::DefinitionOverrides {
                         code_execution_enabled,
                         ..Default::default()
                     },
@@ -191,7 +189,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
         .map(|dir| dir.join("credentials.toml"))
         .or_else(|| {
             (!no_config)
-                .then(tars_app::config::default_credentials_path)
+                .then(tars_config::default_credentials_path)
                 .flatten()
         });
     let store = store

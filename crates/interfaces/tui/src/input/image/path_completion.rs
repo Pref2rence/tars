@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
 
 const MAX_DIR_SCAN_ENTRIES: usize = 1024;
 const MAX_PATH_CANDIDATES: usize = 64;

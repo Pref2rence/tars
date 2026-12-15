@@ -3,11 +3,11 @@
 use super::support::*;
 use super::workspace_http as wire;
 use crate::application::{PreparedCreate, RepairMode, RepairWarningKind, SessionHost};
-use crate::definition::{CredentialRef, Provider, WorkspaceTool};
-use crate::permission::{ApprovalDecision, PermissionMode};
-use crate::session::{SubmitRequest, WorkState};
-use crate::tools::TestGate;
 use causa::kernel::{Context, ToolResultStatus};
+use tars_execution::session::{SubmitRequest, WorkState};
+use tars_governance::{ApprovalDecision, PermissionMode};
+use tars_kernel::definition::{CredentialRef, Provider, WorkspaceTool};
+use tars_tools::TestGate;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wm08_write_cancelled_before_rename_unknown_outcome_old_content_and_cleanup() {
@@ -99,7 +99,7 @@ async fn wm08_write_cancelled_before_rename_unknown_outcome_old_content_and_clea
     };
     assert!(matches!(
         result.as_ref(),
-        crate::session::WorkResult::Run(causa::runtime::TurnResult::Interrupted { .. })
+        tars_execution::session::WorkResult::Run(causa::runtime::TurnResult::Interrupted { .. })
     ));
 
     // File content remains old content because rename did not happen.
@@ -159,7 +159,7 @@ async fn wm08_write_cancelled_before_rename_unknown_outcome_old_content_and_clea
     };
     assert!(matches!(
         next_res.as_ref(),
-        crate::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
+        tars_execution::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
     ));
     assert_eq!(
         std::fs::read_to_string(workspace.join("file.txt")).unwrap(),
@@ -312,7 +312,7 @@ async fn wm08_write_cancelled_after_rename_unknown_outcome_new_content() {
     };
     assert!(matches!(
         result.as_ref(),
-        crate::session::WorkResult::Run(causa::runtime::TurnResult::Interrupted { .. })
+        tars_execution::session::WorkResult::Run(causa::runtime::TurnResult::Interrupted { .. })
     ));
 
     // File content is new content because rename completed before interruption.
@@ -364,7 +364,7 @@ async fn wm08_write_cancelled_after_rename_unknown_outcome_new_content() {
     };
     assert!(matches!(
         next_res.as_ref(),
-        crate::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
+        tars_execution::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
     ));
     assert_eq!(
         std::fs::read_to_string(workspace.join("file.txt")).unwrap(),
@@ -740,9 +740,9 @@ async fn wm09_read_and_write_cancelled_before_rename_adopts_both_warns_write_onl
         loop {
             match progress.recv().await {
                 Ok(event) => {
-                    if let crate::session::ProgressUpdate::Tool(tool) = &event.update
+                    if let tars_execution::session::ProgressUpdate::Tool(tool) = &event.update
                         && tool.tool_name == "read_file"
-                        && tool.phase == crate::session::ToolPhase::Returned
+                        && tool.phase == tars_execution::session::ToolPhase::Returned
                     {
                         break;
                     }
@@ -825,6 +825,6 @@ async fn wm09_read_and_write_cancelled_before_rename_adopts_both_warns_write_onl
     };
     assert!(matches!(
         next_res.as_ref(),
-        crate::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
+        tars_execution::session::WorkResult::Run(causa::runtime::TurnResult::Completed { .. })
     ));
 }

@@ -77,7 +77,10 @@ async fn auto_compaction_replaces_the_context_and_saves_one_record() {
         "the earlier four blocks; round-0 request and declaration stay in the tail"
     );
     assert_eq!(history[0]["removed_block_count"], 4);
-    assert_eq!(document.trigger, crate::compact::HistoryTrigger::Auto);
+    assert_eq!(
+        document.trigger,
+        tars_context::compact::HistoryTrigger::Auto
+    );
     assert_eq!(session.history().len(), 1);
 
     host.close(&session.target(), ClosePolicy::Save)
@@ -124,8 +127,8 @@ async fn abandoned_summary_keeps_the_context_and_leaves_no_history() {
         );
         let mut abandoned = 0;
         while let Ok(event) = progress.try_recv() {
-            if let crate::session::ProgressUpdate::Compaction(
-                crate::compact::CompactionProgress::Abandoned { .. },
+            if let tars_execution::session::ProgressUpdate::Compaction(
+                tars_context::compact::CompactionProgress::Abandoned { .. },
             ) = &event.update
             {
                 abandoned += 1;
@@ -193,8 +196,8 @@ async fn overflow_refusal_forces_one_compaction_with_auto_off() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_be11_a_second_compaction_keeps_the_first_brief_and_summarizes_after_it() {
-    use crate::compact::BlockStatus;
-    use crate::compact::summary::SUMMARY_SOURCE;
+    use tars_context::compact::BlockStatus;
+    use tars_context::compact::summary::SUMMARY_SOURCE;
     let store = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(store.path().into()));
     let gateway = scripted(SummaryBehavior::Text(
@@ -336,7 +339,7 @@ async fn test_be11_a_second_compaction_keeps_the_first_brief_and_summarizes_afte
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_be13_an_automatic_summary_that_overfills_the_chain_is_followed_by_a_merge() {
-    use crate::compact::{CompactionProgress, RewriteKind};
+    use tars_context::compact::{CompactionProgress, RewriteKind};
     let store = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(store.path().into()));
     let gateway = scripted(SummaryBehavior::Text(format!(
@@ -393,7 +396,7 @@ async fn test_be13_an_automatic_summary_that_overfills_the_chain_is_followed_by_
     ));
     assert_eq!(
         blocks[1].meta().source.as_deref(),
-        Some(crate::compact::SUMMARY_SOURCE)
+        Some(tars_context::compact::SUMMARY_SOURCE)
     );
     assert_eq!(blocks[2].id(), requests[1]);
 
@@ -418,7 +421,7 @@ async fn test_be13_an_automatic_summary_that_overfills_the_chain_is_followed_by_
     // Each step reported itself: three attempts, three records.
     let (mut started, mut records) = (0, Vec::new());
     while let Ok(event) = progress.try_recv() {
-        if let crate::session::ProgressUpdate::Compaction(update) = &event.update {
+        if let tars_execution::session::ProgressUpdate::Compaction(update) = &event.update {
             match update {
                 CompactionProgress::Started { .. } => started += 1,
                 CompactionProgress::Finished { record, .. } => records.push(record.clone()),
@@ -448,7 +451,7 @@ async fn test_be13_an_automatic_summary_that_overfills_the_chain_is_followed_by_
             .blocks
             .iter()
             .all(|block| block.block.meta().source.as_deref()
-                != Some(crate::compact::SUMMARY_SOURCE))
+                != Some(tars_context::compact::SUMMARY_SOURCE))
     );
     host.close(&session.target(), ClosePolicy::Save)
         .await
@@ -605,7 +608,7 @@ async fn reopening_restores_settings_and_cleans_unreferenced_records() {
         .blocks
         .iter()
         .filter(|block| {
-            block.status == crate::compact::BlockStatus::Summarized(record_id_value.clone())
+            block.status == tars_context::compact::BlockStatus::Summarized(record_id_value.clone())
         })
         .count();
     // The four earlier blocks were summarized; the round-0 request and the
@@ -617,7 +620,7 @@ async fn reopening_restores_settings_and_cleans_unreferenced_records() {
         .filter(|block| block.block.id() == request_id)
         .map(|block| block.status.clone())
         .collect();
-    assert_eq!(kept, vec![crate::compact::BlockStatus::Original]);
+    assert_eq!(kept, vec![tars_context::compact::BlockStatus::Original]);
     assert_eq!(
         reopened
             .read_history_record(&record_id_value)
@@ -712,7 +715,7 @@ async fn test_be06_saved_context_tool_result_artifact_reference_roundtrip_reads_
     let history_doc = session.read_history_record(&record_id).unwrap();
     let orig_block = &history_doc.replacements[0].originals[0];
     let orig_block_id = orig_block.id().0;
-    let orig_text = crate::compact::block_to_text(orig_block);
+    let orig_text = tars_context::compact::block_to_text(orig_block);
 
     assert!(session.artifacts().is_some());
     use causa::kernel::ArtifactStore;
@@ -967,7 +970,7 @@ async fn test_be08_compaction_brief_ends_with_recall_pointer_and_recall_lists_or
         .context
         .blocks()
         .iter()
-        .find(|b| b.meta().source.as_deref() == Some(crate::compact::SUMMARY_SOURCE))
+        .find(|b| b.meta().source.as_deref() == Some(tars_context::compact::SUMMARY_SOURCE))
         .expect("brief block must exist");
     let brief_text = match brief_block.content() {
         causa::kernel::BlockContent::Message { parts, .. } => parts
@@ -1456,7 +1459,7 @@ fn read_tool_pair(path: &str, body_bytes: usize) -> (ContextBlock, ContextBlock)
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_mc06_path_a_hot_cache_micro_compacts_and_falls_back_when_gate_unmet() {
-    use crate::compact::{CompactionProgress, HistoryTrigger, RewriteKind};
+    use tars_context::compact::{CompactionProgress, HistoryTrigger, RewriteKind};
 
     // 1. Hot-cache Path A gate met: micro-compacts with 0 LLM summary calls.
     let store = tempfile::tempdir().unwrap();
@@ -1512,7 +1515,7 @@ async fn test_mc06_path_a_hot_cache_micro_compacts_and_falls_back_when_gate_unme
     let mut micro_events = 0;
     let mut started_or_finished = 0;
     while let Ok(event) = progress.try_recv() {
-        if let crate::session::ProgressUpdate::Compaction(update) = &event.update {
+        if let tars_execution::session::ProgressUpdate::Compaction(update) = &event.update {
             match update {
                 CompactionProgress::MicroCompacted {
                     trigger: HistoryTrigger::Auto,
@@ -1605,8 +1608,8 @@ async fn test_mc06_path_a_hot_cache_micro_compacts_and_falls_back_when_gate_unme
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_mc06_path_b_cold_cache_in_session_and_reopen_with_counterexamples() {
-    use crate::compact::{CompactionProgress, HistoryTrigger, RewriteKind};
     use std::sync::atomic::AtomicU64;
+    use tars_context::compact::{CompactionProgress, HistoryTrigger, RewriteKind};
 
     let store = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(store.path().into()));
@@ -1729,7 +1732,7 @@ async fn test_mc06_path_b_cold_cache_in_session_and_reopen_with_counterexamples(
     while let Ok(event) = progress.try_recv() {
         if matches!(
             &event.update,
-            crate::session::ProgressUpdate::Compaction(CompactionProgress::MicroCompacted {
+            tars_execution::session::ProgressUpdate::Compaction(CompactionProgress::MicroCompacted {
                 trigger: HistoryTrigger::Auto,
                 cleared_results,
                 ..
@@ -1827,7 +1830,7 @@ async fn managed_session_context_breakdown_reports_categories_and_rejects_busy_o
     assert!(
         matches!(
             busy_err,
-            ApplicationError::Session(crate::session::SessionError::Busy { .. })
+            ApplicationError::Session(tars_execution::session::SessionError::Busy { .. })
         ),
         "expected Busy, got {busy_err:?}"
     );

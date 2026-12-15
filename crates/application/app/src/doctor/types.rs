@@ -1,10 +1,10 @@
 //! Diagnostic report data types, inputs, and shared item helpers.
 
-use crate::config::Config;
-use crate::definition::{SessionDefinition, WorkspaceTool};
-use crate::external_tools::ExternalTools;
-use crate::sandbox::SandboxStatus;
 use std::path::Path;
+use tars_config::Config;
+use tars_kernel::definition::{SessionDefinition, WorkspaceTool};
+use tars_sandbox::SandboxStatus;
+use tars_tools::external_tools::ExternalTools;
 
 /// Severity outcome of an individual diagnostic check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

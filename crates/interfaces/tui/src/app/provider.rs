@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
-use tars_app::config::{Config, DiscoveredModel, PROVIDER_PRESETS};
-use tars_app::definition::{CredentialRef, Provider};
+use tars_config::{Config, DiscoveredModel, PROVIDER_PRESETS};
+use tars_kernel::definition::{CredentialRef, Provider};
 
 /// Cached read-only state of `credentials.toml` entry names (never secret values).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,7 +57,7 @@ pub(crate) const MODEL_CONFIG_SLOT_COUNT: usize = 4;
 pub(crate) struct ModelLimitsDraft {
     pub(crate) max_output_tokens: String,
     pub(crate) context_window: String,
-    /// Ordered toggle flags matching [`tars_app::definition::STANDARD_REASONING_EFFORTS`]
+    /// Ordered toggle flags matching [`tars_kernel::definition::STANDARD_REASONING_EFFORTS`]
     /// (`["low", "medium", "high", "xhigh", "max"]`). Defaults to all enabled.
     pub(crate) efforts: [bool; 5],
     /// Optional explicit per-model `default_reasoning_effort` (`None` = `auto`).
@@ -78,7 +78,7 @@ impl Default for ModelLimitsDraft {
 impl ModelLimitsDraft {
     pub(crate) fn efforts_from_profile(efforts: &[String]) -> [bool; 5] {
         let mut flags = [false; 5];
-        for (idx, standard) in tars_app::definition::STANDARD_REASONING_EFFORTS
+        for (idx, standard) in tars_kernel::definition::STANDARD_REASONING_EFFORTS
             .iter()
             .enumerate()
         {
@@ -88,7 +88,7 @@ impl ModelLimitsDraft {
     }
 
     pub(crate) fn enabled_effort_names(&self) -> Vec<String> {
-        tars_app::definition::STANDARD_REASONING_EFFORTS
+        tars_kernel::definition::STANDARD_REASONING_EFFORTS
             .iter()
             .enumerate()
             .filter(|&(idx, _)| self.efforts[idx])
@@ -147,7 +147,7 @@ impl ModelLimitsDraft {
 
     pub(crate) fn summary_efforts(&self) -> String {
         let enabled = self.enabled_effort_names();
-        if enabled.len() == tars_app::definition::STANDARD_REASONING_EFFORTS.len() {
+        if enabled.len() == tars_kernel::definition::STANDARD_REASONING_EFFORTS.len() {
             "all".to_owned()
         } else if enabled.is_empty() {
             "none".to_owned()
@@ -270,7 +270,7 @@ impl ProviderWizardState {
         self.step = ProviderWizardStep::SelectPreset;
     }
 
-    fn seed_limit_drafts_from_profile(&mut self, profile: &tars_app::config::ModelProfile) {
+    fn seed_limit_drafts_from_profile(&mut self, profile: &tars_config::ModelProfile) {
         for model_id in profile.available_models() {
             let max_output_tokens = profile
                 .effective_max_output_tokens(&model_id)
@@ -321,7 +321,7 @@ impl ProviderWizardState {
             self.enter_select_preset();
             return;
         };
-        let preset_requires_api_key = tars_app::config::find_provider_preset(profile_name)
+        let preset_requires_api_key = tars_config::find_provider_preset(profile_name)
             .is_none_or(|preset| preset.requires_api_key);
         self.editing_existing = true;
         self.is_custom = false;

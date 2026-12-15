@@ -296,7 +296,7 @@ async fn visible_partial_text_is_cleared_after_error_eof_or_cancellation_and_nev
         .await;
         if mode == "cancel" {
             let expected = tars_app::application::WorkOutcome::of(
-                &tars_app::session::WorkResult::StoppedBeforeRun(
+                &tars_execution::session::WorkResult::StoppedBeforeRun(
                     causa::kernel::ControlError::Cancelled,
                 ),
             );
@@ -355,7 +355,7 @@ async fn visible_partial_text_is_cleared_after_error_eof_or_cancellation_and_nev
                 )
                 .await;
             let expected = tars_app::application::WorkOutcome::of(
-                &tars_app::session::WorkResult::Run(turn.result),
+                &tars_execution::session::WorkResult::Run(turn.result),
             );
             assert_eq!(app.entries[0].execution, expected.summary);
             assert!(

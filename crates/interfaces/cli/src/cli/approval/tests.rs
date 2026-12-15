@@ -1,7 +1,7 @@
 use super::*;
 use std::io::Cursor;
-use tars_app::definition::CommandNetwork;
-use tars_app::permission::{ApprovalDecision, PermissionMode, WriteAction};
+use tars_governance::{ApprovalDecision, PermissionMode, WriteAction};
+use tars_kernel::definition::CommandNetwork;
 
 #[test]
 fn allow_responses() {
@@ -481,11 +481,11 @@ fn unmatchable_command_offers_two_options_and_ignores_s_and_w() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_approver_workspace_choice_persists_rules_and_gitignore_end_to_end() {
     use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
-    use tars_app::definition::{
+    use tars_execution::session::{SubmitRequest, WorkResult, WorkState};
+    use tars_kernel::definition::{
         CommandSettings, CredentialRef, Provider, SessionDefinition, WorkspaceTool,
         WorkspaceToolLimits,
     };
-    use tars_app::session::{SubmitRequest, WorkResult, WorkState};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -761,7 +761,7 @@ fn sub_agent_prefix_renders_and_escapes_control_characters() {
 }
 
 fn sample_clarification_questions() -> Vec<ClarificationQuestion> {
-    use tars_app::permission::ClarificationOption;
+    use tars_governance::ClarificationOption;
     vec![
         ClarificationQuestion {
             id: "q_db".into(),
@@ -900,9 +900,9 @@ fn clarification_single_multi_custom_and_agent_prefix() {
 async fn clarification_session_fails_closed_when_not_connected() {
     use std::sync::Mutex;
     use tars_app::application::{PreparedCreate, SessionHost, text_input};
-    use tars_app::config::{Config, DefinitionOverrides};
-    use tars_app::definition::Provider;
-    use tars_app::session::{SubmitRequest, WorkState};
+    use tars_config::{Config, DefinitionOverrides};
+    use tars_execution::session::{SubmitRequest, WorkState};
+    use tars_kernel::definition::Provider;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

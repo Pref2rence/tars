@@ -171,7 +171,7 @@ impl App {
                 let Some(resolved) = crate::input::image::resolve_local_path(&parsed, None) else {
                     entry.notice = format!(
                         "Invalid Markdown export path: {}",
-                        tars_app::permission::escape_untrusted_text(&parsed)
+                        tars_governance::escape_untrusted_text(&parsed)
                     );
                     return;
                 };
@@ -180,7 +180,7 @@ impl App {
                 PathBuf::from(parsed)
             }
         };
-        let conversation_id: tars_app::session::ConversationId = entry.id().into();
+        let conversation_id: tars_execution::session::ConversationId = entry.id().into();
         let title = entry.title();
         let fallback_model = entry.model().to_owned();
         let host = self.host.clone();
@@ -232,7 +232,7 @@ impl App {
                     Err(
                         tars_app::application::ApplicationError::AgentBusy { .. }
                         | tars_app::application::ApplicationError::Session(
-                            tars_app::session::SessionError::Busy { .. },
+                            tars_execution::session::SessionError::Busy { .. },
                         ),
                     ) => Err(
                         "Wait for the current turn to finish before exporting Markdown".to_owned(),
@@ -438,7 +438,7 @@ impl App {
         let Some(snap) = session.agent_snapshot(target_agent_id) else {
             entry.notice = format!(
                 "Agent '{}' is no longer available",
-                tars_app::permission::escape_untrusted_text(target_agent_id)
+                tars_governance::escape_untrusted_text(target_agent_id)
             );
             return;
         };
@@ -454,7 +454,7 @@ impl App {
         entry.clear_history();
         entry.notice = format!(
             "Viewing child agent {} (read-only); run /agents main to return",
-            tars_app::permission::escape_untrusted_text(&snap.name)
+            tars_governance::escape_untrusted_text(&snap.name)
         );
         self.dirty = true;
         self.clear_session_overlays();
@@ -493,7 +493,7 @@ impl App {
                     [] => {
                         self.notice = format!(
                             "No agent matching '{}'",
-                            tars_app::permission::escape_untrusted_text(selector)
+                            tars_governance::escape_untrusted_text(selector)
                         );
                     }
                     [single] => {
@@ -503,7 +503,7 @@ impl App {
                     _ => {
                         self.notice = format!(
                             "Multiple agents match prefix '{}'; use full agent_id or /agents panel",
-                            tars_app::permission::escape_untrusted_text(selector)
+                            tars_governance::escape_untrusted_text(selector)
                         );
                     }
                 }
@@ -515,7 +515,7 @@ impl App {
             _ => {
                 self.notice = format!(
                     "Multiple agents named '{}'; use agent_id or /agents panel",
-                    tars_app::permission::escape_untrusted_text(selector)
+                    tars_governance::escape_untrusted_text(selector)
                 );
             }
         }

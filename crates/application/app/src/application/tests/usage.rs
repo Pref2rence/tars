@@ -1,8 +1,5 @@
 use super::support::*;
 use crate::application::ClosePolicy;
-use crate::definition::WorkspaceTool;
-use crate::permission::PermissionMode;
-use crate::usage::CallUsage;
 use causa::kernel::{
     CallControl, Context, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ModelStream, ModelUsage,
@@ -10,6 +7,9 @@ use causa::kernel::{
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tars_execution::usage::CallUsage;
+use tars_governance::PermissionMode;
+use tars_kernel::definition::WorkspaceTool;
 
 /// US01: fixture usage input 100, read Some(11), write Some(3), output 20 → prompt total 114,
 /// call total 134, hit rate ≈ 0.0965 (11/114); read None → hit rate None and the session sums
@@ -36,7 +36,7 @@ fn us01_per_call_figures_and_unreported_cache_reads() {
     assert!(call_none.cache_hit_rate().is_none());
 
     // Verify session sums record one "read unreported"
-    let mut totals = crate::usage::UsageTotals::default();
+    let mut totals = tars_execution::usage::UsageTotals::default();
     totals.record_call(&call);
     totals.record_call(&call_none);
 
@@ -561,7 +561,9 @@ impl ModelGateway for StreamFailsFirst {
     }
 }
 
-async fn streamed_session_usage(max_model_attempts: Option<u32>) -> crate::usage::SessionUsage {
+async fn streamed_session_usage(
+    max_model_attempts: Option<u32>,
+) -> tars_execution::usage::SessionUsage {
     let host = SessionHost::new(None);
     host.set_test_gateway(Some(Arc::new(StreamFailsFirst {
         attempts: AtomicUsize::new(0),
@@ -585,7 +587,7 @@ async fn a_stream_error_through_the_session_counts_one_failed_call() {
     assert_eq!(usage.conversation.calls.succeeded, 0);
     assert_eq!(
         usage.conversation.tokens,
-        crate::usage::UsageTotals::default()
+        tars_execution::usage::UsageTotals::default()
     );
     assert_eq!(usage.input_rounds, 1);
 }
@@ -679,7 +681,10 @@ async fn us08_save_close_reopen_persistent_session_restores_usage_and_continues_
     assert_eq!(pre_close.conversation.tokens.reasoning_tokens, 8);
     assert!(pre_close.last_call.is_some());
     let last = pre_close.last_call.unwrap();
-    assert_eq!(last.purpose, crate::usage::UsagePurpose::Conversation);
+    assert_eq!(
+        last.purpose,
+        tars_execution::usage::UsagePurpose::Conversation
+    );
     assert_eq!(last.usage.unwrap().cache_write_tokens, None);
     assert_eq!(last.usage.unwrap().cache_read_tokens, Some(15));
 
@@ -812,7 +817,7 @@ async fn us08_format_v2_1_rejection_of_v2_and_material_export() {
         .unwrap();
     match import_err {
         ApplicationError::Store(ref err) => match &**err {
-            crate::store::StoreError::UnsupportedFormat(fmt) => {
+            tars_store_sqlite::StoreError::UnsupportedFormat(fmt) => {
                 assert_eq!(fmt, "tars-session-v2");
             }
             other => panic!("expected StoreError::UnsupportedFormat, got {other:?}"),
@@ -836,7 +841,7 @@ async fn us08_format_v2_1_rejection_of_v2_and_material_export() {
         .unwrap();
     assert_eq!(
         import_session.session_usage(),
-        Some(crate::usage::SessionUsage::default())
+        Some(tars_execution::usage::SessionUsage::default())
     );
     host.close(&import_session.target(), ClosePolicy::DiscardLocal)
         .await

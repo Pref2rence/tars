@@ -3,9 +3,9 @@ use super::super::output_format::{OutputFormat, OutputFormatBuilder};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use tars_app::definition::SessionDefinition;
-use tars_app::external_tools::ExternalTools;
-use tars_app::permission::{PermissionMode, escape_untrusted_text};
+use tars_governance::{PermissionMode, escape_untrusted_text};
+use tars_kernel::definition::SessionDefinition;
+use tars_tools::external_tools::ExternalTools;
 
 /// Returns whether top-level `args` contain `-p` or `--print` before `--`,
 /// skipping values consumed by value-taking flags.
@@ -98,7 +98,7 @@ pub(in crate::cli) enum PrintCommand {
 pub(in crate::cli) struct TransientPrintOptions {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -115,7 +115,7 @@ pub(in crate::cli) struct ResumePrintOptions {
     pub store: PathBuf,
     pub selector: String,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -433,11 +433,7 @@ impl PrintCommand {
                 .get("--store")
                 .map(PathBuf::from)
                 .or_else(|| config.store_dir().map(PathBuf::from))
-                .or_else(|| {
-                    (!no_config)
-                        .then(tars_app::config::default_store_dir)
-                        .flatten()
-                });
+                .or_else(|| (!no_config).then(tars_config::default_store_dir).flatten());
             let store = match store {
                 Some(dir) => dir,
                 None if no_config => {
@@ -460,7 +456,7 @@ impl PrintCommand {
                 .transpose()?;
             let reasoning_effort = configuration::string(&values, "--reasoning-effort")?
                 .map(|value| {
-                    tars_app::definition::validate_reasoning_effort(&value)
+                    tars_kernel::definition::validate_reasoning_effort(&value)
                         .map_err(|err| CliError::argument(err.to_string()))
                 })
                 .transpose()?;

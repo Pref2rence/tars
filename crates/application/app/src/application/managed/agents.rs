@@ -10,10 +10,10 @@ use crate::application::agent::{
     AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection, AgentRepairPlan,
     AgentSnapshot,
 };
-use crate::events::SessionEvent;
-use crate::session::WorkRef;
 use causa::kernel::ContextBlock;
 use std::sync::Arc;
+use tars_execution::events::SessionEvent;
+use tars_execution::session::WorkRef;
 
 impl ManagedSession {
     /// Subscribe to Plane 2 non-blocking observability events for this session.

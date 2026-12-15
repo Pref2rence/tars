@@ -308,7 +308,9 @@ fn legacy_record_has_an_offline_non_overwriting_material_export_path() {
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     let exported_context = tars_app::material::load(&exported).unwrap();
-    assert!(tars_app::prelude::has_prelude(exported_context.blocks()));
+    assert!(tars_context::prelude::has_prelude(
+        exported_context.blocks()
+    ));
     assert_eq!(
         &exported_context.blocks()[exported_context.blocks().len() - context.blocks().len()..],
         context.blocks()
@@ -513,7 +515,7 @@ fn exit_codes_separate_configuration_errors_from_argument_errors() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    for tool in tars_app::definition::WorkspaceTool::ALL {
+    for tool in tars_kernel::definition::WorkspaceTool::ALL {
         assert!(error.contains(tool.name()), "{tool:?} missing: {error}");
     }
 }

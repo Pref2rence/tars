@@ -1,6 +1,4 @@
 use super::provider::{AssemblyError, assemble, assemble_with_runner};
-use crate::definition::{CredentialRef, DefinitionError, Provider, SessionDefinition};
-use crate::session::{SubmitRequest, WorkResult, WorkState};
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Context, ModelGateway, ModelInvokeError, ModelOutput, ModelRequest,
@@ -8,6 +6,8 @@ use causa::kernel::{
 use causa::runtime::{ToolExecutor, TurnInterruption, TurnResult, TurnRunner};
 use std::sync::Arc;
 use std::time::Duration;
+use tars_execution::session::{SubmitRequest, WorkResult, WorkState};
+use tars_kernel::definition::{CredentialRef, DefinitionError, Provider, SessionDefinition};
 #[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 
@@ -56,8 +56,8 @@ fn invalid_definition_is_rejected_before_credential_resolution() {
             &definition,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-            crate::permission::PermissionMode::Ask,
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         ),
@@ -72,8 +72,8 @@ fn missing_credentials_report_only_a_sanitized_resolution_error() {
         &definition,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-        crate::permission::PermissionMode::Ask,
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+        tars_governance::PermissionMode::Ask,
         None,
         true,
     ) {
@@ -143,14 +143,14 @@ fn unavailable_workspace_is_rejected_before_credentials_or_model_access() {
             .unwrap()
             .join(uuid::Uuid::now_v7().to_string()),
     );
-    definition.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    definition.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     assert!(matches!(
         assemble(
             &definition,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-            crate::permission::PermissionMode::Ask,
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         ),
@@ -169,7 +169,7 @@ async fn host_reopens_only_saved_workspace_definition_and_rejects_missing_root()
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(root.canonicalize().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     chosen.tool_limits.max_concurrent_operations = 2;
     let saved_definition = chosen.clone();
     let host = SessionHost::new(Some(storage.path().to_owned()));
@@ -199,10 +199,10 @@ fn unsupported_platform_rejects_enabled_workspace_but_still_assembles_empty_cata
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(std::env::current_dir().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     assert!(matches!(
-        assemble(&chosen, "id".into(), Context::default(), crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)), crate::permission::PermissionMode::Ask, None, true),
-        Err(AssemblyError::Workspace(error)) if matches!(&*error, crate::workspace::WorkspaceError::UnsupportedPlatform)
+        assemble(&chosen, "id".into(), Context::default(), crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)), tars_governance::PermissionMode::Ask, None, true),
+        Err(AssemblyError::Workspace(error)) if matches!(&*error, tars_tools::workspace::WorkspaceError::UnsupportedPlatform)
     ));
     chosen.tools.clear();
     assert!(
@@ -210,8 +210,8 @@ fn unsupported_platform_rejects_enabled_workspace_but_still_assembles_empty_cata
             &chosen,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-            crate::permission::PermissionMode::Ask,
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         )
@@ -226,8 +226,8 @@ fn command_runtime_is_allowed_on_reopen_but_not_on_create_without_a_backend() {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(directory.path().canonicalize().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::RunCommand];
-    chosen.command = Some(crate::definition::CommandSettings::default());
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::RunCommand];
+    chosen.command = Some(tars_kernel::definition::CommandSettings::default());
     let unavailable = tars_sandbox::test_support::unavailable(
         tars_sandbox::BackendId::UNAVAILABLE,
         "no sandbox backend on test platform",
@@ -237,9 +237,9 @@ fn command_runtime_is_allowed_on_reopen_but_not_on_create_without_a_backend() {
             &chosen,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
                 .with_test_command_sandbox(Err(unavailable.clone())),
-            crate::permission::PermissionMode::Ask,
+            tars_governance::PermissionMode::Ask,
             None,
             false,
         ),
@@ -250,9 +250,9 @@ fn command_runtime_is_allowed_on_reopen_but_not_on_create_without_a_backend() {
             &chosen,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
                 .with_test_command_sandbox(Err(unavailable)),
-            crate::permission::PermissionMode::Ask,
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         )
@@ -267,14 +267,14 @@ fn command_creation_without_a_backend_names_the_build_platform() {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(directory.path().canonicalize().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::RunCommand];
-    chosen.command = Some(crate::definition::CommandSettings::default());
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::RunCommand];
+    chosen.command = Some(tars_kernel::definition::CommandSettings::default());
     let error = match assemble(
         &chosen,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-        crate::permission::PermissionMode::Ask,
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+        tars_governance::PermissionMode::Ask,
         None,
         false,
     ) {
@@ -302,19 +302,19 @@ fn a_failed_probe_binds_the_session_with_an_unavailable_status() {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(directory.path().canonicalize().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::RunCommand];
-    chosen.command = Some(crate::definition::CommandSettings::default());
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::RunCommand];
+    chosen.command = Some(tars_kernel::definition::CommandSettings::default());
     let backend = tars_sandbox::test_support::RecordingBackend::unavailable();
     let launches = backend.calls();
-    let error = crate::sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
-    let resources = crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+    let error = tars_sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
+    let resources = crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
         .with_test_command_sandbox(Err(error));
     let resources = assemble(
         &chosen,
         "id".into(),
         Context::default(),
         resources,
-        crate::permission::PermissionMode::Ask,
+        tars_governance::PermissionMode::Ask,
         None,
         false,
     )
@@ -333,7 +333,7 @@ fn search_definition(directory: &std::path::Path) -> SessionDefinition {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());
     chosen.workspace_root = Some(directory.canonicalize().unwrap());
-    chosen.tools = vec![crate::definition::WorkspaceTool::SearchText];
+    chosen.tools = vec![tars_kernel::definition::WorkspaceTool::SearchText];
     chosen
 }
 
@@ -346,11 +346,13 @@ fn search_call(arguments: serde_json::Value) -> causa::kernel::ToolCallContext {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn search_reporter(calls: &[causa::kernel::ToolCallContext]) -> crate::session::ToolReporter {
+fn search_reporter(
+    calls: &[causa::kernel::ToolCallContext],
+) -> tars_execution::session::ToolReporter {
     use causa::kernel::{InvocationId, RoundId, ToolBatch, TurnId};
     let turn_id = TurnId::new(uuid::Uuid::now_v7().to_string());
-    let reporter = crate::session::ToolReporter::new(
-        crate::session::WorkRef {
+    let reporter = tars_execution::session::ToolReporter::new(
+        tars_execution::session::WorkRef {
             conversation_id: "assembly-search-tests".into(),
             turn_id: turn_id.clone(),
         },
@@ -369,13 +371,13 @@ fn search_reporter(calls: &[causa::kernel::ToolCallContext]) -> crate::session::
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
-    use crate::permission::PermissionMode;
+    use tars_governance::PermissionMode;
     let directory = tempfile::tempdir().unwrap();
     let chosen = search_definition(directory.path());
     let backend = tars_sandbox::test_support::RecordingBackend::unavailable();
     let launches = backend.calls();
-    let error = crate::sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
-    let resources = crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+    let error = tars_sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
+    let resources = crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
         .with_test_search_sandbox(Err(error));
     let resources = assemble(
         &chosen,
@@ -392,7 +394,7 @@ async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
     let invocation = search_call(serde_json::json!({"path": ".", "query": "needle"}));
     let tool = shared
         .bind_for_test(
-            &[crate::definition::WorkspaceTool::SearchText],
+            &[tars_kernel::definition::WorkspaceTool::SearchText],
             search_reporter(std::slice::from_ref(&invocation)),
         )
         .pop()
@@ -420,14 +422,14 @@ async fn a_failed_search_probe_keeps_the_session_open_and_rejects_every_call() {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[tokio::test]
 async fn search_creation_without_a_backend_keeps_the_session_open() {
-    use crate::permission::PermissionMode;
+    use tars_governance::PermissionMode;
     let directory = tempfile::tempdir().unwrap();
     let chosen = search_definition(directory.path());
     let assembled = assemble(
         &chosen,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
         PermissionMode::Ask,
         None,
         false,
@@ -435,7 +437,7 @@ async fn search_creation_without_a_backend_keeps_the_session_open() {
     assert!(matches!(
         assembled,
         Err(super::provider::AssemblyError::Workspace(error))
-            if matches!(&*error, crate::workspace::WorkspaceError::UnsupportedPlatform)
+            if matches!(&*error, tars_tools::workspace::WorkspaceError::UnsupportedPlatform)
     ));
 }
 
@@ -443,8 +445,8 @@ async fn search_creation_without_a_backend_keeps_the_session_open() {
 #[tokio::test]
 async fn the_host_hands_resolved_external_tools_to_the_search_runtime() {
     use crate::application::{PreparedCreate, SessionHost};
-    use crate::config::{Config, ConfigSource};
-    use crate::external_tools::ExternalTools;
+    use tars_config::{Config, ConfigSource};
+    use tars_tools::external_tools::ExternalTools;
     let directory = tempfile::tempdir().unwrap();
     let workspace = directory.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
@@ -481,7 +483,7 @@ async fn the_host_hands_resolved_external_tools_to_the_search_runtime() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let runtime = shared.search().unwrap();
-        let params = crate::tools::parameters::SearchParams {
+        let params = tars_tools::parameters::SearchParams {
             path: ".".into(),
             query: "needle".into(),
             max_matches: None,
@@ -507,7 +509,7 @@ async fn the_host_hands_resolved_external_tools_to_the_search_runtime() {
 fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo() {
     use super::provider::CredentialUnavailableReason;
     use crate::application::WorkOutcome;
-    use crate::config::CredentialsStore;
+    use tars_config::CredentialsStore;
 
     let dir = tempfile::tempdir().unwrap();
     let mut def = definition();
@@ -518,8 +520,8 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
         &def,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16)),
-        crate::permission::PermissionMode::Ask,
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16)),
+        tars_governance::PermissionMode::Ask,
         None,
         true,
     ) {
@@ -546,9 +548,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
         &def,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
             .with_credentials_path(Some(creds_path.clone())),
-        crate::permission::PermissionMode::Ask,
+        tars_governance::PermissionMode::Ask,
         None,
         true,
     ) {
@@ -568,9 +570,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
         &def,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
             .with_credentials_path(Some(creds_path.clone())),
-        crate::permission::PermissionMode::Ask,
+        tars_governance::PermissionMode::Ask,
         None,
         true,
     ) {
@@ -590,9 +592,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
             &def,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
                 .with_credentials_path(Some(creds_path.clone())),
-            crate::permission::PermissionMode::Ask,
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         )
@@ -615,9 +617,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
         &def,
         "id".into(),
         Context::default(),
-        crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
             .with_credentials_path(Some(corrupt_path)),
-        crate::permission::PermissionMode::Ask,
+        tars_governance::PermissionMode::Ask,
         None,
         true,
     ) {
@@ -644,9 +646,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
             &def,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
                 .with_credentials_path(Some(creds_path.clone())),
-            crate::permission::PermissionMode::Ask,
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         ) {
@@ -676,9 +678,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
             &def,
             "id".into(),
             Context::default(),
-            crate::assembly::SessionResources::new(crate::tools::ToolResources::new(16))
+            crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
                 .with_credentials_path(Some(link_path)),
-            crate::permission::PermissionMode::Ask,
+            tars_governance::PermissionMode::Ask,
             None,
             true,
         ) {
@@ -697,9 +699,9 @@ fn store_credential_assembly_enforces_isolation_permissions_and_zero_secret_echo
 #[cfg(unix)]
 #[test]
 fn shared_sandbox_is_reused_by_command_and_search_runtimes() {
-    use crate::definition::{CommandSettings, WorkspaceTool};
-    use crate::sandbox::test_support::RecordingBackend;
-    use crate::sandbox::{BackendId, BackendReport, Capability, LazySandbox, Sandbox};
+    use tars_kernel::definition::{CommandSettings, WorkspaceTool};
+    use tars_sandbox::test_support::RecordingBackend;
+    use tars_sandbox::{BackendId, BackendReport, Capability, LazySandbox, Sandbox};
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -723,7 +725,7 @@ fn shared_sandbox_is_reused_by_command_and_search_runtimes() {
     let bound = super::workspace_binding::bind_workspace_tools(
         &def,
         def.effective_command_settings(),
-        crate::tools::ToolResources::new(16),
+        tars_tools::ToolResources::new(16),
         None,
         None,
         Some(shared.clone()),

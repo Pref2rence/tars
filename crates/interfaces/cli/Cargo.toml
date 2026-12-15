@@ -12,18 +12,34 @@ name = "tars"
 path = "src/main.rs"
 
 [dependencies]
+tars-kernel.workspace = true
+tars-catalog.workspace = true
+tars-governance.workspace = true
+tars-execution.workspace = true
+tars-context.workspace = true
+tars-sandbox.workspace = true
+tars-config.workspace = true
+tars-tools.workspace = true
+tars-extensions.workspace = true
 tars-app.workspace = true
 tars-tui.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio = { workspace = true, features = ["signal"] }
 serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 rusqlite.workspace = true
 flate2.workspace = true
 tar.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "macros", "rt-multi-thread"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

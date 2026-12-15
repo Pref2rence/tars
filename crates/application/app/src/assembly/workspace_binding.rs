@@ -1,18 +1,18 @@
 //! Binding workspace handles, command/search sandboxes, and [`WorkspaceTools`].
 
 use super::gateway::AssemblyError;
-use crate::definition::{CommandSettings, SessionDefinition};
-use crate::external_tools::ExternalTools;
-use crate::tools::{ToolResources, WorkspaceTools};
-use crate::workspace::Workspace;
 use std::path::Path;
 use std::sync::Arc;
+use tars_kernel::definition::{CommandSettings, SessionDefinition};
+use tars_tools::external_tools::ExternalTools;
+use tars_tools::workspace::Workspace;
+use tars_tools::{ToolResources, WorkspaceTools};
 
 pub(crate) struct BoundWorkspaceTools {
     pub(crate) workspace_tools: Option<Arc<WorkspaceTools>>,
-    pub(crate) command_status: Option<crate::sandbox::SandboxStatus>,
-    pub(crate) lazy_sandbox: Option<crate::sandbox::LazySandbox>,
-    pub(crate) search_runtime: Option<Arc<crate::tools::SearchRuntime>>,
+    pub(crate) command_status: Option<tars_sandbox::SandboxStatus>,
+    pub(crate) lazy_sandbox: Option<tars_sandbox::LazySandbox>,
+    pub(crate) search_runtime: Option<Arc<tars_tools::SearchRuntime>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -22,16 +22,16 @@ pub(crate) fn bind_workspace_tools(
     tools: Arc<ToolResources>,
     storage: Option<&Path>,
     external_tools: Option<&ExternalTools>,
-    shared_sandbox: Option<crate::sandbox::LazySandbox>,
-    media_vault: Option<Arc<crate::media::MediaVault>>,
-    background_shells: Option<Arc<crate::tools::BackgroundShellRegistry>>,
+    shared_sandbox: Option<tars_sandbox::LazySandbox>,
+    media_vault: Option<Arc<tars_context::media::MediaVault>>,
+    background_shells: Option<Arc<tars_tools::BackgroundShellRegistry>>,
     effective_agent_id: &str,
     allow_unavailable_command: bool,
     #[cfg(test)] command_sandbox: Option<
-        Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>,
+        Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>,
     >,
     #[cfg(test)] search_sandbox: Option<
-        Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>,
+        Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>,
     >,
 ) -> Result<BoundWorkspaceTools, AssemblyError> {
     if definition.tools.is_empty() {
@@ -57,36 +57,34 @@ pub(crate) fn bind_workspace_tools(
     let command = if let Some(settings) = command_settings {
         #[cfg(test)]
         let command = match command_sandbox {
-            Some(sandbox) => crate::tools::CommandRuntime::bind_with_sandbox(
+            Some(sandbox) => tars_tools::CommandRuntime::bind_with_sandbox(
                 root,
                 settings,
                 sandbox,
                 storage.map(Path::to_path_buf),
             ),
             None => match shared_sandbox.clone() {
-                Some(sandbox) => crate::tools::CommandRuntime::bind_with_shared_sandbox(
+                Some(sandbox) => tars_tools::CommandRuntime::bind_with_shared_sandbox(
                     root,
                     settings,
                     sandbox,
                     storage.map(Path::to_path_buf),
                 ),
-                None => crate::tools::CommandRuntime::bind(
-                    root,
-                    settings,
-                    storage.map(Path::to_path_buf),
-                ),
+                None => {
+                    tars_tools::CommandRuntime::bind(root, settings, storage.map(Path::to_path_buf))
+                }
             },
         };
         #[cfg(not(test))]
         let command = match shared_sandbox.clone() {
-            Some(sandbox) => crate::tools::CommandRuntime::bind_with_shared_sandbox(
+            Some(sandbox) => tars_tools::CommandRuntime::bind_with_shared_sandbox(
                 root,
                 settings,
                 sandbox,
                 storage.map(Path::to_path_buf),
             ),
             None => {
-                crate::tools::CommandRuntime::bind(root, settings, storage.map(Path::to_path_buf))
+                tars_tools::CommandRuntime::bind(root, settings, storage.map(Path::to_path_buf))
             }
         };
         let command =
@@ -111,51 +109,51 @@ pub(crate) fn bind_workspace_tools(
     // binds and rejects every call instead of failing creation.
     let search = if definition
         .tools
-        .contains(&crate::definition::WorkspaceTool::SearchText)
+        .contains(&tars_kernel::definition::WorkspaceTool::SearchText)
     {
         #[cfg(test)]
         let bound = match (
             search_sandbox,
             command.as_ref().filter(|_| !command_injected),
         ) {
-            (Some(sandbox), _) => crate::tools::SearchRuntime::bind_with_sandbox(
+            (Some(sandbox), _) => tars_tools::SearchRuntime::bind_with_sandbox(
                 workspace.clone(),
                 root,
                 external_tools,
                 sandbox,
             ),
-            (None, Some(cmd)) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+            (None, Some(cmd)) => tars_tools::SearchRuntime::bind_with_shared_sandbox(
                 workspace.clone(),
                 root,
                 external_tools,
                 cmd.shared_sandbox(),
             ),
             (None, None) => match shared_sandbox {
-                Some(sandbox) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                Some(sandbox) => tars_tools::SearchRuntime::bind_with_shared_sandbox(
                     workspace.clone(),
                     root,
                     external_tools,
                     sandbox,
                 ),
-                None => crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
+                None => tars_tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
             },
         };
         #[cfg(not(test))]
         let bound = match command.as_ref() {
-            Some(cmd) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+            Some(cmd) => tars_tools::SearchRuntime::bind_with_shared_sandbox(
                 workspace.clone(),
                 root,
                 external_tools,
                 cmd.shared_sandbox(),
             ),
             None => match shared_sandbox {
-                Some(sandbox) => crate::tools::SearchRuntime::bind_with_shared_sandbox(
+                Some(sandbox) => tars_tools::SearchRuntime::bind_with_shared_sandbox(
                     workspace.clone(),
                     root,
                     external_tools,
                     sandbox,
                 ),
-                None => crate::tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
+                None => tars_tools::SearchRuntime::bind(workspace.clone(), root, external_tools),
             },
         };
         Some(bound.map_err(|error| AssemblyError::SearchUnavailable(error.to_string()))?)

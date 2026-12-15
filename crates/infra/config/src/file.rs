@@ -8,6 +8,7 @@ use crate::model::{
     resolve_explicit_skill_dir,
 };
 use crate::paths::default_path;
+use crate::tool_source::ToolSource;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -19,7 +20,6 @@ use tars_kernel::definition::{
     DEFAULT_SESSION_AGENT_CONCURRENCY, DynamicCustomSlot, McpServerConfig, ModelProfile,
     SessionDefinition,
 };
-use tars_kernel::ids::ToolSource;
 
 /// How an application invocation selects shared configuration.
 pub enum ConfigSource {

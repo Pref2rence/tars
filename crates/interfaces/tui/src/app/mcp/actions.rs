@@ -7,7 +7,7 @@ use super::super::{
 use super::{McpAddField, McpAddForm, McpPanelState};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tars_app::application::Lifecycle;
-use tars_app::config::{list_configured_mcp_servers, resolve_mcp_config_path, upsert_mcp_server};
+use tars_config::{list_configured_mcp_servers, resolve_mcp_config_path, upsert_mcp_server};
 
 impl App {
     pub(crate) fn open_mcp_panel(&mut self) {
@@ -349,7 +349,7 @@ impl App {
         if !row.in_session {
             panel.error = Some(format!(
                 "Server '{}' is configured in mcp.json only (not attached to this session)",
-                tars_app::permission::escape_untrusted_text(&row.id)
+                tars_governance::escape_untrusted_text(&row.id)
             ));
             return;
         }
@@ -368,7 +368,7 @@ impl App {
         panel.notice = None;
         panel.busy = Some(format!(
             "Reconnecting '{}'…",
-            tars_app::permission::escape_untrusted_text(&server_id)
+            tars_governance::escape_untrusted_text(&server_id)
         ));
         let id_for_job = server_id.clone();
         let key_for_job = key.clone();
@@ -395,7 +395,7 @@ impl App {
         if !row.in_session {
             panel.error = Some(format!(
                 "Server '{}' is configured in mcp.json only (not attached to this session)",
-                tars_app::permission::escape_untrusted_text(&row.id)
+                tars_governance::escape_untrusted_text(&row.id)
             ));
             return;
         }
@@ -420,7 +420,7 @@ impl App {
             } else {
                 "Disabling"
             },
-            tars_app::permission::escape_untrusted_text(&server_id)
+            tars_governance::escape_untrusted_text(&server_id)
         ));
         let id_for_job = server_id.clone();
         let key_for_job = key.clone();

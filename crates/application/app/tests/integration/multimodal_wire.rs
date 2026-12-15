@@ -17,15 +17,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
-use tars_app::definition::{
+use tars_app::material::{load, load_with_media};
+use tars_context::media::{MAX_IMAGE_BYTES, MediaError, prepare_image_from_path};
+use tars_context::prelude::PreludeDefinition;
+use tars_execution::session::{SubmitRequest, WorkState};
+use tars_governance::PermissionMode;
+use tars_kernel::definition::{
     CredentialRef, McpApproval, McpServerConfig, ModelSwitchTarget, Provider, SessionDefinition,
     WorkspaceTool,
 };
-use tars_app::material::{load, load_with_media};
-use tars_app::media::{MAX_IMAGE_BYTES, MediaError, prepare_image_from_path};
-use tars_app::permission::PermissionMode;
-use tars_app::prelude::PreludeDefinition;
-use tars_app::session::{SubmitRequest, WorkState};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const MAX_CAPTURE_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -1340,7 +1340,7 @@ async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
         let mut profiles = std::collections::BTreeMap::new();
         profiles.insert(
             "child-prof".to_owned(),
-            tars_app::agents::ModelProfile {
+            tars_catalog::agents::ModelProfile {
                 name: "child-prof".to_owned(),
                 provider,
                 model: "mock-model".to_owned(),

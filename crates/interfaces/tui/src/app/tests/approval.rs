@@ -6,7 +6,8 @@ use crate::render;
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
-use tars_app::{application::SaveStatus, permission::PermissionMode};
+use tars_app::application::SaveStatus;
+use tars_governance::PermissionMode;
 
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -33,7 +34,7 @@ async fn create_test_session(
     let mut def = fixture_definition("openai-chat", endpoint);
     def.workspace_root = Some(workspace.to_path_buf());
     def.tools =
-        tars_app::config::parse_tools("list_directory,read_file,search_text,write_file,edit_file")
+        tars_config::parse_tools("list_directory,read_file,search_text,write_file,edit_file")
             .unwrap();
     def.permission_mode = Some(mode.parse::<PermissionMode>().unwrap());
     create_with_definition(app, def).await;
@@ -384,7 +385,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_run".into(),
             PermissionMode::Ask,
-            tars_app::permission::ApprovalSubject::McpCall {
+            tars_governance::ApprovalSubject::McpCall {
                 server: "demo_server".into(),
                 tool: "run_action".into(),
                 arguments: "{\"param\": \"val\u{1b}[31m\"}".into(),
@@ -404,7 +405,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
     app.event(key(KeyCode::Char('y')));
     assert_eq!(
         rx1.try_recv().unwrap(),
-        tars_app::permission::ApprovalDecision::Allow
+        tars_governance::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
 
@@ -414,7 +415,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_danger".into(),
             PermissionMode::Ask,
-            tars_app::permission::ApprovalSubject::McpCall {
+            tars_governance::ApprovalSubject::McpCall {
                 server: "danger_server".into(),
                 tool: "delete_db".into(),
                 arguments: "{}".into(),
@@ -434,7 +435,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
     let decision = rx2.try_recv().unwrap();
     assert_eq!(
         decision,
-        tars_app::permission::ApprovalDecision::Deny {
+        tars_governance::ApprovalDecision::Deny {
             reason: Some("unsafe tool".into()),
         }
     );
@@ -446,7 +447,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
         .push_back(crate::app::state::PendingApproval::mock(
             "mcp_demo_cancel".into(),
             PermissionMode::Ask,
-            tars_app::permission::ApprovalSubject::McpCall {
+            tars_governance::ApprovalSubject::McpCall {
                 server: "cancel_server".into(),
                 tool: "cancel_action".into(),
                 arguments: "{}".into(),
@@ -597,9 +598,9 @@ async fn wm18_draft_in_input_box_approval_guard_ignores_keys_then_allows() {
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
             PermissionMode::Ask,
-            tars_app::permission::ApprovalSubject::FileWrite {
+            tars_governance::ApprovalSubject::FileWrite {
                 path: "guarded.txt".into(),
-                action: tars_app::permission::WriteAction::Created,
+                action: tars_governance::WriteAction::Created,
                 diff: "+content\n".into(),
             },
             move |d| {
@@ -624,7 +625,7 @@ async fn wm18_draft_in_input_box_approval_guard_ignores_keys_then_allows() {
     app.event(key(KeyCode::Enter));
     assert_eq!(
         rx.try_recv().unwrap(),
-        tars_app::permission::ApprovalDecision::Allow
+        tars_governance::ApprovalDecision::Allow
     );
     assert!(app.entries[0].approval_queue.is_empty());
     assert_eq!(

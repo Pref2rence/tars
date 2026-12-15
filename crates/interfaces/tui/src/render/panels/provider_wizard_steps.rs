@@ -254,7 +254,7 @@ pub(super) fn render_model_steps(
                 let active_model_idx = cursor / slots_per_model;
                 let active_slot = cursor % slots_per_model;
                 let effort_cursor = wizard.effort_cursor.min(4);
-                let is_anthropic = wizard.provider == tars_app::definition::Provider::Anthropic;
+                let is_anthropic = wizard.provider == tars_kernel::definition::Provider::Anthropic;
 
                 let active_card_lines = if body_area.height >= 5 {
                     5usize

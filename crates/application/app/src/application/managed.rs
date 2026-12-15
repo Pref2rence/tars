@@ -10,11 +10,11 @@ use super::coordinator::CoordinatorError;
 use super::entry::Entry;
 use super::saving;
 use super::types::*;
-use crate::definition::{
+use std::sync::Arc;
+use tars_execution::session::{SessionError, WorkProgress};
+use tars_kernel::definition::{
     ModelSwitchOutcome, ModelSwitchTarget, SessionDefinition, SessionModelOverride,
 };
-use crate::session::{SessionError, WorkProgress};
-use std::sync::Arc;
 
 /// Cloneable view permanently bound to one instance, without low-level mutation access.
 #[derive(Clone)]
@@ -26,7 +26,7 @@ impl ManagedSession {
     ///
     /// For instances assembled without permission state (such as test fixtures),
     /// this returns `None`.
-    pub fn permission_mode(&self) -> Option<(crate::permission::PermissionMode, u64)> {
+    pub fn permission_mode(&self) -> Option<(tars_governance::PermissionMode, u64)> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| unit.permissions.as_ref().map(|p| p.get()))
@@ -34,7 +34,7 @@ impl ManagedSession {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn workspace_tools(&self) -> Option<Arc<crate::tools::WorkspaceTools>> {
+    pub(crate) fn workspace_tools(&self) -> Option<Arc<tars_tools::WorkspaceTools>> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.workspace_tools()))
@@ -44,7 +44,7 @@ impl ManagedSession {
     /// Replace command approval rules on the instance's permission hub during test runs.
     #[cfg(test)]
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-    pub(crate) fn set_command_rules(&self, rules: crate::permission::CommandRuleSet) {
+    pub(crate) fn set_command_rules(&self, rules: tars_governance::CommandRuleSet) {
         let _state = self.entry.lock();
         self.entry.with_root_unit(|unit| {
             if let Some(permissions) = &unit.permissions {
@@ -261,13 +261,14 @@ impl ManagedSession {
             let blocks = candidate.blocks();
             let stripped_count = blocks
                 .iter()
-                .filter(|b| crate::compact::sealed::has_sealed(b))
+                .filter(|b| tars_context::compact::sealed::has_sealed(b))
                 .count();
             if stripped_count > 0 {
                 let mut new_blocks = Vec::with_capacity(blocks.len());
                 for block in blocks {
-                    if crate::compact::sealed::has_sealed(block) {
-                        if let Some(stripped) = crate::compact::sealed::without_sealed(block) {
+                    if tars_context::compact::sealed::has_sealed(block) {
+                        if let Some(stripped) = tars_context::compact::sealed::without_sealed(block)
+                        {
                             new_blocks.push(stripped);
                         }
                     } else {
@@ -341,12 +342,12 @@ impl ManagedSession {
 
     /// Set or clear (`None`) this open session's title (`WF01`).
     ///
-    /// Validates the title first via [`crate::store::validate_session_title`].
+    /// Validates the title first via [`tars_store_sqlite::validate_session_title`].
     /// On an idle persistent session, immediately prepares a save commit; if a
     /// turn or earlier save is in flight, records the desired title so it is
     /// reconciled and persisted as soon as the in-flight operation completes.
     pub fn rename(&self, title: Option<String>) -> Result<Option<String>, ApplicationError> {
-        let validated = crate::store::validate_session_title(title.as_deref())
+        let validated = tars_store_sqlite::validate_session_title(title.as_deref())
             .map_err(super::host::map_workflow_store_error)?;
         let mut state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
@@ -397,7 +398,7 @@ impl ManagedSession {
     }
     /// Creation timestamp in milliseconds since Unix epoch, if derived from UUIDv7 ID.
     pub fn created_at_ms(&self) -> Option<u64> {
-        crate::time::created_at_from_id(self.entry.target.conversation_id.as_str())
+        tars_kernel::time::created_at_from_id(self.entry.target.conversation_id.as_str())
     }
     /// Last-activity time of the last stored record, in Unix milliseconds;
     /// the creation time before the first record is stored.
@@ -410,12 +411,12 @@ impl ManagedSession {
     }
 
     /// Non-fatal prelude diagnostics recorded during preparation or the most recent submit.
-    pub fn prelude_diagnostics(&self) -> Vec<crate::prelude::PreludeDiagnostic> {
+    pub fn prelude_diagnostics(&self) -> Vec<tars_context::prelude::PreludeDiagnostic> {
         self.entry.lock().prelude_diagnostics.clone()
     }
 
-    /// Clone handle to this session's in-memory [`crate::media::MediaVault`].
-    pub fn media_vault(&self) -> Arc<crate::media::MediaVault> {
+    /// Clone handle to this session's in-memory [`tars_context::media::MediaVault`].
+    pub fn media_vault(&self) -> Arc<tars_context::media::MediaVault> {
         self.entry.media_vault.clone()
     }
 
@@ -451,7 +452,7 @@ impl ManagedSession {
     /// Sorted snapshot of skills currently available in this open session.
     ///
     /// Returns an empty vector after the session closes or if the engine is absent.
-    pub fn available_skills(&self) -> Vec<crate::skills::SkillEntry> {
+    pub fn available_skills(&self) -> Vec<tars_catalog::skills::SkillEntry> {
         let state = self.entry.lock();
         if state.lifecycle == Lifecycle::Closed {
             return Vec::new();

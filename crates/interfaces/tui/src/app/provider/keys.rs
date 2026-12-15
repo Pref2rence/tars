@@ -10,7 +10,7 @@ use super::{
 };
 use crate::input;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use tars_app::config::PROVIDER_PRESETS;
+use tars_config::PROVIDER_PRESETS;
 
 impl App {
     pub(crate) fn refresh_cached_credential_names(&mut self) {

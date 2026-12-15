@@ -2,18 +2,18 @@
 
 use crate::application::ApplicationError;
 use crate::application::repair::RepairError;
-use crate::definition::NarrowingError;
-use crate::events::{
-    DEFAULT_DELEGATION_MAX_DEPTH, DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
-    DEFAULT_MAX_ACTIVE_OPS_PER_AGENT, DEFAULT_MAX_AUTO_WAKEUPS, DEFAULT_SIBLING_DEBOUNCE_MS,
-};
-use crate::session::SessionError;
-use crate::store::StoreError;
 use std::sync::Arc;
 use std::time::Duration;
 pub use tars_execution::collaboration::{
     MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
+use tars_execution::events::{
+    DEFAULT_DELEGATION_MAX_DEPTH, DEFAULT_MAX_ACTIVE_CHILD_OPS_PER_SESSION,
+    DEFAULT_MAX_ACTIVE_OPS_PER_AGENT, DEFAULT_MAX_AUTO_WAKEUPS, DEFAULT_SIBLING_DEBOUNCE_MS,
+};
+use tars_execution::session::SessionError;
+use tars_kernel::definition::NarrowingError;
+use tars_store_sqlite::StoreError;
 
 pub use tars_kernel::definition::{
     CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MAX_AGENT_AUTO_WAKEUPS,
@@ -132,7 +132,7 @@ pub enum CoordinatorError {
         /// Session-wide concurrency limit.
         limit: usize,
     },
-    /// Delegation prompt exceeded [`crate::events::MAX_PROMPT_BYTES`].
+    /// Delegation prompt exceeded [`tars_execution::events::MAX_PROMPT_BYTES`].
     #[error("prompt size ({bytes} bytes) exceeds limit ({limit} bytes)")]
     PromptTooLarge {
         /// Prompt byte length.
@@ -140,7 +140,7 @@ pub enum CoordinatorError {
         /// Configured byte limit.
         limit: usize,
     },
-    /// Serialized operation input exceeded [`crate::events::MAX_OPERATION_INPUT_BYTES`].
+    /// Serialized operation input exceeded [`tars_execution::events::MAX_OPERATION_INPUT_BYTES`].
     #[error("operation input size ({bytes} bytes) exceeds limit ({limit} bytes)")]
     InputTooLarge {
         /// Serialized input byte length.

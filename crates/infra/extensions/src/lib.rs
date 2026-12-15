@@ -17,3 +17,8 @@ pub use mcp::{
     ScopedMcpRuntime, WorkspaceMcpReport, WorkspaceMcpSnapshot, WorkspaceMcpTrustPrompt,
     classify_mcp_tool, load_workspace_mcp_snapshot, test_mcp_server_connection, workspace_mcp_diff,
 };
+
+#[cfg(test)]
+mod code_execution_tests;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod mcp_tests;

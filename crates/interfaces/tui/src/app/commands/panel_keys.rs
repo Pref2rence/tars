@@ -36,11 +36,11 @@ impl App {
                 unreachable!("repair, provider, rewind, and mcp keys handled separately")
             }
             Panel::ModeSelect { selected } => {
-                const MODES: [tars_app::permission::PermissionMode; 4] = [
-                    tars_app::permission::PermissionMode::ReadOnly,
-                    tars_app::permission::PermissionMode::Ask,
-                    tars_app::permission::PermissionMode::WorkspaceAccess,
-                    tars_app::permission::PermissionMode::FullAccess,
+                const MODES: [tars_governance::PermissionMode; 4] = [
+                    tars_governance::PermissionMode::ReadOnly,
+                    tars_governance::PermissionMode::Ask,
+                    tars_governance::PermissionMode::WorkspaceAccess,
+                    tars_governance::PermissionMode::FullAccess,
                 ];
                 match key.code {
                     KeyCode::Up => *selected = selected.saturating_sub(1),
@@ -114,7 +114,7 @@ impl App {
                             } else if let Some(entry) = self.entries.get_mut(self.selected) {
                                 entry.notice = format!(
                                     "Agent {} has no running operation",
-                                    tars_app::permission::escape_untrusted_text(&agent.name)
+                                    tars_governance::escape_untrusted_text(&agent.name)
                                 );
                             }
                         }
@@ -347,7 +347,7 @@ impl App {
                     } else {
                         format!(
                             "Unknown command '/{}' · edit query or Esc to dismiss",
-                            tars_app::permission::escape_untrusted_text(token)
+                            tars_governance::escape_untrusted_text(token)
                         )
                     };
                     self.set_active_notice(msg);
@@ -431,11 +431,11 @@ impl App {
         let label = match entry.title() {
             Some(title) => format!(
                 "{} ({short})",
-                tars_app::permission::escape_untrusted_text(&title)
+                tars_governance::escape_untrusted_text(&title)
             ),
             None => format!(
                 "{} ({short})",
-                tars_app::permission::escape_untrusted_text(entry.model())
+                tars_governance::escape_untrusted_text(entry.model())
             ),
         };
         let id = entry.id().to_owned();
@@ -473,13 +473,13 @@ pub(super) fn build_spilled_tool_item(
     builder.finish()
 }
 
-pub(super) fn format_rule_entry(rule: &tars_app::permission::CommandRule) -> String {
+pub(super) fn format_rule_entry(rule: &tars_governance::CommandRule) -> String {
     let decision = match rule.decision {
-        tars_app::permission::RuleDecision::Allow => "allow",
-        tars_app::permission::RuleDecision::Ask => "ask",
-        tars_app::permission::RuleDecision::Deny => "deny",
+        tars_governance::RuleDecision::Allow => "allow",
+        tars_governance::RuleDecision::Ask => "ask",
+        tars_governance::RuleDecision::Deny => "deny",
     };
-    let prefix = tars_app::permission::escape_untrusted_text(&rule.prefix.join(" "));
+    let prefix = tars_governance::escape_untrusted_text(&rule.prefix.join(" "));
     if rule.outside_sandbox {
         format!("{decision}: {prefix} [outside_sandbox]")
     } else {
@@ -513,7 +513,7 @@ pub(super) fn format_status_label(raw: &str) -> String {
 }
 
 pub(super) fn context_breakdown_lines(
-    breakdown: &tars_app::compact::ContextBreakdown,
+    breakdown: &tars_context::compact::ContextBreakdown,
 ) -> Vec<String> {
     const BAR_WIDTH: u64 = 24;
     let total = breakdown.total_estimated_tokens;

@@ -3,15 +3,15 @@ use super::state::*;
 use super::types::*;
 use crate::application::saving;
 use crate::application::types::*;
-use crate::definition::permission_mode_rank;
-use crate::events::{
+use causa::kernel::CancellationToken;
+use std::sync::Arc;
+use tars_execution::events::{
     AgentInteraction, BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES,
     MAX_PROMPT_BYTES, OperationStatus, SessionEvent, TaskLifecyclePolicy, slice_utf8_page,
 };
-use crate::policy::PermissionMode;
-use crate::store::{AdmitOperationOutcome, AdmitOperationRequest};
-use causa::kernel::CancellationToken;
-use std::sync::Arc;
+use tars_kernel::definition::permission_mode_rank;
+use tars_kernel::policy::PermissionMode;
+use tars_store_sqlite::{AdmitOperationOutcome, AdmitOperationRequest};
 
 impl SessionCoordinator {
     /// Send follow-up instructions to an existing `Reusable` idle agent.
@@ -277,7 +277,7 @@ impl SessionCoordinator {
                         depth,
                         root_turn_id,
                         effective_timeout,
-                        crate::time::current_time_ms(),
+                        tars_kernel::time::current_time_ms(),
                     );
                 }
             };
@@ -710,7 +710,7 @@ impl SessionCoordinator {
             .get(operation_id)
             .ok_or_else(|| CoordinatorError::UnknownOperation(operation_id.to_owned()))?;
         if row.status != op.status || row.target_agent_id != op.target_agent_id {
-            return Err(Arc::new(crate::store::StoreError::InvalidDatabase(
+            return Err(Arc::new(tars_store_sqlite::StoreError::InvalidDatabase(
                 "restored operation changed".into(),
             ))
             .into());

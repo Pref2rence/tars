@@ -88,7 +88,7 @@ pub(super) fn provider_wizard(
                             primary
                         };
                         let cred_label = match &profile.credential {
-                            tars_app::definition::CredentialRef::Store(cred_name) => {
+                            tars_kernel::definition::CredentialRef::Store(cred_name) => {
                                 match &app.credential_store_cache {
                                     crate::app::provider::CredentialStoreCache::Unknown => {
                                         "stored".to_owned()
@@ -103,7 +103,7 @@ pub(super) fn provider_wizard(
                                     }
                                 }
                             }
-                            tars_app::definition::CredentialRef::Environment(var) => {
+                            tars_kernel::definition::CredentialRef::Environment(var) => {
                                 format!("env:{}", display_single_line(var))
                             }
                         };
@@ -170,7 +170,7 @@ pub(super) fn provider_wizard(
                 rows[0],
             );
             let profiles = app.options.config.model_profiles();
-            let mut items: Vec<ListItem<'_>> = tars_app::config::PROVIDER_PRESETS
+            let mut items: Vec<ListItem<'_>> = tars_config::PROVIDER_PRESETS
                 .iter()
                 .map(|preset| {
                     let configured = profiles.contains_key(preset.id)
@@ -309,7 +309,7 @@ pub(super) fn provider_wizard(
                             " [local default · replace if your server requires auth]".to_owned()
                         } else if wizard.api_key.is_empty() {
                             match &existing_cred {
-                                Some(tars_app::definition::CredentialRef::Store(name))
+                                Some(tars_kernel::definition::CredentialRef::Store(name))
                                     if matches!(
                                         app.credential_store_cache,
                                         crate::app::provider::CredentialStoreCache::Unknown
@@ -317,13 +317,13 @@ pub(super) fn provider_wizard(
                                 {
                                     " [stored · leave blank to keep]".to_owned()
                                 }
-                                Some(tars_app::definition::CredentialRef::Store(name)) => {
+                                Some(tars_kernel::definition::CredentialRef::Store(name)) => {
                                     format!(
                                         " [missing stored credential '{}']",
                                         display_single_line(name)
                                     )
                                 }
-                                Some(tars_app::definition::CredentialRef::Environment(var)) => {
+                                Some(tars_kernel::definition::CredentialRef::Environment(var)) => {
                                     format!(
                                         " [env:{} · enter key to migrate]",
                                         display_single_line(var)

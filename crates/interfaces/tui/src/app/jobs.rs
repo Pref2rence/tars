@@ -5,8 +5,8 @@ use tars_app::application::{
     ApplicationError, CloseOutcome, ManagedSession, MaterialVersion, SaveStatus, SessionListing,
     WorkOutcome,
 };
-use tars_app::compact::{CompactionOutcome, HistoryRecord, HistoryRecordEntry};
-use tars_app::session::{WorkRef, WorkResult};
+use tars_context::compact::{CompactionOutcome, HistoryRecord, HistoryRecordEntry};
+use tars_execution::session::{WorkRef, WorkResult};
 
 /// One material read: the current Context's rows and its record index.
 pub(super) struct MaterialView {
@@ -119,8 +119,8 @@ pub(super) enum Message {
         Key,
         Result<
             (
-                Vec<tars_app::McpServerStatus>,
-                Vec<tars_app::McpServerStatus>,
+                Vec<tars_extensions::mcp::McpServerStatus>,
+                Vec<tars_extensions::mcp::McpServerStatus>,
             ),
             ApplicationError,
         >,
@@ -131,7 +131,7 @@ pub(super) enum Message {
         Result<
             (
                 Arc<WorkResult>,
-                Arc<tars_app::session::ToolProgressSnapshot>,
+                Arc<tars_execution::session::ToolProgressSnapshot>,
             ),
             String,
         >,
@@ -158,7 +158,7 @@ pub(super) enum Message {
     Renamed(Key, Result<Option<String>, ApplicationError>),
     Forked(
         Key,
-        Result<tars_app::session::ConversationId, ApplicationError>,
+        Result<tars_execution::session::ConversationId, ApplicationError>,
         Option<Box<SessionListing>>,
     ),
     Deleted(String, Result<(), ApplicationError>),
@@ -166,8 +166,8 @@ pub(super) enum Message {
     /// The startup sandbox check finished.
     StartupSandbox(
         super::startup::SandboxCheck,
-        Option<tars_app::sandbox::SandboxStatus>,
-        Option<tars_app::sandbox::LazySandbox>,
+        Option<tars_sandbox::SandboxStatus>,
+        Option<tars_sandbox::LazySandbox>,
     ),
     /// The startup tool check (or its re-resolve after an installation) finished.
     StartupTools(super::startup::ToolCheck),
@@ -188,7 +188,7 @@ pub(super) enum Message {
     /// Endpoint `/models` discovery finished for `/provider` Step 3.
     ProviderModelsFetched {
         generation: u64,
-        result: Result<Vec<tars_app::config::DiscoveredModel>, String>,
+        result: Result<Vec<tars_config::DiscoveredModel>, String>,
     },
     /// Persisting provider preset & API key from `/provider` finished.
     ProviderSaved(Result<super::provider::ProviderSavedState, String>),
@@ -234,21 +234,31 @@ pub(super) enum Message {
     McpReconnected {
         key: Key,
         server_id: String,
-        result:
-            Result<(tars_app::McpServerStatus, Vec<tars_app::McpServerStatus>), ApplicationError>,
+        result: Result<
+            (
+                tars_extensions::mcp::McpServerStatus,
+                Vec<tars_extensions::mcp::McpServerStatus>,
+            ),
+            ApplicationError,
+        >,
     },
     /// `session.set_mcp_enabled` finished from `/mcp`.
     McpToggled {
         key: Key,
         server_id: String,
         enabled: bool,
-        result:
-            Result<(tars_app::McpServerStatus, Vec<tars_app::McpServerStatus>), ApplicationError>,
+        result: Result<
+            (
+                tars_extensions::mcp::McpServerStatus,
+                Vec<tars_extensions::mcp::McpServerStatus>,
+            ),
+            ApplicationError,
+        >,
     },
     /// Saving an MCP server via `upsert_mcp_server` finished from `/mcp`.
     McpServerSaved {
         server_id: String,
-        result: Result<Vec<tars_app::config::ConfiguredMcpServerEntry>, String>,
+        result: Result<Vec<tars_config::ConfiguredMcpServerEntry>, String>,
     },
     JobPanicked(Option<Key>, JobKind, String),
 }
@@ -349,7 +359,7 @@ pub(super) fn command_sandbox_notice(available: bool) -> Option<&'static str> {
 /// free-form MCP reason so truncation cannot hide it. Status text is escaped
 /// upstream.
 pub(super) fn opened_notice(
-    status: &[tars_app::McpServerStatus],
+    status: &[tars_extensions::mcp::McpServerStatus],
     downgraded: bool,
     command_notice: Option<&str>,
 ) -> String {
@@ -404,7 +414,7 @@ pub(super) fn outcome_notice(outcome: &WorkOutcome) -> Option<String> {
         return Some(format!("{base}; run /compact"));
     }
     if let Some(failure) = &outcome.model_failure {
-        let detail = tars_app::permission::escape_untrusted_text(&failure.detail);
+        let detail = tars_governance::escape_untrusted_text(&failure.detail);
         return Some(match &outcome.hint {
             Some(hint) => format!("Model error: {detail} ({hint})"),
             None => format!("Model error: {detail}"),
@@ -412,11 +422,11 @@ pub(super) fn outcome_notice(outcome: &WorkOutcome) -> Option<String> {
     }
     match (&outcome.hint, &outcome.detail) {
         (Some(hint), Some(detail)) => {
-            let detail = tars_app::permission::escape_untrusted_text(detail);
+            let detail = tars_governance::escape_untrusted_text(detail);
             Some(format!("{hint}: {detail}"))
         }
         (Some(hint), None) => Some(hint.clone()),
-        (None, Some(detail)) => Some(tars_app::permission::escape_untrusted_text(detail)),
+        (None, Some(detail)) => Some(tars_governance::escape_untrusted_text(detail)),
         (None, None) => None,
     }
 }

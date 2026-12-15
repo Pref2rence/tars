@@ -282,7 +282,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                         Line::styled(
                             format!(
                                 "Child agent {} (read-only)",
-                                tars_app::permission::escape_untrusted_text(label)
+                                tars_governance::escape_untrusted_text(label)
                             ),
                             Style::default().add_modifier(Modifier::BOLD),
                         ),

@@ -1,9 +1,5 @@
 use super::support::*;
 use crate::application::{BackgroundShellStatus, ClosePolicy, PreparedCreate, SessionHost};
-use crate::definition::WorkspaceTool;
-use crate::events::{EventSourceKind, SessionEvent, render_task_notifications};
-use crate::permission::{ApprovalDecision, PermissionMode};
-use crate::sandbox::Sandbox;
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus, current_tools,
@@ -11,6 +7,10 @@ use causa::kernel::{
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use tars_execution::events::{EventSourceKind, SessionEvent, render_task_notifications};
+use tars_governance::{ApprovalDecision, PermissionMode};
+use tars_kernel::definition::WorkspaceTool;
+use tars_sandbox::Sandbox;
 use tokio_util::sync::CancellationToken;
 
 struct Step {
@@ -443,8 +443,8 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
             && task_id == &cmd_id
         {
             match status {
-                crate::events::OperationStatus::Running => saw_bg_running = true,
-                crate::events::OperationStatus::Cancelled => saw_bg_cancelled = true,
+                tars_execution::events::OperationStatus::Running => saw_bg_running = true,
+                tars_execution::events::OperationStatus::Cancelled => saw_bg_cancelled = true,
                 _ => {}
             }
         }
@@ -466,17 +466,17 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
 
     // Also verify render_task_notifications handles BackgroundCommand directly.
     let raw = render_task_notifications(
-        &[crate::events::InboxEvent {
+        &[tars_execution::events::InboxEvent {
             event_id: 1,
             session_id: "s".into(),
             target_agent_id: "main".into(),
-            priority: crate::events::EventPriority::Normal,
+            priority: tars_execution::events::EventPriority::Normal,
             source_kind: EventSourceKind::BackgroundCommand,
             source_id: cmd_id.clone(),
             coalesce_key: None,
-            wake_policy: crate::events::WakePolicy::DeliverOnNextTurn,
+            wake_policy: tars_execution::events::WakePolicy::DeliverOnNextTurn,
             payload_json: serde_json::to_string(
-                &crate::events::BackgroundCommandNotificationPayload {
+                &tars_execution::events::BackgroundCommandNotificationPayload {
                     command_id: cmd_id.clone(),
                     command: "echo hi".into(),
                     status: "exited".into(),
@@ -487,7 +487,7 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
                 },
             )
             .unwrap(),
-            state: crate::events::EventDeliveryState::Pending,
+            state: tars_execution::events::EventDeliveryState::Pending,
             claimed_op_id: None,
             created_at_ms: 1,
             delivered_at_ms: None,

@@ -1,10 +1,10 @@
 use super::support::*;
-use crate::definition::DefinitionError;
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelItem, ModelOutput, ModelRequest,
     ModelResponse, ModelStopReason,
 };
 use std::sync::{Arc, Mutex};
+use tars_kernel::definition::DefinitionError;
 
 #[derive(Clone, Debug)]
 struct CapturedRequest {
@@ -380,7 +380,7 @@ async fn pe03_managed_session_enforces_enabled_reasoning_efforts_and_supports_ma
         matches!(
             err,
             ApplicationError::Definition(
-                crate::definition::DefinitionError::UnsupportedReasoningEffort { .. }
+                tars_kernel::definition::DefinitionError::UnsupportedReasoningEffort { .. }
             )
         ),
         "unexpected error: {err:?}"

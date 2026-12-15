@@ -45,7 +45,7 @@ impl UserShellCard {
         let escaped_lines = result
             .output
             .lines()
-            .map(tars_app::permission::escape_untrusted_text)
+            .map(tars_governance::escape_untrusted_text)
             .collect();
         let mut card = Self {
             command: result.command.clone(),
@@ -75,7 +75,7 @@ impl UserShellCard {
     ) -> Self {
         let escaped_lines = error
             .lines()
-            .map(tars_app::permission::escape_untrusted_text)
+            .map(tars_governance::escape_untrusted_text)
             .collect();
         let mut card = Self {
             command,
@@ -106,7 +106,7 @@ impl UserShellCard {
         let target_width = usize::from(view_width.max(24));
         let cmd = crate::transcript::display_single_line(&self.command);
         let (glyph, tone_color, status_text) = if let Some(bg_id) = &self.background_command_id {
-            let escaped_id = tars_app::permission::escape_untrusted_text(bg_id);
+            let escaped_id = tars_governance::escape_untrusted_text(bg_id);
             (
                 ui_theme::TOOL_OK_GLYPH,
                 theme.warn,
@@ -260,14 +260,14 @@ pub(crate) struct QueuedPrompt {
     /// Text body of the prompt (may be empty for image-only prompts).
     pub text: String,
     /// Verified raster images attached to this prompt.
-    pub images: Vec<tars_app::media::PreparedImage>,
+    pub images: Vec<tars_context::media::PreparedImage>,
 }
 
 impl QueuedPrompt {
     /// Create a queued prompt with text and/or attached images.
     pub(crate) fn new(
         text: impl Into<String>,
-        images: Vec<tars_app::media::PreparedImage>,
+        images: Vec<tars_context::media::PreparedImage>,
     ) -> Self {
         Self {
             text: text.into(),

@@ -10,25 +10,25 @@
 //! to temporary frame trimming on a copy of the frame without touching the
 //! Context or history.
 
-use crate::compact::CompactionProgress;
-use crate::compact::estimate::{self, UsageTracker};
-use crate::compact::runtime::CompactionRuntime;
-use crate::compact::trim::{ProtectedInputs, trim_frame};
-use crate::compact::{CompactionAbandon, HistoryTrigger};
-use crate::events::{InboxDrainHandle, TASK_NOTIFICATION_SOURCE};
-use crate::reminder::ReminderRuntime;
-use crate::session::ToolReporter;
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, CallControl, Context, ContextBlock, ContextFrame,
     ContextPreparer, EditError, PrepareError, Role, RoundInfo,
 };
 use std::sync::Arc;
+use tars_context::compact::CompactionProgress;
+use tars_context::compact::estimate::{self, UsageTracker};
+use tars_context::compact::runtime::CompactionRuntime;
+use tars_context::compact::trim::{ProtectedInputs, trim_frame};
+use tars_context::compact::{CompactionAbandon, HistoryTrigger};
+use tars_context::reminder::ReminderRuntime;
+use tars_execution::events::{InboxDrainHandle, TASK_NOTIFICATION_SOURCE};
+use tars_execution::session::ToolReporter;
 
 /// One work's compaction decision point for persistent sessions.
 pub(crate) struct CompactionPreparer {
     runtime: Arc<CompactionRuntime>,
     reporter: ToolReporter,
-    loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
+    loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
     reminder: Option<Arc<ReminderRuntime>>,
 }
@@ -49,7 +49,7 @@ impl CompactionPreparer {
     /// and refresh promoted `tars:skill` block IDs.
     pub(crate) fn with_loaded_skills(
         mut self,
-        loaded_skills: Arc<crate::skills::LoadedSkillsState>,
+        loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     ) -> Self {
         self.loaded_skills = Some(loaded_skills);
         self
@@ -224,7 +224,7 @@ pub(crate) struct TransientTrimPreparer {
     usage: Arc<UsageTracker>,
     protected: Arc<ProtectedInputs>,
     reporter: ToolReporter,
-    loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
+    loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
     reminder: Option<Arc<ReminderRuntime>>,
 }
@@ -255,7 +255,7 @@ impl TransientTrimPreparer {
     /// committed `ToolResult` block IDs in sync.
     pub(crate) fn with_loaded_skills(
         mut self,
-        loaded_skills: Arc<crate::skills::LoadedSkillsState>,
+        loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     ) -> Self {
         self.loaded_skills = Some(loaded_skills);
         self
@@ -369,7 +369,7 @@ impl CompactionPreparer {
 
 fn finalize_prepared_context(
     context: &mut Context,
-    loaded_skills: Option<&crate::skills::LoadedSkillsState>,
+    loaded_skills: Option<&tars_catalog::skills::LoadedSkillsState>,
     inbox: Option<&InboxDrainHandle>,
     reminder: Option<&ReminderRuntime>,
     round: &RoundInfo<'_>,
@@ -417,7 +417,7 @@ fn append_inbox_notification(
 pub(crate) struct ReminderPreparer {
     reminder: Arc<ReminderRuntime>,
     inbox: Option<Arc<InboxDrainHandle>>,
-    loaded_skills: Option<Arc<crate::skills::LoadedSkillsState>>,
+    loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
 }
 
 impl ReminderPreparer {
@@ -440,7 +440,7 @@ impl ReminderPreparer {
     /// Attach the session's loaded-skills view so round transitions stay synchronized.
     pub(crate) fn with_loaded_skills(
         mut self,
-        loaded_skills: Arc<crate::skills::LoadedSkillsState>,
+        loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     ) -> Self {
         self.loaded_skills = Some(loaded_skills);
         self

@@ -1,9 +1,5 @@
 pub(super) use super::super::*;
-pub(super) use crate::definition::{
-    CredentialRef, Provider, SessionDefinition, SessionDefinitionRuntimeExt,
-};
-pub(super) use crate::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
-pub(super) use crate::store::{CommitStage, FaultAction, FaultHook};
+pub(super) use crate::assembly::SessionDefinitionRuntimeExt;
 pub(super) use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock};
 pub(super) use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnRunner};
 pub(super) use std::sync::{
@@ -11,6 +7,11 @@ pub(super) use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 pub(super) use std::time::Duration;
+pub(super) use tars_execution::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
+pub(super) use tars_kernel::definition::CredentialRef;
+pub(super) use tars_kernel::definition::Provider;
+pub(super) use tars_kernel::definition::SessionDefinition;
+pub(super) use tars_store_sqlite::{CommitStage, FaultAction, FaultHook};
 pub(super) use tokio::sync::Notify;
 
 pub(in crate::application) fn definition() -> SessionDefinition {
@@ -170,7 +171,7 @@ pub(crate) async fn until(mut ready: impl FnMut() -> bool) {
     .await
     .expect("managed state transition timed out");
 }
-pub(super) async fn finished(session: &ManagedSession, work: &crate::session::WorkRef) {
+pub(super) async fn finished(session: &ManagedSession, work: &tars_execution::session::WorkRef) {
     assert!(matches!(
         session
             .wait(work, Duration::from_secs(5))
@@ -490,7 +491,7 @@ fn summary_output(text: &str) -> causa::kernel::ModelOutput {
 
 /// Read the saved record JSON of one conversation from SQLite `<root>/tars.db`.
 pub(crate) fn saved_record(root: &std::path::Path, id: &str) -> serde_json::Value {
-    let record = crate::store::SessionStore::new(root.into())
+    let record = tars_store_sqlite::SessionStore::new(root.into())
         .read_saved(id)
         .unwrap()
         .expect("saved session record in tars.db");
@@ -499,7 +500,7 @@ pub(crate) fn saved_record(root: &std::path::Path, id: &str) -> serde_json::Valu
 
 /// Open `<root>/tars.db` read-write for white-box test inspection/mutation.
 pub(crate) fn open_db(root: &std::path::Path) -> rusqlite::Connection {
-    crate::store::schema::open_read_write(&root.join("tars.db")).unwrap()
+    tars_store_sqlite::schema::open_read_write(&root.join("tars.db")).unwrap()
 }
 
 /// Toggle a SQLite trigger that rejects inserts into `history_records`.
@@ -550,7 +551,7 @@ pub(crate) fn insert_stray_history_row(root: &std::path::Path, id: &str, stray_i
 /// Replace an existing `artifacts` row with an oversized zero blob (> 64 MiB).
 pub(crate) fn set_artifact_oversized(root: &std::path::Path, id: &str, artifact_id: &str) {
     let conn = open_db(root);
-    let oversized_len = (crate::compact::MAX_ARTIFACT_BYTES + 1) as i64;
+    let oversized_len = (tars_context::compact::MAX_ARTIFACT_BYTES + 1) as i64;
     conn.execute(
         "INSERT OR REPLACE INTO artifacts (session_id, agent_id, artifact_id, content)
          VALUES (?1, ?1, ?2, zeroblob(?3))",

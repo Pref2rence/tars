@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use tars_app::application::RewindMode;
-use tars_app::definition::SessionDefinition;
-use tars_app::external_tools::ExternalTools;
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
+use tars_kernel::definition::SessionDefinition;
+use tars_tools::external_tools::ExternalTools;
 
 pub(crate) enum ExportMaterialsTarget {
     Record(PathBuf),
@@ -40,7 +40,7 @@ pub(crate) enum SessionCommand {
         definition: Box<SessionDefinition>,
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
-        model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+        model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
         coordinator: tars_app::application::CoordinatorConfig,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
@@ -56,7 +56,7 @@ pub(crate) enum SessionCommand {
         id: String,
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
-        model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+        model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
         coordinator: tars_app::application::CoordinatorConfig,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
@@ -66,7 +66,7 @@ pub(crate) enum SessionCommand {
         input: Option<String>,
         stdin: bool,
         images: Vec<PathBuf>,
-        permission_mode: Option<tars_app::permission::PermissionMode>,
+        permission_mode: Option<tars_governance::PermissionMode>,
         recovery_dir: PathBuf,
         output_format: OutputFormat,
     },

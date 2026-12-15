@@ -1,8 +1,8 @@
 use super::{CredentialStoreCache, MODEL_CONFIG_SLOT_COUNT, ModelLimitsDraft, ProviderWizardState};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use tars_app::config::{Config, CredentialsStore, ModelLimits, derive_models_url};
-use tars_app::definition::{CredentialRef, Provider, valid_credential_name};
+use tars_config::{Config, CredentialsStore, ModelLimits, derive_models_url};
+use tars_kernel::definition::{CredentialRef, Provider, valid_credential_name};
 
 pub(crate) fn clear_secret(secret: &mut String) {
     let cap = secret.capacity();
@@ -72,7 +72,7 @@ pub(super) fn validate_step_2_fields(
         wizard.error = "Cannot resolve config.toml path; pass --config FILE".into();
         return None;
     };
-    let Some(credentials_path) = tars_app::config::credentials_path_for_config(Some(&config_path))
+    let Some(credentials_path) = tars_config::credentials_path_for_config(Some(&config_path))
     else {
         wizard.error = "Cannot resolve credentials.toml path".into();
         return None;

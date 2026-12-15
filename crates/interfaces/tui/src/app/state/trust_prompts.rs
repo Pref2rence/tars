@@ -40,7 +40,7 @@ impl WorkspaceRulesTrustPrompt {
         let mut has_outside_sandbox = false;
         let mut body_lines = Vec::new();
         for rule in &report.allow_rules {
-            let prefix = tars_app::permission::escape_untrusted_text(&rule.prefix.join(" "));
+            let prefix = tars_governance::escape_untrusted_text(&rule.prefix.join(" "));
             if rule.outside_sandbox {
                 has_outside_sandbox = true;
                 body_lines.push(WorkspaceTrustLine {
@@ -64,7 +64,7 @@ impl WorkspaceRulesTrustPrompt {
                 text: "Changes since last trusted version:".into(),
             });
             for line in diff.lines() {
-                let escaped = tars_app::permission::escape_untrusted_text(line);
+                let escaped = tars_governance::escape_untrusted_text(line);
                 let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
                     WorkspaceTrustLineKind::DiffAdd
                 } else if escaped.starts_with('-') && !escaped.starts_with("---") {
@@ -98,7 +98,9 @@ pub(crate) struct WorkspaceAgentsTrustPrompt {
 }
 
 impl WorkspaceAgentsTrustPrompt {
-    pub(crate) fn from_report(report: &tars_app::agents::WorkspaceAgentsReport) -> Option<Self> {
+    pub(crate) fn from_report(
+        report: &tars_catalog::agents::WorkspaceAgentsReport,
+    ) -> Option<Self> {
         if report.trusted || report.untrusted_agents.is_empty() || !report.can_trust {
             return None;
         }
@@ -108,7 +110,7 @@ impl WorkspaceAgentsTrustPrompt {
             .unwrap_or_else(|| std::path::PathBuf::from(".tars/agents"));
         let mut body_lines = Vec::with_capacity(report.untrusted_agents.len());
         for name in &report.untrusted_agents {
-            let escaped = tars_app::permission::escape_untrusted_text(name);
+            let escaped = tars_governance::escape_untrusted_text(name);
             body_lines.push(WorkspaceTrustLine {
                 kind: WorkspaceTrustLineKind::Rule,
                 text: format!("  agent: {escaped}"),
@@ -124,9 +126,8 @@ impl WorkspaceAgentsTrustPrompt {
                 text: "Diagnostics while scanning .tars/agents/:".into(),
             });
             for diag in &report.diagnostics {
-                let path =
-                    tars_app::permission::escape_untrusted_text(&diag.path.display().to_string());
-                let msg = tars_app::permission::escape_untrusted_text(&diag.message);
+                let path = tars_governance::escape_untrusted_text(&diag.path.display().to_string());
+                let msg = tars_governance::escape_untrusted_text(&diag.message);
                 body_lines.push(WorkspaceTrustLine {
                     kind: WorkspaceTrustLineKind::Plain,
                     text: format!("  {path}: {msg}"),
@@ -152,8 +153,8 @@ pub(crate) struct WorkspaceMcpTrustPrompt {
 
 impl WorkspaceMcpTrustPrompt {
     pub(crate) fn from_open(
-        report: &tars_app::WorkspaceMcpReport,
-        prompt: Option<&tars_app::WorkspaceMcpTrustPrompt>,
+        report: &tars_extensions::mcp::WorkspaceMcpReport,
+        prompt: Option<&tars_extensions::mcp::WorkspaceMcpTrustPrompt>,
     ) -> Option<Self> {
         let prompt = prompt?;
         if report.trusted {
@@ -172,7 +173,7 @@ impl WorkspaceMcpTrustPrompt {
                 kind: WorkspaceTrustLineKind::RuleOutsideSandbox,
                 text: format!(
                     "  error: {}",
-                    tars_app::permission::escape_untrusted_text(reason)
+                    tars_governance::escape_untrusted_text(reason)
                 ),
             });
             body_lines.push(WorkspaceTrustLine {
@@ -181,22 +182,22 @@ impl WorkspaceMcpTrustPrompt {
             });
         }
         for server in &prompt.servers {
-            let id = tars_app::permission::escape_untrusted_text(&server.id);
+            let id = tars_governance::escape_untrusted_text(&server.id);
             let (transport, target) = if let Some(cmd) = &server.command {
-                let cmd_esc = tars_app::permission::escape_untrusted_text(cmd);
+                let cmd_esc = tars_governance::escape_untrusted_text(cmd);
                 let target = if server.args.is_empty() {
                     cmd_esc
                 } else {
                     let args: Vec<String> = server
                         .args
                         .iter()
-                        .map(|a| tars_app::permission::escape_untrusted_text(a))
+                        .map(|a| tars_governance::escape_untrusted_text(a))
                         .collect();
                     format!("{cmd_esc} {}", args.join(" "))
                 };
                 ("stdio", target)
             } else if let Some(url) = &server.url {
-                ("http", tars_app::permission::escape_untrusted_text(url))
+                ("http", tars_governance::escape_untrusted_text(url))
             } else {
                 ("unknown", String::new())
             };
@@ -205,16 +206,16 @@ impl WorkspaceMcpTrustPrompt {
                 text: format!("  server: {id} ({transport}) -> {target}"),
             });
             let approval = match server.approval {
-                tars_app::definition::McpApproval::Prompt => "prompt",
-                tars_app::definition::McpApproval::Writes => "writes",
-                tars_app::definition::McpApproval::Approve => "approve",
+                tars_kernel::definition::McpApproval::Prompt => "prompt",
+                tars_kernel::definition::McpApproval::Writes => "writes",
+                tars_kernel::definition::McpApproval::Approve => "approve",
             };
             let mut details = vec![format!("approval={approval}")];
             if !server.env.is_empty() {
                 let keys: Vec<String> = server
                     .env
                     .keys()
-                    .map(|k| tars_app::permission::escape_untrusted_text(k))
+                    .map(|k| tars_governance::escape_untrusted_text(k))
                     .collect();
                 details.push(format!("env=[{}]", keys.join(", ")));
             }
@@ -222,7 +223,7 @@ impl WorkspaceMcpTrustPrompt {
                 let keys: Vec<String> = server
                     .headers
                     .keys()
-                    .map(|k| tars_app::permission::escape_untrusted_text(k))
+                    .map(|k| tars_governance::escape_untrusted_text(k))
                     .collect();
                 details.push(format!("headers=[{}]", keys.join(", ")));
             }
@@ -244,7 +245,7 @@ impl WorkspaceMcpTrustPrompt {
                 text: "Changes since last trusted version:".into(),
             });
             for line in diff.lines() {
-                let escaped = tars_app::permission::escape_untrusted_text(line);
+                let escaped = tars_governance::escape_untrusted_text(line);
                 let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
                     WorkspaceTrustLineKind::DiffAdd
                 } else if escaped.starts_with('-') && !escaped.starts_with("---") {

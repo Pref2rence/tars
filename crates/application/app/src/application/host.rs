@@ -6,12 +6,12 @@ use super::entry::Entry;
 use super::managed::ManagedSession;
 use super::supervisor;
 use super::types::*;
-use crate::session::{ConversationId, WorkRef};
-use crate::store::SessionStore;
 use causa::kernel::ToolBatch;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use tars_execution::session::{ConversationId, WorkRef};
+use tars_store_sqlite::SessionStore;
 use tokio::sync::Semaphore;
 
 /// Runtime configuration fields updatable in place on an active [`SessionHost`].
@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 pub(super) struct HostRuntimeConfig {
     pub credentials_path: Option<PathBuf>,
     pub user_rules_path: Option<PathBuf>,
-    pub model_profiles: BTreeMap<String, crate::agents::ModelProfile>,
+    pub model_profiles: BTreeMap<String, tars_catalog::agents::ModelProfile>,
 }
 
 /// Shared lifecycle owner. Dropping a view or waiter never closes a session.
@@ -33,11 +33,11 @@ pub(super) struct HostInner {
     pub options: HostOptions,
     pub runtime_config: RwLock<HostRuntimeConfig>,
     pub io: Arc<Semaphore>,
-    pub tool_resources: Arc<crate::tools::ToolResources>,
+    pub tool_resources: Arc<tars_tools::ToolResources>,
     /// Process-wide external-tool check, when the entry point resolved one.
-    pub external_tools: Option<crate::external_tools::ExternalTools>,
+    pub external_tools: Option<tars_tools::external_tools::ExternalTools>,
     /// Process-wide sandbox handle shared across sessions, subagents, and user shells.
-    pub shared_sandbox: Option<crate::sandbox::LazySandbox>,
+    pub shared_sandbox: Option<tars_sandbox::LazySandbox>,
     pub snapshot_clones: Arc<std::sync::atomic::AtomicU64>,
     pub external_hosts: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -51,18 +51,21 @@ pub(super) struct HostInner {
     /// Test-only command sandbox probe injection for the real assembly path.
     #[cfg(test)]
     pub command_sandbox:
-        Mutex<Option<Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>>>,
+        Mutex<Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>>,
 }
 #[cfg(test)]
-pub(super) type TestAgentGatewayFactory = dyn Fn(&str, &crate::definition::SessionDefinition) -> Option<Arc<dyn causa::kernel::ModelGateway>>
+pub(super) type TestAgentGatewayFactory = dyn Fn(
+        &str,
+        &tars_kernel::definition::SessionDefinition,
+    ) -> Option<Arc<dyn causa::kernel::ModelGateway>>
     + Send
     + Sync;
 #[cfg(test)]
 pub(super) type TestAssembly = dyn Fn(
-        &crate::definition::SessionDefinition,
+        &tars_kernel::definition::SessionDefinition,
         ConversationId,
         causa::kernel::Context,
-    ) -> Result<crate::session::TurnEngine, ApplicationError>
+    ) -> Result<tars_execution::session::TurnEngine, ApplicationError>
     + Send
     + Sync;
 
@@ -83,7 +86,7 @@ impl HostInner {
             .clone()
     }
 
-    pub(super) fn model_profiles(&self) -> BTreeMap<String, crate::agents::ModelProfile> {
+    pub(super) fn model_profiles(&self) -> BTreeMap<String, tars_catalog::agents::ModelProfile> {
         self.runtime_config
             .read()
             .expect("runtime config lock")
@@ -103,24 +106,24 @@ impl SessionHost {
     /// without it still creates sessions; search calls are then rejected as
     /// unconfigured instead of failing creation.
     #[must_use]
-    pub fn with_external_tools(mut self, tools: crate::external_tools::ExternalTools) -> Self {
+    pub fn with_external_tools(mut self, tools: tars_tools::external_tools::ExternalTools) -> Self {
         Arc::get_mut(&mut self.inner)
             .expect("external tools are attached before the host is cloned")
             .external_tools = Some(tools);
         self
     }
-    /// Attach a process-wide [`crate::sandbox::LazySandbox`] handle shared across sessions,
+    /// Attach a process-wide [`tars_sandbox::LazySandbox`] handle shared across sessions,
     /// subagents, and on-demand user shells bound by this host.
     #[must_use]
-    pub fn with_shared_sandbox(mut self, sandbox: crate::sandbox::LazySandbox) -> Self {
+    pub fn with_shared_sandbox(mut self, sandbox: tars_sandbox::LazySandbox) -> Self {
         Arc::get_mut(&mut self.inner)
             .expect("shared sandbox is attached before the host is cloned")
             .shared_sandbox = Some(sandbox);
         self
     }
 
-    /// Return the process-wide [`crate::sandbox::LazySandbox`] handle, if one was attached.
-    pub fn shared_sandbox(&self) -> Option<&crate::sandbox::LazySandbox> {
+    /// Return the process-wide [`tars_sandbox::LazySandbox`] handle, if one was attached.
+    pub fn shared_sandbox(&self) -> Option<&tars_sandbox::LazySandbox> {
         self.inner.shared_sandbox.as_ref()
     }
 
@@ -161,7 +164,7 @@ impl SessionHost {
     #[must_use]
     pub fn with_model_profiles(
         mut self,
-        profiles: BTreeMap<String, crate::agents::ModelProfile>,
+        profiles: BTreeMap<String, tars_catalog::agents::ModelProfile>,
     ) -> Self {
         let inner = Arc::get_mut(&mut self.inner)
             .expect("model profiles are attached before the host is cloned");
@@ -203,7 +206,7 @@ impl SessionHost {
         &self,
         credentials_path: Option<PathBuf>,
         user_rules_path: Option<PathBuf>,
-        model_profiles: BTreeMap<String, crate::agents::ModelProfile>,
+        model_profiles: BTreeMap<String, tars_catalog::agents::ModelProfile>,
     ) {
         let mut config = self
             .inner
@@ -237,7 +240,7 @@ impl SessionHost {
                 entries: Mutex::new(HashMap::new()),
                 store: store_root.map(SessionStore::new),
                 io: Arc::new(Semaphore::new(options.max_storage_operations)),
-                tool_resources: crate::tools::ToolResources::new(16),
+                tool_resources: tars_tools::ToolResources::new(16),
                 external_tools: None,
                 shared_sandbox: None,
                 options,
@@ -297,7 +300,7 @@ impl SessionHost {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn set_test_command_sandbox(
         &self,
-        sandbox: Option<Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>>,
+        sandbox: Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>,
     ) {
         *self
             .inner
@@ -317,7 +320,7 @@ impl SessionHost {
         prepared: Option<PreparedCreate>,
     ) -> Result<Arc<Entry>, ApplicationError> {
         let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| crate::session::SessionError::RuntimeUnavailable)?;
+            .map_err(|_| tars_execution::session::SessionError::RuntimeUnavailable)?;
         let mut entries = self
             .inner
             .entries
@@ -584,11 +587,11 @@ impl Drop for SessionHost {
     }
 }
 
-pub(super) fn map_workflow_store_error(err: crate::store::StoreError) -> ApplicationError {
+pub(super) fn map_workflow_store_error(err: tars_store_sqlite::StoreError) -> ApplicationError {
     match err {
-        crate::store::StoreError::NotFound(_) => ApplicationError::NotFound,
-        crate::store::StoreError::Occupied(id) => ApplicationError::SessionLocked(id),
-        crate::store::StoreError::InvalidTitle(msg) => ApplicationError::InvalidTitle(msg),
+        tars_store_sqlite::StoreError::NotFound(_) => ApplicationError::NotFound,
+        tars_store_sqlite::StoreError::Occupied(id) => ApplicationError::SessionLocked(id),
+        tars_store_sqlite::StoreError::InvalidTitle(msg) => ApplicationError::InvalidTitle(msg),
         other => ApplicationError::Store(Arc::new(other)),
     }
 }

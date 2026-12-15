@@ -5,7 +5,8 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-use tars_app::{material, session::*};
+use tars_app::material;
+use tars_execution::session::*;
 
 struct BoundTool {
     work: WorkRef,

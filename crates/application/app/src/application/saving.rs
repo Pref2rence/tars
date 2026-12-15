@@ -1,8 +1,8 @@
 use super::entry::{Entry, State};
 use super::host::HostInner;
 use super::types::*;
-use crate::store::{CommitResolution, PendingWriterKind, PreparedCommit, SavedSessionRecord};
 use std::sync::Arc;
+use tars_store_sqlite::{CommitResolution, PendingWriterKind, PreparedCommit, SavedSessionRecord};
 
 pub(super) async fn root_precedes_coordinator(entry: &Entry) -> bool {
     let _writer_guard = entry.writer_gate.lock().await;
@@ -32,7 +32,7 @@ pub(super) fn compaction_record(
 ) -> (
     Option<bool>,
     Option<u8>,
-    Vec<crate::compact::HistoryRecordEntry>,
+    Vec<tars_context::compact::HistoryRecordEntry>,
 ) {
     let Some(runtime) = entry
         .with_root_unit(|unit| unit.resources.as_ref().and_then(|r| r.compaction()))
@@ -252,12 +252,12 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             Ok(record) => {
                 let was_initialized = state.initialized;
                 state.revision = Some(record.revision);
-                state.saved = crate::store::RecordMetadata::of(&record);
+                state.saved = tars_store_sqlite::RecordMetadata::of(&record);
                 let initial_mode = state
                     .definition
                     .as_ref()
-                    .map(crate::definition::SessionDefinition::initial_permission_mode)
-                    .unwrap_or(crate::policy::PermissionMode::Ask);
+                    .map(tars_kernel::definition::SessionDefinition::initial_permission_mode)
+                    .unwrap_or(tars_kernel::policy::PermissionMode::Ask);
                 state.saved_effective_mode = Some(record.permission_mode.unwrap_or(initial_mode));
                 if let Some(definition) = &state.definition {
                     let effective_def =
@@ -342,7 +342,7 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                 // A different pending writer operation also refused a new root write.
                 state.pending_attempted = attempted
                     || (reached_writer
-                        && !matches!(&*error, crate::store::StoreError::PendingCommit));
+                        && !matches!(&*error, tars_store_sqlite::StoreError::PendingCommit));
                 state.save = SaveStatus::SaveBlocked {
                     error: error.clone(),
                     commit_id: pending_commit_id,
@@ -372,30 +372,32 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
 pub(super) async fn write_io<T: Send + 'static>(
     host: &Arc<HostInner>,
     commit_id: String,
-    operation: impl FnOnce() -> Result<T, crate::store::StoreError> + Send + 'static,
-) -> Result<T, Arc<crate::store::StoreError>> {
+    operation: impl FnOnce() -> Result<T, tars_store_sqlite::StoreError> + Send + 'static,
+) -> Result<T, Arc<tars_store_sqlite::StoreError>> {
     match io(host, operation).await {
         Ok(reply) => Ok(reply),
         Err(ApplicationError::Store(error)) => Err(error),
-        Err(error) => Err(Arc::new(crate::store::StoreError::CommitOutcomeUnknown {
-            commit_id,
-            reason: error.to_string(),
-        })),
+        Err(error) => Err(Arc::new(
+            tars_store_sqlite::StoreError::CommitOutcomeUnknown {
+                commit_id,
+                reason: error.to_string(),
+            },
+        )),
     }
 }
 
 fn prepare_references(
     record: &SavedSessionRecord,
     history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: &crate::media::MediaVault,
-) -> Result<Vec<crate::media::ManagedMediaBlob>, crate::store::StoreError> {
+    media_vault: &tars_context::media::MediaVault,
+) -> Result<Vec<tars_context::media::ManagedMediaBlob>, tars_store_sqlite::StoreError> {
     check_artifact_references(record, history, Some(media_vault))?;
-    let media_refs = crate::media::collect_context_managed_media_refs(&record.context);
+    let media_refs = tars_context::media::collect_context_managed_media_refs(&record.context);
     media_vault
         .snapshot_blobs_for_refs(&media_refs)
         .map_err(|err| {
             let block_id = first_block_for_media_refs(&record.context, &media_refs);
-            crate::store::StoreError::References(Arc::new(
+            tars_store_sqlite::StoreError::References(Arc::new(
                 crate::material::MaterialError::ReferenceUnavailable {
                     block_id,
                     source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
@@ -406,7 +408,7 @@ fn prepare_references(
 
 pub(super) async fn io<T: Send + 'static>(
     host: &Arc<HostInner>,
-    operation: impl FnOnce() -> Result<T, crate::store::StoreError> + Send + 'static,
+    operation: impl FnOnce() -> Result<T, tars_store_sqlite::StoreError> + Send + 'static,
 ) -> Result<T, ApplicationError> {
     io_semaphore(&host.io, operation).await
 }
@@ -438,8 +440,8 @@ pub(super) async fn io_semaphore<T: Send + 'static, E: Into<ApplicationError> + 
 fn check_artifact_references(
     record: &SavedSessionRecord,
     history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
-) -> Result<(), crate::store::StoreError> {
+    media_vault: Option<&tars_context::media::MediaVault>,
+) -> Result<(), tars_store_sqlite::StoreError> {
     check_blocks_artifact_references(
         record.context.blocks(),
         &record.history,
@@ -450,25 +452,25 @@ fn check_artifact_references(
 
 pub(in crate::application) fn check_blocks_artifact_references(
     blocks: &[causa::kernel::ContextBlock],
-    history_index: &[crate::compact::HistoryRecordEntry],
+    history_index: &[tars_context::compact::HistoryRecordEntry],
     history: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-    media_vault: Option<&crate::media::MediaVault>,
-) -> Result<(), crate::store::StoreError> {
+    media_vault: Option<&tars_context::media::MediaVault>,
+) -> Result<(), tars_store_sqlite::StoreError> {
     let check_media = |block_id: causa::kernel::BlockId,
                        media: &causa::kernel::MediaRef|
-     -> Result<(), crate::store::StoreError> {
+     -> Result<(), tars_store_sqlite::StoreError> {
         let refused = |source: std::io::Error| {
-            crate::store::StoreError::References(Arc::new(
+            tars_store_sqlite::StoreError::References(Arc::new(
                 crate::material::MaterialError::ReferenceUnavailable { block_id, source },
             ))
         };
-        crate::media::validate_managed_media_ref(media).map_err(|err| {
+        tars_context::media::validate_managed_media_ref(media).map_err(|err| {
             refused(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 err.to_string(),
             ))
         })?;
-        if crate::media::is_managed_media_ref(&media.reference) {
+        if tars_context::media::is_managed_media_ref(&media.reference) {
             if let Some(vault) = media_vault
                 && !vault.contains(&media.reference)
             {
@@ -530,7 +532,7 @@ pub(in crate::application) fn check_blocks_artifact_references(
                     continue;
                 };
                 let refused = |source: std::io::Error| {
-                    crate::store::StoreError::References(Arc::new(
+                    tars_store_sqlite::StoreError::References(Arc::new(
                         crate::material::MaterialError::ReferenceUnavailable {
                             block_id: block.id(),
                             source,

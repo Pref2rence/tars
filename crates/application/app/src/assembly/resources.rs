@@ -2,12 +2,12 @@
 
 #[cfg(test)]
 use super::gateway::TestGatewayResolver;
-use crate::definition::SessionModelOverride;
-use crate::external_tools::ExternalTools;
-use crate::tools::ToolResources;
 #[cfg(test)]
 use causa::kernel::ModelGateway;
 use std::sync::Arc;
+use tars_kernel::definition::SessionModelOverride;
+use tars_tools::ToolResources;
+use tars_tools::external_tools::ExternalTools;
 
 /// Host resources an assembly uses, plus the store path a command must not read.
 pub(crate) struct SessionResources {
@@ -18,7 +18,7 @@ pub(crate) struct SessionResources {
     /// Isolated `credentials.toml` store path, or `None` when disabled/unconfigured.
     pub(crate) credentials_path: Option<std::path::PathBuf>,
     /// Restored history index of a reopened session.
-    pub(crate) history: Vec<crate::compact::HistoryRecordEntry>,
+    pub(crate) history: Vec<tars_context::compact::HistoryRecordEntry>,
     /// Running automatic-compaction switch read from the record, if present.
     pub(crate) auto_compact: Option<bool>,
     /// Running trigger percentage read from the record, if present.
@@ -37,42 +37,42 @@ pub(crate) struct SessionResources {
     /// Process-wide external-tool check used to bind the search runtime.
     pub(crate) external_tools: Option<ExternalTools>,
     /// Process-wide sandbox handle reused across sessions when pre-probed.
-    pub(crate) shared_sandbox: Option<crate::sandbox::LazySandbox>,
+    pub(crate) shared_sandbox: Option<tars_sandbox::LazySandbox>,
     /// Initial session-wide usage statistics restored from a saved record.
-    pub(crate) initial_usage: Option<crate::usage::SessionUsage>,
+    pub(crate) initial_usage: Option<tars_execution::usage::SessionUsage>,
     /// Initial persisted prompt-size anchor restored when reopening a saved session.
-    pub(crate) initial_prompt_anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
+    pub(crate) initial_prompt_anchor: Option<tars_context::compact::estimate::PromptUsageAnchor>,
     /// Shared session skill registry bound to `load_skill`.
-    pub(crate) skill_registry: Option<Arc<std::sync::RwLock<crate::skills::SkillRegistry>>>,
+    pub(crate) skill_registry: Option<Arc<std::sync::RwLock<tars_catalog::skills::SkillRegistry>>>,
     /// Initial layered command approval rules loaded for this session.
-    pub(crate) command_rules: crate::permission::CommandRuleSet,
+    pub(crate) command_rules: tars_governance::CommandRuleSet,
     /// Optional workspace rules persistence backend for safe `.tars/permissions.toml` appending.
-    pub(crate) workspace_rules_backend: Option<crate::permission::WorkspaceRulesBackend>,
+    pub(crate) workspace_rules_backend: Option<tars_governance::WorkspaceRulesBackend>,
     /// Agent identity for per-agent compaction history & artifacts (defaults to `conversation_id`).
     pub(crate) agent_id: Option<String>,
     /// Per-agent causal mailbox drain handle injected into `ContextPreparer`.
-    pub(crate) inbox: Option<Arc<crate::events::InboxDrainHandle>>,
+    pub(crate) inbox: Option<Arc<tars_execution::events::InboxDrainHandle>>,
     /// Explicit origin metadata attached to `ApprovalRequest`s.
-    pub(crate) approval_origin: Option<crate::permission::ApprovalOrigin>,
+    pub(crate) approval_origin: Option<tars_governance::ApprovalOrigin>,
     /// Pre-derived permission hub (e.g. `root_hub.derive_child(ceiling)` for child agents).
-    pub(crate) permissions: Option<Arc<crate::permission::PermissionHub>>,
+    pub(crate) permissions: Option<Arc<tars_governance::PermissionHub>>,
     /// Session-shared interactive approval hub (`child <= parent`).
-    pub(crate) shared_approvals: Option<Arc<crate::permission::ApprovalsHub>>,
+    pub(crate) shared_approvals: Option<Arc<tars_governance::ApprovalsHub>>,
     /// Scoped, non-owning view over the session-shared `McpRuntime` for child agents.
-    pub(crate) scoped_mcp: Option<Arc<crate::mcp::ScopedMcpRuntime>>,
+    pub(crate) scoped_mcp: Option<Arc<tars_extensions::mcp::ScopedMcpRuntime>>,
     /// Additional tools registered on `ToolExecutor` (e.g. collaboration tools).
     pub(crate) extra_tools: Vec<Arc<dyn causa::kernel::Tool>>,
     /// Session-scoped media vault injected into the main conversation gateway.
-    pub(crate) media_vault: Option<Arc<crate::media::MediaVault>>,
+    pub(crate) media_vault: Option<Arc<tars_context::media::MediaVault>>,
     /// Shared per-session set of discovered subdirectory instruction paths.
     pub(crate) discovered_instruction_dirs:
         Option<Arc<std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>>>>,
     /// Shared per-session runtime `reasoning_effort` override (`None` = use definition default).
     pub(crate) reasoning_effort_override: Option<Arc<std::sync::RwLock<Option<String>>>>,
     /// Shared per-session background shell registry bound into `WorkspaceTools`.
-    pub(crate) background_shells: Option<Arc<crate::tools::BackgroundShellRegistry>>,
+    pub(crate) background_shells: Option<Arc<tars_tools::BackgroundShellRegistry>>,
     /// Shared per-session supervised background task registry for S5 reminders.
-    pub(crate) background_tasks: Option<Arc<crate::events::BackgroundTaskRegistry>>,
+    pub(crate) background_tasks: Option<Arc<tars_execution::events::BackgroundTaskRegistry>>,
     /// Whether the built-in `ask_user` interactive clarification tool is enabled.
     pub(crate) ask_user_enabled: bool,
     /// Test-only command sandbox probe result injected into the real assembly
@@ -80,11 +80,11 @@ pub(crate) struct SessionResources {
     /// can choose a backend or a probe result.
     #[cfg(test)]
     pub(crate) command_sandbox:
-        Option<Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>>,
+        Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>,
     /// Test-only search sandbox probe injection, same seam as the command one.
     #[cfg(test)]
     pub(crate) search_sandbox:
-        Option<Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>>,
+        Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>,
 }
 
 impl SessionResources {
@@ -102,7 +102,7 @@ impl SessionResources {
             initial_usage: None,
             initial_prompt_anchor: None,
             skill_registry: None,
-            command_rules: crate::permission::CommandRuleSet::new(),
+            command_rules: tars_governance::CommandRuleSet::new(),
             workspace_rules_backend: None,
             agent_id: None,
             inbox: None,
@@ -136,13 +136,13 @@ impl SessionResources {
     }
 
     /// Reuse a process-wide lazy sandbox handle across command/search runtimes.
-    pub(crate) fn with_shared_sandbox(mut self, sandbox: crate::sandbox::LazySandbox) -> Self {
+    pub(crate) fn with_shared_sandbox(mut self, sandbox: tars_sandbox::LazySandbox) -> Self {
         self.shared_sandbox = Some(sandbox);
         self
     }
 
     /// Restore the reopened session's cumulative usage statistics.
-    pub(crate) fn with_usage(mut self, usage: Option<crate::usage::SessionUsage>) -> Self {
+    pub(crate) fn with_usage(mut self, usage: Option<tars_execution::usage::SessionUsage>) -> Self {
         self.initial_usage = usage;
         self
     }
@@ -150,7 +150,7 @@ impl SessionResources {
     /// Restore the reopened session's calibrated prompt-size anchor.
     pub(crate) fn with_prompt_anchor(
         mut self,
-        anchor: Option<crate::compact::estimate::PromptUsageAnchor>,
+        anchor: Option<tars_context::compact::estimate::PromptUsageAnchor>,
     ) -> Self {
         self.initial_prompt_anchor = anchor;
         self
@@ -159,7 +159,7 @@ impl SessionResources {
     /// Attach the session-shared skill registry for `load_skill`.
     pub(crate) fn with_skills(
         mut self,
-        skill_registry: Arc<std::sync::RwLock<crate::skills::SkillRegistry>>,
+        skill_registry: Arc<std::sync::RwLock<tars_catalog::skills::SkillRegistry>>,
     ) -> Self {
         self.skill_registry = Some(skill_registry);
         self
@@ -168,7 +168,7 @@ impl SessionResources {
     /// Attach the initial command approval rule set loaded when opening the session.
     pub(crate) fn with_command_rules(
         mut self,
-        command_rules: crate::permission::CommandRuleSet,
+        command_rules: tars_governance::CommandRuleSet,
     ) -> Self {
         self.command_rules = command_rules;
         self
@@ -177,7 +177,7 @@ impl SessionResources {
     /// Attach the workspace rules persistence backend when a workspace and Store are active.
     pub(crate) fn with_workspace_rules_backend(
         mut self,
-        backend: Option<crate::permission::WorkspaceRulesBackend>,
+        backend: Option<tars_governance::WorkspaceRulesBackend>,
     ) -> Self {
         self.workspace_rules_backend = backend;
         self
@@ -190,24 +190,24 @@ impl SessionResources {
     }
 
     /// Attach the per-agent causal inbox drain handle for `ContextPreparer`.
-    pub(crate) fn with_inbox(mut self, inbox: Arc<crate::events::InboxDrainHandle>) -> Self {
+    pub(crate) fn with_inbox(
+        mut self,
+        inbox: Arc<tars_execution::events::InboxDrainHandle>,
+    ) -> Self {
         self.inbox = Some(inbox);
         self
     }
 
     /// Attach explicit approval origin metadata for `ToolPolicyProcessor`.
-    pub(crate) fn with_approval_origin(
-        mut self,
-        origin: crate::permission::ApprovalOrigin,
-    ) -> Self {
+    pub(crate) fn with_approval_origin(mut self, origin: tars_governance::ApprovalOrigin) -> Self {
         self.approval_origin = Some(origin);
         self
     }
 
-    /// Reuse an existing (or derived child) [`crate::permission::PermissionHub`] directly.
+    /// Reuse an existing (or derived child) [`tars_governance::PermissionHub`] directly.
     pub(crate) fn with_permissions(
         mut self,
-        permissions: Arc<crate::permission::PermissionHub>,
+        permissions: Arc<tars_governance::PermissionHub>,
     ) -> Self {
         self.permissions = Some(permissions);
         self
@@ -216,14 +216,17 @@ impl SessionResources {
     /// Share the session's single `ApprovalsHub` across agents.
     pub(crate) fn with_shared_approvals(
         mut self,
-        approvals: Arc<crate::permission::ApprovalsHub>,
+        approvals: Arc<tars_governance::ApprovalsHub>,
     ) -> Self {
         self.shared_approvals = Some(approvals);
         self
     }
 
     /// Attach a non-owning, server-filtered view over the session-shared `McpRuntime`.
-    pub(crate) fn with_scoped_mcp(mut self, mcp: Arc<crate::mcp::ScopedMcpRuntime>) -> Self {
+    pub(crate) fn with_scoped_mcp(
+        mut self,
+        mcp: Arc<tars_extensions::mcp::ScopedMcpRuntime>,
+    ) -> Self {
         self.scoped_mcp = Some(mcp);
         self
     }
@@ -235,8 +238,11 @@ impl SessionResources {
         self
     }
 
-    /// Attach the session's [`crate::media::MediaVault`] for the main conversation gateway.
-    pub(crate) fn with_media_vault(mut self, media_vault: Arc<crate::media::MediaVault>) -> Self {
+    /// Attach the session's [`tars_context::media::MediaVault`] for the main conversation gateway.
+    pub(crate) fn with_media_vault(
+        mut self,
+        media_vault: Arc<tars_context::media::MediaVault>,
+    ) -> Self {
         self.media_vault = Some(media_vault);
         self
     }
@@ -262,7 +268,7 @@ impl SessionResources {
     /// Attach the shared session background shell registry.
     pub(crate) fn with_background_shells(
         mut self,
-        registry: Arc<crate::tools::BackgroundShellRegistry>,
+        registry: Arc<tars_tools::BackgroundShellRegistry>,
     ) -> Self {
         self.background_shells = Some(registry);
         self
@@ -271,7 +277,7 @@ impl SessionResources {
     /// Attach the shared session supervised background task registry.
     pub(crate) fn with_background_tasks(
         mut self,
-        registry: Arc<crate::events::BackgroundTaskRegistry>,
+        registry: Arc<tars_execution::events::BackgroundTaskRegistry>,
     ) -> Self {
         self.background_tasks = Some(registry);
         self
@@ -300,7 +306,7 @@ impl SessionResources {
     /// Restore the reopened session's history index and running values.
     pub(crate) fn with_compaction(
         mut self,
-        history: Vec<crate::compact::HistoryRecordEntry>,
+        history: Vec<tars_context::compact::HistoryRecordEntry>,
         auto_compact: Option<bool>,
         compact_threshold: Option<u8>,
     ) -> Self {
@@ -343,7 +349,7 @@ impl SessionResources {
     #[cfg(test)]
     pub(crate) fn with_test_command_sandbox(
         mut self,
-        sandbox: Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>,
+        sandbox: Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>,
     ) -> Self {
         self.command_sandbox = Some(sandbox);
         self
@@ -355,7 +361,7 @@ impl SessionResources {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn with_test_search_sandbox(
         mut self,
-        sandbox: Result<crate::sandbox::Sandbox, crate::sandbox::SandboxUnavailable>,
+        sandbox: Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>,
     ) -> Self {
         self.search_sandbox = Some(sandbox);
         self

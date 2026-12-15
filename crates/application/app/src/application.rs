@@ -19,20 +19,6 @@ mod supervisor;
 mod types;
 
 pub use crate::assembly::{AssemblyError, CredentialUnavailableReason};
-pub use crate::definition::{ModelSwitchOutcome, ModelSwitchTarget, SessionModelOverride};
-pub use crate::mcp::{McpStartError, WorkspaceMcpReport, WorkspaceMcpTrustPrompt};
-pub use crate::store::{
-    CommitStage, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES,
-    MAX_SESSION_TITLE_CHARS, PromptHistoryItem, StoreError, TrustedWorkspaceFolder,
-    validate_session_title,
-};
-pub use crate::tools::{BackgroundShellInfo, BackgroundShellStatus};
-pub use crate::usage::{
-    CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsageFigures, UsagePurpose,
-    UsageTotals, WorkUsage, session_usage_lines,
-};
-#[cfg(test)]
-pub(crate) use coordinator::EntryCollaborationBackend;
 pub use coordinator::{
     CoordinatorConfig, CoordinatorError, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
@@ -47,6 +33,18 @@ pub use repair::{
     RepairError, RepairInspection, RepairIssue, RepairIssueKind, RepairMode, RepairPlan,
     RepairSummary, RepairWarningKind, RepairWriteWarning, UnpairedDeclarationPreview,
 };
+pub use tars_execution::usage::{
+    CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsageFigures, UsagePurpose,
+    UsageTotals, WorkUsage, session_usage_lines,
+};
+pub use tars_extensions::mcp::{McpStartError, WorkspaceMcpReport, WorkspaceMcpTrustPrompt};
+pub use tars_kernel::definition::{ModelSwitchOutcome, ModelSwitchTarget, SessionModelOverride};
+pub use tars_store_sqlite::{
+    CommitStage, LegacyImportSummary, MAX_PROMPT_HISTORY_BYTES, MAX_PROMPT_HISTORY_ENTRIES,
+    MAX_SESSION_TITLE_CHARS, PromptHistoryItem, StoreError, TrustedWorkspaceFolder,
+    validate_session_title,
+};
+pub use tars_tools::{BackgroundShellInfo, BackgroundShellStatus};
 pub use types::{
     ApplicationError, CloseOutcome, ClosePolicy, CommitDisposition, CompactionSettings,
     ContextUsage, HostOptions, Lifecycle, ManagedSubmitRejection, MaterialSnapshot,

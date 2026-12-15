@@ -234,7 +234,7 @@ async fn discard_reports_unresolved_initial_confirmation_without_claiming_rollba
         .err()
         .expect("initial blocked");
     let target = host.lookup(prepared.conversation_id()).unwrap().target;
-    let conn = crate::store::schema::open_read_write(&root.path().join("tars.db")).unwrap();
+    let conn = tars_store_sqlite::schema::open_read_write(&root.path().join("tars.db")).unwrap();
     let orig_policy: String = conn
         .query_row(
             "SELECT policy_json FROM sessions WHERE session_id = ?1",
@@ -375,7 +375,7 @@ async fn abandoned_persistent_open_reuses_original_instance_and_holds_writer() {
     opening.abort();
     let _ = opening.await;
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(id.as_str())
             .is_err()
     );
@@ -452,7 +452,7 @@ async fn failed_assembly_releases_slot_and_writer_before_same_prepared_retry() {
     ));
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert!(host.lookup(&id).is_none());
-    let writer = crate::store::SessionStore::new(root.path().into())
+    let writer = tars_store_sqlite::SessionStore::new(root.path().into())
         .acquire_writer(id.as_str())
         .unwrap();
     assert!(writer.read_latest().unwrap().is_none());
@@ -482,7 +482,7 @@ async fn corrupt_open_releases_slot_without_overwrite_and_retries_after_explicit
         .unwrap();
     let original = session.target();
     host.close(&original, ClosePolicy::Save).await.unwrap();
-    let conn = crate::store::schema::open_read_write(&root.path().join("tars.db")).unwrap();
+    let conn = tars_store_sqlite::schema::open_read_write(&root.path().join("tars.db")).unwrap();
     let valid_context: String = conn
         .query_row(
             "SELECT context_json FROM agents WHERE session_id = ?1 AND agent_id = ?1",
@@ -511,7 +511,7 @@ async fn corrupt_open_releases_slot_without_overwrite_and_retries_after_explicit
         )
         .unwrap();
     assert_eq!(after_context, "invalid fixture JSON");
-    let writer = crate::store::SessionStore::new(root.path().into())
+    let writer = tars_store_sqlite::SessionStore::new(root.path().into())
         .acquire_writer(original.conversation_id().as_str())
         .unwrap();
     assert!(writer.read_latest().is_err());
@@ -535,8 +535,8 @@ async fn corrupt_open_releases_slot_without_overwrite_and_retries_after_explicit
 #[tokio::test]
 async fn required_mcp_start_failure_preserves_typed_assembly_and_mcp_source() {
     use crate::application::{AssemblyError, McpStartError};
-    use crate::definition::McpServerConfig;
     use std::error::Error as _;
+    use tars_kernel::definition::McpServerConfig;
 
     let mut def = definition();
     def.mcp_servers = vec![McpServerConfig {

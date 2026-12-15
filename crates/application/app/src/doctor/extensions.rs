@@ -2,13 +2,13 @@
 
 use super::runtime::command_exists_without_spawning;
 use super::types::{DoctorInput, DoctorItem, DoctorStatus, effective_workspace_root, push_item};
-use crate::agents::{AgentDiscovery, scan_workspace_agents};
-use crate::definition::SessionDefinition;
-use crate::permission::rules::load_rules_file;
-use crate::skills::SkillDiscovery;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use tars_catalog::agents::{AgentDiscovery, scan_workspace_agents};
+use tars_catalog::skills::SkillDiscovery;
+use tars_config::rules_file::load_rules_file;
+use tars_kernel::definition::SessionDefinition;
 
 pub(super) fn check_permissions_mcp_prelude(
     input: &DoctorInput<'_>,

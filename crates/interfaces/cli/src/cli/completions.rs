@@ -4,7 +4,7 @@ use super::configuration::CliError;
 use super::io::output;
 use std::ffi::OsString;
 use std::process::ExitCode;
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
 
 pub(super) const HELP: &str = "Generate static shell completion scripts
 

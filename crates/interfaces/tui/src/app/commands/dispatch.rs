@@ -94,12 +94,12 @@ impl App {
                         if let Some(session) = &entry.session {
                             let current_mode = session
                                 .permission_mode()
-                                .map_or(tars_app::permission::PermissionMode::Ask, |(m, _)| m);
+                                .map_or(tars_governance::PermissionMode::Ask, |(m, _)| m);
                             let selected_idx = match current_mode {
-                                tars_app::permission::PermissionMode::ReadOnly => 0,
-                                tars_app::permission::PermissionMode::Ask => 1,
-                                tars_app::permission::PermissionMode::WorkspaceAccess => 2,
-                                tars_app::permission::PermissionMode::FullAccess => 3,
+                                tars_governance::PermissionMode::ReadOnly => 0,
+                                tars_governance::PermissionMode::Ask => 1,
+                                tars_governance::PermissionMode::WorkspaceAccess => 2,
+                                tars_governance::PermissionMode::FullAccess => 3,
                             };
                             self.panel = Some(Panel::ModeSelect {
                                 selected: selected_idx,
@@ -112,7 +112,7 @@ impl App {
                         self.notice = "Open a session first to change its permission mode".into();
                     }
                 } else {
-                    match arg.parse::<tars_app::permission::PermissionMode>() {
+                    match arg.parse::<tars_governance::PermissionMode>() {
                         Ok(mode) => {
                             self.apply_permission_mode(mode);
                         }
@@ -239,12 +239,12 @@ impl App {
                         .as_ref()
                         .and_then(|session| session.session_usage())
                     {
-                        lines.extend(tars_app::usage::session_usage_lines(&usage));
+                        lines.extend(tars_execution::usage::session_usage_lines(&usage));
                     }
                     if let Some(session) = entry.session.as_ref() {
                         let effort_label = session
                             .reasoning_effort()
-                            .map(|effort| tars_app::permission::escape_untrusted_text(&effort))
+                            .map(|effort| tars_governance::escape_untrusted_text(&effort))
                             .unwrap_or_else(|| "Default".to_owned());
                         lines.push(format!("Reasoning effort: {effort_label}"));
                         let agents = session.list_agents();
@@ -268,8 +268,8 @@ impl App {
                                 .unwrap_or(viewed_id.as_str());
                             lines.push(format!(
                                 "Viewing agent: {} ({})",
-                                tars_app::permission::escape_untrusted_text(label),
-                                tars_app::permission::escape_untrusted_text(viewed_id),
+                                tars_governance::escape_untrusted_text(label),
+                                tars_governance::escape_untrusted_text(viewed_id),
                             ));
                         }
                     }
@@ -443,12 +443,12 @@ impl App {
             }
             if let Some(next) = entry.queued_prompts.pop_front() {
                 if entry.pending_images.len() + next.images.len()
-                    > tars_app::media::MAX_IMAGES_PER_MESSAGE
+                    > tars_context::media::MAX_IMAGES_PER_MESSAGE
                 {
                     entry.queued_prompts.push_front(next);
                     entry.notice = format!(
                         "Cannot pop queued prompt: exceeds max {} images per message",
-                        tars_app::media::MAX_IMAGES_PER_MESSAGE
+                        tars_context::media::MAX_IMAGES_PER_MESSAGE
                     );
                     self.dirty = true;
                     return;
@@ -510,7 +510,7 @@ impl App {
             } else {
                 for (idx, img) in entry.pending_images.iter().enumerate() {
                     let name = img.name.as_deref().unwrap_or("image");
-                    let escaped_name = tars_app::permission::escape_untrusted_text(name);
+                    let escaped_name = tars_governance::escape_untrusted_text(name);
                     let size = crate::input::image::format_human_size(img.size_bytes);
                     lines.push(format!(
                         "{}. {escaped_name} ({}, {size})",
@@ -572,7 +572,7 @@ impl App {
                         let label = img.name.as_deref().unwrap_or("image");
                         entry.notice = format!(
                             "Removed pending image #{n} ({}) ({} remaining)",
-                            tars_app::permission::escape_untrusted_text(label),
+                            tars_governance::escape_untrusted_text(label),
                             entry.pending_images.len()
                         );
                         self.refresh_viewport_height();
@@ -594,10 +594,10 @@ impl App {
             return removed;
         }
 
-        if entry.pending_images.len() >= tars_app::media::MAX_IMAGES_PER_MESSAGE {
+        if entry.pending_images.len() >= tars_context::media::MAX_IMAGES_PER_MESSAGE {
             entry.notice = format!(
                 "Cannot attach image: max {} images per message",
-                tars_app::media::MAX_IMAGES_PER_MESSAGE
+                tars_context::media::MAX_IMAGES_PER_MESSAGE
             );
             self.dirty = true;
             return false;
@@ -619,16 +619,16 @@ impl App {
         else {
             entry.notice = format!(
                 "Invalid image path: {}",
-                tars_app::permission::escape_untrusted_text(&parsed)
+                tars_governance::escape_untrusted_text(&parsed)
             );
             self.dirty = true;
             return false;
         };
 
-        match tars_app::media::prepare_image_from_path(&resolved) {
+        match tars_context::media::prepare_image_from_path(&resolved) {
             Ok(prepared) => {
                 let name = prepared.name.as_deref().unwrap_or("image");
-                let escaped_name = tars_app::permission::escape_untrusted_text(name);
+                let escaped_name = tars_governance::escape_untrusted_text(name);
                 let size = crate::input::image::format_human_size(prepared.size_bytes);
                 let media_type = prepared.media_type;
                 entry.pending_images.push(prepared);
@@ -643,7 +643,7 @@ impl App {
             Err(error) => {
                 entry.notice = format!(
                     "Failed to attach image: {}",
-                    tars_app::permission::escape_untrusted_text(&error.to_string())
+                    tars_governance::escape_untrusted_text(&error.to_string())
                 );
                 self.dirty = true;
                 false

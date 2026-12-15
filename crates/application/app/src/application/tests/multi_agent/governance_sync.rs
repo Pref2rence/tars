@@ -1,6 +1,6 @@
 use super::*;
-use crate::definition::CommandSettings;
 use causa::kernel::ToolResultStatus;
+use tars_kernel::definition::CommandSettings;
 
 fn latest_tool_result(
     session: &ManagedSession,

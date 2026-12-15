@@ -50,7 +50,7 @@ pub(super) fn repair_panel(
             .skip(panel.scroll)
             .take(usize::from(regions[1].height))
             .map(|line| {
-                Line::from(tars_app::permission::escape_untrusted_text(line).replace('\t', "    "))
+                Line::from(tars_governance::escape_untrusted_text(line).replace('\t', "    "))
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), regions[1]);
@@ -58,7 +58,7 @@ pub(super) fn repair_panel(
         let mut summary_lines: Vec<Line<'static>> = Vec::new();
         if !panel.summary_headline.is_empty() {
             summary_lines.push(Line::styled(
-                tars_app::permission::escape_untrusted_text(&panel.summary_headline),
+                tars_governance::escape_untrusted_text(&panel.summary_headline),
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
@@ -72,13 +72,13 @@ pub(super) fn repair_panel(
         }
         if let Some(reason) = &panel.adoption_reason {
             summary_lines.push(Line::styled(
-                tars_app::permission::escape_untrusted_text(reason),
+                tars_governance::escape_untrusted_text(reason),
                 Style::default().fg(theme.warn),
             ));
         }
         if let Some(err) = &panel.save_error_note {
             summary_lines.push(Line::styled(
-                tars_app::permission::escape_untrusted_text(err),
+                tars_governance::escape_untrusted_text(err),
                 Style::default().fg(theme.err),
             ));
         }
@@ -87,7 +87,7 @@ pub(super) fn repair_panel(
         for row in panel.call_rows.iter().take(MAX_CALL_ROWS) {
             let mut spans = vec![
                 Span::styled("  • ", Style::default().fg(theme.muted)),
-                Span::raw(tars_app::permission::escape_untrusted_text(&row.label)),
+                Span::raw(tars_governance::escape_untrusted_text(&row.label)),
             ];
             if let Some((badge, tone)) = row.risk_badge {
                 let badge_color = match tone {
@@ -109,13 +109,13 @@ pub(super) fn repair_panel(
 
         for note in panel.warning_notes.iter().take(4) {
             summary_lines.push(Line::styled(
-                format!("  {}", tars_app::permission::escape_untrusted_text(note)),
+                format!("  {}", tars_governance::escape_untrusted_text(note)),
                 Style::default().fg(theme.warn),
             ));
         }
         if let Some(preview) = &panel.plan_summary_line {
             summary_lines.push(Line::styled(
-                tars_app::permission::escape_untrusted_text(preview),
+                tars_governance::escape_untrusted_text(preview),
                 Style::default().fg(theme.accent),
             ));
         }
@@ -136,7 +136,7 @@ pub(super) fn repair_panel(
             .iter()
             .map(|opt| {
                 let title = truncate_spans_display_width(
-                    vec![Span::raw(tars_app::permission::escape_untrusted_text(
+                    vec![Span::raw(tars_governance::escape_untrusted_text(
                         &opt.label,
                     ))],
                     max_item_width,
@@ -144,10 +144,7 @@ pub(super) fn repair_panel(
                 );
                 let detail = truncate_spans_display_width(
                     vec![Span::styled(
-                        format!(
-                            "  {}",
-                            tars_app::permission::escape_untrusted_text(&opt.detail)
-                        ),
+                        format!("  {}", tars_governance::escape_untrusted_text(&opt.detail)),
                         Style::default().fg(theme.muted),
                     )],
                     max_item_width,
@@ -343,16 +340,13 @@ pub(super) fn rewind_panel(
                     .as_deref()
                     .unwrap_or("Conversation rewind is unavailable across compaction.");
                 summary_lines.push(Line::styled(
-                    format!(
-                        "Note: {}",
-                        tars_app::permission::escape_untrusted_text(reason)
-                    ),
+                    format!("Note: {}", tars_governance::escape_untrusted_text(reason)),
                     Style::default().fg(theme.warn),
                 ));
             }
             if let Some(err) = &panel.error {
                 summary_lines.push(Line::styled(
-                    tars_app::permission::escape_untrusted_text(err),
+                    tars_governance::escape_untrusted_text(err),
                     Style::default().fg(theme.err),
                 ));
             }

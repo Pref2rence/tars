@@ -3,19 +3,19 @@ use super::state::*;
 use super::types::*;
 use crate::application::agent::{AgentDescriptor, AgentUnit};
 use crate::application::types::*;
-use crate::definition::{
-    SessionDefinition, check_permission_mode_narrowing, narrow_child_definition,
-    permission_mode_rank,
-};
-use crate::events::{
+use causa::kernel::CancellationToken;
+use std::sync::Arc;
+use tars_execution::events::{
     BackgroundTaskKind, BackgroundTaskRegistration, MAX_OPERATION_INPUT_BYTES, MAX_PROMPT_BYTES,
     OperationStatus, SessionEvent, TaskLifecyclePolicy,
 };
-use crate::policy::PermissionMode;
-use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, NewAgentRow, StoreError};
-use crate::usage::SessionUsage;
-use causa::kernel::CancellationToken;
-use std::sync::Arc;
+use tars_execution::usage::SessionUsage;
+use tars_kernel::definition::{
+    SessionDefinition, check_permission_mode_narrowing, narrow_child_definition,
+    permission_mode_rank,
+};
+use tars_kernel::policy::PermissionMode;
+use tars_store_sqlite::{AdmitOperationOutcome, AdmitOperationRequest, NewAgentRow, StoreError};
 
 impl SessionCoordinator {
     #[cfg(test)]
@@ -321,7 +321,7 @@ impl SessionCoordinator {
 
             let child_def = narrow_child_definition(&caller_def, &effective_narrowing)?;
             check_permission_mode_narrowing(caller_live_mode, child_def.initial_permission_mode())?;
-            let child_mcp_scope = crate::mcp::McpServerScope::new(
+            let child_mcp_scope = tars_extensions::mcp::McpServerScope::new(
                 child_def.mcp_servers.iter().map(|s| s.id.clone()),
                 caller_includes_workspace && effective_narrowing.mcp_server_ids.is_none(),
             );
@@ -343,7 +343,7 @@ impl SessionCoordinator {
                 child_def,
                 child_mcp_scope,
                 effective_timeout.unwrap_or(state.config.default_operation_timeout_secs),
-                crate::time::current_time_ms(),
+                tars_kernel::time::current_time_ms(),
             )
         };
         let mut concurrency_guard =

@@ -1,12 +1,12 @@
 //! Configuration file, profile, credentials store, and MCP env var diagnostics.
 
 use super::types::{DoctorInput, DoctorItem, DoctorStatus, push_item};
-use crate::config::{CredentialsError, CredentialsStore, default_config_path};
-use crate::definition::{
-    CredentialRef, McpServerConfig, Provider, SessionDefinition, valid_environment_name,
-};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use tars_config::{CredentialsError, CredentialsStore, default_config_path};
+use tars_kernel::definition::{
+    CredentialRef, McpServerConfig, Provider, SessionDefinition, valid_environment_name,
+};
 
 pub(super) fn check_config(
     input: &DoctorInput<'_>,

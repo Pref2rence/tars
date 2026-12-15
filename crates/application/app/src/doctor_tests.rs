@@ -1,9 +1,9 @@
 use super::*;
-use crate::config::{Config, ConfigSource};
-use crate::definition::WorkspaceTool;
-use crate::external_tools::ToolEnvironment;
-use crate::sandbox::{BackendId, BackendReport, Capability, SandboxStatus};
-use crate::store::schema;
+use tars_config::{Config, ConfigSource};
+use tars_kernel::definition::WorkspaceTool;
+use tars_sandbox::{BackendId, BackendReport, Capability, SandboxStatus};
+use tars_store_sqlite::schema;
+use tars_tools::external_tools::ToolEnvironment;
 
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
@@ -284,11 +284,10 @@ fn storage_check_is_read_only_verifies_sqlite_and_detects_legacy_sessions() {
         .find(|item| item.category == "storage" && item.label == "SQLite store")
         .unwrap();
     assert_eq!(sqlite_item.status, DoctorStatus::Ok);
-    assert!(
-        sqlite_item
-            .detail
-            .contains(&format!("schema v{}", crate::store::schema::SCHEMA_VERSION))
-    );
+    assert!(sqlite_item.detail.contains(&format!(
+        "schema v{}",
+        tars_store_sqlite::schema::SCHEMA_VERSION
+    )));
 
     let legacy_item = populated_report
         .items
@@ -864,7 +863,7 @@ fn doctor_gives_actionable_linux_bwrap_and_auto_rg_hints() {
 
 #[test]
 fn doctor_checks_credentials_store_health_permissions_symlinks_and_no_config() {
-    use crate::config::CredentialsStore;
+    use tars_config::CredentialsStore;
 
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");

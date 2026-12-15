@@ -1,11 +1,11 @@
 use super::state::{CoordinatorState, SessionCoordinator};
 use crate::application::entry::State;
 use crate::application::types::Lifecycle;
-use crate::events::{
+use std::sync::atomic::Ordering;
+use tars_execution::events::{
     EventDeliveryState, EventSourceKind, InboxEvent, NewInboxEvent, OperationStatus, SessionEvent,
     WakePolicy,
 };
-use std::sync::atomic::Ordering;
 
 pub(super) type InboxEventSource = (EventSourceKind, String);
 

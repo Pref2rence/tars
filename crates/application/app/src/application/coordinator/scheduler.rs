@@ -2,16 +2,16 @@ use super::state::*;
 use crate::application::entry::Entry;
 use crate::application::saving;
 use crate::application::types::*;
-use crate::events::{
-    DrainedNotification, EventDeliveryState, OnParentComplete, OperationStatus, SessionEvent,
-    TASK_NOTIFICATION_SOURCE, WakePolicy,
-};
-use crate::session::SubmitRequest;
-use crate::store::{AdmitOperationOutcome, AdmitOperationRequest};
 use causa::kernel::{BlockContent, BlockMeta, CancellationToken, ContextBlock, Role};
 use causa::runtime::new_block_id;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tars_execution::events::{
+    DrainedNotification, EventDeliveryState, OnParentComplete, OperationStatus, SessionEvent,
+    TASK_NOTIFICATION_SOURCE, WakePolicy,
+};
+use tars_execution::session::SubmitRequest;
+use tars_store_sqlite::{AdmitOperationOutcome, AdmitOperationRequest};
 
 impl SessionCoordinator {
     // -----------------------------------------------------------------------
@@ -559,7 +559,7 @@ impl SessionCoordinator {
                     on_parent_complete: OnParentComplete::Continue,
                     depth,
                     input_json,
-                    created_at_ms: crate::time::current_time_ms(),
+                    created_at_ms: tars_kernel::time::current_time_ms(),
                     new_agent: None,
                 };
                 let w = writer.clone();
@@ -611,20 +611,20 @@ impl SessionCoordinator {
     fn handle_child_reactive_admit_failure(
         &self,
         entry: &Arc<Entry>,
-        writer: &crate::store::Writer,
-        store_err: Arc<crate::store::StoreError>,
+        writer: &tars_store_sqlite::Writer,
+        store_err: Arc<tars_store_sqlite::StoreError>,
         admit_req: AdmitOperationRequest,
         prompt: String,
         timeout_secs: u64,
         drained: DrainedNotification,
     ) {
-        let is_pending_commit = matches!(&*store_err, crate::store::StoreError::PendingCommit);
+        let is_pending_commit = matches!(&*store_err, tars_store_sqlite::StoreError::PendingCommit);
         let retain_pending_admit = !is_pending_commit
-            && (writer.pending_kind() == crate::store::PendingWriterKind::Admit
+            && (writer.pending_kind() == tars_store_sqlite::PendingWriterKind::Admit
                 || matches!(
                     &*store_err,
-                    crate::store::StoreError::CommitOutcomeUnknown { .. }
-                        | crate::store::StoreError::Poisoned
+                    tars_store_sqlite::StoreError::CommitOutcomeUnknown { .. }
+                        | tars_store_sqlite::StoreError::Poisoned
                 ));
         // Strictly maintain Entry::state -> Coordinator::state lock ordering.
         {

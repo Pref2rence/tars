@@ -11,11 +11,9 @@ use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tars_app::{
-    application::ClosePolicy,
-    config::{Config, CredentialsStore},
-    definition::{CredentialRef, Provider},
-};
+use tars_app::application::ClosePolicy;
+use tars_config::{Config, CredentialsStore};
+use tars_kernel::definition::{CredentialRef, Provider};
 
 fn render_buf(app: &App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

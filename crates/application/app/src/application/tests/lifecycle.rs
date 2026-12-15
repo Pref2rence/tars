@@ -32,7 +32,7 @@ async fn failed_save_retries_without_model_and_close_failure_retains_writer() {
     assert_eq!(session.submit(req).unwrap(), receipt);
     assert!(matches!(
         session.submit(request("once")).unwrap_err().reason,
-        ApplicationError::Session(crate::session::SessionError::Conflict { .. })
+        ApplicationError::Session(tars_execution::session::SessionError::Conflict { .. })
     ));
     assert!(matches!(
         session.submit(request("new")).unwrap_err().reason,
@@ -43,7 +43,7 @@ async fn failed_save_retries_without_model_and_close_failure_retains_writer() {
         Err(ApplicationError::SaveBlocked(_))
     ));
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_err()
     );
@@ -90,7 +90,7 @@ async fn discard_close_wait_is_supervised_and_never_releases_inflight_writer() {
     assert_eq!(session.submit(original).unwrap(), receipt);
     assert!(matches!(
         session.submit(request("run")).unwrap_err().reason,
-        ApplicationError::Session(crate::session::SessionError::Conflict { .. })
+        ApplicationError::Session(tars_execution::session::SessionError::Conflict { .. })
     ));
     assert!(matches!(
         session.submit(request("new")).unwrap_err().reason,
@@ -103,14 +103,14 @@ async fn discard_close_wait_is_supervised_and_never_releases_inflight_writer() {
         Err(ApplicationError::ClosePolicyConflict)
     ));
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_err()
     );
     gate.release();
     until(|| host.lookup(session.target().conversation_id()).is_none()).await;
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_ok()
     );
@@ -139,7 +139,7 @@ async fn transient_worker_panic_preserves_fault_and_exact_replay() {
     assert_eq!(session.submit(req).unwrap(), receipt);
     assert!(matches!(
         session.submit(request("panic")).unwrap_err().reason,
-        ApplicationError::Session(crate::session::SessionError::Conflict { .. })
+        ApplicationError::Session(tars_execution::session::SessionError::Conflict { .. })
     ));
     assert!(session.submit(request("new")).is_err());
     assert!(matches!(
@@ -201,7 +201,7 @@ async fn owner_panic_cancels_but_holds_writer_until_real_tool_stops() {
     assert_eq!(session.submit(req).unwrap(), receipt);
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_err()
     );
@@ -221,7 +221,7 @@ async fn owner_panic_cancels_but_holds_writer_until_real_tool_stops() {
         .unwrap();
     assert_eq!(stopped.load(Ordering::SeqCst), 1);
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_ok()
     );
@@ -245,7 +245,7 @@ async fn dropping_last_host_supervises_cleanup_but_dropping_views_does_not() {
     drop(host);
     until(|| session.status().lifecycle == Lifecycle::Closed).await;
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(prepared.conversation_id().as_str())
             .is_ok()
     );
@@ -344,7 +344,7 @@ async fn final_host_disposal_cannot_be_overwritten_by_a_stale_save_close_continu
     release.notify_one();
     until(|| session.status().lifecycle == Lifecycle::Closed).await;
     assert!(
-        crate::store::SessionStore::new(root.path().into())
+        tars_store_sqlite::SessionStore::new(root.path().into())
             .acquire_writer(session.target().conversation_id().as_str())
             .is_ok()
     );
@@ -393,7 +393,7 @@ async fn concurrent_close_and_host_drop_do_not_resurrect_terminal_directory_slot
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
 async fn sqlite_reopen_preserves_saved_tools_without_implicitly_adding_find_files() {
-    use crate::definition::WorkspaceTool;
+    use tars_kernel::definition::WorkspaceTool;
 
     let store_dir = tempfile::tempdir().unwrap();
     let ws_dir = tempfile::tempdir().unwrap();

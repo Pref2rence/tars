@@ -1,11 +1,11 @@
 use super::super::types::*;
 use super::super::{checkpoints, repair, saving};
 use super::ManagedSession;
-use crate::session::{SessionError, SubmitRequest, WorkObservation, WorkReceipt, WorkRef};
-use crate::store::PreparedCommit;
 use causa::kernel::{Context, ContextBlock};
 use std::sync::Arc;
 use std::time::Duration;
+use tars_execution::session::{SessionError, SubmitRequest, WorkObservation, WorkReceipt, WorkRef};
+use tars_store_sqlite::PreparedCommit;
 
 impl ManagedSession {
     /// Submit text and/or verified raster images in a single user turn.
@@ -17,13 +17,13 @@ impl ManagedSession {
         &self,
         request_key: impl Into<String>,
         text: Option<&str>,
-        images: &[crate::media::PreparedImage],
+        images: &[tars_context::media::PreparedImage],
     ) -> Result<WorkReceipt, ApplicationError> {
         let media_refs: Vec<causa::kernel::MediaRef> = images
             .iter()
-            .map(crate::media::PreparedImage::media_ref)
+            .map(tars_context::media::PreparedImage::media_ref)
             .collect();
-        let block = crate::media::multimodal_input(text, &media_refs)?;
+        let block = tars_context::media::multimodal_input(text, &media_refs)?;
         let request = SubmitRequest {
             request_key: request_key.into(),
             blocks: vec![block],
@@ -41,7 +41,7 @@ impl ManagedSession {
     ) -> Result<crate::material::ExportedMaterials, ApplicationError> {
         let snapshot = self.read_materials()?;
         let detached = snapshot.detached_context();
-        let refs = crate::media::collect_context_managed_media_refs(&detached);
+        let refs = tars_context::media::collect_context_managed_media_refs(&detached);
         let blobs = self.entry.media_vault.snapshot_blobs_for_refs(&refs)?;
         let blob_map: std::collections::BTreeMap<String, Vec<u8>> = blobs
             .into_iter()
@@ -60,7 +60,7 @@ impl ManagedSession {
     fn submit_inner(
         &self,
         request: SubmitRequest,
-        images_to_admit: Option<&[crate::media::PreparedImage]>,
+        images_to_admit: Option<&[tars_context::media::PreparedImage]>,
     ) -> Result<WorkReceipt, ManagedSubmitRejection> {
         let pending_spilled_req = if images_to_admit.is_none() {
             match collect_request_spilled_media(&request.blocks, &self.entry.media_vault) {
@@ -96,7 +96,7 @@ impl ManagedSession {
                                 artifacts.clone(),
                                 Some(&self.entry.media_vault),
                             ),
-                            crate::prelude::has_prelude(context.blocks()),
+                            tars_context::prelude::has_prelude(context.blocks()),
                         )
                     });
                     (check_res, artifacts)
@@ -162,19 +162,19 @@ impl ManagedSession {
                 return Err(ManagedSubmitRejection { reason, request });
             }
             let discovered = if has_prelude {
-                let mut runtime_state = crate::prelude::PreludeRuntimeState::from_definition(
+                let mut runtime_state = tars_context::prelude::PreludeRuntimeState::from_definition(
                     &definition,
                     current_mode,
                     persistent,
                 );
                 runtime_state.discovered_instruction_dirs = discovered_dirs_snapshot;
                 let (discovered_registry, mut diagnostics) =
-                    crate::prelude::discover_skills_for_prelude(
+                    tars_context::prelude::discover_skills_for_prelude(
                         &definition.prelude,
                         &runtime_state,
                     );
                 let agent_registry = if definition.prelude.agents_enabled {
-                    let discovery = crate::agents::AgentDiscovery::discover(
+                    let discovery = tars_catalog::agents::AgentDiscovery::discover(
                         definition.prelude.config_dir.as_deref(),
                         &definition.prelude.agent_dirs,
                         &trusted_workspace_agents,
@@ -183,11 +183,11 @@ impl ManagedSession {
                         discovery
                             .diagnostics
                             .into_iter()
-                            .map(crate::prelude::PreludeDiagnostic::from),
+                            .map(tars_context::prelude::PreludeDiagnostic::from),
                     );
                     discovery.registry
                 } else {
-                    crate::agents::AgentRegistry::new()
+                    tars_catalog::agents::AgentRegistry::new()
                 };
                 Some((
                     definition,
@@ -272,22 +272,24 @@ impl ManagedSession {
                         agent_registry,
                         diagnostics,
                     ) = discovered_prelude?;
-                    if !crate::prelude::has_prelude(blocks) {
+                    if !tars_context::prelude::has_prelude(blocks) {
                         return None;
                     }
                     let include_load_skill =
                         definition.prelude.skills_enabled && !discovered_registry.is_empty();
                     let budget = prelude_budget_config(&definition, persistent, include_load_skill);
-                    Some(crate::prelude::evaluate_dynamic_updates_with_registries(
-                        blocks,
-                        &definition.prelude,
-                        &runtime_state,
-                        &budget,
-                        discovered_registry,
-                        agent_registry,
-                        &model_profiles,
-                        diagnostics,
-                    ))
+                    Some(
+                        tars_context::prelude::evaluate_dynamic_updates_with_registries(
+                            blocks,
+                            &definition.prelude,
+                            &runtime_state,
+                            &budget,
+                            discovered_registry,
+                            agent_registry,
+                            &model_profiles,
+                            diagnostics,
+                        ),
+                    )
                 })
             })
             .expect("published root unit");
@@ -685,7 +687,7 @@ impl ManagedSession {
 
     #[cfg(test)]
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn set_writer_fault_hook(&self, hook: Option<crate::store::FaultHook>) {
+    pub(crate) fn set_writer_fault_hook(&self, hook: Option<tars_store_sqlite::FaultHook>) {
         if let Some(writer) = &self.entry.lock().writer {
             writer.set_fault_hook(hook);
         }
@@ -705,7 +707,7 @@ impl ManagedSession {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn pending_commit_permission_mode(
         &self,
-    ) -> Option<Option<crate::permission::PermissionMode>> {
+    ) -> Option<Option<tars_governance::PermissionMode>> {
         self.entry
             .lock()
             .pending
@@ -716,14 +718,14 @@ impl ManagedSession {
 
 fn collect_request_spilled_media(
     blocks: &[ContextBlock],
-    media_vault: &crate::media::MediaVault,
+    media_vault: &tars_context::media::MediaVault,
 ) -> Result<Vec<(String, String)>, ApplicationError> {
     let mut spilled = Vec::new();
     let mut check = |media: &causa::kernel::MediaRef| -> Result<(), ApplicationError> {
-        crate::media::validate_managed_media_ref(media)?;
-        if crate::media::is_managed_media_ref(&media.reference) {
+        tars_context::media::validate_managed_media_ref(media)?;
+        if tars_context::media::is_managed_media_ref(&media.reference) {
             if !media_vault.contains(&media.reference) {
-                return Err(crate::media::MediaError::MissingMedia {
+                return Err(tars_context::media::MediaError::MissingMedia {
                     reference: media.reference.clone(),
                 }
                 .into());
@@ -762,7 +764,7 @@ fn verify_request_spilled_media(
 ) -> Result<(), ApplicationError> {
     for (reference, artifact_id) in spilled {
         if artifacts.is_none_or(|store| store.verify_spilled_artifact(artifact_id).is_err()) {
-            return Err(crate::media::MediaError::MissingMedia {
+            return Err(tars_context::media::MediaError::MissingMedia {
                 reference: reference.clone(),
             }
             .into());

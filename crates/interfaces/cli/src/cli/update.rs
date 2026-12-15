@@ -1,21 +1,23 @@
 //! Consent-gated self-upgrade command (`tars update [--yes]`).
 //!
 //! Version discovery, checksum verification, archive extraction, and atomic
-//! binary replacement live in [`tars_app::self_update`]; this module handles
-//! CLI argument parsing, terminal confirmation, and output formatting.
+//! binary replacement live in [`engine`]; this module handles CLI argument
+//! parsing, terminal confirmation, and output formatting.
+
+mod engine;
 
 use super::configuration::CliError;
 use super::io::output;
+use engine::{
+    DownloadProgress, SelfUpdateError, UpdateCheck, UpdateOutcome, apply_update_with_progress,
+    check_for_update, verify_install_target_writable,
+};
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use tars_app::permission::escape_untrusted_text;
-use tars_app::self_update::{
-    DownloadProgress, SelfUpdateError, UpdateCheck, UpdateOutcome, apply_update_with_progress,
-    check_for_update, verify_install_target_writable,
-};
+use tars_governance::escape_untrusted_text;
 
 pub(super) const HELP: &str = "Update tars to the latest release
 

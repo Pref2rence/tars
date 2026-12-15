@@ -1,8 +1,8 @@
 use crate::assembly::{AssemblyError, CredentialUnavailableReason};
-use crate::mcp::McpStartError;
-use crate::session::{ModelFailure, WorkResult, WorkerFault};
 use causa::kernel::ControlError;
 use causa::runtime::{TurnInterruption, TurnResult};
+use tars_execution::session::{ModelFailure, WorkResult, WorkerFault};
+use tars_extensions::mcp::McpStartError;
 
 /// Unified, presentation-ready description of one finished work result.
 ///

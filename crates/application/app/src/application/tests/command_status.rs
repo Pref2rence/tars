@@ -1,5 +1,5 @@
 use super::support::*;
-use crate::sandbox::{BackendId, SandboxStatus};
+use tars_sandbox::{BackendId, SandboxStatus};
 
 /// Display-only coverage: the unavailable status is injected at the fixture
 /// seam, so this covers only the `ManagedSession` accessor and the display
@@ -65,11 +65,11 @@ async fn managed_session_reports_an_injected_unavailable_command_status() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_probe_binds_an_unavailable_session_and_rejects_every_call() {
-    use crate::definition::{CommandSettings, WorkspaceTool};
     use causa::kernel::{
         BlockId, CallControl, InvocationId, RoundId, ToolBatch, ToolCallContext, ToolCallPayload,
         ToolResultStatus, TurnId,
     };
+    use tars_kernel::definition::{CommandSettings, WorkspaceTool};
     use tokio_util::sync::CancellationToken;
 
     let directory = tempfile::tempdir().unwrap();
@@ -78,7 +78,7 @@ async fn a_failed_probe_binds_an_unavailable_session_and_rejects_every_call() {
     let workspace = workspace.canonicalize().unwrap();
     let backend = tars_sandbox::test_support::RecordingBackend::unavailable();
     let launches = backend.calls();
-    let error = crate::sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
+    let error = tars_sandbox::Sandbox::open_with(Box::new(backend)).unwrap_err();
     let host = SessionHost::new(None);
     host.set_test_command_sandbox(Some(Err(error)));
 
@@ -115,8 +115,8 @@ async fn a_failed_probe_binds_an_unavailable_session_and_rejects_every_call() {
         })
         .collect();
     let turn_id = TurnId::new(uuid::Uuid::now_v7().to_string());
-    let report = crate::session::ToolReporter::new(
-        crate::session::WorkRef {
+    let report = tars_execution::session::ToolReporter::new(
+        tars_execution::session::WorkRef {
             conversation_id: "command-status".into(),
             turn_id: turn_id.clone(),
         },

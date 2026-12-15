@@ -1,13 +1,13 @@
 use super::support::*;
-use crate::permission::{PermissionDecisionKind, PermissionMode};
-use crate::prelude::DynamicSection;
-use crate::session::WorkObservation;
-use crate::skills::{LOAD_SKILL_TOOL_NAME, SKILL_SOURCE};
 use causa::kernel::{
     BlockContent, ContentPart, ModelGateway, ModelInvokeError, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, current_tools,
 };
 use std::path::Path;
+use tars_catalog::skills::{LOAD_SKILL_TOOL_NAME, SKILL_SOURCE};
+use tars_context::prelude::DynamicSection;
+use tars_execution::session::WorkObservation;
+use tars_governance::{PermissionDecisionKind, PermissionMode};
 
 fn write_skill(root: &Path, name: &str, description: &str, body: &str) {
     let dir = root.join(name);
@@ -395,20 +395,22 @@ async fn test_si07_evicted_skill_can_be_reloaded_after_compaction_and_kept_skill
 
 #[test]
 fn test_si08_permission_classification_is_readonly() {
-    use crate::permission::ToolPermissionClass;
-    use crate::tools::ManagedTool;
+    use tars_governance::ToolPermissionClass;
+    use tars_tools::ManagedTool;
 
-    let registry = Arc::new(std::sync::RwLock::new(crate::skills::SkillRegistry::new()));
-    let loaded = Arc::new(crate::skills::LoadedSkillsState::new());
+    let registry = Arc::new(std::sync::RwLock::new(
+        tars_catalog::skills::SkillRegistry::new(),
+    ));
+    let loaded = Arc::new(tars_catalog::skills::LoadedSkillsState::new());
     let turn_id = causa::kernel::TurnId::new("si08");
-    let reporter = crate::session::ToolReporter::new(
-        crate::session::WorkRef {
+    let reporter = tars_execution::session::ToolReporter::new(
+        tars_execution::session::WorkRef {
             conversation_id: "si08".into(),
             turn_id,
         },
         tokio::sync::broadcast::channel(8).0,
     );
-    let tool = crate::skills::LoadSkillTool::new(registry, loaded, Arc::new(reporter), 10);
+    let tool = tars_catalog::skills::LoadSkillTool::new(registry, loaded, Arc::new(reporter), 10);
     assert_eq!(
         tool.classify(&serde_json::json!({"name": "alpha"})).class,
         ToolPermissionClass::KnownReadOnly
@@ -458,8 +460,8 @@ async fn test_si08_trust_boundary_instructions_cannot_escalate_readonly_mode_whi
     let mut def = definition();
     def.workspace_root = Some(ws_dir.canonicalize().unwrap());
     def.tools = vec![
-        crate::definition::WorkspaceTool::ReadFile,
-        crate::definition::WorkspaceTool::WriteFile,
+        tars_kernel::definition::WorkspaceTool::ReadFile,
+        tars_kernel::definition::WorkspaceTool::WriteFile,
     ];
     def.permission_mode = Some(PermissionMode::ReadOnly);
     def.max_model_rounds = Some(3);
@@ -672,7 +674,7 @@ async fn subdir_instructions_discovered_on_read_are_injected_on_next_submit() {
 
     let mut def = definition();
     def.workspace_root = Some(ws_dir.canonicalize().unwrap());
-    def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    def.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::FullAccess);
     def.max_model_rounds = Some(4);
     def.max_tool_calls = Some(4);
@@ -776,7 +778,7 @@ async fn subdir_instructions_survive_persistent_reopen_without_spurious_updates(
 
     let mut def = definition();
     def.workspace_root = Some(ws_dir.canonicalize().unwrap());
-    def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    def.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     def.permission_mode = Some(PermissionMode::FullAccess);
     def.max_model_rounds = Some(4);
     def.max_tool_calls = Some(4);
@@ -826,7 +828,7 @@ async fn subdir_instructions_survive_persistent_reopen_without_spurious_updates(
         "Turn 3 after reopen must emit ZERO spurious workspace-instructions update blocks"
     );
 
-    let effective = crate::prelude::effective_section_contents(&blocks_after_reopen);
+    let effective = tars_context::prelude::effective_section_contents(&blocks_after_reopen);
     let effective_ws = effective
         .get(&DynamicSection::WorkspaceInstructions)
         .and_then(|v| v.as_deref())

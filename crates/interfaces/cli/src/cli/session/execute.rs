@@ -256,7 +256,7 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
     code
 }
 
-fn report_unreadable_history_records(records: &[tars_app::compact::UnreadableRecord]) {
+fn report_unreadable_history_records(records: &[tars_context::compact::UnreadableRecord]) {
     for unreadable in records {
         let _ = writeln!(
             io::stderr().lock(),
@@ -597,7 +597,8 @@ async fn list(store: PathBuf, json_output: bool) -> ExitCode {
                 let id = entry.conversation_id.as_str();
                 match &entry.record {
                     Ok(summary) => {
-                        let last_activity = tars_app::format_timestamp_utc(summary.updated_at_ms);
+                        let last_activity =
+                            tars_kernel::time::format_timestamp_utc(summary.updated_at_ms);
                         let status = if entry.active.as_ref().ok() == Some(&true) {
                             "active"
                         } else {

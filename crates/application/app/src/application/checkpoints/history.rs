@@ -3,8 +3,8 @@ use super::super::managed::ManagedSession;
 use super::super::saving;
 use super::super::types::ApplicationError;
 use super::capture::load_checkpoints_from_stored;
-use crate::store::Writer;
 use std::sync::Arc;
+use tars_store_sqlite::Writer;
 
 /// Saved turns from earlier opens only. Bounding the query avoids duplicating
 /// turns in the in-memory suffix when a concurrent save commits them.

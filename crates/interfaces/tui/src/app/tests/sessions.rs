@@ -5,11 +5,9 @@ use crate::{
 };
 use causa::kernel::Context;
 use ratatui::{Terminal, backend::TestBackend};
-use tars_app::{
-    application::PreparedCreate,
-    definition::{CredentialRef, Provider, SessionDefinition},
-    format_timestamp_utc,
-};
+use tars_app::application::PreparedCreate;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
+use tars_kernel::time::format_timestamp_utc;
 
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();

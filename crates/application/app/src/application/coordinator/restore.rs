@@ -3,8 +3,8 @@ use super::fingerprint::{parse_error_from_outcome_json, parse_spawn_mcp_inherite
 use super::state::{OperationOutput, OperationRecord, OperationRuntime, SessionCoordinator};
 use super::types::CoordinatorError;
 use crate::application::saving;
-use crate::store::{StoreError, StoredOperationRow, Writer};
 use std::collections::{HashMap, HashSet};
+use tars_store_sqlite::{StoreError, StoredOperationRow, Writer};
 
 /// Resolve whether `agent_id` inherited workspace MCP trust along its persisted
 /// `spawn` parent chain, independent of `(created_at_ms, agent_id)` sort order.
@@ -278,9 +278,9 @@ impl SessionCoordinator {
 mod tests {
     use super::*;
     use crate::application::tests::support::definition;
-    use crate::store::{PreparedCommit, SavedSessionRecord, SessionStore};
     use causa::kernel::Context;
     use rusqlite::params;
+    use tars_store_sqlite::{PreparedCommit, SavedSessionRecord, SessionStore};
     use uuid::Uuid;
 
     #[test]
@@ -303,7 +303,7 @@ mod tests {
         writer
             .commit(&PreparedCommit::new(None, record).unwrap())
             .unwrap();
-        let conn = crate::store::schema::open_read_write(store.db_path()).unwrap();
+        let conn = tars_store_sqlite::schema::open_read_write(store.db_path()).unwrap();
         let add = |time: i64, depth: i64, input: &str| {
             conn.execute(
                 "INSERT INTO operations(operation_id,session_id,target_agent_id,parent_agent_id,

@@ -3,9 +3,9 @@ use causa::kernel::{BlockId, InvocationId, ToolResultStatus};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::time::SystemTime;
-use tars_app::permission::escape_untrusted_text;
-use tars_app::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
-use tars_app::usage::unix_millis;
+use tars_execution::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
+use tars_execution::usage::unix_millis;
+use tars_governance::escape_untrusted_text;
 
 pub(super) struct StreamEmitter {
     format: OutputFormat,
@@ -48,7 +48,7 @@ impl StreamEmitter {
         self.on_progress(event, &mut out, &mut err);
     }
 
-    pub(super) fn on_session_event_stdio(&mut self, event: &tars_app::events::SessionEvent) {
+    pub(super) fn on_session_event_stdio(&mut self, event: &tars_execution::events::SessionEvent) {
         let mut out = io::stdout().lock();
         let mut err = io::stderr().lock();
         self.on_session_event(event, &mut out, &mut err);
@@ -319,11 +319,11 @@ impl StreamEmitter {
 
     pub(super) fn on_session_event(
         &mut self,
-        event: &tars_app::events::SessionEvent,
+        event: &tars_execution::events::SessionEvent,
         out: &mut dyn Write,
         err: &mut dyn Write,
     ) {
-        use tars_app::events::{OperationStatus, SessionEvent};
+        use tars_execution::events::{OperationStatus, SessionEvent};
         match event {
             SessionEvent::AgentRegistered { agent_id, name, .. } => {
                 self.agent_names.insert(agent_id.clone(), name.clone());
@@ -435,8 +435,10 @@ fn format_tool_status_label(phase: ToolPhase, status: Option<&'static str>) -> S
     }
 }
 
-fn compaction_progress_json(progress: &tars_app::compact::CompactionProgress) -> serde_json::Value {
-    use tars_app::compact::CompactionProgress;
+fn compaction_progress_json(
+    progress: &tars_context::compact::CompactionProgress,
+) -> serde_json::Value {
+    use tars_context::compact::CompactionProgress;
     match progress {
         CompactionProgress::Started {
             trigger,
@@ -516,11 +518,11 @@ fn report_tool_rule_provenance(
 }
 
 pub(super) fn report_compaction_progress(
-    progress: &tars_app::compact::CompactionProgress,
+    progress: &tars_context::compact::CompactionProgress,
     err: &mut dyn Write,
     verbose: bool,
 ) {
-    use tars_app::compact::{CompactionAbandon, CompactionProgress};
+    use tars_context::compact::{CompactionAbandon, CompactionProgress};
     match progress {
         CompactionProgress::Trimmed {
             before_tokens,

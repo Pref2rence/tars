@@ -175,7 +175,9 @@ async fn save_failure_keeps_result_owner_and_original_retry_then_export_is_indep
 #[test]
 fn opened_notice_names_unavailable_mcp_servers_on_one_bounded_line() {
     use crate::app::jobs::opened_notice;
-    use tars_app::{McpServerStatus, McpSkippedTool, McpTransport};
+    use tars_extensions::mcp::McpServerStatus;
+    use tars_extensions::mcp::McpSkippedTool;
+    use tars_extensions::mcp::McpTransport;
 
     assert_eq!(
         opened_notice(&[], false, None),
@@ -455,7 +457,7 @@ async fn work_outcomes_surface_core_summary_and_compact_hint_without_entry_copy(
     use std::pin::Pin;
     use std::sync::Arc;
     use tars_app::application::{AssemblyError, WorkOutcome};
-    use tars_app::session::{WorkRef, WorkResult, WorkerFault};
+    use tars_execution::session::{WorkRef, WorkResult, WorkerFault};
 
     struct StopGateway(ModelStopReason);
     impl ModelGateway for StopGateway {
@@ -560,7 +562,7 @@ async fn bf04_bf08_turn_errors_render_prominently_and_new_vs_reopen_notices_diff
     // 2. Turn failure renders red ERR error lines in conversation without duplicating the full
     //    text in the bottom chrome while scrolled to the bottom; when scrolled up, the chrome
     //    shows a concise single-line red ERR hint (preserving MUTED for informational app notices).
-    let failed_work = tars_app::session::WorkRef {
+    let failed_work = tars_execution::session::WorkRef {
         conversation_id: session_id.clone().into(),
         turn_id: causa::kernel::TurnId::new("failed-turn"),
     };

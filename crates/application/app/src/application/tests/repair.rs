@@ -350,7 +350,7 @@ async fn repair_save_failure_retries_the_same_commit_and_retained_key_replay_win
         .unwrap()
         .set_fault_hook(None);
     session.retry_save().await.unwrap();
-    let record = crate::store::SessionStore::new(root.path().into())
+    let record = tars_store_sqlite::SessionStore::new(root.path().into())
         .read_saved(session.target().conversation_id().as_str())
         .unwrap()
         .unwrap();
@@ -395,7 +395,7 @@ async fn repair_busy_closing_and_lost_context_reject_without_manufacturing_mater
     assert!(matches!(
         session.plan_repair(RepairMode::RemoveUnpaired),
         Err(ApplicationError::Session(
-            crate::session::SessionError::Busy { .. }
+            tars_execution::session::SessionError::Busy { .. }
         ))
     ));
     assert!(session.inspect_repair(None).is_err());
@@ -453,7 +453,7 @@ async fn repair_busy_closing_and_lost_context_reject_without_manufacturing_mater
     assert!(matches!(
         session.inspect_repair(None),
         Err(ApplicationError::Session(
-            crate::session::SessionError::ContextUnavailable
+            tars_execution::session::SessionError::ContextUnavailable
         ))
     ));
     host.close(&session.target(), ClosePolicy::DiscardLocal)
@@ -568,7 +568,7 @@ async fn er01_thinking_safety_preserves_valid_sealed_cleans_only_orphaned_tail_a
 #[tokio::test]
 async fn er02_auto_repair_eligibility_handles_readonly_vs_side_effect_and_clears_observations() {
     use crate::application::AutoRepairEligibility;
-    use crate::definition::WorkspaceTool;
+    use tars_kernel::definition::WorkspaceTool;
 
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().join("workspace");
@@ -648,7 +648,7 @@ async fn er02_auto_repair_eligibility_handles_readonly_vs_side_effect_and_clears
         .unwrap();
     // Seed a file observation that must be cleared when side-effect auto-repair executes.
     let wt = wr_session.workspace_tools().unwrap();
-    let version = crate::workspace::FileVersion {
+    let version = tars_tools::workspace::FileVersion {
         dev: 1,
         ino: 1,
         size: 6,
@@ -714,7 +714,7 @@ async fn er02_auto_repair_eligibility_handles_readonly_vs_side_effect_and_clears
 #[test]
 fn er02_definition_allows_non_workspace_builtin_tools_for_original_adoption() {
     use crate::application::repair::definition_allows_builtin_tool;
-    use crate::definition::{CodeExecutionSettings, WorkspaceTool};
+    use tars_kernel::definition::{CodeExecutionSettings, WorkspaceTool};
 
     let mut def = definition();
     def.tools = vec![WorkspaceTool::ReadFile];

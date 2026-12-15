@@ -10,7 +10,7 @@ use super::validation::{
 use super::{ModelFetchStatus, ProviderWizardStep};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tars_app::config::{
+use tars_config::{
     CredentialsStore, DiscoveredModel, ModelLimits, ProfileUpsertInput, default_config_path,
     fetch_available_models, upsert_profile_in_config,
 };
@@ -391,7 +391,7 @@ impl App {
                 wizard.error.clear();
             }
             Err(err) => {
-                let escaped = tars_app::permission::escape_untrusted_text(&err);
+                let escaped = tars_governance::escape_untrusted_text(&err);
                 wizard.model_fetch_status = ModelFetchStatus::Failed(escaped);
                 wizard.model_cursor = 0;
             }
@@ -414,7 +414,7 @@ impl App {
                         .config
                         .definition(
                             Some(&saved.profile_name),
-                            tars_app::config::DefinitionOverrides {
+                            tars_config::DefinitionOverrides {
                                 code_execution_enabled: self.options.code_execution_enabled,
                                 ..Default::default()
                             },
@@ -511,7 +511,7 @@ impl App {
                 }
             }
             Err(err) => {
-                let escaped = tars_app::permission::escape_untrusted_text(&err);
+                let escaped = tars_governance::escape_untrusted_text(&err);
                 if let Some(Panel::Provider(wizard)) = self.panel.as_mut() {
                     wizard.saving = false;
                     wizard.error = escaped;

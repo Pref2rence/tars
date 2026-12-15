@@ -24,7 +24,7 @@ async fn finished_work_keeps_exact_replay_but_blocks_t2_until_save_and_preserves
     assert_eq!(session.submit(original.clone()).unwrap(), receipt);
     assert!(matches!(
         session.submit(request("t1")).unwrap_err().reason,
-        ApplicationError::Session(crate::session::SessionError::Conflict { .. })
+        ApplicationError::Session(tars_execution::session::SessionError::Conflict { .. })
     ));
     let t2 = request("t2");
     let rejected = session.submit(t2.clone()).unwrap_err();
@@ -219,7 +219,7 @@ async fn dropped_work_wait_does_not_cancel_and_original_request_replays() {
     assert!(matches!(
         session.edit(idle.version, vec![]),
         Err(ApplicationError::Session(
-            crate::session::SessionError::Busy { .. }
+            tars_execution::session::SessionError::Busy { .. }
         ))
     ));
     let waiter = {

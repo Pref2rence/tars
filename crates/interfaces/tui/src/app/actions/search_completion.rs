@@ -93,7 +93,7 @@ impl App {
             .as_ref()
             .filter(|popup| popup.query == prefix)
             .map_or(0, |popup| popup.selected);
-        let candidates = tars_app::workspace::search_workspace_paths(&ws_root, prefix, 32);
+        let candidates = tars_tools::workspace::search_workspace_paths(&ws_root, prefix, 32);
         let selected = if candidates.is_empty() {
             0
         } else {

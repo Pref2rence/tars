@@ -473,14 +473,14 @@ fn advance_or_submit_clarification(entry: &mut Entry) {
     }
     if let Some(clar) = entry.clarification_queue.pop_front() {
         let answers = clar.build_answers();
-        clar.respond(tars_app::permission::ClarificationDecision::Answered { answers });
+        clar.respond(tars_governance::ClarificationDecision::Answered { answers });
         entry.notice.clear();
     }
 }
 
 fn cancel_front_clarification(entry: &mut Entry) {
     if let Some(clar) = entry.clarification_queue.pop_front() {
-        clar.respond(tars_app::permission::ClarificationDecision::Cancelled {
+        clar.respond(tars_governance::ClarificationDecision::Cancelled {
             reason: Some("cancelled by user".into()),
         });
         entry.notice = "Clarification cancelled".into();
@@ -560,7 +560,7 @@ impl App {
                     all_images = false;
                     break;
                 };
-                match tars_app::media::prepare_image_from_path(&resolved) {
+                match tars_context::media::prepare_image_from_path(&resolved) {
                     Ok(image) => prepared.push(image),
                     Err(_) => {
                         all_images = false;
@@ -574,7 +574,7 @@ impl App {
                         "Wait for the current session operation before attaching images".into();
                     return;
                 }
-                let max = tars_app::media::MAX_IMAGES_PER_MESSAGE;
+                let max = tars_context::media::MAX_IMAGES_PER_MESSAGE;
                 if entry.pending_images.len() + prepared.len() > max {
                     entry.notice = format!(
                         "Cannot attach {} image(s): exceeds max {max} per message ({} pending)",
@@ -587,7 +587,7 @@ impl App {
                 let summary = if added == 1 {
                     let img = &prepared[0];
                     let name = img.name.as_deref().unwrap_or("image");
-                    let escaped_name = tars_app::permission::escape_untrusted_text(name);
+                    let escaped_name = tars_governance::escape_untrusted_text(name);
                     let size = crate::input::image::format_human_size(img.size_bytes);
                     format!("{escaped_name} ({}, {size})", img.media_type)
                 } else {
@@ -650,16 +650,14 @@ fn approval_max_scroll(entry: &Entry) -> usize {
         return 0;
     };
     let lines = match &request.subject {
-        tars_app::permission::ApprovalSubject::FileWrite { diff, .. } => {
-            tars_app::permission::escape_untrusted_text(diff)
-                .lines()
-                .count()
+        tars_governance::ApprovalSubject::FileWrite { diff, .. } => {
+            tars_governance::escape_untrusted_text(diff).lines().count()
         }
-        tars_app::permission::ApprovalSubject::Command { .. } => {
-            tars_app::permission::command_body(&request.subject).map_or(0, |lines| lines.len())
+        tars_governance::ApprovalSubject::Command { .. } => {
+            tars_governance::command_body(&request.subject).map_or(0, |lines| lines.len())
         }
-        tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
-            tars_app::permission::escape_untrusted_text(arguments)
+        tars_governance::ApprovalSubject::McpCall { arguments, .. } => {
+            tars_governance::escape_untrusted_text(arguments)
                 .lines()
                 .count()
         }

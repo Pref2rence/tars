@@ -226,13 +226,13 @@ impl App {
                                 .unwrap_or(agent_id.as_str());
                             entry.notice = format!(
                                 "Child agent {} is running; materials will load when idle",
-                                tars_app::permission::escape_untrusted_text(label)
+                                tars_governance::escape_untrusted_text(label)
                             );
                         }
                         Err(AgentMaterialsError::Failed(error)) => {
                             entry.notice = format!(
                                 "Agent materials unavailable: {}",
-                                tars_app::permission::escape_untrusted_text(&error)
+                                tars_governance::escape_untrusted_text(&error)
                             );
                         }
                     }
@@ -402,18 +402,14 @@ impl App {
                     entry.notice = match result {
                         Ok((path, 0)) => format!(
                             "Exported Markdown: {}",
-                            tars_app::permission::escape_untrusted_text(
-                                &path.display().to_string()
-                            )
+                            tars_governance::escape_untrusted_text(&path.display().to_string())
                         ),
                         Ok((path, unreadable)) => format!(
                             "Exported Markdown: {} ({unreadable} unreadable history record(s))",
-                            tars_app::permission::escape_untrusted_text(
-                                &path.display().to_string()
-                            )
+                            tars_governance::escape_untrusted_text(&path.display().to_string())
                         ),
                         Err(error) => {
-                            let escaped = tars_app::permission::escape_untrusted_text(&error);
+                            let escaped = tars_governance::escape_untrusted_text(&error);
                             if error
                                 == "Wait for the current turn to finish before exporting Markdown"
                             {

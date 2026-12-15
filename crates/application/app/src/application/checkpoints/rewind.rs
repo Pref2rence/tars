@@ -10,11 +10,11 @@ use super::capture::{
 };
 use super::git_diff::{MAX_UNTRACKED_FILE_BYTES, git_worktree_diff, synthesize_checkpoint_diff};
 use super::history::Prefix;
-use crate::session::SessionError;
-use crate::workspace::{FileVersion, Workspace, WorkspaceError};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
+use tars_execution::session::SessionError;
+use tars_tools::workspace::{FileVersion, Workspace, WorkspaceError};
 
 fn rewind_point(cp: CheckpointRecord, conversation_block_reason: Option<String>) -> RewindPoint {
     let mut files_changed: Vec<_> = cp.files.into_iter().map(|file| file.rel_path).collect();
@@ -574,7 +574,7 @@ impl ManagedSession {
 #[cfg(unix)]
 fn apply_file_rewind(
     workspace_root: &Path,
-    workspace_tools: Option<&crate::tools::WorkspaceTools>,
+    workspace_tools: Option<&tars_tools::WorkspaceTools>,
     collapsed: &BTreeMap<String, CollapsedFilePlan>,
     force: bool,
     max_read_bytes: usize,
@@ -642,14 +642,14 @@ fn apply_file_rewind(
                 Ok::<(), ()>(())
             })
             .map_err(|err| match err {
-                crate::workspace::AtomicWriteError::TargetChanged
-                | crate::workspace::AtomicWriteError::AlreadyExists => {
+                tars_tools::workspace::AtomicWriteError::TargetChanged
+                | tars_tools::workspace::AtomicWriteError::AlreadyExists => {
                     ApplicationError::RewindConflict(vec![rel_path.clone()])
                 }
-                crate::workspace::AtomicWriteError::Workspace(ws_err) => {
+                tars_tools::workspace::AtomicWriteError::Workspace(ws_err) => {
                     ApplicationError::Workspace(Arc::new(ws_err))
                 }
-                crate::workspace::AtomicWriteError::CancelledOrTimedOut(()) => {
+                tars_tools::workspace::AtomicWriteError::CancelledOrTimedOut(()) => {
                     ApplicationError::RewindBlocked("file rewind cancelled".to_owned())
                 }
             })?;
@@ -673,7 +673,7 @@ fn apply_file_rewind(
 #[cfg(not(unix))]
 fn apply_file_rewind(
     _workspace_root: &Path,
-    _workspace_tools: Option<&crate::tools::WorkspaceTools>,
+    _workspace_tools: Option<&tars_tools::WorkspaceTools>,
     _collapsed: &BTreeMap<String, CollapsedFilePlan>,
     _force: bool,
     _max_read_bytes: usize,

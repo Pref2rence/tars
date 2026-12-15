@@ -9,14 +9,14 @@ use std::process::ExitCode;
 use tars_app::application::{
     ApplicationError, ClosePolicy, PreparedCreate, SessionHost, WorkOutcome,
 };
-use tars_app::definition::SessionDefinition;
-use tars_app::external_tools::ExternalTools;
-use tars_app::session::{ModelFailure, WorkResult};
+use tars_execution::session::{ModelFailure, WorkResult};
+use tars_kernel::definition::SessionDefinition;
+use tars_tools::external_tools::ExternalTools;
 
 pub(super) struct TransientRunRequest {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
-    pub model_profiles: std::collections::BTreeMap<String, tars_app::agents::ModelProfile>,
+    pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     pub coordinator: tars_app::application::CoordinatorConfig,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -260,7 +260,9 @@ pub(super) fn format_terminal_output(
                 obj.insert("type".to_owned(), serde_json::json!("result"));
                 obj.insert(
                     "ts_ms".to_owned(),
-                    serde_json::json!(tars_app::usage::unix_millis(std::time::SystemTime::now())),
+                    serde_json::json!(tars_execution::usage::unix_millis(
+                        std::time::SystemTime::now()
+                    )),
                 );
             }
             format!("{json_value}\n")
@@ -346,7 +348,7 @@ pub(super) fn application_error_message(error: &ApplicationError) -> String {
             let outcome = WorkOutcome::from_assembly_error(asm_error);
             let mut message = format_cli_error(&outcome);
             if let Some(detail) = &outcome.detail {
-                let escaped = tars_app::permission::escape_untrusted_text(detail);
+                let escaped = tars_governance::escape_untrusted_text(detail);
                 message.push_str(&format!(" ({escaped})"));
             }
             message
@@ -358,7 +360,7 @@ pub(super) fn application_error_message(error: &ApplicationError) -> String {
 /// Prints the raw error detail associated with a failed work outcome.
 pub(super) fn report_detail(detail: Option<&str>) {
     if let Some(detail) = detail {
-        let escaped = tars_app::permission::escape_untrusted_text(detail);
+        let escaped = tars_governance::escape_untrusted_text(detail);
         let _ = writeln!(io::stderr().lock(), "TARS: detail: {escaped}");
     }
 }
@@ -393,7 +395,7 @@ pub(super) fn early_failure_with_format(format: OutputFormat, error: &str) -> Ex
                 "{}\n",
                 serde_json::json!({
                     "type": "result",
-                    "ts_ms": tars_app::usage::unix_millis(std::time::SystemTime::now()),
+                    "ts_ms": tars_execution::usage::unix_millis(std::time::SystemTime::now()),
                     "status": "not_started",
                     "text": "",
                     "conversation_id": null,

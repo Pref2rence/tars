@@ -1,6 +1,6 @@
 use super::support::*;
-use crate::definition::ChildNarrowingRequest;
-use crate::events::{AgentInteraction, OnParentComplete, OperationStatus, SessionEvent};
+use tars_execution::events::{AgentInteraction, OnParentComplete, OperationStatus, SessionEvent};
+use tars_kernel::definition::ChildNarrowingRequest;
 
 fn fail_at(stage_to_fail: CommitStage) -> FaultHook {
     Arc::new(move |stage| {

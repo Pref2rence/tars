@@ -1,10 +1,10 @@
 //! Workspace root, workspace tools, sandbox backend, and external ripgrep diagnostics.
 
 use super::types::{DoctorInput, DoctorItem, DoctorStatus, effective_workspace_root, push_item};
-use crate::definition::{SessionDefinition, WorkspaceTool};
-use crate::external_tools::{ExternalTools, ToolSource};
-use crate::sandbox::{BackendId, SandboxStatus};
 use std::fs;
+use tars_kernel::definition::{SessionDefinition, WorkspaceTool};
+use tars_sandbox::{BackendId, SandboxStatus};
+use tars_tools::external_tools::{ExternalTools, ToolSource};
 
 pub(super) fn check_workspace_and_tools(
     input: &DoctorInput<'_>,

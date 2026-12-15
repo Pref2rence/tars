@@ -62,7 +62,7 @@ impl App {
                             Some(trimmed.to_string())
                         };
                         if let Some(req) = entry.approval_queue.pop_front() {
-                            req.respond(tars_app::permission::ApprovalDecision::Deny {
+                            req.respond(tars_governance::ApprovalDecision::Deny {
                                 reason: reason_opt,
                             });
                             entry.approval_scroll = 0;
@@ -95,7 +95,7 @@ impl App {
 
             let (is_command, has_command_rules, can_save_workspace_rule) =
                 match entry.approval_queue.front().map(|req| &req.subject) {
-                    Some(tars_app::permission::ApprovalSubject::Command {
+                    Some(tars_governance::ApprovalSubject::Command {
                         suggested_prefixes,
                         can_save_workspace_rule,
                         ..
@@ -113,7 +113,7 @@ impl App {
             match key.code {
                 KeyCode::Enter | KeyCode::Char('y' | 'Y') if no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_app::permission::ApprovalDecision::Allow);
+                        req.respond(tars_governance::ApprovalDecision::Allow);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -121,7 +121,7 @@ impl App {
                 }
                 KeyCode::Char('1') if is_command && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_app::permission::ApprovalDecision::Allow);
+                        req.respond(tars_governance::ApprovalDecision::Allow);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -129,7 +129,7 @@ impl App {
                 }
                 KeyCode::Char('s' | 'S' | '2') if has_command_rules && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_app::permission::ApprovalDecision::AllowForSession);
+                        req.respond(tars_governance::ApprovalDecision::AllowForSession);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -137,7 +137,7 @@ impl App {
                 }
                 KeyCode::Char('w' | 'W' | '3') if can_save_workspace_rule && no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_app::permission::ApprovalDecision::AllowInWorkspace);
+                        req.respond(tars_governance::ApprovalDecision::AllowInWorkspace);
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();
@@ -145,7 +145,7 @@ impl App {
                 }
                 KeyCode::Char('n') if no_ctrl_alt => {
                     if let Some(req) = entry.approval_queue.pop_front() {
-                        req.respond(tars_app::permission::ApprovalDecision::Deny { reason: None });
+                        req.respond(tars_governance::ApprovalDecision::Deny { reason: None });
                         entry.approval_scroll = 0;
                     }
                     self.update_approval_guard();

@@ -2,8 +2,8 @@ use super::super::configuration::CliError;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use tars_app::definition::{McpApproval, McpServerConfig};
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
+use tars_kernel::definition::{McpApproval, McpServerConfig};
 
 pub(in crate::cli) const HELP: &str = "Manage and test MCP servers in mcp.json
 

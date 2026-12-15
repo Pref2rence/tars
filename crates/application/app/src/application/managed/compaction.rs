@@ -4,11 +4,11 @@ use super::super::repair;
 use super::super::saving;
 use super::super::types::*;
 use super::ManagedSession;
-use crate::compact::{CompactionOutcome, CompactionRuntime, HistoryRecordEntry};
-use crate::session::WorkRef;
-use crate::usage::{SessionUsage, WorkUsage};
 use causa::kernel::{CallControl, CancellationToken, ContextBlock};
 use std::sync::Arc;
+use tars_context::compact::{CompactionOutcome, CompactionRuntime, HistoryRecordEntry};
+use tars_execution::session::WorkRef;
+use tars_execution::usage::{SessionUsage, WorkUsage};
 
 impl ManagedSession {
     /// Current effective `reasoning_effort` for this session.
@@ -36,7 +36,7 @@ impl ManagedSession {
             .entry
             .effective_definition(&state)
             .and_then(|def| def.enabled_reasoning_efforts);
-        crate::definition::canonical_reasoning_efforts(restricted.as_deref())
+        tars_kernel::definition::canonical_reasoning_efforts(restricted.as_deref())
     }
 
     /// Configured subset of thinking/reasoning effort levels for the active model,
@@ -54,8 +54,8 @@ impl ManagedSession {
     /// `SessionDefinition.reasoning_effort`. Passing `Some(value)` trims and
     /// validates `value` (including checking the active model's enabled effort
     /// list when restricted), rejecting invalid input with
-    /// [`crate::definition::DefinitionError::InvalidReasoningEffort`] or
-    /// [`crate::definition::DefinitionError::UnsupportedReasoningEffort`].
+    /// [`tars_kernel::definition::DefinitionError::InvalidReasoningEffort`] or
+    /// [`tars_kernel::definition::DefinitionError::UnsupportedReasoningEffort`].
     /// When the effective effort changes on an idle persistent session, a save is initiated.
     pub fn set_reasoning_effort(
         &self,
@@ -78,7 +78,7 @@ impl ManagedSession {
             .effective_definition(&state)
             .ok_or(ApplicationError::InstanceGone)?;
         let normalized_input = match effort {
-            Some(raw) => Some(crate::definition::validate_effort_for_model(
+            Some(raw) => Some(tars_kernel::definition::validate_effort_for_model(
                 &raw,
                 effective_def.enabled_reasoning_efforts.as_deref(),
             )?),
@@ -133,10 +133,11 @@ impl ManagedSession {
 
     /// Replace the running trigger percentage; the supported range is 10..=95.
     pub fn set_compact_threshold(&self, threshold: u8) -> Result<(), ApplicationError> {
-        if !(crate::definition::MIN_COMPACT_THRESHOLD..=crate::definition::MAX_COMPACT_THRESHOLD)
+        if !(tars_kernel::definition::MIN_COMPACT_THRESHOLD
+            ..=tars_kernel::definition::MAX_COMPACT_THRESHOLD)
             .contains(&threshold)
         {
-            return Err(crate::definition::DefinitionError::InvalidCompactThreshold.into());
+            return Err(tars_kernel::definition::DefinitionError::InvalidCompactThreshold.into());
         }
         self.update_compaction_settings(|runtime| {
             if runtime.settings().1 == threshold {
@@ -201,7 +202,7 @@ impl ManagedSession {
                 let bytes = unit
                     .with_context(|context| {
                         self.entry.cloned_snapshot();
-                        crate::compact::estimate::context_bytes(context)
+                        tars_context::compact::estimate::context_bytes(context)
                     })
                     .ok()?;
                 let (auto_compact, compact_threshold) = runtime.settings();
@@ -220,7 +221,9 @@ impl ManagedSession {
     /// Returns [`ApplicationError::Closed`] after close, [`ApplicationError::Closing`]
     /// while closing, [`ApplicationError::InstanceGone`] if the engine is absent, and
     /// `ApplicationError::Session(SessionError::Busy { .. })` while a turn is active.
-    pub fn context_breakdown(&self) -> Result<crate::compact::ContextBreakdown, ApplicationError> {
+    pub fn context_breakdown(
+        &self,
+    ) -> Result<tars_context::compact::ContextBreakdown, ApplicationError> {
         let state = self.entry.lock();
         match state.lifecycle {
             Lifecycle::Closed => return Err(ApplicationError::Closed),
@@ -271,7 +274,7 @@ impl ManagedSession {
                     };
                 let breakdown = unit.with_context(|context| {
                     self.entry.cloned_snapshot();
-                    crate::compact::estimate_context_breakdown(
+                    tars_context::compact::estimate_context_breakdown(
                         context,
                         upstream_prompt_tokens,
                         context_window,
@@ -321,7 +324,7 @@ impl ManagedSession {
     pub fn read_history_record(
         &self,
         record_id: &str,
-    ) -> Result<crate::compact::HistoryRecord, ApplicationError> {
+    ) -> Result<tars_context::compact::HistoryRecord, ApplicationError> {
         let (history, cached) = {
             let _state = self.entry.lock();
             let runtime = self
@@ -339,15 +342,15 @@ impl ManagedSession {
             return Ok((*record).clone());
         }
         history.read_record(record_id).map_err(|error| {
-            ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
-                error,
-            )))
+            ApplicationError::Store(Arc::new(
+                tars_store_sqlite::history::context_error_to_store(error),
+            ))
         })
     }
 
     /// Artifact store backed by this session's rewrite records and `.artifacts/` directory.
     #[cfg(test)]
-    pub(crate) fn artifacts(&self) -> Option<crate::compact::HistoryArtifacts> {
+    pub(crate) fn artifacts(&self) -> Option<tars_context::compact::HistoryArtifacts> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| {
@@ -379,14 +382,14 @@ impl ManagedSession {
         let bytes = history
             .read_spilled_artifact(&artifact_id, None)
             .map_err(|error| {
-                ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
-                    error,
-                )))
+                ApplicationError::Store(Arc::new(
+                    tars_store_sqlite::history::context_error_to_store(error),
+                ))
             })?;
         String::from_utf8(bytes).map_err(|_| {
-            ApplicationError::Store(Arc::new(crate::store::StoreError::InvalidHistory(format!(
-                "artifact {id} is not valid UTF-8 text"
-            ))))
+            ApplicationError::Store(Arc::new(tars_store_sqlite::StoreError::InvalidHistory(
+                format!("artifact {id} is not valid UTF-8 text"),
+            )))
         })
     }
 
@@ -408,14 +411,14 @@ impl ManagedSession {
                 .ok_or(ApplicationError::CompactionUnavailable)?
         };
         let bytes = artifacts.read_blocking(id, None).map_err(|error| {
-            ApplicationError::Store(Arc::new(crate::store::history::context_error_to_store(
-                error,
-            )))
+            ApplicationError::Store(Arc::new(
+                tars_store_sqlite::history::context_error_to_store(error),
+            ))
         })?;
         String::from_utf8(bytes).map_err(|_| {
-            ApplicationError::Store(Arc::new(crate::store::StoreError::InvalidHistory(format!(
-                "artifact {id} is not valid UTF-8 text"
-            ))))
+            ApplicationError::Store(Arc::new(tars_store_sqlite::StoreError::InvalidHistory(
+                format!("artifact {id} is not valid UTF-8 text"),
+            )))
         })
     }
 
@@ -433,7 +436,7 @@ impl ManagedSession {
     }
 
     /// History rewrite records written by this session in this process.
-    pub fn written_history_records(&self) -> Vec<Arc<crate::compact::HistoryRecord>> {
+    pub fn written_history_records(&self) -> Vec<Arc<tars_context::compact::HistoryRecord>> {
         let _state = self.entry.lock();
         self.entry
             .with_root_unit(|unit| {
@@ -487,7 +490,7 @@ impl ManagedSession {
     pub fn expanded_conversation(
         &self,
         last_n: Option<usize>,
-    ) -> Result<crate::compact::ExpandedConversation, ApplicationError> {
+    ) -> Result<tars_context::compact::ExpandedConversation, ApplicationError> {
         let snapshot = self.read_materials()?;
         let history = {
             let _state = self.entry.lock();
@@ -516,7 +519,7 @@ impl ManagedSession {
         &self,
         agent_id: &str,
         last_n: Option<usize>,
-    ) -> Result<crate::compact::ExpandedConversation, ApplicationError> {
+    ) -> Result<tars_context::compact::ExpandedConversation, ApplicationError> {
         if agent_id == self.entry.target.conversation_id.as_str() {
             let session = self.clone();
             return saving::io_semaphore(&self.entry.io, move || {
@@ -657,7 +660,7 @@ impl ManagedSession {
             estimate_after = after;
             Some(entry)
         });
-        let brief = crate::compact::segment::chain_briefs(candidate.blocks())
+        let brief = tars_context::compact::segment::chain_briefs(candidate.blocks())
             .last()
             .map(|block| block.id())
             .expect("a committed summary leaves a brief in the chain");
@@ -749,8 +752,8 @@ fn expand_snapshot_with_history(
     history: &[HistoryRecordEntry],
     last_n: Option<usize>,
     history_store: Option<&dyn tars_context::ports::HistoryArchiveRepository>,
-) -> crate::compact::ExpandedConversation {
-    crate::compact::expand_conversation(blocks, history, last_n, |id| match history_store {
+) -> tars_context::compact::ExpandedConversation {
+    tars_context::compact::expand_conversation(blocks, history, last_n, |id| match history_store {
         Some(store) => store.read_record(id),
         None => Err(tars_context::ports::ContextStoreError::InvalidHistory(
             "this session keeps no history records".into(),

@@ -1,15 +1,15 @@
 use super::super::CoordinatorConfig;
 use super::errors::ApplicationError;
-use crate::agents::{AgentDiscovery, AgentRegistry, ModelProfile, WorkspaceAgentsReport};
-use crate::definition::SessionDefinition;
-use crate::prelude::{
+use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock, ToolChange};
+use std::sync::Arc;
+use tars_catalog::agents::{AgentDiscovery, AgentRegistry, ModelProfile, WorkspaceAgentsReport};
+use tars_context::prelude::{
     PreludeBudgetConfig, PreludeDiagnostic, PreludeError, PreludeRuntimeState,
     build_initial_prelude_with_registries, discover_skills_for_prelude, has_prelude,
 };
-use crate::session::{ConversationId, WorkRef};
-use crate::store::StoreError;
-use causa::kernel::{BlockContent, BlockId, BlockMeta, Context, ContextBlock, ToolChange};
-use std::sync::Arc;
+use tars_execution::session::{ConversationId, WorkRef};
+use tars_kernel::definition::SessionDefinition;
+use tars_store_sqlite::StoreError;
 
 /// Opaque address of one instance on one host; a reopened conversation differs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -34,7 +34,7 @@ pub struct PreparedCreate {
     pub(in crate::application) context: Context,
     pub(in crate::application) persistent: bool,
     pub(in crate::application) prelude_diagnostics: Vec<PreludeDiagnostic>,
-    pub(in crate::application) skill_registry: Option<crate::skills::SkillRegistry>,
+    pub(in crate::application) skill_registry: Option<tars_catalog::skills::SkillRegistry>,
     pub(in crate::application) media_blobs: Vec<(String, Vec<u8>)>,
 }
 impl PreparedCreate {
@@ -126,7 +126,7 @@ impl PreparedCreate {
         context: Context,
         persistent: bool,
         prelude_diagnostics: Vec<PreludeDiagnostic>,
-        skill_registry: Option<crate::skills::SkillRegistry>,
+        skill_registry: Option<tars_catalog::skills::SkillRegistry>,
     ) -> Self {
         Self {
             conversation_id: uuid::Uuid::now_v7().to_string().into(),
@@ -144,10 +144,10 @@ impl PreparedCreate {
     pub fn with_media_blobs(
         mut self,
         blobs: &std::collections::BTreeMap<String, Vec<u8>>,
-    ) -> Result<Self, crate::media::MediaError> {
+    ) -> Result<Self, tars_context::media::MediaError> {
         let mut verified = Vec::with_capacity(blobs.len());
         for (reference, bytes) in blobs {
-            crate::media::verify_managed_blob(reference, bytes)?;
+            tars_context::media::verify_managed_blob(reference, bytes)?;
             verified.push((reference.clone(), bytes.clone()));
         }
         self.media_blobs = verified;
@@ -178,7 +178,7 @@ pub(crate) fn prelude_budget_config(
         .tools
         .iter()
         .map(|&kind| {
-            crate::tools::workspace_tool_definition(
+            tars_tools::workspace_tool_definition(
                 kind,
                 &definition.tool_limits,
                 &write_limits,
@@ -188,19 +188,19 @@ pub(crate) fn prelude_budget_config(
         .collect();
     if definition
         .tools
-        .contains(&crate::definition::WorkspaceTool::RunCommand)
+        .contains(&tars_kernel::definition::WorkspaceTool::RunCommand)
     {
-        tools.push(crate::tools::read_command_output_tool_definition());
-        tools.push(crate::tools::stop_command_tool_definition());
+        tools.push(tars_tools::read_command_output_tool_definition());
+        tools.push(tars_tools::stop_command_tool_definition());
     }
     if persistent {
-        tools.push(crate::compact::recall::recall_tool_definition());
+        tools.push(tars_context::compact::recall::recall_tool_definition());
     }
     if include_load_skill {
-        tools.push(crate::skills::load_skill_tool_definition());
+        tools.push(tars_catalog::skills::load_skill_tool_definition());
     }
     if definition.prelude.agents_enabled {
-        tools.extend(crate::collaboration::collaboration_tool_definitions());
+        tools.extend(tars_execution::collaboration::collaboration_tool_definitions());
     }
     let folded_tool_declaration_estimate = if tools.is_empty() {
         0
@@ -213,7 +213,7 @@ pub(crate) fn prelude_budget_config(
         let bytes = serde_json::to_vec(&block)
             .map(|v| u64::try_from(v.len()).unwrap_or(u64::MAX))
             .unwrap_or(u64::MAX);
-        crate::compact::estimate::estimate_bytes(bytes)
+        tars_context::compact::estimate::estimate_bytes(bytes)
     };
     PreludeBudgetConfig {
         context_window: definition.context_window,
@@ -302,7 +302,7 @@ pub struct MaterialSnapshot {
     /// Current idle materials.
     pub context: Context,
     /// Rewrite record index matching this Context, in creation order.
-    pub history: Vec<crate::compact::HistoryRecordEntry>,
+    pub history: Vec<tars_context::compact::HistoryRecordEntry>,
 }
 
 impl MaterialSnapshot {
@@ -355,7 +355,7 @@ pub enum SaveStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceRulesReport {
     /// Untrusted `allow` rules currently ignored until the user trusts the file.
-    pub allow_rules: Vec<crate::permission::CommandRule>,
+    pub allow_rules: Vec<tars_governance::CommandRule>,
     /// Path to `<canonical_workspace_root>/.tars/permissions.toml`, when a workspace is configured.
     pub file_path: Option<std::path::PathBuf>,
     /// Previously trusted file text from the Store when the workspace file changed.
@@ -392,7 +392,7 @@ pub struct OpenReport {
     /// Trust and activation status of workspace `.tars/agents/*.md` presets.
     pub workspace_agents: WorkspaceAgentsReport,
     /// Trust and activation status of workspace `.tars/mcp.json`.
-    pub workspace_mcp: crate::mcp::WorkspaceMcpReport,
+    pub workspace_mcp: tars_extensions::mcp::WorkspaceMcpReport,
 }
 
 /// Running compaction settings for one open session.

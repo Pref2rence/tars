@@ -7,7 +7,7 @@ use tars_app::application::ClosePolicy;
 pub(crate) struct ModelChoice {
     pub(crate) profile_name: String,
     pub(crate) model_id: String,
-    pub(crate) provider: tars_app::definition::Provider,
+    pub(crate) provider: tars_kernel::definition::Provider,
     pub(crate) is_default_in_profile: bool,
 }
 
@@ -47,7 +47,7 @@ pub(crate) enum Panel {
 
 /// The `/status` line for the probed command sandbox, with its own vocabulary
 /// and no UI reinterpretation.
-pub(super) fn command_status_line(status: &tars_app::sandbox::SandboxStatus) -> String {
+pub(super) fn command_status_line(status: &tars_sandbox::SandboxStatus) -> String {
     format!("Commands: {status}")
 }
 
@@ -167,7 +167,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 pub(crate) enum SlashCommandKind {
     Builtin(usize),
     Custom {
-        scope: tars_app::commands::CommandScope,
+        scope: tars_catalog::commands::CommandScope,
         body: String,
     },
     Skill {
@@ -374,7 +374,7 @@ impl App {
         let workspace_trusted = workspace_root
             .as_deref()
             .is_some_and(|ws| self.is_workspace_trusted_cached(ws));
-        self.custom_commands = tars_app::commands::CommandDiscovery::discover(
+        self.custom_commands = tars_catalog::commands::CommandDiscovery::discover(
             config_dir.as_deref(),
             workspace_root.as_deref(),
             workspace_trusted,

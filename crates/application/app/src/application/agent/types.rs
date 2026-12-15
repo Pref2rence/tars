@@ -3,11 +3,11 @@
 use super::super::{
     OriginalBatchPreview, RepairDiagnosis, RepairMode, RepairSummary, SessionTarget,
 };
-use crate::compact::HistoryRecordEntry;
-use crate::definition::SessionDefinition;
-use crate::events::AgentInteraction;
-use crate::usage::SessionUsage;
 use causa::kernel::Context;
+use tars_context::compact::HistoryRecordEntry;
+use tars_execution::events::AgentInteraction;
+use tars_execution::usage::SessionUsage;
+use tars_kernel::definition::SessionDefinition;
 
 /// Frozen identity and effective execution definition of one agent inside a session.
 #[derive(Clone, Debug, PartialEq)]

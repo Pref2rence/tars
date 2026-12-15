@@ -18,11 +18,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
-use tars_app::agents::ModelProfile;
 use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use tars_app::events::OperationStatus;
-use tars_app::session::{SubmitRequest, WorkState};
+use tars_catalog::agents::ModelProfile;
+use tars_execution::events::OperationStatus;
+use tars_execution::session::{SubmitRequest, WorkState};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
 
 const PROTOCOLS: [(&str, Provider); 3] = [
     ("openai-chat", Provider::OpenAiChat),
@@ -731,7 +731,7 @@ async fn test_p3_three_protocol_background_mid_turn_injection_pagination_and_can
         // 2. Verify `read_agent` UTF-8 safe pagination reassembles exact original string across multiple pages
         // and that Round 3's outbound wire request contains the paginated `read_agent` output returned from Round 2!
         let bg_id = bg_op_id.lock().unwrap().clone().unwrap();
-        let expected_first_page = tars_app::events::slice_utf8_page(&utf8_payload, 0, 17);
+        let expected_first_page = tars_execution::events::slice_utf8_page(&utf8_payload, 0, 17);
         assert!(expected_first_page.has_more, "{proto_name}");
         assert!(
             expected_first_page.content.len() <= 17 && !expected_first_page.content.is_empty(),
@@ -887,7 +887,7 @@ fn extract_json_field_from_req(req: &Value, field: &str) -> Option<String> {
 async fn store_backed_credentials_work_for_root_and_child_agents_and_update_runtime_config_preserves_open_sessions()
  {
     use tars_app::application::{ApplicationError, AssemblyError, CredentialUnavailableReason};
-    use tars_app::config::CredentialsStore;
+    use tars_config::CredentialsStore;
 
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");

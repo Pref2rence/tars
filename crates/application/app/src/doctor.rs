@@ -20,9 +20,9 @@ mod tests;
 #[allow(unused_imports)]
 use self::runtime::command_exists_without_spawning;
 #[cfg(test)]
-use crate::external_tools::ExternalTools;
-#[cfg(test)]
 use std::{fs, path::Path, path::PathBuf};
+#[cfg(test)]
+use tars_tools::external_tools::ExternalTools;
 
 pub use self::types::{DoctorInput, DoctorItem, DoctorReport, DoctorStatus};
 
@@ -31,7 +31,7 @@ use self::extensions::check_permissions_mcp_prelude;
 use self::runtime::check_runtime;
 use self::storage::check_storage;
 use self::workspace::{check_external_tools, check_sandbox, check_workspace_and_tools};
-use crate::sandbox::{Sandbox, SandboxStatus};
+use tars_sandbox::{Sandbox, SandboxStatus};
 
 /// Run read-only, zero-network diagnostics across runtime, configuration,
 /// credentials, storage, workspace tools, sandbox, external tools, permissions,

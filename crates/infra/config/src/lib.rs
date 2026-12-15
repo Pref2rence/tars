@@ -19,6 +19,7 @@ mod onboarding;
 pub mod paths;
 mod providers;
 pub mod rules_file;
+pub mod tool_source;
 
 pub use credentials::{
     CredentialsError, CredentialsFileStatus, CredentialsStore, MAX_CREDENTIALS_FILE_BYTES,
@@ -49,3 +50,9 @@ pub use providers::{
     upsert_profile_in_config,
 };
 pub use tars_kernel::definition::{ModelLimits, ModelProfile};
+pub use tool_source::{ToolSource, ToolSourceError};
+
+#[cfg(test)]
+mod rules_file_tests;
+#[cfg(test)]
+mod tests;

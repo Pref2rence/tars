@@ -4,7 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use tars_app::session::*;
+use tars_execution::session::*;
 use tokio::sync::{Notify, Semaphore};
 
 #[test]

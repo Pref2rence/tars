@@ -1,9 +1,9 @@
 //! Opt-in isolated measurements; no network or model invocation is performed.
 use super::{RepairMode, inspect};
 use crate::application::{ClosePolicy, PreparedCreate, SaveStatus, SessionHost, text_input};
-use crate::definition::{CredentialRef, Provider, SessionDefinition};
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
 use std::{sync::atomic::Ordering, time::Instant};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 
 fn elapsed(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0

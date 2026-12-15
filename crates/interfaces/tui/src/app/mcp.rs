@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tars_app::config::ConfiguredMcpServerEntry;
-use tars_app::definition::{McpApproval, McpServerConfig};
-use tars_app::{McpServerStatus, McpTransport, WorkspaceMcpReport};
+use tars_config::ConfiguredMcpServerEntry;
+use tars_extensions::mcp::McpServerStatus;
+use tars_extensions::mcp::McpTransport;
+use tars_extensions::mcp::WorkspaceMcpReport;
+use tars_kernel::definition::{McpApproval, McpServerConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpAddField {
@@ -367,7 +369,7 @@ impl McpPanelState {
 
 pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
     let mut lines = Vec::new();
-    let esc_id = tars_app::permission::escape_untrusted_text(&row.id);
+    let esc_id = tars_governance::escape_untrusted_text(&row.id);
     lines.push(McpDetailLine {
         kind: McpDetailLineKind::Heading,
         text: format!(
@@ -386,7 +388,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
 
     if let Some(cfg) = &row.config {
         if let Some(cmd) = &cfg.command {
-            let cmd_esc = tars_app::permission::escape_untrusted_text(cmd);
+            let cmd_esc = tars_governance::escape_untrusted_text(cmd);
             lines.push(McpDetailLine {
                 kind: McpDetailLineKind::Normal,
                 text: format!("Command: {cmd_esc}"),
@@ -395,7 +397,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 let args: Vec<String> = cfg
                     .args
                     .iter()
-                    .map(|a| tars_app::permission::escape_untrusted_text(a))
+                    .map(|a| tars_governance::escape_untrusted_text(a))
                     .collect();
                 lines.push(McpDetailLine {
                     kind: McpDetailLineKind::Muted,
@@ -407,9 +409,9 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                     .env
                     .iter()
                     .map(|(k, v)| {
-                        let k_esc = tars_app::permission::escape_untrusted_text(k);
+                        let k_esc = tars_governance::escape_untrusted_text(k);
                         if is_template_only(v) {
-                            format!("{k_esc}={}", tars_app::permission::escape_untrusted_text(v))
+                            format!("{k_esc}={}", tars_governance::escape_untrusted_text(v))
                         } else {
                             format!("{k_esc}=<set>")
                         }
@@ -423,19 +425,16 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
         } else if let Some(url) = &cfg.url {
             lines.push(McpDetailLine {
                 kind: McpDetailLineKind::Normal,
-                text: format!("URL: {}", tars_app::permission::escape_untrusted_text(url)),
+                text: format!("URL: {}", tars_governance::escape_untrusted_text(url)),
             });
             if !cfg.headers.is_empty() {
                 let entries: Vec<String> = cfg
                     .headers
                     .iter()
                     .map(|(k, v)| {
-                        let k_esc = tars_app::permission::escape_untrusted_text(k);
+                        let k_esc = tars_governance::escape_untrusted_text(k);
                         if is_template_only(v) || v.contains("${") {
-                            format!(
-                                "{k_esc}: {}",
-                                tars_app::permission::escape_untrusted_text(v)
-                            )
+                            format!("{k_esc}: {}", tars_governance::escape_untrusted_text(v))
                         } else {
                             format!("{k_esc}: <set>")
                         }
@@ -469,7 +468,7 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 },
                 text: format!(
                     "Diagnostic: {}",
-                    tars_app::permission::escape_untrusted_text(reason)
+                    tars_governance::escape_untrusted_text(reason)
                 ),
             });
         }
@@ -484,9 +483,9 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
             });
         } else {
             for tool in &status.ready_tools {
-                let name = tars_app::permission::escape_untrusted_text(&tool.name);
+                let name = tars_governance::escape_untrusted_text(&tool.name);
                 let approval = approval_label(tool.approval);
-                let desc = tars_app::permission::escape_untrusted_text(&tool.description);
+                let desc = tars_governance::escape_untrusted_text(&tool.description);
                 let text = if desc.is_empty() {
                     format!("  {name} [{approval}]")
                 } else {
@@ -504,8 +503,8 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 text: format!("Skipped tools ({}):", status.skipped_tools.len()),
             });
             for tool in &status.skipped_tools {
-                let name = tars_app::permission::escape_untrusted_text(&tool.name);
-                let reason = tars_app::permission::escape_untrusted_text(&tool.reason);
+                let name = tars_governance::escape_untrusted_text(&tool.name);
+                let reason = tars_governance::escape_untrusted_text(&tool.reason);
                 lines.push(McpDetailLine {
                     kind: McpDetailLineKind::Warn,
                     text: format!("  {name} ({reason})"),

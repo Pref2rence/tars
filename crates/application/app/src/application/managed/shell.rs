@@ -1,11 +1,11 @@
 use super::super::entry;
 use super::super::types::*;
 use super::ManagedSession;
-use crate::events::BackgroundTaskSnapshot;
-use crate::session::WorkRef;
-use crate::tools::{BackgroundShellInfo, CommandRuntime, ExecutionGrant};
 use causa::kernel::{CallControl, CancellationToken};
 use std::time::Duration;
+use tars_execution::events::BackgroundTaskSnapshot;
+use tars_execution::session::WorkRef;
+use tars_tools::{BackgroundShellInfo, CommandRuntime, ExecutionGrant};
 
 impl ManagedSession {
     /// Number of currently active `Finite` background tasks in this session.
@@ -188,7 +188,7 @@ impl ManagedSession {
             }
         };
 
-        let params = crate::tools::parameters::CommandParams {
+        let params = tars_tools::parameters::CommandParams {
             command: command.clone(),
             workdir: None,
             timeout_secs,
@@ -220,7 +220,7 @@ impl ManagedSession {
             });
         };
 
-        let handoff = crate::tools::CommandHandoffContext {
+        let handoff = tars_tools::CommandHandoffContext {
             registry: background_shells,
             owner_agent_id: entry_agent_id,
             is_user_shell: true,
@@ -386,10 +386,10 @@ impl ManagedSession {
             .stop(command_id, None)
             .await
             .map_err(|err| match err {
-                crate::tools::background_shell::StopShellError::Unknown(id) => {
+                tars_tools::background_shell::StopShellError::Unknown(id) => {
                     ApplicationError::UnknownBackgroundCommand(id)
                 }
-                crate::tools::background_shell::StopShellError::StoppedBeforeCompletion(..) => {
+                tars_tools::background_shell::StopShellError::StoppedBeforeCompletion(..) => {
                     ApplicationError::BackgroundCommand(
                         "stop interrupted before command termination completed".into(),
                     )

@@ -10,12 +10,10 @@ use causa::kernel::{InvocationId, RoundId};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::time::Duration;
+use tars_execution::session::{ToolPhase, ToolProgress, WorkRef};
+use tars_governance::PermissionMode;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use tars_app::{
-    definition::WorkspaceTool,
-    permission::PermissionMode,
-    session::{ToolPhase, ToolProgress, WorkRef},
-};
+use tars_kernel::definition::WorkspaceTool;
 
 fn render_buf(app: &App, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

@@ -1,16 +1,16 @@
 use super::state::ROLE_PROMPT_SOURCE;
 use super::types::*;
-use crate::definition::{ChildNarrowingRequest, SessionDefinition, permission_mode_rank};
-use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
-use crate::policy::PermissionMode;
-use crate::session::WorkResult;
-use crate::store::StoreError;
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ControlError, Role};
 use causa::runtime::{TurnInterruption, TurnResult, new_block_id};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use tars_execution::events::{AgentInteraction, OnParentComplete, OperationStatus};
+use tars_execution::session::WorkResult;
+use tars_kernel::definition::{ChildNarrowingRequest, SessionDefinition, permission_mode_rank};
+use tars_kernel::policy::PermissionMode;
+use tars_store_sqlite::StoreError;
 
 #[derive(Serialize)]
 pub(super) struct OperationOutcomeJson {
@@ -39,11 +39,11 @@ struct CanonicalSpawnFingerprint<'a> {
 struct CanonicalNarrowing<'a> {
     model_override: Option<CanonicalModelOverride<'a>>,
     workspace_root: Option<Option<String>>,
-    tools: Option<&'a [crate::definition::WorkspaceTool]>,
-    tool_limits: Option<&'a crate::definition::WorkspaceToolLimits>,
-    write_limits: Option<Option<crate::definition::WriteToolLimits>>,
-    command: Option<Option<crate::definition::CommandSettings>>,
-    code_execution: Option<Option<crate::definition::CodeExecutionSettings>>,
+    tools: Option<&'a [tars_kernel::definition::WorkspaceTool]>,
+    tool_limits: Option<&'a tars_kernel::definition::WorkspaceToolLimits>,
+    write_limits: Option<Option<tars_kernel::definition::WriteToolLimits>>,
+    command: Option<Option<tars_kernel::definition::CommandSettings>>,
+    code_execution: Option<Option<tars_kernel::definition::CodeExecutionSettings>>,
     mcp_server_ids: Option<&'a [String]>,
     max_model_rounds: Option<u32>,
     max_tool_calls: Option<u32>,
@@ -53,14 +53,14 @@ struct CanonicalNarrowing<'a> {
 
 #[derive(Serialize)]
 struct CanonicalModelOverride<'a> {
-    provider: Option<crate::definition::Provider>,
+    provider: Option<tars_kernel::definition::Provider>,
     model: Option<&'a str>,
     endpoint: Option<Option<&'a str>>,
-    credential: Option<&'a crate::definition::CredentialRef>,
+    credential: Option<&'a tars_kernel::definition::CredentialRef>,
     max_output_tokens: Option<Option<u32>>,
     reasoning_effort: Option<Option<&'a str>>,
     enabled_reasoning_efforts: Option<Option<&'a [String]>>,
-    temperature: Option<Option<crate::definition::Temperature>>,
+    temperature: Option<Option<tars_kernel::definition::Temperature>>,
     extra_body: Option<&'a serde_json::Map<String, serde_json::Value>>,
     context_window: Option<Option<u64>>,
     max_model_attempts: Option<Option<u32>>,
@@ -192,21 +192,21 @@ pub(super) fn verify_capability_coverage(
     let target_has_write = target.tools.iter().any(|t| {
         matches!(
             t,
-            crate::definition::WorkspaceTool::WriteFile
-                | crate::definition::WorkspaceTool::EditFile
+            tars_kernel::definition::WorkspaceTool::WriteFile
+                | tars_kernel::definition::WorkspaceTool::EditFile
         )
     });
     let caller_has_write = caller.tools.iter().any(|t| {
         matches!(
             t,
-            crate::definition::WorkspaceTool::WriteFile
-                | crate::definition::WorkspaceTool::EditFile
+            tars_kernel::definition::WorkspaceTool::WriteFile
+                | tars_kernel::definition::WorkspaceTool::EditFile
         )
     });
     if target_has_write || target.write_limits.is_some() {
         let caller_wl = caller
             .write_limits
-            .or_else(|| caller_has_write.then(crate::definition::WriteToolLimits::default))
+            .or_else(|| caller_has_write.then(tars_kernel::definition::WriteToolLimits::default))
             .ok_or_else(|| {
                 CoordinatorError::CapabilityMismatch("target write_limits exceed caller".into())
             })?;
@@ -228,8 +228,8 @@ pub(super) fn verify_capability_coverage(
                 "target command settings absent from caller".into(),
             ));
         };
-        if (caller_cmd.network == crate::definition::CommandNetwork::None
-            && target_cmd.network == crate::definition::CommandNetwork::Open)
+        if (caller_cmd.network == tars_kernel::definition::CommandNetwork::None
+            && target_cmd.network == tars_kernel::definition::CommandNetwork::Open)
             || target_cmd.default_timeout_secs > caller_cmd.default_timeout_secs
             || target_cmd.max_timeout_secs > caller_cmd.max_timeout_secs
         {
@@ -255,12 +255,12 @@ pub(super) fn verify_capability_coverage(
             }
         } else {
             let target_is_strictly_readonly = target.initial_permission_mode()
-                == crate::permission::PermissionMode::ReadOnly
+                == tars_governance::PermissionMode::ReadOnly
                 && target.command.is_none()
                 && target.write_limits.is_none()
                 && target.tools.iter().all(|t| t.is_readonly());
             if !target_is_strictly_readonly
-                || tce != crate::definition::CodeExecutionSettings::default()
+                || tce != tars_kernel::definition::CodeExecutionSettings::default()
             {
                 return Err(CoordinatorError::CapabilityMismatch(
                     "target code_execution absent from caller".into(),
@@ -290,20 +290,20 @@ pub(super) fn verify_capability_coverage(
     }
 
     // 9. Rounds, tool calls, and timeouts
-    if crate::definition::limit_exceeds(target.max_model_rounds, caller.max_model_rounds) {
+    if tars_kernel::definition::limit_exceeds(target.max_model_rounds, caller.max_model_rounds) {
         return Err(CoordinatorError::CapabilityMismatch(
             "target max_model_rounds exceeds caller".into(),
         ));
     }
     if let Some(req_rounds) = requested_max_rounds
-        && (crate::definition::limit_exceeds(Some(req_rounds), caller.max_model_rounds)
-            || crate::definition::limit_exceeds(Some(req_rounds), target.max_model_rounds))
+        && (tars_kernel::definition::limit_exceeds(Some(req_rounds), caller.max_model_rounds)
+            || tars_kernel::definition::limit_exceeds(Some(req_rounds), target.max_model_rounds))
     {
         return Err(CoordinatorError::CapabilityMismatch(
             "requested max_rounds exceeds caller or target ceiling".into(),
         ));
     }
-    if crate::definition::limit_exceeds(target.max_tool_calls, caller.max_tool_calls) {
+    if tars_kernel::definition::limit_exceeds(target.max_tool_calls, caller.max_tool_calls) {
         return Err(CoordinatorError::CapabilityMismatch(
             "target max_tool_calls exceeds caller".into(),
         ));

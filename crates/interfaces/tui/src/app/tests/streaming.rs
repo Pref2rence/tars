@@ -10,7 +10,7 @@ use causa::kernel::{InvocationId, RoundId, TurnId};
 use crossterm::event::Event;
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use tars_app::session::{ProgressUpdate, WorkProgress, WorkRef};
+use tars_execution::session::{ProgressUpdate, WorkProgress, WorkRef};
 use tokio::sync::broadcast;
 
 type Sender = broadcast::Sender<Arc<WorkProgress>>;
@@ -318,7 +318,7 @@ fn ep01_ep02_ep03_ep04_multi_round_episode_merges_thinking_folds_reads_and_close
         BlockContent, BlockMeta, ContentPart, Role, SealedPart, TextPayload, ToolCallPayload,
         ToolOutput, ToolResultPayload, ToolResultStatus,
     };
-    use tars_app::session::{ToolPhase, ToolProgress};
+    use tars_execution::session::{ToolPhase, ToolProgress};
 
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path());

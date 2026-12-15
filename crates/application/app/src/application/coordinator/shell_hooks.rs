@@ -1,16 +1,16 @@
 use super::state::*;
 use crate::application::saving;
 use crate::application::types::*;
-use crate::events::{
+use causa::kernel::CancellationToken;
+use std::sync::Weak;
+use std::sync::atomic::Ordering;
+use tars_execution::events::{
     BackgroundCommandNotificationPayload, BackgroundTaskKind, BackgroundTaskRegistration,
     DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventPriority, EventSourceKind, NewInboxEvent,
     OperationStatus, SessionEvent, TaskLifecyclePolicy, WakePolicy, truncate_utf8_boundary,
 };
-use crate::store::OutboxCommitRequest;
-use crate::tools::{BackgroundShellCompletion, BackgroundShellHooks};
-use causa::kernel::CancellationToken;
-use std::sync::Weak;
-use std::sync::atomic::Ordering;
+use tars_store_sqlite::OutboxCommitRequest;
+use tars_tools::{BackgroundShellCompletion, BackgroundShellHooks};
 use tokio::task::JoinHandle;
 
 impl SessionCoordinator {
@@ -54,7 +54,7 @@ impl SessionCoordinator {
             self.state_changed.notify_waiters();
             return;
         };
-        let finished_at_ms = crate::time::current_time_ms();
+        let finished_at_ms = tars_kernel::time::current_time_ms();
         let (summary_prefix, inline_truncated) = truncate_utf8_boundary(
             &completion.summary_text,
             DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,

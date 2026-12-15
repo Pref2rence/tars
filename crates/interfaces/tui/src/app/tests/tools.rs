@@ -5,7 +5,7 @@ use causa::kernel::{InvocationId, RoundId, ToolResultStatus, TurnId};
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use tars_app::session::{
+use tars_execution::session::{
     ProgressUpdate, ToolPhase, ToolProgress, ToolProgressSnapshot, WorkProgress, WorkRef,
 };
 use tokio::sync::broadcast;
@@ -174,7 +174,7 @@ async fn three_real_protocols_read_actual_workspace_and_tool_details_are_on_dema
         let mut app = app(dir.path());
         let mut def = fixture_definition(provider, &fixture.endpoint);
         def.workspace_root = Some(workspace.clone());
-        def.tools = tars_app::config::parse_tools("list_directory,read_file,search_text").unwrap();
+        def.tools = tars_config::parse_tools("list_directory,read_file,search_text").unwrap();
         create_with_definition(&mut app, def).await;
         assert!(fixture.requests.lock().unwrap().is_empty());
         app.event(Event::Paste("Find recovery path".into()));
@@ -265,7 +265,7 @@ async fn save_blocked_after_real_tools_exports_and_retries_original_material_wit
     let mut app = app(dir.path());
     let mut def = fixture_definition("openai-responses", &fixture.endpoint);
     def.workspace_root = Some(workspace.clone());
-    def.tools = tars_app::config::parse_tools("read_file,search_text").unwrap();
+    def.tools = tars_config::parse_tools("read_file,search_text").unwrap();
     create_with_definition(&mut app, def).await;
     app.event(Event::Paste("Find recovery path".into()));
     app.event(key(KeyCode::Enter));
@@ -375,7 +375,7 @@ async fn test_be17_tui_opens_with_zero_artifact_reads_and_tools_expands_on_deman
     let mut app1 = app(dir.path());
     let mut def = fixture_definition(provider, &fixture.endpoint);
     def.workspace_root = Some(workspace.clone());
-    def.tools = tars_app::config::parse_tools("list_directory").unwrap();
+    def.tools = tars_config::parse_tools("list_directory").unwrap();
     create_with_definition(&mut app1, def).await;
     let session_id = app1.entries[0].id().to_owned();
 
@@ -500,7 +500,7 @@ async fn completed_tool_turn_folds_into_activity_and_retires_live_duplicates() {
     let mut app = app(dir.path());
     let mut def = fixture_definition("openai-chat", &fixture.endpoint);
     def.workspace_root = Some(workspace.clone());
-    def.tools = tars_app::config::parse_tools("list_directory,read_file,search_text").unwrap();
+    def.tools = tars_config::parse_tools("list_directory,read_file,search_text").unwrap();
     create_with_definition(&mut app, def).await;
     app.event(Event::Paste("Find recovery path".into()));
     app.event(key(KeyCode::Enter));

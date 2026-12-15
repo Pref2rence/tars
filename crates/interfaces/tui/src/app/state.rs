@@ -49,7 +49,7 @@ pub(crate) enum Confirmation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtPopupState {
     pub(crate) query: String,
-    pub(crate) candidates: Vec<tars_app::workspace::WorkspacePathCandidate>,
+    pub(crate) candidates: Vec<tars_tools::workspace::WorkspacePathCandidate>,
     pub(crate) selected: usize,
     pub(crate) line_idx: usize,
     pub(crate) token_start: usize,
@@ -162,9 +162,9 @@ pub(crate) struct App {
     /// The probed sandbox, kept for `/status`.
     pub(crate) sandbox: Option<super::startup::SandboxCheck>,
     /// Raw 5-dimension sandbox status reused by `/doctor` without re-probing.
-    pub(crate) sandbox_status: Option<tars_app::sandbox::SandboxStatus>,
+    pub(crate) sandbox_status: Option<tars_sandbox::SandboxStatus>,
     /// The resolved external tools bound to every session host this TUI opens.
-    pub(crate) external_tools: Option<tars_app::external_tools::ExternalTools>,
+    pub(crate) external_tools: Option<tars_tools::external_tools::ExternalTools>,
     /// Why search cannot work, when the startup check found a reason.
     pub(crate) search_reason: Option<String>,
     /// User-level permissions file path (`~/.tars/permissions.toml`), or `None` when `--no-config`.
@@ -226,7 +226,7 @@ pub(crate) struct App {
     /// Tracks trust cards that already emitted an activation notification.
     pub(super) notified_workspace_trust: HashSet<(String, u64, VisibleWorkspaceTrustKind)>,
     /// Cached custom Markdown slash commands discovered from user and trusted workspace dirs.
-    pub(crate) custom_commands: tars_app::commands::CommandDiscovery,
+    pub(crate) custom_commands: tars_catalog::commands::CommandDiscovery,
     /// Remembered interactive `reasoning_effort` preferences keyed by model identifier.
     pub(crate) model_reasoning_preferences: std::collections::BTreeMap<String, String>,
     /// Monotonic counter incremented whenever `/provider` saves config/credential changes.
@@ -344,7 +344,7 @@ impl App {
             notification_mode: crate::terminal::NotificationMode::from_env(),
             notification_sink: None,
             notified_workspace_trust: HashSet::new(),
-            custom_commands: tars_app::commands::CommandDiscovery::default(),
+            custom_commands: tars_catalog::commands::CommandDiscovery::default(),
             model_reasoning_preferences: std::collections::BTreeMap::new(),
             provider_config_generation: 0,
             theme_mode,

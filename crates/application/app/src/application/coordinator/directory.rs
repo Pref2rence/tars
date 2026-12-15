@@ -1,16 +1,16 @@
 //! Agent lookup under the coordinator mutex. A restored agent with no pending
 //! events needs no inbox or execution unit until it is explicitly accessed.
 use crate::application::agent::{AgentSnapshot, AgentUnit};
-use crate::definition::SessionDefinition;
 use causa::kernel::Context;
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tars_kernel::definition::SessionDefinition;
 
 pub(super) type IdleMaterials = (
     Context,
     SessionDefinition,
-    Vec<crate::compact::HistoryRecordEntry>,
+    Vec<tars_context::compact::HistoryRecordEntry>,
 );
 type DeferredUnit = LazyCell<Box<AgentUnit>, Box<dyn FnOnce() -> Box<AgentUnit> + Send>>;
 
@@ -30,7 +30,7 @@ enum Slot {
     Corrupt {
         initial: Box<AgentSnapshot>,
         workspace: bool,
-        error: Arc<crate::store::StoreError>,
+        error: Arc<tars_store_sqlite::StoreError>,
     },
 }
 
@@ -98,7 +98,7 @@ impl AgentDirectory {
         &mut self,
         initial: AgentSnapshot,
         workspace: bool,
-        error: Arc<crate::store::StoreError>,
+        error: Arc<tars_store_sqlite::StoreError>,
     ) {
         self.0.insert(
             initial.agent_id.clone(),
@@ -110,7 +110,7 @@ impl AgentDirectory {
         );
     }
 
-    pub(super) fn corrupt(&self, id: &str) -> Option<Arc<crate::store::StoreError>> {
+    pub(super) fn corrupt(&self, id: &str) -> Option<Arc<tars_store_sqlite::StoreError>> {
         match self.0.get(id)? {
             Slot::Corrupt { error, .. } => Some(error.clone()),
             _ => None,

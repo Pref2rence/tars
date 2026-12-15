@@ -3,10 +3,10 @@
 #[cfg(test)]
 use super::gateway::TestGatewayResolver;
 use super::gateway::{AssemblyError, ProtocolGateways, build_protocol_gateways};
-use crate::compact::estimate::UsageTracker;
-use crate::definition::{SessionDefinition, SessionModelOverride};
 use causa::kernel::ModelGateway;
 use std::sync::Arc;
+use tars_context::compact::estimate::UsageTracker;
+use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
 
 #[derive(Clone)]
 pub(crate) struct RuntimeModelSnapshot {
@@ -29,9 +29,9 @@ struct RuntimeModelState {
 /// Shared mutable model slot updated atomically by [`crate::application::ManagedSession::switch_model`].
 pub(crate) struct RuntimeModelSlot {
     credentials_path: Option<std::path::PathBuf>,
-    usage_hub: Arc<crate::usage::UsageHub>,
+    usage_hub: Arc<tars_execution::usage::UsageHub>,
     usage_tracker: Arc<UsageTracker>,
-    media_vault: Option<Arc<crate::media::MediaVault>>,
+    media_vault: Option<Arc<tars_context::media::MediaVault>>,
     preview_reset_hook: super::StreamRetryHook,
     has_compaction: bool,
     #[cfg(test)]
@@ -55,9 +55,9 @@ impl RuntimeModelSlot {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         credentials_path: Option<std::path::PathBuf>,
-        usage_hub: Arc<crate::usage::UsageHub>,
+        usage_hub: Arc<tars_execution::usage::UsageHub>,
         usage_tracker: Arc<UsageTracker>,
-        media_vault: Option<Arc<crate::media::MediaVault>>,
+        media_vault: Option<Arc<tars_context::media::MediaVault>>,
         preview_reset_hook: super::StreamRetryHook,
         has_compaction: bool,
         model_override: Option<SessionModelOverride>,

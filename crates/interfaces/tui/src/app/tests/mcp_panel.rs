@@ -9,7 +9,7 @@ use ratatui::{Terminal, backend::TestBackend};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tars_app::application::ClosePolicy;
-use tars_app::definition::{McpApproval, McpServerConfig};
+use tars_kernel::definition::{McpApproval, McpServerConfig};
 
 fn screen(app: &crate::app::App) -> String {
     screen_size(app, 100, 30)
@@ -156,7 +156,7 @@ async fn workspace_mcp_trust_card_guard_size_decline_confirm_diff_and_folder_iso
 
     // 1. FolderTrustWizard must NEVER auto-trust .tars/mcp.json!
     let config = std::sync::Arc::new(
-        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_path)).unwrap(),
+        tars_config::Config::load(tars_config::ConfigSource::File(cfg_path)).unwrap(),
     );
     let mut app_inst = app_with_folder_trust(dir.path(), Some(ws.clone()));
     app_inst.options.config = config.clone();
@@ -420,8 +420,7 @@ async fn mcp_panel_lists_expands_toggles_reconnects_and_adds_servers_safely() {
     )
     .unwrap();
     let config =
-        tars_app::config::Config::load(tars_app::config::ConfigSource::File(cfg_path.clone()))
-            .unwrap();
+        tars_config::Config::load(tars_config::ConfigSource::File(cfg_path.clone())).unwrap();
 
     let server = Server::new().await;
     let mut app_inst = app(dir.path());

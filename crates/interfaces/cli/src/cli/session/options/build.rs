@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use tars_app::application::RewindMode;
-use tars_app::external_tools::ExternalTools;
-use tars_app::permission::escape_untrusted_text;
+use tars_governance::escape_untrusted_text;
+use tars_tools::external_tools::ExternalTools;
 
 pub(super) struct ParsedSessionArgs<'a> {
     pub command: &'a str,
@@ -156,7 +156,7 @@ pub(super) fn build_session_command(
             let permission_mode = string("--permission-mode")?
                 .map(|value| {
                     value
-                        .parse::<tars_app::permission::PermissionMode>()
+                        .parse::<tars_governance::PermissionMode>()
                         .map_err(|_| "--permission-mode must be read-only, ask, workspace-access, or full-access".to_owned())
                 })
                 .transpose()?;

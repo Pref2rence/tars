@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
-use tars_app::config::CredentialsStore;
+use tars_config::CredentialsStore;
 
 use crate::sse;
 

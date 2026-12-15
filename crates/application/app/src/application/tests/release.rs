@@ -70,7 +70,7 @@ async fn unread_results_keep_the_sheet_full_until_a_caller_observes_them() {
     let rejected = session.submit(request("third")).unwrap_err();
     assert!(matches!(
         rejected.reason,
-        ApplicationError::Session(crate::session::SessionError::Capacity { .. })
+        ApplicationError::Session(tars_execution::session::SessionError::Capacity { .. })
     ));
     let message = rejected.reason.to_string();
     assert!(message.contains("reopen"), "{message}");

@@ -5,19 +5,19 @@ use super::super::types::*;
 use std::sync::Arc;
 
 pub(super) struct LoadedCommandRules {
-    pub(super) rule_set: crate::permission::CommandRuleSet,
+    pub(super) rule_set: tars_governance::CommandRuleSet,
     pub(super) report: WorkspaceRulesReport,
     pub(super) snapshot: Option<WorkspaceRulesSnapshot>,
-    pub(super) backend: Option<crate::permission::WorkspaceRulesBackend>,
+    pub(super) backend: Option<tars_governance::WorkspaceRulesBackend>,
 }
 
 pub(super) async fn load_command_rules(
     host: &Arc<HostInner>,
-    definition: &crate::definition::SessionDefinition,
+    definition: &tars_kernel::definition::SessionDefinition,
 ) -> Result<LoadedCommandRules, ApplicationError> {
     let user_rules = match host.user_rules_path() {
         Some(path) => saving::io_semaphore(&host.io, move || {
-            crate::permission::rules::load_rules_file(&path)
+            tars_config::rules_file::load_rules_file(&path)
         })
         .await?
         .map(|loaded| loaded.rules)
@@ -27,7 +27,7 @@ pub(super) async fn load_command_rules(
 
     let Some(root) = definition.workspace_root.clone() else {
         return Ok(LoadedCommandRules {
-            rule_set: crate::permission::CommandRuleSet::with_layers(
+            rule_set: tars_governance::CommandRuleSet::with_layers(
                 user_rules,
                 Vec::new(),
                 Vec::new(),
@@ -51,7 +51,7 @@ pub(super) async fn load_command_rules(
             }
             Err(error) => {
                 return Err(ApplicationError::PermissionRules(
-                    crate::permission::rules::RulesFileError::Io {
+                    tars_config::rules_file::RulesFileError::Io {
                         path: root.join(".tars").join("permissions.toml"),
                         kind: error.kind(),
                     },
@@ -59,7 +59,7 @@ pub(super) async fn load_command_rules(
             }
         };
         let rules_path = canonical_root.join(".tars").join("permissions.toml");
-        let loaded = crate::permission::rules::load_rules_file(&rules_path)?;
+        let loaded = tars_config::rules_file::load_rules_file(&rules_path)?;
         let trusted_copy = match (&loaded, &store) {
             (Some(_), Some(store)) => store.read_workspace_rules_trust(&canonical_root)?,
             _ => None,
@@ -73,21 +73,21 @@ pub(super) async fn load_command_rules(
             (canonical_root, rules_path, loaded, trusted_copy)
         }
         Some((canonical_root, rules_path, None, _)) => {
-            let backend =
-                host.store
-                    .as_ref()
-                    .map(|store| crate::permission::WorkspaceRulesBackend {
-                        workspace_root: canonical_root,
-                        appender: Arc::new(
-                            tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(
-                                Arc::new(store.clone()),
-                            ),
-                        ),
-                        trusted: true,
-                        trusted_raw_text: None,
-                    });
+            let backend = host
+                .store
+                .as_ref()
+                .map(|store| tars_governance::WorkspaceRulesBackend {
+                    workspace_root: canonical_root,
+                    appender: Arc::new(
+                        tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(Arc::new(
+                            store.clone(),
+                        )),
+                    ),
+                    trusted: true,
+                    trusted_raw_text: None,
+                });
             return Ok(LoadedCommandRules {
-                rule_set: crate::permission::CommandRuleSet::with_layers(
+                rule_set: tars_governance::CommandRuleSet::with_layers(
                     user_rules,
                     Vec::new(),
                     Vec::new(),
@@ -110,7 +110,7 @@ pub(super) async fn load_command_rules(
                 .join(".tars")
                 .join("permissions.toml");
             return Ok(LoadedCommandRules {
-                rule_set: crate::permission::CommandRuleSet::with_layers(
+                rule_set: tars_governance::CommandRuleSet::with_layers(
                     user_rules,
                     Vec::new(),
                     Vec::new(),
@@ -146,17 +146,17 @@ pub(super) async fn load_command_rules(
         let active = loaded
             .rules
             .iter()
-            .filter(|rule| rule.decision != crate::permission::RuleDecision::Allow)
+            .filter(|rule| rule.decision != tars_governance::RuleDecision::Allow)
             .cloned()
             .collect();
         let allow_rules = loaded
             .rules
             .iter()
-            .filter(|rule| rule.decision == crate::permission::RuleDecision::Allow)
+            .filter(|rule| rule.decision == tars_governance::RuleDecision::Allow)
             .cloned()
             .collect();
         let diff = trusted_copy.as_deref().map(|previous| {
-            crate::permission::rules::workspace_rules_diff(previous, &loaded.raw_text)
+            tars_governance::rules::workspace_rules_diff(previous, &loaded.raw_text)
         });
         (
             active,
@@ -174,7 +174,7 @@ pub(super) async fn load_command_rules(
     let backend = host
         .store
         .as_ref()
-        .map(|store| crate::permission::WorkspaceRulesBackend {
+        .map(|store| tars_governance::WorkspaceRulesBackend {
             workspace_root: canonical_root.clone(),
             appender: Arc::new(
                 tars_config::rules_file::TrustBackedWorkspaceRulesAppender::new(Arc::new(
@@ -192,7 +192,7 @@ pub(super) async fn load_command_rules(
     });
 
     Ok(LoadedCommandRules {
-        rule_set: crate::permission::CommandRuleSet::with_layers(
+        rule_set: tars_governance::CommandRuleSet::with_layers(
             user_rules,
             active_ws_rules,
             Vec::new(),
@@ -204,18 +204,18 @@ pub(super) async fn load_command_rules(
 }
 
 pub(super) struct LoadedWorkspaceAgents {
-    pub(super) report: crate::agents::WorkspaceAgentsReport,
-    pub(super) snapshot: Option<crate::agents::WorkspaceAgentsSnapshot>,
-    pub(super) trusted_presets: Vec<crate::agents::AgentPreset>,
+    pub(super) report: tars_catalog::agents::WorkspaceAgentsReport,
+    pub(super) snapshot: Option<tars_catalog::agents::WorkspaceAgentsSnapshot>,
+    pub(super) trusted_presets: Vec<tars_catalog::agents::AgentPreset>,
 }
 
 pub(super) async fn load_workspace_agents(
     host: &Arc<HostInner>,
-    definition: &crate::definition::SessionDefinition,
+    definition: &tars_kernel::definition::SessionDefinition,
 ) -> Result<LoadedWorkspaceAgents, ApplicationError> {
     let Some(root) = definition.workspace_root.clone() else {
         return Ok(LoadedWorkspaceAgents {
-            report: crate::agents::WorkspaceAgentsReport {
+            report: tars_catalog::agents::WorkspaceAgentsReport {
                 can_trust: host.store.is_some(),
                 trusted: true,
                 ..Default::default()
@@ -231,7 +231,7 @@ pub(super) async fn load_workspace_agents(
             .join(".tars")
             .join("agents");
         return Ok(LoadedWorkspaceAgents {
-            report: crate::agents::WorkspaceAgentsReport {
+            report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(agents_dir),
                 can_trust: host.store.is_some(),
                 trusted: true,
@@ -245,7 +245,7 @@ pub(super) async fn load_workspace_agents(
     let store = host.store.clone();
     let can_trust = store.is_some();
     let loaded = saving::io_semaphore(&host.io, move || {
-        let snapshot = crate::agents::scan_workspace_agents(&root);
+        let snapshot = tars_catalog::agents::scan_workspace_agents(&root);
         let trusted_copy = match (&store, snapshot.manifest_text.is_empty()) {
             (Some(store), false) => store.read_workspace_agents_trust(&snapshot.workspace_root)?,
             _ => None,
@@ -257,7 +257,7 @@ pub(super) async fn load_workspace_agents(
     let (snapshot, trusted_copy) = loaded;
     if snapshot.manifest_text.is_empty() {
         return Ok(LoadedWorkspaceAgents {
-            report: crate::agents::WorkspaceAgentsReport {
+            report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir),
                 untrusted_agents: Vec::new(),
                 trusted: true,
@@ -274,7 +274,7 @@ pub(super) async fn load_workspace_agents(
         .is_some_and(|prev| prev == snapshot.manifest_text);
     if is_trusted {
         Ok(LoadedWorkspaceAgents {
-            report: crate::agents::WorkspaceAgentsReport {
+            report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir),
                 untrusted_agents: Vec::new(),
                 trusted: true,
@@ -289,7 +289,7 @@ pub(super) async fn load_workspace_agents(
             snapshot.presets.iter().map(|p| p.name.clone()).collect();
         untrusted_agents.sort();
         Ok(LoadedWorkspaceAgents {
-            report: crate::agents::WorkspaceAgentsReport {
+            report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir.clone()),
                 untrusted_agents,
                 trusted: false,
@@ -303,19 +303,19 @@ pub(super) async fn load_workspace_agents(
 }
 
 pub(super) struct LoadedWorkspaceMcpOutcome {
-    pub(super) report: crate::mcp::WorkspaceMcpReport,
-    pub(super) prompt: Option<crate::mcp::WorkspaceMcpTrustPrompt>,
-    pub(super) snapshot: Option<crate::mcp::WorkspaceMcpSnapshot>,
-    pub(super) trusted_servers: Vec<crate::definition::McpServerConfig>,
+    pub(super) report: tars_extensions::mcp::WorkspaceMcpReport,
+    pub(super) prompt: Option<tars_extensions::mcp::WorkspaceMcpTrustPrompt>,
+    pub(super) snapshot: Option<tars_extensions::mcp::WorkspaceMcpSnapshot>,
+    pub(super) trusted_servers: Vec<tars_kernel::definition::McpServerConfig>,
 }
 
 pub(super) async fn load_workspace_mcp(
     host: &Arc<HostInner>,
-    definition: &crate::definition::SessionDefinition,
+    definition: &tars_kernel::definition::SessionDefinition,
 ) -> Result<LoadedWorkspaceMcpOutcome, ApplicationError> {
     let Some(root) = definition.workspace_root.clone() else {
         return Ok(LoadedWorkspaceMcpOutcome {
-            report: crate::mcp::WorkspaceMcpReport {
+            report: tars_extensions::mcp::WorkspaceMcpReport {
                 can_trust: host.store.is_some(),
                 trusted: true,
                 ..Default::default()
@@ -332,9 +332,9 @@ pub(super) async fn load_workspace_mcp(
     saving::io_semaphore(
         &host.io,
         move || -> Result<LoadedWorkspaceMcpOutcome, ApplicationError> {
-            let Some(loaded) = crate::mcp::load_workspace_mcp_snapshot(&root) else {
+            let Some(loaded) = tars_extensions::mcp::load_workspace_mcp_snapshot(&root) else {
                 return Ok(LoadedWorkspaceMcpOutcome {
-                    report: crate::mcp::WorkspaceMcpReport {
+                    report: tars_extensions::mcp::WorkspaceMcpReport {
                         file_path: Some(
                             std::fs::canonicalize(&root)
                                 .unwrap_or(root)
@@ -352,24 +352,24 @@ pub(super) async fn load_workspace_mcp(
             };
 
             match loaded {
-                crate::mcp::LoadedWorkspaceMcp::Malformed {
+                tars_extensions::mcp::LoadedWorkspaceMcp::Malformed {
                     workspace_root,
                     file_path,
                     reason,
                 } => Ok(LoadedWorkspaceMcpOutcome {
-                    report: crate::mcp::WorkspaceMcpReport {
+                    report: tars_extensions::mcp::WorkspaceMcpReport {
                         file_path: Some(file_path),
                         can_trust,
                         trusted: false,
                         malformed_reason: Some(reason.clone()),
                     },
-                    prompt: Some(crate::mcp::WorkspaceMcpTrustPrompt {
+                    prompt: Some(tars_extensions::mcp::WorkspaceMcpTrustPrompt {
                         workspace_root: workspace_root.clone(),
                         servers: Vec::new(),
                         diff: None,
                         malformed_reason: Some(reason.clone()),
                     }),
-                    snapshot: Some(crate::mcp::WorkspaceMcpSnapshot {
+                    snapshot: Some(tars_extensions::mcp::WorkspaceMcpSnapshot {
                         workspace_root,
                         raw_text: String::new(),
                         servers: Vec::new(),
@@ -377,7 +377,7 @@ pub(super) async fn load_workspace_mcp(
                     }),
                     trusted_servers: Vec::new(),
                 }),
-                crate::mcp::LoadedWorkspaceMcp::Valid {
+                tars_extensions::mcp::LoadedWorkspaceMcp::Valid {
                     workspace_root,
                     file_path,
                     raw_text,
@@ -385,7 +385,7 @@ pub(super) async fn load_workspace_mcp(
                 } => {
                     if servers.is_empty() {
                         return Ok(LoadedWorkspaceMcpOutcome {
-                            report: crate::mcp::WorkspaceMcpReport {
+                            report: tars_extensions::mcp::WorkspaceMcpReport {
                                 file_path: Some(file_path),
                                 can_trust,
                                 trusted: true,
@@ -401,9 +401,9 @@ pub(super) async fn load_workspace_mcp(
                         Some(store) => store.read_workspace_mcp_trust(&workspace_root)?,
                         None => None,
                     };
-                    let current_sha = crate::store::sha256_hex(raw_text.as_bytes());
+                    let current_sha = tars_store_sqlite::sha256_hex(raw_text.as_bytes());
                     let mut is_trusted = previous.as_ref().is_some_and(|prev| {
-                        crate::store::sha256_hex(prev.as_bytes()) == current_sha
+                        tars_store_sqlite::sha256_hex(prev.as_bytes()) == current_sha
                     });
 
                     if !is_trusted
@@ -416,7 +416,7 @@ pub(super) async fn load_workspace_mcp(
 
                     if is_trusted {
                         Ok(LoadedWorkspaceMcpOutcome {
-                            report: crate::mcp::WorkspaceMcpReport {
+                            report: tars_extensions::mcp::WorkspaceMcpReport {
                                 file_path: Some(file_path),
                                 can_trust,
                                 trusted: true,
@@ -429,21 +429,21 @@ pub(super) async fn load_workspace_mcp(
                     } else {
                         let diff = previous
                             .as_deref()
-                            .map(|prev| crate::mcp::workspace_mcp_diff(prev, &raw_text));
+                            .map(|prev| tars_extensions::mcp::workspace_mcp_diff(prev, &raw_text));
                         Ok(LoadedWorkspaceMcpOutcome {
-                            report: crate::mcp::WorkspaceMcpReport {
+                            report: tars_extensions::mcp::WorkspaceMcpReport {
                                 file_path: Some(file_path),
                                 can_trust,
                                 trusted: false,
                                 malformed_reason: None,
                             },
-                            prompt: Some(crate::mcp::WorkspaceMcpTrustPrompt {
+                            prompt: Some(tars_extensions::mcp::WorkspaceMcpTrustPrompt {
                                 workspace_root: workspace_root.clone(),
                                 servers: servers.clone(),
                                 diff,
                                 malformed_reason: None,
                             }),
-                            snapshot: Some(crate::mcp::WorkspaceMcpSnapshot {
+                            snapshot: Some(tars_extensions::mcp::WorkspaceMcpSnapshot {
                                 workspace_root,
                                 raw_text,
                                 servers,
@@ -460,13 +460,13 @@ pub(super) async fn load_workspace_mcp(
 }
 
 pub(super) async fn start_mcp(
-    definition: &crate::definition::SessionDefinition,
-    trusted_workspace_servers: Vec<crate::definition::McpServerConfig>,
-) -> Result<Option<Arc<crate::mcp::McpRuntime>>, ApplicationError> {
-    let runtime = crate::mcp::McpRuntime::start(definition)
+    definition: &tars_kernel::definition::SessionDefinition,
+    trusted_workspace_servers: Vec<tars_kernel::definition::McpServerConfig>,
+) -> Result<Option<Arc<tars_extensions::mcp::McpRuntime>>, ApplicationError> {
+    let runtime = tars_extensions::mcp::McpRuntime::start(definition)
         .await
         .map_err(|error| ApplicationError::Assembly(error.into()))?
-        .unwrap_or_else(|| Arc::new(crate::mcp::McpRuntime::empty()));
+        .unwrap_or_else(|| Arc::new(tars_extensions::mcp::McpRuntime::empty()));
     if !trusted_workspace_servers.is_empty()
         && let Err(err) = runtime
             .merge_trusted_workspace_servers(

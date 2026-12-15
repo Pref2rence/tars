@@ -225,12 +225,12 @@ fn material_files_and_session_exports_written_before_message_roles_still_load() 
     );
 }
 
-fn record_definition() -> crate::definition::SessionDefinition {
-    crate::definition::SessionDefinition {
-        provider: crate::definition::Provider::OpenAiChat,
+fn record_definition() -> tars_kernel::definition::SessionDefinition {
+    tars_kernel::definition::SessionDefinition {
+        provider: tars_kernel::definition::Provider::OpenAiChat,
         model: "fixture".into(),
         endpoint: None,
-        credential: crate::definition::CredentialRef::Environment("TARS_FIXTURE_KEY".into()),
+        credential: tars_kernel::definition::CredentialRef::Environment("TARS_FIXTURE_KEY".into()),
         work_timeout_secs: None,
         retained_work_capacity: 8,
         max_model_rounds: Some(2),
@@ -261,11 +261,11 @@ fn record_definition() -> crate::definition::SessionDefinition {
 #[test]
 fn offline_export_extracts_context_from_a_compacted_record() {
     let id = uuid::Uuid::now_v7().to_string();
-    let record = crate::compact::HistoryRecordEntry {
+    let record = tars_context::compact::HistoryRecordEntry {
         record_id: uuid::Uuid::now_v7().to_string(),
         created_at_ms: 1,
-        trigger: crate::compact::HistoryTrigger::Auto,
-        kind: crate::compact::RewriteKind::Summarize,
+        trigger: tars_context::compact::HistoryTrigger::Auto,
+        kind: tars_context::compact::RewriteKind::Summarize,
         removed_block_count: 1,
         inserted_block_ids: vec![causa::kernel::BlockId::new(uuid::Uuid::now_v7())],
     };
@@ -279,7 +279,7 @@ fn offline_export_extracts_context_from_a_compacted_record() {
     definition.context_window = Some(1_000);
     definition.auto_compact = false;
     definition.compact_threshold = 50;
-    let record = crate::store::SavedSessionRecord::new_with_compaction(
+    let record = tars_store_sqlite::SavedSessionRecord::new_with_compaction(
         id.clone(),
         uuid::Uuid::now_v7().to_string(),
         None,
@@ -308,11 +308,11 @@ fn test_be09_detach_history_references_unit() {
     let foreign_record_id = uuid::Uuid::now_v7().to_string();
     let foreign_block_uuid = uuid::Uuid::now_v7();
 
-    let history = vec![crate::compact::HistoryRecordEntry {
+    let history = vec![tars_context::compact::HistoryRecordEntry {
         record_id: own_record_id.clone(),
         created_at_ms: 1000,
-        trigger: crate::compact::HistoryTrigger::Auto,
-        kind: crate::compact::RewriteKind::Summarize,
+        trigger: tars_context::compact::HistoryTrigger::Auto,
+        kind: tars_context::compact::RewriteKind::Summarize,
         removed_block_count: 2,
         inserted_block_ids: vec![causa::kernel::BlockId::new(uuid::Uuid::now_v7())],
     }];
@@ -507,9 +507,10 @@ fn mm05_sidecar_media_round_trip_and_counterexamples() {
     png.extend_from_slice(&[0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R']);
     png.extend_from_slice(&[0x11; 17]);
 
-    let prepared = crate::media::prepare_image_from_bytes(png.clone(), Some("shot.png")).unwrap();
+    let prepared =
+        tars_context::media::prepare_image_from_bytes(png.clone(), Some("shot.png")).unwrap();
     let user_block =
-        crate::media::multimodal_input(Some("hello"), &[prepared.media_ref()]).unwrap();
+        tars_context::media::multimodal_input(Some("hello"), &[prepared.media_ref()]).unwrap();
     let context = Context::from_blocks(vec![user_block]).unwrap();
 
     // Default save / save_new / load still reject unvalidated media references!
@@ -529,7 +530,7 @@ fn mm05_sidecar_media_round_trip_and_counterexamples() {
     assert_eq!(exported.media_count, 1);
     let sidecar_dir = media_sidecar_dir(&bundle_path);
     assert_eq!(exported.media_dir.as_deref(), Some(sidecar_dir.as_path()));
-    let hex = crate::media::parse_managed_media_sha256(&prepared.reference).unwrap();
+    let hex = tars_context::media::parse_managed_media_sha256(&prepared.reference).unwrap();
     let sidecar_file = sidecar_dir.join(format!("{hex}.bin"));
     assert!(sidecar_file.is_file());
 

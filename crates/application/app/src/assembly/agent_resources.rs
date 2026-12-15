@@ -10,15 +10,17 @@ pub(crate) type AfterPrepareHook = Arc<dyn Fn() + Send + Sync>;
 /// settlement callbacks to the agent's compaction, protected-input, and reminder runtimes.
 #[derive(Default)]
 pub(crate) struct AgentLifecycleSlots {
-    compaction: Mutex<Option<Arc<crate::compact::CompactionRuntime>>>,
-    protected_inputs: Mutex<Option<Arc<crate::compact::ProtectedInputs>>>,
-    reminder_runtime: Mutex<Option<Arc<crate::reminder::ReminderRuntime>>>,
+    compaction: Mutex<Option<Arc<tars_context::compact::CompactionRuntime>>>,
+    protected_inputs: Mutex<Option<Arc<tars_context::compact::ProtectedInputs>>>,
+    reminder_runtime: Mutex<Option<Arc<tars_context::reminder::ReminderRuntime>>>,
 }
 
 impl AgentLifecycleSlots {
     /// Construct lifecycle slots pre-bound to a compaction runtime (used in unit tests).
     #[cfg(test)]
-    pub(crate) fn for_compaction(compaction: Arc<crate::compact::CompactionRuntime>) -> Arc<Self> {
+    pub(crate) fn for_compaction(
+        compaction: Arc<tars_context::compact::CompactionRuntime>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             compaction: Mutex::new(Some(compaction)),
             protected_inputs: Mutex::new(None),
@@ -26,29 +28,32 @@ impl AgentLifecycleSlots {
         })
     }
 
-    pub(crate) fn set_compaction(&self, compaction: Arc<crate::compact::CompactionRuntime>) {
+    pub(crate) fn set_compaction(&self, compaction: Arc<tars_context::compact::CompactionRuntime>) {
         *self.compaction.lock().expect("compaction slot lock") = Some(compaction);
     }
 
-    pub(crate) fn set_protected_inputs(&self, inputs: Arc<crate::compact::ProtectedInputs>) {
+    pub(crate) fn set_protected_inputs(&self, inputs: Arc<tars_context::compact::ProtectedInputs>) {
         *self
             .protected_inputs
             .lock()
             .expect("protected inputs slot lock") = Some(inputs);
     }
 
-    pub(crate) fn set_reminder_runtime(&self, runtime: Arc<crate::reminder::ReminderRuntime>) {
+    pub(crate) fn set_reminder_runtime(
+        &self,
+        runtime: Arc<tars_context::reminder::ReminderRuntime>,
+    ) {
         *self.reminder_runtime.lock().expect("reminder slot lock") = Some(runtime);
     }
 
-    pub(crate) fn compaction(&self) -> Option<Arc<crate::compact::CompactionRuntime>> {
+    pub(crate) fn compaction(&self) -> Option<Arc<tars_context::compact::CompactionRuntime>> {
         self.compaction
             .lock()
             .expect("compaction slot lock")
             .clone()
     }
 
-    pub(crate) fn reminder_runtime(&self) -> Option<Arc<crate::reminder::ReminderRuntime>> {
+    pub(crate) fn reminder_runtime(&self) -> Option<Arc<tars_context::reminder::ReminderRuntime>> {
         self.reminder_runtime
             .lock()
             .expect("reminder slot lock")
@@ -115,14 +120,14 @@ impl WorkLifecycleHook for AgentLifecycleSlots {
 /// Assembled runtime subsystem handles paired with one agent's `TurnEngine`.
 pub(crate) struct AssembledAgentResources {
     pub(crate) lifecycle_slots: Arc<AgentLifecycleSlots>,
-    pub(crate) mcp: Option<Arc<crate::mcp::McpRuntime>>,
-    pub(crate) command_status: Option<crate::sandbox::SandboxStatus>,
-    pub(crate) command_runtime: Option<Arc<crate::tools::CommandRuntime>>,
-    pub(crate) loaded_skills: Arc<crate::skills::LoadedSkillsState>,
+    pub(crate) mcp: Option<Arc<tars_extensions::mcp::McpRuntime>>,
+    pub(crate) command_status: Option<tars_sandbox::SandboxStatus>,
+    pub(crate) command_runtime: Option<Arc<tars_tools::CommandRuntime>>,
+    pub(crate) loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     pub(crate) reasoning_effort_override: Arc<RwLock<Option<String>>>,
-    pub(crate) usage_tracker: Option<Arc<crate::compact::estimate::UsageTracker>>,
-    pub(crate) approval_origin_slot: Option<Arc<Mutex<Option<crate::permission::ApprovalOrigin>>>>,
-    pub(crate) workspace_tools: Option<Arc<crate::tools::WorkspaceTools>>,
+    pub(crate) usage_tracker: Option<Arc<tars_context::compact::estimate::UsageTracker>>,
+    pub(crate) approval_origin_slot: Option<Arc<Mutex<Option<tars_governance::ApprovalOrigin>>>>,
+    pub(crate) workspace_tools: Option<Arc<tars_tools::WorkspaceTools>>,
     #[cfg(test)]
     pub(crate) test_before_processors: Arc<Mutex<Vec<Arc<dyn causa::kernel::ToolBatchProcessor>>>>,
     #[cfg(test)]
@@ -136,7 +141,7 @@ impl Default for AssembledAgentResources {
             mcp: None,
             command_status: None,
             command_runtime: None,
-            loaded_skills: Arc::new(crate::skills::LoadedSkillsState::new()),
+            loaded_skills: Arc::new(tars_catalog::skills::LoadedSkillsState::new()),
             reasoning_effort_override: Arc::new(RwLock::new(None)),
             usage_tracker: None,
             approval_origin_slot: None,
@@ -150,17 +155,17 @@ impl Default for AssembledAgentResources {
 }
 
 impl AssembledAgentResources {
-    pub(crate) fn compaction(&self) -> Option<Arc<crate::compact::CompactionRuntime>> {
+    pub(crate) fn compaction(&self) -> Option<Arc<tars_context::compact::CompactionRuntime>> {
         self.lifecycle_slots.compaction()
     }
 
-    pub(crate) fn reminder_runtime(&self) -> Option<Arc<crate::reminder::ReminderRuntime>> {
+    pub(crate) fn reminder_runtime(&self) -> Option<Arc<tars_context::reminder::ReminderRuntime>> {
         self.lifecycle_slots.reminder_runtime()
     }
 
     pub(crate) fn prompt_usage_anchor(
         &self,
-    ) -> Option<crate::compact::estimate::PromptUsageAnchor> {
+    ) -> Option<tars_context::compact::estimate::PromptUsageAnchor> {
         if let Some(tracker) = &self.usage_tracker {
             tracker.snapshot_anchor()
         } else {
@@ -176,33 +181,33 @@ impl AssembledAgentResources {
         }
     }
 
-    pub(crate) fn command_status(&self) -> Option<crate::sandbox::SandboxStatus> {
+    pub(crate) fn command_status(&self) -> Option<tars_sandbox::SandboxStatus> {
         self.command_status.clone()
     }
 
-    pub(crate) fn command_runtime(&self) -> Option<Arc<crate::tools::CommandRuntime>> {
+    pub(crate) fn command_runtime(&self) -> Option<Arc<tars_tools::CommandRuntime>> {
         self.command_runtime.clone()
     }
 
-    pub(crate) fn take_mcp(&mut self) -> Option<Arc<crate::mcp::McpRuntime>> {
+    pub(crate) fn take_mcp(&mut self) -> Option<Arc<tars_extensions::mcp::McpRuntime>> {
         self.mcp.take()
     }
 
-    pub(crate) fn mcp(&self) -> Option<Arc<crate::mcp::McpRuntime>> {
+    pub(crate) fn mcp(&self) -> Option<Arc<tars_extensions::mcp::McpRuntime>> {
         self.mcp.clone()
     }
 
-    pub(crate) fn mcp_status(&self) -> Vec<crate::McpServerStatus> {
+    pub(crate) fn mcp_status(&self) -> Vec<tars_extensions::mcp::McpServerStatus> {
         self.mcp.as_ref().map_or_else(Vec::new, |mcp| mcp.status())
     }
 
-    pub(crate) fn set_approval_origin(&self, origin: crate::permission::ApprovalOrigin) {
+    pub(crate) fn set_approval_origin(&self, origin: tars_governance::ApprovalOrigin) {
         if let Some(slot) = &self.approval_origin_slot {
             *slot.lock().expect("approval origin slot lock") = Some(origin);
         }
     }
 
-    pub(crate) fn workspace_tools(&self) -> Option<Arc<crate::tools::WorkspaceTools>> {
+    pub(crate) fn workspace_tools(&self) -> Option<Arc<tars_tools::WorkspaceTools>> {
         self.workspace_tools.clone()
     }
 

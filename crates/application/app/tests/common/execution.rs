@@ -3,7 +3,7 @@
 use causa::kernel::{Context, ContextBlock, ToolBatch};
 use std::sync::Arc;
 use std::time::Duration;
-use tars_app::session::{
+use tars_execution::session::{
     SessionError, SubmitRejection, SubmitRequest, TurnEngine, WorkRef, WorkResult, WorkState,
 };
 use tokio_util::sync::CancellationToken;

@@ -1,9 +1,9 @@
 use super::*;
-use crate::definition::{CodeExecutionSettings, McpApproval, McpServerConfig};
 use causa::kernel::{ModelUsage, ToolResultStatus, current_tools};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use tars_kernel::definition::{CodeExecutionSettings, McpApproval, McpServerConfig};
 
 fn fixture_program() -> PathBuf {
     let exe = std::env::current_exe().expect("test binary path");

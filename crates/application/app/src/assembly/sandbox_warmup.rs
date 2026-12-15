@@ -1,7 +1,6 @@
 //! Opportunistic background warmup of [`LazySandbox`] and [`SearchRuntime`]
 //! while waiting for an LLM response.
 
-use crate::tools::SearchRuntime;
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelOutput, ModelRequest, ModelStream,
@@ -11,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tars_sandbox::LazySandbox;
+use tars_tools::SearchRuntime;
 
 /// Minimum LLM wait time before triggering background sandbox probing.
 ///
@@ -157,13 +157,13 @@ impl ModelGateway for SandboxWarmupGateway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::Sandbox;
-    use crate::sandbox::test_support::RecordingBackend;
     use causa::kernel::{
         ContextFrame, InvocationId, ModelItem, ModelRef, ModelResponse, ModelStopReason, RoundId,
         StreamDelta, TurnId,
     };
     use std::sync::atomic::AtomicUsize;
+    use tars_sandbox::Sandbox;
+    use tars_sandbox::test_support::RecordingBackend;
     use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
 
@@ -301,11 +301,11 @@ mod tests {
         let workspace = {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
-                crate::workspace::Workspace::open(&root).unwrap()
+                tars_tools::workspace::Workspace::open(&root).unwrap()
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             {
-                crate::workspace::Workspace::detached_for_command_tests()
+                tars_tools::workspace::Workspace::detached_for_command_tests()
             }
         };
         let err = Sandbox::open_with(Box::new(RecordingBackend::unavailable())).unwrap_err();

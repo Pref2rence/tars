@@ -3,14 +3,6 @@ use crate::application::agent::{AgentMaterialVersion, AgentRepairPlan};
 use crate::application::{
     CoordinatorConfig, CoordinatorError, MessageAgentRequest, RepairMode, SpawnAgentRequest,
 };
-use crate::definition::{ChildNarrowingRequest, WorkspaceTool};
-use crate::events::{
-    AgentInteraction, EventPriority, EventSourceKind, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent,
-    OnParentComplete, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE, WakePolicy,
-};
-use crate::permission::{ApprovalDecision, ApprovalSubject};
-use crate::policy::PermissionMode;
-use crate::store::{AdmitOperationRequest, NewAgentRow, OutboxCommitRequest};
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind,
     ModelItem, ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft,
@@ -18,6 +10,14 @@ use causa::kernel::{
 };
 use causa::runtime::new_block_id;
 use std::collections::VecDeque;
+use tars_execution::events::{
+    AgentInteraction, EventPriority, EventSourceKind, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent,
+    OnParentComplete, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE, WakePolicy,
+};
+use tars_governance::{ApprovalDecision, ApprovalSubject};
+use tars_kernel::definition::{ChildNarrowingRequest, WorkspaceTool};
+use tars_kernel::policy::PermissionMode;
+use tars_store_sqlite::{AdmitOperationRequest, NewAgentRow, OutboxCommitRequest};
 use tokio::sync::Barrier;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1010,7 +1010,7 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
         let writer = store.acquire_writer(&root_id).unwrap();
         let mut bad_cred_def = definition();
         bad_cred_def.credential =
-            crate::definition::CredentialRef::Environment("TARS_MISSING_CRED_XYZ_999".into());
+            tars_kernel::definition::CredentialRef::Environment("TARS_MISSING_CRED_XYZ_999".into());
         let admit = writer
             .admit_operation(&AdmitOperationRequest {
                 commit_id: uuid::Uuid::now_v7().to_string(),
@@ -1039,7 +1039,7 @@ async fn reopen_reconciles_stale_ops_downgrades_wakeups_isolates_missing_creds_a
             })
             .unwrap();
         let rev = match admit {
-            crate::store::AdmitOperationOutcome::Admitted {
+            tars_store_sqlite::AdmitOperationOutcome::Admitted {
                 session_revision, ..
             } => session_revision,
             _ => unreachable!(),
@@ -2012,11 +2012,11 @@ async fn message_agent_enforces_max_rounds_and_rejects_timeout_widening() {
 // ---------------------------------------------------------------------------
 #[test]
 fn inbox_drain_restore_on_failed_submit_preserves_events() {
-    use crate::events::InboxDrainHandle;
+    use tars_execution::events::InboxDrainHandle;
 
     let handle = InboxDrainHandle::with_initial(
         vec![
-            crate::events::InboxEvent {
+            tars_execution::events::InboxEvent {
                 event_id: 1,
                 session_id: "01900000-0000-7000-8000-000000000001".into(),
                 target_agent_id: "01900000-0000-7000-8000-000000000002".into(),
@@ -2026,12 +2026,12 @@ fn inbox_drain_restore_on_failed_submit_preserves_events() {
                 coalesce_key: Some("k".into()),
                 wake_policy: WakePolicy::WakeIfIdle,
                 payload_json: "{\"msg\":\"old\"}".into(),
-                state: crate::events::EventDeliveryState::Pending,
+                state: tars_execution::events::EventDeliveryState::Pending,
                 claimed_op_id: None,
                 created_at_ms: 100,
                 delivered_at_ms: None,
             },
-            crate::events::InboxEvent {
+            tars_execution::events::InboxEvent {
                 event_id: 2,
                 session_id: "01900000-0000-7000-8000-000000000001".into(),
                 target_agent_id: "01900000-0000-7000-8000-000000000002".into(),
@@ -2041,7 +2041,7 @@ fn inbox_drain_restore_on_failed_submit_preserves_events() {
                 coalesce_key: Some("k".into()),
                 wake_policy: WakePolicy::WakeIfIdle,
                 payload_json: "{\"msg\":\"new\"}".into(),
-                state: crate::events::EventDeliveryState::Pending,
+                state: tars_execution::events::EventDeliveryState::Pending,
                 claimed_op_id: None,
                 created_at_ms: 200,
                 delivered_at_ms: None,
@@ -2249,8 +2249,8 @@ impl ModelGateway for CountingGateway {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn child_agent_shares_skill_registry_gating_and_instruction_dirs() {
-    use crate::skills::LOAD_SKILL_TOOL_NAME;
     use causa::kernel::current_tools;
+    use tars_catalog::skills::LOAD_SKILL_TOOL_NAME;
 
     let temp = tempfile::tempdir().unwrap();
     let store_dir = temp.path().join("store");

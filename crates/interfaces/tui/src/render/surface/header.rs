@@ -34,7 +34,7 @@ pub(super) fn truncate_display_width(text: &str, max_width: usize) -> String {
 }
 
 pub(crate) fn format_attachment_bar(
-    images: &[tars_app::media::PreparedImage],
+    images: &[tars_context::media::PreparedImage],
     max_width: usize,
 ) -> String {
     let mut joined = String::new();
@@ -43,7 +43,7 @@ pub(crate) fn format_attachment_bar(
             joined.push(' ');
         }
         let name = img.name.as_deref().unwrap_or("image");
-        let escaped = tars_app::permission::escape_untrusted_text(name);
+        let escaped = tars_governance::escape_untrusted_text(name);
         let size = crate::input::image::format_human_size(img.size_bytes);
         joined.push_str(&format!("[{}: {escaped} ({size})]", idx + 1));
     }
@@ -205,7 +205,7 @@ pub(super) fn build_activity_line(
         let running_tools: Vec<_> = active_tools
             .iter()
             .copied()
-            .filter(|call| call.phase == tars_app::session::ToolPhase::Running)
+            .filter(|call| call.phase == tars_execution::session::ToolPhase::Running)
             .collect();
         let (verb, shown_tools) = if running_tools.is_empty() {
             ("Waiting", active_tools.as_slice())

@@ -2,16 +2,16 @@ use super::support::*;
 use crate::application::{
     AssemblyError, CredentialUnavailableReason, SaveStatus, SessionHost, SpawnAgentRequest,
 };
-use crate::definition::{
-    ChildNarrowingRequest, DefinitionError, ModelSwitchTarget, Provider, SessionModelOverride,
-    Temperature,
-};
-use crate::events::AgentInteraction;
 use causa::kernel::{
     CacheDirective, CallControl, ContentPart, ModelGateway, ModelInvokeError, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ModelUsage, Role, SealedPart,
 };
 use std::sync::{Arc, Mutex};
+use tars_execution::events::AgentInteraction;
+use tars_kernel::definition::{
+    ChildNarrowingRequest, DefinitionError, ModelSwitchTarget, Provider, SessionModelOverride,
+    Temperature,
+};
 
 #[derive(Clone, Debug)]
 struct RecordedCall {
@@ -193,7 +193,7 @@ async fn w3_01_validation_credential_failure_and_lifecycle_gates_have_zero_side_
     assert!(matches!(
         reopened.switch_model(anthropic_target(Some("claude"), "claude-sonnet")),
         Err(ApplicationError::Session(
-            crate::session::SessionError::Busy { .. }
+            tars_execution::session::SessionError::Busy { .. }
         ))
     ));
     assert_eq!(reopened.effective_definition().as_ref(), Some(&base_def));
@@ -231,7 +231,7 @@ async fn w3_01_validation_credential_failure_and_lifecycle_gates_have_zero_side_
         let mut st = reopened.entry.lock();
         st.forking = 0;
         st.save = SaveStatus::SaveBlocked {
-            error: crate::store::StoreError::PendingCommit.into(),
+            error: tars_store_sqlite::StoreError::PendingCommit.into(),
             commit_id: "c".into(),
             material_version: reopened.entry.version(&st),
         };
@@ -374,7 +374,7 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
             name: "child-worker".into(),
             preset_name: None,
             interaction: AgentInteraction::SingleWork,
-            on_parent_complete: crate::events::OnParentComplete::Cancel,
+            on_parent_complete: tars_execution::events::OnParentComplete::Cancel,
             role_prompt: None,
             prompt: "check inherited model".into(),
             narrowing: ChildNarrowingRequest::default(),
@@ -390,7 +390,10 @@ async fn w3_02_runtime_slot_compaction_transient_trim_usage_repair_and_spawn_age
         .unwrap();
     session.wait_settled().await.unwrap();
     session.wait_saved().await.unwrap();
-    assert_eq!(child_out.status, crate::events::OperationStatus::Completed);
+    assert_eq!(
+        child_out.status,
+        tars_execution::events::OperationStatus::Completed
+    );
     {
         let recorded = calls.lock().unwrap();
         let child_call = recorded
@@ -556,7 +559,7 @@ async fn w3_03_cross_model_strips_sealed_resets_effort_noop_and_normalizes_back(
             .context
             .blocks()
             .iter()
-            .all(|b| !crate::compact::sealed::has_sealed(b))
+            .all(|b| !tars_context::compact::sealed::has_sealed(b))
     );
     assert!(matches!(
         materials.context.blocks()[1].content(),

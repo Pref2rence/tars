@@ -1,13 +1,13 @@
 use super::super::entry::{
     CheckpointFileRecord, CheckpointRecord, Entry, PendingTurnAnchor, State,
 };
-use crate::compact::HistoryRecordEntry;
-use crate::session::WorkRef;
-use crate::store::{NewCheckpointCommit, StoredCheckpoint, StoredCheckpointFile};
-use crate::tools::StagedCheckpointFile;
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use tars_context::compact::HistoryRecordEntry;
+use tars_execution::session::WorkRef;
+use tars_store_sqlite::{NewCheckpointCommit, StoredCheckpoint, StoredCheckpointFile};
+use tars_tools::StagedCheckpointFile;
 
 const MAX_PROMPT_PREVIEW_CHARS: usize = 80;
 
@@ -113,7 +113,7 @@ pub(crate) fn finalize_turn_checkpoint(
     staged_files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
     let checkpoint_id = uuid::Uuid::now_v7().to_string();
-    let created_at_ms = crate::time::current_time_ms();
+    let created_at_ms = tars_kernel::time::current_time_ms();
     let session_id = entry.target.conversation_id.as_str().to_owned();
     let persistent = state.persistent;
 

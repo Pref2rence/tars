@@ -29,7 +29,7 @@ impl App {
                 .map(|t| {
                     format!(
                         " (current: \"{}\")",
-                        tars_app::permission::escape_untrusted_text(&t)
+                        tars_governance::escape_untrusted_text(&t)
                     )
                 })
                 .unwrap_or_default();
@@ -45,7 +45,7 @@ impl App {
             }
         };
         let key = entry.key.clone();
-        let id: tars_app::session::ConversationId = entry.id().into();
+        let id: tars_execution::session::ConversationId = entry.id().into();
         let host = self.host.clone();
         self.spawn_job(
             Some(key.clone()),
@@ -106,7 +106,7 @@ impl App {
         entry.set_busy("forking", now);
         entry.notice = "Forking session...".into();
         let key = entry.key.clone();
-        let source_id: tars_app::session::ConversationId = entry.id().into();
+        let source_id: tars_execution::session::ConversationId = entry.id().into();
         let host = self.host.clone();
         self.spawn_job(
             Some(key.clone()),
@@ -149,7 +149,7 @@ impl App {
             None
         };
         let host = self.host.clone();
-        let conv_id: tars_app::session::ConversationId = id.clone().into();
+        let conv_id: tars_execution::session::ConversationId = id.clone().into();
         self.spawn_job(key, super::super::jobs::JobKind::Delete, async move {
             let result = host.delete(conv_id).await;
             Message::Deleted(id, result)

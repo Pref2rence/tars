@@ -42,9 +42,7 @@ pub(in super::super) fn workspace_rules_trust(
         Line::styled(
             format!(
                 "File: {}",
-                tars_app::permission::escape_untrusted_text(
-                    &prompt.file_path.display().to_string()
-                )
+                tars_governance::escape_untrusted_text(&prompt.file_path.display().to_string())
             ),
             Style::default().fg(theme.muted),
         ),
@@ -101,9 +99,7 @@ pub(in super::super) fn workspace_agents_trust(
         Line::styled(
             format!(
                 "Directory: {}",
-                tars_app::permission::escape_untrusted_text(
-                    &prompt.agents_dir.display().to_string()
-                )
+                tars_governance::escape_untrusted_text(&prompt.agents_dir.display().to_string())
             ),
             Style::default().fg(theme.muted),
         ),
@@ -164,9 +160,7 @@ pub(in super::super) fn workspace_mcp_trust(
         Line::styled(
             format!(
                 "File: {}",
-                tars_app::permission::escape_untrusted_text(
-                    &prompt.file_path.display().to_string()
-                )
+                tars_governance::escape_untrusted_text(&prompt.file_path.display().to_string())
             ),
             Style::default().fg(theme.muted),
         ),

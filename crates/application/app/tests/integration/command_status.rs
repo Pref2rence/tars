@@ -1,7 +1,7 @@
 //! The command sandbox status captured while a session is assembled.
 use causa::kernel::Context;
 use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
 
 fn definition(
     tools: Vec<WorkspaceTool>,

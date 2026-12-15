@@ -7,7 +7,7 @@ use causa::{kernel::*, runtime::*};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tars_app::session::*;
+use tars_execution::session::*;
 
 pub const BOUND: Duration = Duration::from_secs(5);
 pub fn config(capacity: usize) -> SessionConfig {

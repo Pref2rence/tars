@@ -4,20 +4,20 @@ use super::state::*;
 use crate::application::entry::Entry;
 use crate::application::saving;
 use crate::application::types::*;
-use crate::compact::HistoryRecordEntry;
-use crate::events::{
+use causa::kernel::Context;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use tars_context::compact::HistoryRecordEntry;
+use tars_execution::events::{
     AgentNotificationPayload, BackgroundTaskKind, ConsumedInboxEvents,
     DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, EventPriority, EventSourceKind, NewInboxEvent,
     OperationStatus, SessionEvent, WakePolicy, truncate_utf8_boundary,
 };
-use crate::store::{
+use tars_execution::usage::SessionUsage;
+use tars_store_sqlite::{
     AdmitOperationOutcome, AgentMaterialUpdate, OperationTerminalUpdate, OutboxCommitRequest,
     StoreError,
 };
-use crate::usage::SessionUsage;
-use causa::kernel::Context;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 impl SessionCoordinator {
     pub(crate) async fn retry_pending_outboxes(
@@ -84,7 +84,7 @@ impl SessionCoordinator {
                     }
                     Err(err) => {
                         let retain_admit = writer.pending_kind()
-                            == crate::store::PendingWriterKind::Admit
+                            == tars_store_sqlite::PendingWriterKind::Admit
                             || matches!(
                                 &*err,
                                 StoreError::CommitOutcomeUnknown { .. } | StoreError::Poisoned
@@ -254,7 +254,7 @@ impl SessionCoordinator {
         consumed: ConsumedInboxEvents,
         force_suppress_wake: bool,
     ) {
-        let finished_at_ms = crate::time::current_time_ms();
+        let finished_at_ms = tars_kernel::time::current_time_ms();
 
         // Determine wake policy and prepare NewInboxEvent for the parent agent.
         let new_event = {
@@ -355,12 +355,14 @@ impl SessionCoordinator {
                         let context_json = serde_json::to_string(&ctx).map_err(StoreError::from)?;
                         let history_index_json =
                             serde_json::to_string(&hist).map_err(StoreError::from)?;
-                        let wire_usage = crate::store::WireSessionUsage::from_session_usage(&usage);
+                        let wire_usage =
+                            tars_store_sqlite::WireSessionUsage::from_session_usage(&usage);
                         let usage_json = (!wire_usage.is_empty())
                             .then(|| serde_json::to_string(&wire_usage))
                             .transpose()
                             .map_err(StoreError::from)?;
-                        let media_refs = crate::media::collect_context_managed_media_refs(&ctx);
+                        let media_refs =
+                            tars_context::media::collect_context_managed_media_refs(&ctx);
                         let first_block_id = first_media_block_id(&ctx, &media_refs);
                         let blobs_res = if media_refs.is_empty() {
                             Ok(Vec::new())
@@ -371,7 +373,7 @@ impl SessionCoordinator {
                         } else {
                             Err(map_outbox_media_error(
                                 first_block_id,
-                                crate::media::MediaError::MissingMedia {
+                                tars_context::media::MediaError::MissingMedia {
                                     reference: media_refs
                                         .iter()
                                         .next()
@@ -537,7 +539,9 @@ impl SessionCoordinator {
                 if has_updated_materials {
                     remove_consumed_from_pending(&mut unit.pending_events, &consumed);
                 }
-                if unit.descriptor.interaction == crate::events::AgentInteraction::SingleWork {
+                if unit.descriptor.interaction
+                    == tars_execution::events::AgentInteraction::SingleWork
+                {
                     reclaimed_single_work = Some(unit.release_runtime());
                 }
             }
@@ -669,10 +673,10 @@ impl SessionCoordinator {
 
 fn map_outbox_media_error(
     block_id: causa::kernel::BlockId,
-    err: crate::media::MediaError,
+    err: tars_context::media::MediaError,
 ) -> StoreError {
     let kind = match &err {
-        crate::media::MediaError::MissingMedia { .. } => std::io::ErrorKind::NotFound,
+        tars_context::media::MediaError::MissingMedia { .. } => std::io::ErrorKind::NotFound,
         _ => std::io::ErrorKind::InvalidData,
     };
     StoreError::References(Arc::new(

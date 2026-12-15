@@ -1,8 +1,8 @@
 //! Readable GitHub-Flavored Markdown (GFM) conversation export and safe file creation.
 
-use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
 use std::io;
 use std::path::{Path, PathBuf};
+use tars_config::fs_atomic::{ReplaceMode, atomic_write_bytes};
 
 pub use tars_context::export::{
     MarkdownExportOptions, render_conversation_markdown, safe_backtick_fence,

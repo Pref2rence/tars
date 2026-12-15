@@ -17,3 +17,6 @@ pub use definitions::{
     collaboration_tool_definitions,
 };
 pub use tools::{CollaborationContext, collaboration_tools};
+
+#[cfg(test)]
+mod tests;

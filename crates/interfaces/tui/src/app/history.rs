@@ -12,7 +12,7 @@ use crate::transcript::{Rows, Transcript, TranscriptSegment};
 use causa::kernel::{BlockId, ContextBlock};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use tars_app::compact::{
+use tars_context::compact::{
     BlockStatus, ExpansionCursor, ExpansionStep, HistoryRecord, HistoryRecordEntry, HistoryTrigger,
 };
 

@@ -4,11 +4,11 @@ use causa::runtime::{TurnInterruption, TurnResult};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 use tars_app::application::{ClosePolicy, ManagedSession, PreparedCreate, SessionHost, text_input};
-use tars_app::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use tars_app::session::{
+use tars_execution::session::{
     ProgressUpdate, SessionError, SubmitRequest, ToolPhase, WorkObservation, WorkProgress, WorkRef,
     WorkResult, WorkState,
 };
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
 use tokio::sync::broadcast;
 
 fn definition(provider: Provider, endpoint: &str, root: &Path) -> SessionDefinition {

@@ -11,11 +11,9 @@ use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayl
 use crossterm::event::{Event, KeyCode, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
-use tars_app::{
-    application::{ClosePolicy, PreparedCreate, SaveStatus},
-    definition::{CredentialRef, Provider, SessionDefinition},
-    session::WorkResult,
-};
+use tars_app::application::{ClosePolicy, PreparedCreate, SaveStatus};
+use tars_execution::session::WorkResult;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -407,7 +405,7 @@ async fn wf05_cancel_failed_save_blocked_and_repair_pause_queue_without_auto_sub
             session.target().conversation_id().as_str().into(),
             "fixture-model".into(),
         );
-        let work = tars_app::session::WorkRef {
+        let work = tars_execution::session::WorkRef {
             conversation_id: session.target().conversation_id().clone(),
             turn_id: causa::kernel::TurnId::new("synthetic-work"),
         };
@@ -812,10 +810,10 @@ async fn wf08_external_editor_guards_history_reset_and_failure_preservation() {
         .approval_queue
         .push_back(crate::app::state::PendingApproval::mock(
             "write_file".into(),
-            tars_app::permission::PermissionMode::Ask,
-            tars_app::permission::ApprovalSubject::FileWrite {
+            tars_governance::PermissionMode::Ask,
+            tars_governance::ApprovalSubject::FileWrite {
                 path: "a.txt".into(),
-                action: tars_app::permission::WriteAction::Created,
+                action: tars_governance::WriteAction::Created,
                 diff: "+hi".into(),
             },
             |_| {},

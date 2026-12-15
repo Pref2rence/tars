@@ -1,5 +1,7 @@
 use super::mcp_notices;
-use tars_app::{McpServerStatus, McpSkippedTool, McpTransport};
+use tars_extensions::mcp::McpServerStatus;
+use tars_extensions::mcp::McpSkippedTool;
+use tars_extensions::mcp::McpTransport;
 
 #[test]
 fn notices_name_unavailable_servers_and_skipped_tools() {
@@ -196,8 +198,8 @@ fn stream_emitter_inserts_paragraph_break_between_rounds_and_reports_retry() {
 fn stream_json_emitter_writes_valid_ndjson_lines() {
     use super::{OutputFormat, ProgressUpdate, StreamEmitter, ToolPhase, ToolProgress};
     use causa::kernel::ToolResultStatus;
-    use tars_app::compact::{CompactionProgress, HistoryTrigger};
-    use tars_app::events::{AgentInteraction, OperationStatus, SessionEvent};
+    use tars_context::compact::{CompactionProgress, HistoryTrigger};
+    use tars_execution::events::{AgentInteraction, OperationStatus, SessionEvent};
 
     let mut emitter = StreamEmitter::new(OutputFormat::StreamJson, "conv-1");
     let mut out = Vec::new();
@@ -328,10 +330,10 @@ fn stream_json_emitter_writes_valid_ndjson_lines() {
     emitter.on_progress(
         &work_progress(
             0,
-            ProgressUpdate::RoundCompleted(tars_app::session::RoundTelemetry {
+            ProgressUpdate::RoundCompleted(tars_execution::session::RoundTelemetry {
                 stop_reason: "tool_use",
                 raw_stop_reason: Some("tool_calls".into()),
-                usage: Some(tars_app::usage::CallUsage {
+                usage: Some(tars_execution::usage::CallUsage {
                     input_tokens: 120,
                     cache_read_tokens: Some(80),
                     cache_write_tokens: None,

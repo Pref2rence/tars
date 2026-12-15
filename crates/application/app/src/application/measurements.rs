@@ -4,10 +4,7 @@ use super::coordinator::{
     CoordinatorConfig, CoordinatorError, MessageAgentRequest, SpawnAgentRequest,
 };
 use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
-use crate::definition::SessionDefinitionRuntimeExt;
-use crate::definition::{ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition};
-use crate::events::{AgentInteraction, OnParentComplete, OperationStatus};
-use crate::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
+use crate::assembly::SessionDefinitionRuntimeExt;
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Context, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
@@ -19,6 +16,12 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
+use tars_execution::events::{AgentInteraction, OnParentComplete, OperationStatus};
+use tars_execution::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
+use tars_kernel::definition::ChildNarrowingRequest;
+use tars_kernel::definition::CredentialRef;
+use tars_kernel::definition::Provider;
+use tars_kernel::definition::SessionDefinition;
 use tokio::sync::Notify;
 
 struct ProbeGateway(Arc<AtomicU64>);
@@ -269,7 +272,7 @@ async fn active_capacity_refuses_before_assembly_or_store_side_effects() {
             .exists()
     );
     assert!(
-        crate::store::SessionStore::new(directory.path().into())
+        tars_store_sqlite::SessionStore::new(directory.path().into())
             .read_saved(id.as_str())
             .unwrap()
             .is_none()

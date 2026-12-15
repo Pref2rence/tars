@@ -3,17 +3,17 @@ use super::types::*;
 use crate::application::agent::AgentUnit;
 use crate::application::entry::Entry;
 use crate::application::host::HostInner;
-use crate::events::{
-    BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
-    OnParentComplete, OperationStatus, SessionBus, WakePolicy,
-};
-use crate::permission::ApprovalsHub;
-use crate::store::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
-use crate::tools::BackgroundShellRegistry;
 use causa::kernel::{CancellationToken, TurnId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
+use tars_execution::events::{
+    BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
+    OnParentComplete, OperationStatus, SessionBus, WakePolicy,
+};
+use tars_governance::ApprovalsHub;
+use tars_store_sqlite::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
+use tars_tools::BackgroundShellRegistry;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
@@ -91,7 +91,7 @@ impl OperationRecord {
 }
 
 pub(super) type QueuedMediaSnapshot = (
-    Arc<crate::media::MediaVault>,
+    Arc<tars_context::media::MediaVault>,
     std::collections::BTreeSet<String>,
     causa::kernel::BlockId,
 );
@@ -261,7 +261,7 @@ pub(crate) struct SessionCoordinator {
     pub(super) state: Mutex<CoordinatorState>,
 }
 
-pub(super) type InboxDrainHandleSnapshot = crate::events::InboxDrainHandle;
+pub(super) type InboxDrainHandleSnapshot = tars_execution::events::InboxDrainHandle;
 
 pub(super) fn passes_agent_guards(
     agent_id: &str,

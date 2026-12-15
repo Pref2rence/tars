@@ -2450,14 +2450,27 @@ version = "0.3.3"
 dependencies = [
  "causa",
  "flate2",
+ "rcgen",
  "rusqlite",
+ "rustix",
  "serde_json",
  "sha2",
  "tar",
  "tars-app",
+ "tars-catalog",
+ "tars-config",
+ "tars-context",
+ "tars-execution",
+ "tars-extensions",
+ "tars-governance",
+ "tars-kernel",
+ "tars-sandbox",
+ "tars-tools",
  "tars-tui",
  "tempfile",
+ "thiserror",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -2523,6 +2536,8 @@ version = "0.3.3"
 dependencies = [
  "async-trait",
  "causa",
+ "futures-util",
+ "rmcp",
  "rquickjs",
  "serde",
  "serde_json",
@@ -2531,7 +2546,9 @@ dependencies = [
  "tars-context",
  "tars-execution",
  "tars-kernel",
+ "tars-sandbox",
  "tars-tools",
+ "tempfile",
  "tokio",
  "tokio-util",
  "uuid",
@@ -2549,6 +2566,7 @@ dependencies = [
  "tars-kernel",
  "thiserror",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
@@ -2600,6 +2618,7 @@ name = "tars-tools"
 version = "0.3.3"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "causa",
  "flate2",
  "globset",
@@ -2639,6 +2658,15 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "tars-app",
+ "tars-catalog",
+ "tars-config",
+ "tars-context",
+ "tars-execution",
+ "tars-extensions",
+ "tars-governance",
+ "tars-kernel",
+ "tars-sandbox",
+ "tars-tools",
  "tempfile",
  "tokio",
  "unicode-segmentation",

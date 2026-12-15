@@ -6,14 +6,14 @@ use crate::application::{
     ApplicationError, ClosePolicy, PreparedCreate, RewindMode, SessionHost, WorkspaceDiffSource,
     WorkspaceDiffStatus,
 };
-use crate::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
-use crate::permission::PermissionMode;
-use crate::session::{SessionError, SubmitRequest};
-use crate::store::{CommitStage, FaultAction};
-use crate::tools::TestGate;
 use causa::kernel::Context;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
+use tars_execution::session::{SessionError, SubmitRequest};
+use tars_governance::PermissionMode;
+use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition, WorkspaceTool};
+use tars_store_sqlite::{CommitStage, FaultAction};
+use tars_tools::TestGate;
 
 fn write_session_def(
     endpoint: &str,
@@ -395,7 +395,7 @@ async fn rewind_both_restores_content_and_mode_removes_created_files_and_clears_
     {
         let wt = reopened.workspace_tools().unwrap();
         let stat = std::fs::metadata(&script_path).unwrap();
-        let version = crate::workspace::FileVersion {
+        let version = tars_tools::workspace::FileVersion {
             dev: 1,
             ino: 1,
             size: stat.len(),

@@ -7,7 +7,7 @@ use crossterm::event::KeyCode;
 use ratatui::{Terminal, backend::TestBackend};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
-use tars_app::definition::{
+use tars_kernel::definition::{
     CommandNetwork, CommandSettings, CredentialRef, Provider, SessionDefinition, WorkspaceTool,
 };
 
@@ -347,9 +347,8 @@ fn the_startup_clause_is_shown_only_when_the_sandbox_is_unavailable() {
 fn the_status_line_renders_the_core_sandbox_status_verbatim() {
     use crate::app::commands::command_status_line;
 
-    let status = tars_app::sandbox::SandboxStatus::Unavailable(
-        tars_app::sandbox::Sandbox::open().unwrap_err(),
-    );
+    let status =
+        tars_sandbox::SandboxStatus::Unavailable(tars_sandbox::Sandbox::open().unwrap_err());
     let line = command_status_line(&status);
     assert_eq!(line, format!("Commands: {status}"));
     assert!(line.starts_with("Commands: "), "{line}");
@@ -454,7 +453,7 @@ async fn us10_status_panel_contains_usage_section_equal_to_session_usage_lines()
 
     let session = app.entries[0].session.as_ref().unwrap();
     let usage = session.session_usage().expect("session usage present");
-    let expected = tars_app::usage::session_usage_lines(&usage);
+    let expected = tars_execution::usage::session_usage_lines(&usage);
     assert!(!expected.is_empty());
 
     let start_idx = lines

@@ -2,11 +2,11 @@ use super::port_impl::EntryCollaborationBackend;
 use super::state::*;
 use crate::application::agent::{AgentAssemblyParams, assemble_agent};
 use crate::application::entry::Entry;
-use crate::definition::permission_mode_rank;
-use crate::permission::{ApprovalOrigin, CommandRuleSet};
-use crate::policy::PermissionMode;
-use crate::session::ConversationId;
 use std::sync::Arc;
+use tars_execution::session::ConversationId;
+use tars_governance::{ApprovalOrigin, CommandRuleSet};
+use tars_kernel::definition::permission_mode_rank;
+use tars_kernel::policy::PermissionMode;
 
 impl SessionCoordinator {
     pub(super) async fn lazy_assemble_child(
@@ -62,7 +62,7 @@ impl SessionCoordinator {
             };
             let scoped_mcp = if self.host.options.connect_mcp_servers {
                 entry_mcp.map(|root_mcp| {
-                    Arc::new(crate::mcp::ScopedMcpRuntime::new(
+                    Arc::new(tars_extensions::mcp::ScopedMcpRuntime::new(
                         root_mcp,
                         unit.mcp_scope.clone(),
                     ))
@@ -89,8 +89,8 @@ impl SessionCoordinator {
         };
 
         let extra_tools = if can_delegate {
-            crate::collaboration::collaboration_tools(
-                crate::collaboration::CollaborationContext::for_child(
+            tars_execution::collaboration::collaboration_tools(
+                tars_execution::collaboration::CollaborationContext::for_child(
                     Arc::new(EntryCollaborationBackend::new(self.entry.clone())),
                     agent_id.to_owned(),
                     active_op_slot,

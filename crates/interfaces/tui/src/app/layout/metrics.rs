@@ -151,16 +151,16 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
                     h += 1;
                 }
                 let b = match &req.subject {
-                    tars_app::permission::ApprovalSubject::FileWrite { diff, action, .. } => {
-                        let escaped = tars_app::permission::escape_untrusted_text(diff);
+                    tars_governance::ApprovalSubject::FileWrite { diff, action, .. } => {
+                        let escaped = tars_governance::escape_untrusted_text(diff);
                         file_write_diff_lines(&escaped, *action).len().max(1) as u16
                     }
-                    tars_app::permission::ApprovalSubject::Command { .. } => {
-                        tars_app::permission::command_body(&req.subject)
+                    tars_governance::ApprovalSubject::Command { .. } => {
+                        tars_governance::command_body(&req.subject)
                             .map_or(1, |lines| lines.len().max(1)) as u16
                     }
-                    tars_app::permission::ApprovalSubject::McpCall { arguments, .. } => {
-                        tars_app::permission::escape_untrusted_text(arguments)
+                    tars_governance::ApprovalSubject::McpCall { arguments, .. } => {
+                        tars_governance::escape_untrusted_text(arguments)
                             .lines()
                             .count()
                             .max(1) as u16
@@ -403,7 +403,7 @@ fn collect_notice_strings(app: &App, entry: Option<&Entry>) -> Vec<String> {
                     let prefix = approval_agent_prefix(&req.origin, e.id());
                     format!(
                         "{prefix}{} is waiting for confirmation · Esc to return",
-                        tars_app::permission::escape_untrusted_text(&req.tool_name)
+                        tars_governance::escape_untrusted_text(&req.tool_name)
                     )
                 }),
                 PromptKind::Clarification => e.clarification_queue.front().map(|req| {

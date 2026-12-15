@@ -4,8 +4,8 @@ use super::super::repair;
 use super::super::saving;
 use super::super::types::*;
 use super::{SessionHost, map_workflow_store_error};
-use crate::session::ConversationId;
 use std::sync::Arc;
+use tars_execution::session::ConversationId;
 
 impl SessionHost {
     /// Import a legacy `tars-session-v2.4` JSON record (plus its sibling
@@ -14,7 +14,7 @@ impl SessionHost {
     pub async fn import_legacy_record(
         &self,
         record_path: &std::path::Path,
-    ) -> Result<crate::store::LegacyImportSummary, ApplicationError> {
+    ) -> Result<tars_store_sqlite::LegacyImportSummary, ApplicationError> {
         let store = self
             .inner
             .store
@@ -25,7 +25,7 @@ impl SessionHost {
         match result {
             Ok(summary) => Ok(summary),
             Err(ApplicationError::Store(err))
-                if matches!(&*err, crate::store::StoreError::AlreadyExists(_)) =>
+                if matches!(&*err, tars_store_sqlite::StoreError::AlreadyExists(_)) =>
             {
                 Err(ApplicationError::CreationConflict)
             }
@@ -43,7 +43,7 @@ impl SessionHost {
         id: ConversationId,
         title: Option<String>,
     ) -> Result<Option<String>, ApplicationError> {
-        let validated = crate::store::validate_session_title(title.as_deref())
+        let validated = tars_store_sqlite::validate_session_title(title.as_deref())
             .map_err(map_workflow_store_error)?;
         let open_entry = {
             let entries = self
@@ -127,7 +127,7 @@ impl SessionHost {
         source_id: ConversationId,
         title: Option<String>,
     ) -> Result<ConversationId, ApplicationError> {
-        let validated_title = crate::store::validate_session_title(title.as_deref())
+        let validated_title = tars_store_sqlite::validate_session_title(title.as_deref())
             .map_err(map_workflow_store_error)?;
         let store = self
             .inner

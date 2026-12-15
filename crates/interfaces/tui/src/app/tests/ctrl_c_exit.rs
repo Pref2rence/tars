@@ -22,12 +22,10 @@ use std::{
     },
     time::Duration,
 };
-use tars_app::{
-    config::{Config, ConfigSource},
-    definition::CommandNetwork,
-    external_tools::{ExternalTools, ToolEnvironment},
-    permission::{ApprovalDecision, ApprovalSubject, CommandTarget, PermissionMode},
-};
+use tars_config::{Config, ConfigSource};
+use tars_governance::{ApprovalDecision, ApprovalSubject, CommandTarget, PermissionMode};
+use tars_kernel::definition::CommandNetwork;
+use tars_tools::external_tools::{ExternalTools, ToolEnvironment};
 use tokio::sync::Notify;
 
 fn ctrl_repeat(letter: char) -> Event {
@@ -168,7 +166,7 @@ async fn ft06_startup_splash_ctrl_c_bypasses_guard_and_quits_across_all_phases()
     }
 
     // 2. Asking phase inside 500ms guard window: y/n/Esc are ignored, Ctrl+C quits immediately.
-    if tars_app::external_tools::ripgrep_asset().is_some() {
+    if tars_tools::external_tools::ripgrep_asset().is_some() {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(BlockingStartupBackend::new(dir.path()));
         let mut app = app(dir.path());
@@ -197,7 +195,7 @@ async fn ft06_startup_splash_ctrl_c_bypasses_guard_and_quits_across_all_phases()
     }
 
     // 3. Downloading phase: Ctrl+C aborts download and exits cleanly.
-    if tars_app::external_tools::ripgrep_asset().is_some() {
+    if tars_tools::external_tools::ripgrep_asset().is_some() {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(BlockingStartupBackend::new(dir.path()));
         let mut app = app(dir.path());
@@ -478,7 +476,7 @@ async fn ft07_pending_approval_and_workspace_trust_ctrl_c_priorities() {
             PermissionMode::Ask,
             ApprovalSubject::FileWrite {
                 path: "a.txt".into(),
-                action: tars_app::permission::WriteAction::Created,
+                action: tars_governance::WriteAction::Created,
                 diff: "+a".into(),
             },
             |_| {},

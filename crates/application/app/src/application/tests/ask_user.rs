@@ -1,10 +1,5 @@
 use super::support::*;
 use crate::application::{ClosePolicy, PreparedCreate, SessionHost};
-use crate::definition::{WorkspaceTool, WorkspaceToolLimits};
-use crate::permission::{
-    ClarificationAnswer, ClarificationDecision, ClarificationRequest, PermissionMode,
-};
-use crate::session::{SubmitRequest, WorkResult, WorkState};
 use causa::kernel::{
     BlockContent, CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus,
@@ -16,6 +11,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tars_execution::session::{SubmitRequest, WorkResult, WorkState};
+use tars_governance::{
+    ClarificationAnswer, ClarificationDecision, ClarificationRequest, PermissionMode,
+};
+use tars_kernel::definition::{WorkspaceTool, WorkspaceToolLimits};
 
 #[derive(Clone)]
 enum ScriptAction {

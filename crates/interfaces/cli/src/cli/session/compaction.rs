@@ -9,8 +9,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tars_app::application::{ClosePolicy, SaveStatus};
-use tars_app::compact::{ExpandedBlock, ExpandedConversation};
-use tars_app::permission::escape_untrusted_text;
+use tars_context::compact::{ExpandedBlock, ExpandedConversation};
+use tars_governance::escape_untrusted_text;
 
 /// Replace the current materials with a model-written brief and save them.
 pub(super) async fn compact(
@@ -269,7 +269,7 @@ fn history_tool_result_artifact_id(
     if let Some(artifact) = &result.output.artifact {
         return Some(artifact.id.clone());
     }
-    if let tars_app::compact::BlockStatus::MicroCompacted(record_id) = &expanded.status {
+    if let tars_context::compact::BlockStatus::MicroCompacted(record_id) = &expanded.status {
         return Some(format!("{record_id}/{}", expanded.block.id().0));
     }
     None
@@ -315,7 +315,7 @@ mod tests {
         ToolOutput, ToolResultPayload, ToolResultStatus,
     };
     use causa::runtime::new_block_id;
-    use tars_app::compact::{BlockStatus, ExpandedBlock};
+    use tars_context::compact::{BlockStatus, ExpandedBlock};
 
     #[test]
     fn history_media_rendering_sanitizes_control_chars_and_renders_tool_media() {

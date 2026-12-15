@@ -47,17 +47,19 @@ async fn mm01_submit_with_images_admission_and_rollback() {
         .await
         .unwrap();
 
-    let img_a = crate::media::prepare_image_from_bytes(minimal_png(), Some("a.png")).unwrap();
-    let img_b = crate::media::prepare_image_from_bytes(minimal_jpeg(), Some("b.jpg")).unwrap();
+    let img_a =
+        tars_context::media::prepare_image_from_bytes(minimal_png(), Some("a.png")).unwrap();
+    let img_b =
+        tars_context::media::prepare_image_from_bytes(minimal_jpeg(), Some("b.jpg")).unwrap();
 
     // 1. Rejects > 8 images before touching media_vault.
-    let nine = vec![img_a.clone(); crate::media::MAX_IMAGES_PER_MESSAGE + 1];
+    let nine = vec![img_a.clone(); tars_context::media::MAX_IMAGES_PER_MESSAGE + 1];
     let err = session
         .submit_with_images("too-many", Some("hi"), &nine)
         .unwrap_err();
     assert!(matches!(
         err,
-        ApplicationError::Media(crate::media::MediaError::TooManyImages { .. })
+        ApplicationError::Media(tars_context::media::MediaError::TooManyImages { .. })
     ));
     assert!(session.media_vault().is_empty());
 
@@ -67,7 +69,7 @@ async fn mm01_submit_with_images_admission_and_rollback() {
         .unwrap_err();
     assert!(matches!(
         err,
-        ApplicationError::Media(crate::media::MediaError::EmptyInput)
+        ApplicationError::Media(tars_context::media::MediaError::EmptyInput)
     ));
     assert!(session.media_vault().is_empty());
 
@@ -102,7 +104,8 @@ async fn mm01_submit_with_images_admission_and_rollback() {
     assert_eq!(session.media_vault().len(), 2);
 
     // 6. Close session -> subsequent submit_with_images with img_c fails without mutating vault.
-    let img_c = crate::media::prepare_image_from_bytes(png_bytes(40, 0x77), Some("c.png")).unwrap();
+    let img_c =
+        tars_context::media::prepare_image_from_bytes(png_bytes(40, 0x77), Some("c.png")).unwrap();
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();
@@ -115,7 +118,7 @@ async fn mm01_submit_with_images_admission_and_rollback() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mm02_sqlite_persistence_dedup_discard_reopen_and_tamper_fail_closed() {
-    assert_eq!(crate::store::schema::SCHEMA_VERSION, 9);
+    assert_eq!(tars_store_sqlite::schema::SCHEMA_VERSION, 9);
 
     let root = tempfile::tempdir().unwrap();
     let host = SessionHost::new(Some(root.path().into()));
@@ -126,7 +129,8 @@ async fn mm02_sqlite_persistence_dedup_discard_reopen_and_tamper_fail_closed() {
         .create(PreparedCreate::transient(definition(), Context::new()))
         .await
         .unwrap();
-    let img = crate::media::prepare_image_from_bytes(minimal_png(), Some("shot.png")).unwrap();
+    let img =
+        tars_context::media::prepare_image_from_bytes(minimal_png(), Some("shot.png")).unwrap();
     let t_work = transient
         .submit_with_images("t-img", Some("transient"), std::slice::from_ref(&img))
         .unwrap()
@@ -172,7 +176,7 @@ async fn mm02_sqlite_persistence_dedup_discard_reopen_and_tamper_fail_closed() {
     // 3. Reopen preloads MediaVault and resolves exact bytes.
     let reopened = host.open(id.clone()).await.unwrap();
     assert!(reopened.media_vault().contains(&img.reference));
-    let resolved = crate::media::MediaVaultResolver((*reopened.media_vault()).clone())
+    let resolved = crate::assembly::MediaVaultResolver((*reopened.media_vault()).clone())
         .resolve(&img.media_ref())
         .unwrap();
     let MediaSource::Inline { data_base64 } = resolved.source else {
@@ -216,8 +220,10 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     ));
     host.set_test_gateway(Some(gateway.clone() as Arc<dyn causa::kernel::ModelGateway>));
 
-    let img_a = crate::media::prepare_image_from_bytes(png_bytes(64, 0x31), Some("a.png")).unwrap();
-    let img_b = crate::media::prepare_image_from_bytes(png_bytes(64, 0x32), Some("b.png")).unwrap();
+    let img_a =
+        tars_context::media::prepare_image_from_bytes(png_bytes(64, 0x31), Some("a.png")).unwrap();
+    let img_b =
+        tars_context::media::prepare_image_from_bytes(png_bytes(64, 0x32), Some("b.png")).unwrap();
 
     // Build an earlier conversation whose user block contains img_a, enough tokens to trigger auto-compact.
     let mut def = compacting_definition(Some(FIXTURE_WINDOW));
@@ -225,7 +231,7 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     let mut initial_blocks = earlier_conversation().blocks().to_vec();
     initial_blocks.insert(
         0,
-        crate::media::multimodal_input(
+        tars_context::media::multimodal_input(
             Some("inspect this image"),
             &[img_a.media_ref(), img_a.media_ref()],
         )
@@ -259,13 +265,14 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
     assert_eq!(gateway.summary_calls.load(Ordering::SeqCst), 1);
 
     // img_a was compacted into history_records, img_b stays in live context; both must remain in artifacts!
-    let record = crate::store::SessionStore::new(root.path().into())
+    let record = tars_store_sqlite::SessionStore::new(root.path().into())
         .read_saved(&id_str)
         .unwrap()
         .unwrap();
     assert!(!record.history.is_empty());
     assert!(
-        !crate::media::collect_context_media_refs(&record.context).contains(&img_a.reference),
+        !tars_context::media::collect_context_media_refs(&record.context)
+            .contains(&img_a.reference),
         "img_a should have been moved into history_records by compaction"
     );
     assert!(artifact_row_exists(root.path(), &id_str, &img_a.reference));
@@ -278,7 +285,8 @@ async fn mm02_compaction_retains_referenced_media_and_cleanup_collects_orphans()
 
     // Insert an unreferenced orphan media row and verify cleanup removes ONLY the orphan.
     let orphan_img =
-        crate::media::prepare_image_from_bytes(png_bytes(48, 0x99), Some("orphan.png")).unwrap();
+        tars_context::media::prepare_image_from_bytes(png_bytes(48, 0x99), Some("orphan.png"))
+            .unwrap();
     {
         let conn = open_db(root.path());
         conn.execute(
@@ -385,13 +393,13 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
     let gateway = CompactionGateway::new(SummaryBehavior::Text("ok".into()));
     host.set_test_gateway(Some(gateway as Arc<dyn causa::kernel::ModelGateway>));
 
-    let img = crate::media::prepare_image_from_bytes(minimal_png(), Some("ok.png")).unwrap();
+    let img = tars_context::media::prepare_image_from_bytes(minimal_png(), Some("ok.png")).unwrap();
     let mut blobs = BTreeMap::new();
     blobs.insert(img.reference.clone(), img.bytes.to_vec());
 
     let call_id = new_block_id();
     let ctx = Context::from_blocks(vec![
-        crate::media::multimodal_input(Some("see image"), &[img.media_ref()]).unwrap(),
+        tars_context::media::multimodal_input(Some("see image"), &[img.media_ref()]).unwrap(),
         ContextBlock::new(
             call_id,
             BlockContent::ToolCall(causa::kernel::ToolCallPayload::new(
@@ -433,7 +441,7 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
             .unwrap()
     };
     let artifacts =
-        crate::compact::artifacts::HistoryArtifacts::new(history_store_for_check.clone());
+        tars_context::compact::artifacts::HistoryArtifacts::new(history_store_for_check.clone());
     let art_ref = artifacts
         .persist(
             &minimal_jpeg(),
@@ -442,9 +450,9 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
         .await
         .unwrap();
     let mcp_media_ref = MediaRef::new("image/jpeg", &art_ref.id);
-    assert!(crate::media::validate_managed_media_ref(&mcp_media_ref).is_ok());
+    assert!(tars_context::media::validate_managed_media_ref(&mcp_media_ref).is_ok());
     assert!(
-        crate::media::MediaVaultResolver((*session.media_vault()).clone())
+        crate::assembly::MediaVaultResolver((*session.media_vault()).clone())
             .resolve(&mcp_media_ref)
             .is_some(),
         "opening should bind HistoryStore to MediaVault so artifact:<uuid> resolves"
@@ -454,7 +462,7 @@ async fn mm02_repair_inspect_permits_managed_and_artifact_media_and_flags_missin
     // and ToolResult.media (artifact:<uuid> in HistoryStore).
     let call_id_2 = new_block_id();
     let ctx_with_both = Context::from_blocks(vec![
-        crate::media::multimodal_input(Some("see image"), &[img.media_ref()]).unwrap(),
+        tars_context::media::multimodal_input(Some("see image"), &[img.media_ref()]).unwrap(),
         ContextBlock::new(
             call_id_2,
             BlockContent::ToolCall(causa::kernel::ToolCallPayload::new(
@@ -519,8 +527,10 @@ async fn mm05_fork_session_and_delete_source_keep_media_independent() {
     let host = SessionHost::new(Some(root.path().into()));
     normal_fixture(&host);
 
-    let img_a = crate::media::prepare_image_from_bytes(minimal_png(), Some("a.png")).unwrap();
-    let img_b = crate::media::prepare_image_from_bytes(minimal_jpeg(), Some("b.jpg")).unwrap();
+    let img_a =
+        tars_context::media::prepare_image_from_bytes(minimal_png(), Some("a.png")).unwrap();
+    let img_b =
+        tars_context::media::prepare_image_from_bytes(minimal_jpeg(), Some("b.jpg")).unwrap();
 
     let source = host
         .create(PreparedCreate::persistent(definition(), Context::new()))
@@ -560,7 +570,7 @@ async fn mm05_fork_session_and_delete_source_keep_media_independent() {
     ));
     let forked = host.open(fork_id.clone()).await.unwrap();
     assert!(forked.media_vault().contains(&img_a.reference));
-    let resolved = crate::media::MediaVaultResolver((*forked.media_vault()).clone())
+    let resolved = crate::assembly::MediaVaultResolver((*forked.media_vault()).clone())
         .resolve(&img_a.media_ref())
         .unwrap();
     let MediaSource::Inline { data_base64 } = resolved.source else {
@@ -597,7 +607,8 @@ async fn mm05_host_export_session_materials_open_and_closed_and_reimport() {
     let host = SessionHost::new(Some(root.path().into()));
     normal_fixture(&host);
 
-    let img = crate::media::prepare_image_from_bytes(minimal_png(), Some("export.png")).unwrap();
+    let img =
+        tars_context::media::prepare_image_from_bytes(minimal_png(), Some("export.png")).unwrap();
     let session = host
         .create(PreparedCreate::persistent(definition(), Context::new()))
         .await
@@ -656,7 +667,7 @@ async fn mm05_host_export_session_materials_open_and_closed_and_reimport() {
 }
 
 async fn capture_single_http_request(
-    render_options: crate::definition::RenderOptions,
+    render_options: tars_kernel::definition::RenderOptions,
     resolver: Option<Arc<dyn MediaResolver>>,
     context: &Context,
     response_json: &'static str,
@@ -732,16 +743,17 @@ async fn capture_single_http_request(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolver() {
-    use crate::definition::RenderOptions;
+    use tars_kernel::definition::RenderOptions;
 
-    let exact_bytes = png_bytes(crate::media::MAX_IMAGE_BYTES, 0x5a);
+    let exact_bytes = png_bytes(tars_context::media::MAX_IMAGE_BYTES, 0x5a);
     let prepared =
-        crate::media::prepare_image_from_bytes(exact_bytes.clone(), Some("5mib.png")).unwrap();
+        tars_context::media::prepare_image_from_bytes(exact_bytes.clone(), Some("5mib.png"))
+            .unwrap();
     let expected_b64 = base64::engine::general_purpose::STANDARD.encode(&exact_bytes);
-    let vault = Arc::new(crate::media::MediaVault::new());
+    let vault = Arc::new(tars_context::media::MediaVault::new());
     vault.insert_batch(std::slice::from_ref(&prepared)).unwrap();
     let context = Context::from_blocks(vec![
-        crate::media::multimodal_input(Some("check 5mib"), &[prepared.media_ref()]).unwrap(),
+        tars_context::media::multimodal_input(Some("check 5mib"), &[prepared.media_ref()]).unwrap(),
     ])
     .unwrap();
 
@@ -749,7 +761,9 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let anthropic_resp = r#"{"id":"msg_1","type":"message","role":"assistant","model":"test-model","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Anthropic(Default::default()),
-        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
+        Some(Arc::new(crate::assembly::MediaVaultResolver(
+            (*vault).clone(),
+        ))),
         &context,
         anthropic_resp,
     )
@@ -765,7 +779,9 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let chat_resp = r#"{"id":"chat_1","object":"chat.completion","model":"test-model","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Chat(Default::default()),
-        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
+        Some(Arc::new(crate::assembly::MediaVaultResolver(
+            (*vault).clone(),
+        ))),
         &context,
         chat_resp,
     )
@@ -781,7 +797,9 @@ async fn mm03_protocol_gateway_renders_exact_5mib_image_and_omits_summary_resolv
     let responses_resp = r#"{"id":"resp_1","object":"response","status":"completed","model":"test-model","output":[{"type":"message","id":"m1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
     let body = capture_single_http_request(
         RenderOptions::Responses(Default::default()),
-        Some(Arc::new(crate::media::MediaVaultResolver((*vault).clone()))),
+        Some(Arc::new(crate::assembly::MediaVaultResolver(
+            (*vault).clone(),
+        ))),
         &context,
         responses_resp,
     )

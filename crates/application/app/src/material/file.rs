@@ -163,12 +163,13 @@ pub fn save_new_with_media(
                         format!("missing managed media blob for {reference}"),
                     ),
                 })?;
-        let detected = crate::media::verify_managed_blob(reference, bytes).map_err(|err| {
-            MaterialError::ReferenceUnavailable {
-                block_id: first_block_id,
-                source: io::Error::new(io::ErrorKind::InvalidData, err.to_string()),
-            }
-        })?;
+        let detected =
+            tars_context::media::verify_managed_blob(reference, bytes).map_err(|err| {
+                MaterialError::ReferenceUnavailable {
+                    block_id: first_block_id,
+                    source: io::Error::new(io::ErrorKind::InvalidData, err.to_string()),
+                }
+            })?;
         for (block_id, media_type) in occurrences {
             if !media_type.eq_ignore_ascii_case(detected) {
                 return Err(MaterialError::ReferenceUnavailable {
@@ -182,7 +183,7 @@ pub fn save_new_with_media(
                 });
             }
         }
-        let hex = crate::media::parse_managed_media_sha256(reference)
+        let hex = tars_context::media::parse_managed_media_sha256(reference)
             .expect("validated managed sha256 reference");
         verified.push((reference.as_str(), hex, bytes.as_slice()));
     }
@@ -191,11 +192,11 @@ pub fn save_new_with_media(
     std::fs::create_dir_all(&sidecar_dir)?;
     for (_, hex, bytes) in &verified {
         let blob_path = sidecar_dir.join(format!("{hex}.bin"));
-        crate::fs_atomic::atomic_write_bytes(
+        tars_config::fs_atomic::atomic_write_bytes(
             &blob_path,
             None,
             bytes,
-            crate::fs_atomic::ReplaceMode::Overwrite,
+            tars_config::fs_atomic::ReplaceMode::Overwrite,
         )?;
     }
 
@@ -228,16 +229,17 @@ pub fn load_with_media(
     let mut loaded = BTreeMap::new();
     for (reference, occurrences) in managed_refs {
         let first_block_id = occurrences[0].0;
-        let hex = crate::media::parse_managed_media_sha256(&reference)
+        let hex = tars_context::media::parse_managed_media_sha256(&reference)
             .expect("validated managed sha256 reference");
         let blob_path = sidecar_dir.join(format!("{hex}.bin"));
         let bytes = read_sidecar_blob(&blob_path, first_block_id)?;
-        let detected = crate::media::verify_managed_blob(&reference, &bytes).map_err(|err| {
-            MaterialError::ReferenceUnavailable {
-                block_id: first_block_id,
-                source: io::Error::new(io::ErrorKind::InvalidData, err.to_string()),
-            }
-        })?;
+        let detected =
+            tars_context::media::verify_managed_blob(&reference, &bytes).map_err(|err| {
+                MaterialError::ReferenceUnavailable {
+                    block_id: first_block_id,
+                    source: io::Error::new(io::ErrorKind::InvalidData, err.to_string()),
+                }
+            })?;
         for (block_id, media_type) in occurrences {
             if !media_type.eq_ignore_ascii_case(detected) {
                 return Err(MaterialError::ReferenceUnavailable {
@@ -266,7 +268,7 @@ fn collect_managed_media_occurrences(
             BlockContent::Message { parts, .. } => {
                 for part in parts {
                     if let ContentPart::Media(media) = part
-                        && crate::media::is_managed_media_ref(&media.reference)
+                        && tars_context::media::is_managed_media_ref(&media.reference)
                     {
                         map.entry(media.reference.clone())
                             .or_default()
@@ -276,7 +278,7 @@ fn collect_managed_media_occurrences(
             }
             BlockContent::ToolResult(result) => {
                 for media in &result.media {
-                    if crate::media::is_managed_media_ref(&media.reference) {
+                    if tars_context::media::is_managed_media_ref(&media.reference) {
                         map.entry(media.reference.clone())
                             .or_default()
                             .push((block.id(), media.media_type.clone()));
@@ -301,12 +303,12 @@ fn read_sidecar_blob(path: &Path, block_id: BlockId) -> Result<Vec<u8>, Material
             ),
         )));
     }
-    if pre_meta.len() > crate::media::MAX_IMAGE_BYTES as u64 {
+    if pre_meta.len() > tars_context::media::MAX_IMAGE_BYTES as u64 {
         return Err(unavailable(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "sidecar media blob exceeds {} bytes",
-                crate::media::MAX_IMAGE_BYTES
+                tars_context::media::MAX_IMAGE_BYTES
             ),
         )));
     }
@@ -321,29 +323,29 @@ fn read_sidecar_blob(path: &Path, block_id: BlockId) -> Result<Vec<u8>, Material
             ),
         )));
     }
-    if meta.len() > crate::media::MAX_IMAGE_BYTES as u64 {
+    if meta.len() > tars_context::media::MAX_IMAGE_BYTES as u64 {
         return Err(unavailable(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "sidecar media blob exceeds {} bytes",
-                crate::media::MAX_IMAGE_BYTES
+                tars_context::media::MAX_IMAGE_BYTES
             ),
         )));
     }
     let mut bytes = Vec::with_capacity(
         usize::try_from(meta.len())
-            .unwrap_or(crate::media::MAX_IMAGE_BYTES)
-            .min(crate::media::MAX_IMAGE_BYTES),
+            .unwrap_or(tars_context::media::MAX_IMAGE_BYTES)
+            .min(tars_context::media::MAX_IMAGE_BYTES),
     );
-    file.take((crate::media::MAX_IMAGE_BYTES + 1) as u64)
+    file.take((tars_context::media::MAX_IMAGE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(unavailable)?;
-    if bytes.len() > crate::media::MAX_IMAGE_BYTES {
+    if bytes.len() > tars_context::media::MAX_IMAGE_BYTES {
         return Err(unavailable(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "sidecar media blob exceeds {} bytes",
-                crate::media::MAX_IMAGE_BYTES
+                tars_context::media::MAX_IMAGE_BYTES
             ),
         )));
     }
@@ -363,7 +365,7 @@ struct SessionMaterials {
     // Intentionally never construct or default a permission-bearing definition.
     definition: serde::de::IgnoredAny,
     #[serde(default)]
-    history: Vec<crate::compact::HistoryRecordEntry>,
+    history: Vec<tars_context::compact::HistoryRecordEntry>,
     context: Context,
 }
 impl SessionMaterials {
@@ -427,11 +429,11 @@ fn write(path: &Path, context: &Context, replace: bool) -> Result<u64, MaterialE
     let mut bytes = serde_json::to_vec_pretty(context)?;
     bytes.push(b'\n');
     let mode = if replace {
-        crate::fs_atomic::ReplaceMode::Overwrite
+        tars_config::fs_atomic::ReplaceMode::Overwrite
     } else {
-        crate::fs_atomic::ReplaceMode::CreateNew
+        tars_config::fs_atomic::ReplaceMode::CreateNew
     };
-    Ok(crate::fs_atomic::atomic_write_bytes(
+    Ok(tars_config::fs_atomic::atomic_write_bytes(
         path, None, &bytes, mode,
     )?)
 }

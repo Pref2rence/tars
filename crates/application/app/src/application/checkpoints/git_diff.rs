@@ -4,15 +4,15 @@ use super::super::types::{
     WorkspaceDiffStatus,
 };
 use super::capture::{CollapsedFilePlan, sha256_hex};
-use crate::tools::compute_diff;
-use crate::workspace::Workspace;
-#[cfg(not(unix))]
-use crate::workspace::WorkspaceError;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use tars_tools::compute_diff;
+use tars_tools::workspace::Workspace;
+#[cfg(not(unix))]
+use tars_tools::workspace::WorkspaceError;
 use tokio::io::AsyncReadExt;
 
 const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -128,7 +128,7 @@ fn read_non_unix_bounded(
     Ok(Some(bytes))
 }
 
-fn render_bytes_diff(rel_path: &str, old: &[u8], new: &[u8]) -> crate::tools::DiffSummary {
+fn render_bytes_diff(rel_path: &str, old: &[u8], new: &[u8]) -> tars_tools::DiffSummary {
     let old_text = (!old.contains(&0))
         .then(|| std::str::from_utf8(old).ok())
         .flatten();
@@ -137,7 +137,7 @@ fn render_bytes_diff(rel_path: &str, old: &[u8], new: &[u8]) -> crate::tools::Di
         .flatten();
     match (old_text, new_text) {
         (Some(old_str), Some(new_str)) => compute_diff(rel_path, old_str, new_str),
-        _ => crate::tools::DiffSummary {
+        _ => tars_tools::DiffSummary {
             diff: format!(
                 "Binary files a/{rel_path} ({} bytes) and b/{rel_path} ({} bytes) differ\n",
                 old.len(),

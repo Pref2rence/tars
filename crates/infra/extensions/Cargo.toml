@@ -27,5 +27,13 @@ tokio.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+futures-util.workspace = true
+rmcp = { version = "3.11", features = ["server", "transport-async-rw"] }
+tars-sandbox = { workspace = true, features = ["test-support"] }
+tars-tools = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util", "io-std", "io-util", "net", "macros", "rt-multi-thread"] }
+
 [lints]
 workspace = true

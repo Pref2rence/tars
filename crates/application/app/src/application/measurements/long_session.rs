@@ -142,7 +142,7 @@ async fn sample(db: &Path, root: &str, first: &str, last: &str, n: usize, bytes:
     // Optional priming uses the actual writer on this disposable copy. Keep
     // both the first-open and the cache-hit paths independently measurable.
     if n > 0 && std::env::var_os("TARS_LONG_PRIME").is_some() {
-        let store = crate::store::SessionStore::new(dir.path().into());
+        let store = tars_store_sqlite::SessionStore::new(dir.path().into());
         let writer = store.acquire_writer(root).unwrap();
         writer.reconcile_on_reopen(2000).unwrap();
         let mut count = 0;

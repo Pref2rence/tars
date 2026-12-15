@@ -23,3 +23,6 @@ pub use types::{
     SMALL_WINDOW_TOKEN_THRESHOLD, SYSTEM_REMINDER_SOURCE, SYSTEM_REMINDER_SOURCE_PREFIX,
     is_synthetic_user_source, is_system_reminder_source,
 };
+
+#[cfg(test)]
+mod tests;

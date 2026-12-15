@@ -8,6 +8,15 @@ license.workspace = true
 description = "Native terminal interface for TARS"
 
 [dependencies]
+tars-kernel.workspace = true
+tars-catalog.workspace = true
+tars-governance.workspace = true
+tars-execution.workspace = true
+tars-context.workspace = true
+tars-sandbox.workspace = true
+tars-config.workspace = true
+tars-tools.workspace = true
+tars-extensions.workspace = true
 tars-app.workspace = true
 causa = { workspace = true, features = ["runtime", "providers", "extensions"] }
 tokio.workspace = true
@@ -23,6 +32,7 @@ tempfile.workspace = true
 
 [dev-dependencies]
 tars-app = { workspace = true, features = ["test-support"] }
+tars-sandbox = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["net", "io-util"] }
 rusqlite.workspace = true
 

@@ -411,7 +411,7 @@ impl App {
     }
     pub(in super::super) fn apply_permission_mode(
         &mut self,
-        mode: tars_app::permission::PermissionMode,
+        mode: tars_governance::PermissionMode,
     ) {
         let Some(entry) = self.entries.get_mut(self.selected) else {
             self.notice = "Open a session first to change its permission mode".into();
@@ -444,16 +444,14 @@ impl App {
         };
         let current_mode = session
             .permission_mode()
-            .map_or(tars_app::permission::PermissionMode::Ask, |(m, _)| m);
+            .map_or(tars_governance::PermissionMode::Ask, |(m, _)| m);
         let next_mode = match current_mode {
-            tars_app::permission::PermissionMode::Ask => {
-                tars_app::permission::PermissionMode::WorkspaceAccess
+            tars_governance::PermissionMode::Ask => {
+                tars_governance::PermissionMode::WorkspaceAccess
             }
-            tars_app::permission::PermissionMode::WorkspaceAccess
-            | tars_app::permission::PermissionMode::ReadOnly
-            | tars_app::permission::PermissionMode::FullAccess => {
-                tars_app::permission::PermissionMode::Ask
-            }
+            tars_governance::PermissionMode::WorkspaceAccess
+            | tars_governance::PermissionMode::ReadOnly
+            | tars_governance::PermissionMode::FullAccess => tars_governance::PermissionMode::Ask,
         };
         self.apply_permission_mode(next_mode);
     }
@@ -549,7 +547,7 @@ impl App {
                         error,
                         tars_app::application::ApplicationError::Saving
                             | tars_app::application::ApplicationError::Session(
-                                tars_app::session::SessionError::Busy { .. }
+                                tars_execution::session::SessionError::Busy { .. }
                             )
                     ) {
                         let entry = &mut self.entries[index];

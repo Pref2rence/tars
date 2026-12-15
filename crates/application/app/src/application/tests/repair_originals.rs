@@ -139,7 +139,7 @@ async fn interrupted(
 ) -> (
     SessionHost,
     ManagedSession,
-    crate::session::WorkRef,
+    tars_execution::session::WorkRef,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
@@ -193,7 +193,7 @@ async fn interrupted(
         })
     }));
     let mut def = definition();
-    def.tools = vec![crate::definition::WorkspaceTool::ReadFile];
+    def.tools = vec![tars_kernel::definition::WorkspaceTool::ReadFile];
     def.workspace_root = Some(std::env::current_dir().unwrap());
     def.max_tool_calls = Some(4);
     def.max_model_rounds = Some(4);

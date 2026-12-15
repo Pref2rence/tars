@@ -1,6 +1,6 @@
 use super::*;
 use causa::kernel::Role;
-use tars_app::compact::{RangeReplacement, RewriteKind};
+use tars_context::compact::{RangeReplacement, RewriteKind};
 
 const OLDER: &str = "0190a000-0000-7000-8000-000000000001";
 const NEWER: &str = "0190a000-0000-7000-8000-000000000002";
@@ -645,7 +645,7 @@ fn live_micro_compact_is_skipped_by_prefix_view_and_expands_once_summarized() {
     let brief_a = ContextBlock::new(
         causa::runtime::new_block_id(),
         BlockContent::text(Role::User, "brief A"),
-        causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
+        causa::kernel::BlockMeta::from_source(tars_context::compact::SUMMARY_SOURCE),
     );
     let sum_record = HistoryRecord {
         format: "tars-history-v1.2".into(),
@@ -694,7 +694,7 @@ fn live_micro_compact_is_skipped_by_prefix_view_and_expands_once_summarized() {
     let brief_b = ContextBlock::new(
         causa::runtime::new_block_id(),
         BlockContent::text(Role::User, "brief B"),
-        causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
+        causa::kernel::BlockMeta::from_source(tars_context::compact::SUMMARY_SOURCE),
     );
     let later_sum = HistoryRecord {
         format: "tars-history-v1.2".into(),
@@ -842,7 +842,7 @@ fn partially_swallowed_micro_compact_expands_swallowed_stub_without_duplicating_
     let brief_b = ContextBlock::new(
         causa::runtime::new_block_id(),
         BlockContent::text(Role::User, "brief B"),
-        causa::kernel::BlockMeta::from_source(tars_app::compact::SUMMARY_SOURCE),
+        causa::kernel::BlockMeta::from_source(tars_context::compact::SUMMARY_SOURCE),
     );
     let sum_record = HistoryRecord {
         format: "tars-history-v1.2".into(),

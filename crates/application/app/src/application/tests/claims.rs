@@ -122,7 +122,7 @@ async fn original_batch_claim_is_once_in_saving_blocked_and_closing_without_touc
             assert!(matches!(
                 host.take_uncommitted_tool_batch(&target, &receipt.work),
                 Err(ApplicationError::Session(
-                    crate::session::SessionError::NotFound { .. }
+                    tars_execution::session::SessionError::NotFound { .. }
                 ))
             ));
             host.close(&target, ClosePolicy::Save).await.unwrap();
@@ -130,7 +130,7 @@ async fn original_batch_claim_is_once_in_saving_blocked_and_closing_without_touc
         let reopened = host.open(target.conversation_id().clone()).await.unwrap();
         assert!(matches!(
             reopened.observe(&receipt.work),
-            Err(crate::session::SessionError::NotFound { .. })
+            Err(tars_execution::session::SessionError::NotFound { .. })
         ));
         assert!(matches!(
             host.take_uncommitted_tool_batch(&target, &receipt.work),
@@ -182,7 +182,7 @@ async fn batch_claim_rejects_unfinished_and_linearizes_against_forget() {
     assert!(matches!(
         host.take_uncommitted_tool_batch(&target, &receipt.work),
         Err(ApplicationError::Session(
-            crate::session::SessionError::NotFinished { .. }
+            tars_execution::session::SessionError::NotFinished { .. }
         ))
     ));
     finished(&session, &receipt.work).await;
@@ -197,13 +197,13 @@ async fn batch_claim_rejects_unfinished_and_linearizes_against_forget() {
         result,
         Ok(Some(_))
             | Err(ApplicationError::Session(
-                crate::session::SessionError::NotFound { .. }
+                tars_execution::session::SessionError::NotFound { .. }
             ))
     ));
     assert!(matches!(
         host.take_uncommitted_tool_batch(&target, &receipt.work),
         Err(ApplicationError::Session(
-            crate::session::SessionError::NotFound { .. }
+            tars_execution::session::SessionError::NotFound { .. }
         ))
     ));
     host.close(&target, ClosePolicy::Save).await.unwrap();

@@ -4,9 +4,9 @@ use crate::application::agent::{AgentDescriptor, AgentUnit};
 use crate::application::entry::Entry;
 use crate::application::saving;
 use crate::application::{ApplicationError, SaveStatus};
-use crate::events::SessionEvent;
-use crate::store::{AdmitOperationOutcome, AdmitOperationRequest, StoreError, Writer};
 use std::sync::Arc;
+use tars_execution::events::SessionEvent;
+use tars_store_sqlite::{AdmitOperationOutcome, AdmitOperationRequest, StoreError, Writer};
 
 impl SessionCoordinator {
     /// Called under the writer gate so confirmation cannot race another commit.
@@ -80,7 +80,7 @@ impl SessionCoordinator {
         let w = writer.clone();
         let req = request.clone();
         let result = saving::write_io(&self.host, req.commit_id.clone(), move || {
-            w.confirm_admission(&req, Some(crate::time::current_time_ms()))
+            w.confirm_admission(&req, Some(tars_kernel::time::current_time_ms()))
         })
         .await;
         let result = match result {

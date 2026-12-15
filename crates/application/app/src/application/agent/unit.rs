@@ -2,16 +2,16 @@
 
 use super::types::{AgentDescriptor, AgentSnapshot};
 use crate::assembly::{AssembledAgentResources, AssembledSession, RuntimeModelSlot};
-use crate::compact::HistoryRecordEntry;
-use crate::events::{DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle, InboxEvent};
-use crate::permission::{ApprovalOrigin, PermissionHub};
-use crate::session::{SessionError, SessionHandle, TurnEngine, WorkRef};
-use crate::store::history::HistoryStore;
-use crate::usage::SessionUsage;
 use causa::kernel::Context;
 use std::path::Path;
 use std::sync::Arc;
+use tars_context::compact::HistoryRecordEntry;
 use tars_context::ports::HistoryArchiveRepository;
+use tars_execution::events::{DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle, InboxEvent};
+use tars_execution::session::{SessionError, SessionHandle, TurnEngine, WorkRef};
+use tars_execution::usage::SessionUsage;
+use tars_governance::{ApprovalOrigin, PermissionHub};
+use tars_store_sqlite::history::HistoryStore;
 
 /// Heavy runtime handles reclaimed from an [`AgentUnit`] outside locks.
 pub(crate) struct ReleasedAgentRuntime {
@@ -37,7 +37,7 @@ pub(crate) struct AgentUnit {
     pub(crate) handle: Option<SessionHandle>,
     pub(crate) permissions: Option<Arc<PermissionHub>>,
     pub(crate) runtime_model_slot: Option<Arc<RuntimeModelSlot>>,
-    pub(crate) mcp_scope: crate::mcp::McpServerScope,
+    pub(crate) mcp_scope: tars_extensions::mcp::McpServerScope,
     pub(crate) assembly_error: Option<String>,
     pub(crate) inbox: Arc<InboxDrainHandle>,
     pub(crate) active_operation_id: Option<String>,
@@ -52,7 +52,7 @@ pub(crate) struct AgentUnit {
     /// Authoritative mirror of pending `agent_events` targeting this agent.
     pub(crate) pending_events: Vec<InboxEvent>,
     pub(crate) history_store: Option<Arc<dyn HistoryArchiveRepository>>,
-    pub(crate) media_vault: Arc<crate::media::MediaVault>,
+    pub(crate) media_vault: Arc<tars_context::media::MediaVault>,
 }
 
 impl AgentUnit {
@@ -81,11 +81,11 @@ impl AgentUnit {
                 history.clone(),
             )) as Arc<dyn HistoryArchiveRepository>
         });
-        let media_vault = Arc::new(crate::media::MediaVault::new());
+        let media_vault = Arc::new(tars_context::media::MediaVault::new());
         if let Some(store) = &history_store {
             media_vault.bind_history_store(store.clone());
         }
-        let mcp_scope = crate::mcp::McpServerScope::allow_list(
+        let mcp_scope = tars_extensions::mcp::McpServerScope::allow_list(
             descriptor
                 .definition
                 .mcp_servers
