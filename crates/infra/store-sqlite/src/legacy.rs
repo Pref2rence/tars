@@ -1,4 +1,8 @@
-//! Read-only `tars-session-v2.4` decoder and transactional SQLite importer.
+//! Read-only `tars-session-v2.4` anti-corruption decoder and transactional SQLite importer.
+
+mod record;
+
+pub use self::record::{RECORD_FORMAT, SavedSessionRecord, decode};
 
 use crate::codec::{MAX_RECORD_BYTES, serialize_record_columns, upsert_session_and_entry_agent};
 use crate::connection::SessionStore;
@@ -7,7 +11,7 @@ use crate::history::{
     ARTIFACT_ID_PREFIX, HISTORY_FORMAT, HistoryRecord, MAX_ARTIFACT_BYTES, MAX_HISTORY_BYTES,
     parse_artifact_id, parse_spilled_artifact_id, validate_history_record,
 };
-use crate::record::{RECORD_FORMAT, SavedSessionRecord, canonical_uuid, decode};
+use crate::record::canonical_uuid;
 use crate::schema::ImmediateTx;
 use causa::kernel::{BlockContent, BlockId, ContextBlock};
 use rusqlite::{OptionalExtension, params};
@@ -191,25 +195,26 @@ impl SessionStore {
             artifact_blobs.push((artifact_id, bytes));
         }
 
-        let columns = serialize_record_columns(&record)?;
+        let snapshot = record.into_snapshot();
+        let columns = serialize_record_columns(&snapshot)?;
 
         // Acquire the per-session OS advisory lock and reuse the writer's SQLite connection.
-        let writer = self.acquire_writer(&record.conversation_id)?;
+        let writer = self.acquire_writer(&snapshot.conversation_id)?;
         writer.with_connection(|conn| {
             let tx = ImmediateTx::begin(conn)?;
 
             let exists: Option<i64> = conn
                 .query_row(
                     "SELECT 1 FROM sessions WHERE session_id = ?1",
-                    params![record.conversation_id],
+                    params![snapshot.conversation_id],
                     |row| row.get(0),
                 )
                 .optional()?;
             if exists.is_some() {
-                return Err(StoreError::AlreadyExists(record.conversation_id.clone()));
+                return Err(StoreError::AlreadyExists(snapshot.conversation_id.clone()));
             }
 
-            upsert_session_and_entry_agent(conn, &record, &columns)?;
+            upsert_session_and_entry_agent(conn, &snapshot, &columns)?;
 
             for (seq, doc, summary_json, document_json) in &history_docs {
                 conn.execute(
@@ -217,8 +222,8 @@ impl SessionStore {
                         session_id, agent_id, record_id, seq, kind, summary_json, document_json
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
-                        record.conversation_id,
-                        record.conversation_id,
+                        snapshot.conversation_id,
+                        snapshot.conversation_id,
                         doc.record_id,
                         seq,
                         doc.kind.name(),
@@ -233,8 +238,8 @@ impl SessionStore {
                     "INSERT INTO artifacts (session_id, agent_id, artifact_id, content)
                      VALUES (?1, ?2, ?3, ?4)",
                     params![
-                        record.conversation_id,
-                        record.conversation_id,
+                        snapshot.conversation_id,
+                        snapshot.conversation_id,
                         artifact_id,
                         content.as_slice(),
                     ],
@@ -245,9 +250,9 @@ impl SessionStore {
         })?;
 
         Ok(LegacyImportSummary {
-            conversation_id: record.conversation_id,
-            revision: record.revision,
-            block_count: record.context.blocks().len(),
+            conversation_id: snapshot.conversation_id,
+            revision: snapshot.revision,
+            block_count: snapshot.context.blocks().len(),
             history_records: history_docs.len(),
             artifacts: artifact_blobs.len(),
         })

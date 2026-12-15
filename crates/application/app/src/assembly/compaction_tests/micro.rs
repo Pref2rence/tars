@@ -29,8 +29,8 @@ use tars_context::compact::micro::{
 use tars_context::compact::{HISTORY_FORMAT, PlannedReplacement, RewriteKind};
 use tars_context::compact::{sealed, segment};
 use tars_execution::session::{ToolReporter, WorkRef};
-use tars_store_sqlite::SavedSessionRecord;
 use tars_store_sqlite::history::HistoryStore;
+use tars_store_sqlite::legacy::SavedSessionRecord;
 
 fn sys_block(text: &str) -> ContextBlock {
     ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::System, text)

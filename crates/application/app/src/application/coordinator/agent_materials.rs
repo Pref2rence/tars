@@ -3,6 +3,7 @@ use super::types::*;
 use crate::application::agent::AgentUnit;
 use crate::application::entry::Entry;
 use crate::application::repair::{self, RepairInspection, RepairMode, RepairPlan};
+use crate::application::saving;
 use crate::application::types::*;
 use causa::kernel::{Context, ContextBlock};
 use std::sync::Arc;
@@ -226,9 +227,6 @@ impl SessionCoordinator {
             let entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let state = self.state.lock().expect("coord lock");
-            if let Some(err) = &state.save_blocked {
-                return Err(ApplicationError::SaveBlocked(err.clone()).into());
-            }
             let unit = state
                 .agents
                 .get(agent_id)
@@ -392,8 +390,8 @@ impl SessionCoordinator {
             None
         };
 
-        let (writer, material_revision, history_json, usage_json) = {
-            let entry_state = entry.lock();
+        let enqueued = {
+            let mut entry_state = entry.lock();
             self.check_open_entry_state(&entry_state)?;
             let mut state = self.state.lock().expect("coord lock");
             let unit = idle_child_unit(&mut state, &base)?;
@@ -411,26 +409,59 @@ impl SessionCoordinator {
             unit.context = candidate;
             unit.generation = next_gen;
             unit.wakeup_repair_blocked_gen = None;
-            let writer = entry_state.writer.clone();
             let material_revision = unit.material_revision;
-            if self.persistent && writer.is_some() {
+            if self.persistent
+                && entry_state.writer.is_some()
+                && let Some(context_json) = context_json
+            {
                 unit.saving = true;
-                state.child_saves_in_flight += 1;
+                let req = tars_store_sqlite::OutboxCommitRequest {
+                    commit_id: uuid::Uuid::now_v7().to_string(),
+                    expected_session_revision: entry_state.revision.unwrap_or(0),
+                    updated_at_ms: tars_kernel::time::current_time_ms(),
+                    agent_update: Some(tars_store_sqlite::AgentMaterialUpdate {
+                        agent_id: base.agent_id.clone(),
+                        expected_material_revision: material_revision,
+                        context_json,
+                        history_index_json: history_json,
+                        usage_json,
+                        media_blobs,
+                    }),
+                    operation_update: None,
+                    new_events: Vec::new(),
+                    delivered_event_ids: Vec::new(),
+                    dropped_event_ids: Vec::new(),
+                };
+                entry_state.persistence_queue.push_back(
+                    crate::application::entry::PendingPersistenceOp::Outbox {
+                        item: QueuedOutbox {
+                            req,
+                            deferred_before_write: true,
+                            media_snapshot_pending: None,
+                        },
+                        clear_agent_saving: Some(base.agent_id.clone()),
+                        op_settlement: None,
+                    },
+                );
+                entry_state.save_requested = true;
+                if let Ok(rt) = tokio::runtime::Handle::try_current()
+                    && let Some(entry_for_save) = self.entry.upgrade()
+                {
+                    let host = self.host.clone();
+                    let task = rt.spawn(async move {
+                        saving::save(&host, &entry_for_save).await;
+                    });
+                    state.utility_tasks.retain(|h| !h.is_finished());
+                    state.utility_tasks.push(task);
+                }
+                true
+            } else {
+                false
             }
-            (writer, material_revision, history_json, usage_json)
         };
-        if self.persistent
-            && let (Some(writer), Some(context_json)) = (writer, context_json)
-        {
-            self.spawn_child_material_save(
-                writer,
-                base.agent_id.clone(),
-                material_revision,
-                context_json,
-                history_json,
-                usage_json,
-                media_blobs,
-            );
+        if enqueued {
+            entry.notify();
+            self.state_changed.notify_waiters();
         }
         Ok(MaterialVersion {
             target: entry.target.clone(),
@@ -445,9 +476,6 @@ fn idle_child_unit<'a>(
     state: &'a mut CoordinatorState,
     base: &MaterialVersion,
 ) -> Result<&'a mut AgentUnit, CoordinatorError> {
-    if let Some(err) = &state.save_blocked {
-        return Err(ApplicationError::SaveBlocked(err.clone()).into());
-    }
     let unit = state
         .agents
         .get_mut(&base.agent_id)

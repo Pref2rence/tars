@@ -1,31 +1,15 @@
-use super::entry::{Entry, State};
+mod references;
+
+use super::entry::{Entry, PendingPersistenceOp, State};
 use super::host::HostInner;
 use super::types::*;
 use std::sync::Arc;
-use tars_store_sqlite::{CommitResolution, PendingWriterKind, PreparedCommit, SavedSessionRecord};
+use tars_store_sqlite::{CommitResolution, PreparedCommit, StoredSessionSnapshot};
 
-pub(super) async fn root_precedes_coordinator(entry: &Entry) -> bool {
-    let _writer_guard = entry.writer_gate.lock().await;
-    let state = entry.lock();
-    if state.pending.is_none() {
-        return false;
-    }
-    let writer_pending = state
-        .writer
-        .as_ref()
-        .map_or(PendingWriterKind::None, |writer| writer.pending_kind());
-    root_goes_first(writer_pending, state.pending_attempted)
-}
+pub(in crate::application) use references::check_blocks_artifact_references;
+use references::prepare_references;
 
-fn root_goes_first(writer_pending: PendingWriterKind, root_attempted: bool) -> bool {
-    match writer_pending {
-        PendingWriterKind::RootCommit => true,
-        PendingWriterKind::Admit | PendingWriterKind::Outbox => false,
-        PendingWriterKind::None => root_attempted,
-    }
-}
-
-/// Running compaction values and history index for the next record.
+/// Running compaction values and history index for the next snapshot.
 pub(super) fn compaction_record(
     entry: &Entry,
     state: &State,
@@ -48,16 +32,13 @@ pub(super) fn compaction_record(
     (auto_compact, compact_threshold, history)
 }
 
-/// Title and last-activity time for the next record over `context`. A
-/// prepared commit it replaces may already be stored, so its time is a floor.
+/// Title and last-activity time for the next snapshot over `context`. Any queued
+/// commit in the unified persistence queue acts as a monotonic timestamp floor.
 pub(super) fn next_metadata(
     state: &State,
     context: &causa::kernel::Context,
 ) -> (Option<String>, u64) {
-    let floor = state
-        .pending
-        .as_ref()
-        .map_or(0, |pending| pending.record.updated_at_ms);
+    let floor = state.max_queued_updated_at_ms();
     let (derived_title, updated_at_ms) = state.saved.next(context, floor);
     let title = match &state.desired_title {
         Some(explicit) => explicit.clone(),
@@ -70,7 +51,7 @@ pub(super) fn build_record(
     entry: &Entry,
     state: &State,
     context: causa::kernel::Context,
-) -> Result<SavedSessionRecord, ApplicationError> {
+) -> Result<StoredSessionSnapshot, ApplicationError> {
     let (current_mode, usage, prompt_anchor) = entry
         .with_root_unit(|unit| {
             (
@@ -86,7 +67,7 @@ pub(super) fn build_record(
     let model_override = entry.current_model_override(state);
     let reasoning_effort_override = entry.reasoning_effort_record_override(state);
     let (title, updated_at_ms) = next_metadata(state, &context);
-    let record = SavedSessionRecord::new_with_compaction(
+    let record = StoredSessionSnapshot::new_with_compaction(
         entry.target.conversation_id.as_str().to_owned(),
         uuid::Uuid::now_v7().to_string(),
         state.revision,
@@ -116,44 +97,252 @@ pub(super) fn prepare(entry: &Entry, state: &mut State) -> Result<(), Applicatio
         })
         .ok_or(ApplicationError::InstanceGone)??;
     let record = build_record(entry, state, context)?;
-    state.pending = Some(Arc::new(PreparedCommit::new(state.revision, record)?));
-    if let Some(coord) = entry.coordinator.get() {
-        let taken = coord.entry_inbox().take_consumed();
-        state
-            .pending_consumed
-            .delivered_ids
-            .extend(taken.delivered_ids);
-        state.pending_consumed.dropped_ids.extend(taken.dropped_ids);
-    }
-    state.save_requested = true;
-    state.pending_attempted = false;
-    let coord_blocked = entry.coordinator.get().and_then(|c| c.save_blocked_error());
-    if let Some(blocked_err) = coord_blocked {
-        let commit_id = match &state.save {
-            SaveStatus::SaveBlocked { commit_id, .. } => commit_id.clone(),
-            _ => state
-                .pending
-                .as_ref()
-                .map(|p| p.record.last_commit_id.clone())
-                .unwrap_or_default(),
-        };
-        state.save = SaveStatus::SaveBlocked {
-            error: blocked_err.clone(),
-            commit_id,
-            material_version: entry.version(state),
-        };
-        state.error = Some(ApplicationError::SaveBlocked(blocked_err));
-    } else {
-        state.save = SaveStatus::Dirty {
-            base_revision: state.revision,
-            material_version: entry.version(state),
-        };
+    let commit = Arc::new(PreparedCommit::new(state.revision, record)?);
+    let consumed = entry
+        .coordinator
+        .get()
+        .map(|coord| coord.entry_inbox().take_consumed())
+        .unwrap_or_default();
+    state.enqueue_root_snapshot(commit, consumed);
+    let version = entry.version(state);
+    match &mut state.save {
+        SaveStatus::SaveBlocked {
+            material_version, ..
+        } => {
+            *material_version = version;
+        }
+        _ => {
+            state.save_requested = true;
+            state.save = SaveStatus::Dirty {
+                base_revision: state.revision,
+                material_version: version,
+            };
+        }
     }
     Ok(())
 }
 
-pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
+/// Drain the unified ordered persistence queue under `entry.writer_gate` (supervisor entrypoint).
+pub(in crate::application) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
     let _writer_guard = entry.writer_gate.lock().await;
+    let _ = drive_persistence_queue_locked(host, entry).await;
+    drop(_writer_guard);
+    entry.changed();
+    if let Some(coord) = entry.coordinator.get() {
+        coord.state_changed.notify_waiters();
+        coord.wakeup_notify.notify_one();
+    }
+}
+
+/// Explicit `ManagedSession::retry_save` entrypoint draining the unified FIFO queue.
+pub(super) async fn retry_persistence_queue(entry: &Arc<Entry>) -> Result<(), ApplicationError> {
+    let host = {
+        let state = entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if let Some(fault) = &state.fault {
+            return Err(fault.clone());
+        }
+        if state.closing == Some(ClosePolicy::DiscardLocal) {
+            return Err(ApplicationError::Closing);
+        }
+        if !state.persistent {
+            return Ok(());
+        }
+        entry
+            .coordinator
+            .get()
+            .map(|c| c.host.clone())
+            .ok_or(ApplicationError::Saving)?
+    };
+    let _writer_guard = entry.writer_gate.lock().await;
+    {
+        let mut state = entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if let Some(fault) = &state.fault {
+            return Err(fault.clone());
+        }
+        if state.closing == Some(ClosePolicy::DiscardLocal) {
+            return Err(ApplicationError::Closing);
+        }
+        if state.persistence_queue.is_empty()
+            && matches!(state.save, SaveStatus::SaveBlocked { .. })
+        {
+            if entry.has_uncommitted_metadata_or_settings(&state)
+                && !entry.root_is_saving_work()
+                && entry.root_active_work().is_none()
+                && (state.lifecycle == Lifecycle::Open || state.closing == Some(ClosePolicy::Save))
+            {
+                state.error = None;
+                if let Some(rev) = state.revision {
+                    state.save = SaveStatus::Saved {
+                        revision: rev,
+                        material_version: entry.version(&state),
+                    };
+                }
+                prepare(entry, &mut state)?;
+                if state.closing.is_some() {
+                    state.close_in_flight = true;
+                }
+            } else {
+                if let Some(rev) = state.revision {
+                    state.save = SaveStatus::Saved {
+                        revision: rev,
+                        material_version: entry.version(&state),
+                    };
+                } else {
+                    state.save = SaveStatus::NotTracked;
+                }
+                state.error = None;
+                if state.closing.is_some() {
+                    state.close_in_flight = true;
+                    entry.wake.notify_one();
+                }
+            }
+        }
+    }
+    let res = drive_persistence_queue_locked(&host, entry).await;
+    if res.is_ok() {
+        let mut state = entry.lock();
+        if state.closing.is_some() && !state.close_in_flight {
+            state.close_in_flight = true;
+            entry.wake.notify_one();
+        }
+    }
+    drop(_writer_guard);
+    entry.changed();
+    if let Some(coord) = entry.coordinator.get() {
+        coord.state_changed.notify_waiters();
+        coord.wakeup_notify.notify_one();
+    }
+    res
+}
+
+struct InFlightSaveGuard<'a>(&'a Entry);
+
+impl Drop for InFlightSaveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.lock().save_in_flight = false;
+    }
+}
+
+/// Drain `Entry::State.persistence_queue` in strict FIFO order while caller holds `entry.writer_gate`.
+pub(in crate::application) async fn drive_persistence_queue_locked(
+    host: &Arc<HostInner>,
+    entry: &Arc<Entry>,
+) -> Result<(), ApplicationError> {
+    loop {
+        enum NextHead {
+            Empty,
+            AbortClosing,
+            Root,
+            AbandonedAdmit(
+                Arc<tars_store_sqlite::Writer>,
+                tars_store_sqlite::AdmitOperationRequest,
+            ),
+            ReactiveAdmit(
+                Arc<tars_store_sqlite::Writer>,
+                tars_store_sqlite::AdmitOperationRequest,
+            ),
+            Outbox(Arc<tars_store_sqlite::Writer>),
+        }
+
+        let head = {
+            let mut state = entry.lock();
+            state.save_requested = false;
+            if let Some(fault) = &state.fault {
+                return Err(fault.clone());
+            }
+            if state.lifecycle == Lifecycle::Faulted {
+                return Err(state
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| ApplicationError::Faulted("session is faulted".into())));
+            }
+            if state.closing == Some(ClosePolicy::DiscardLocal) {
+                NextHead::AbortClosing
+            } else if !state.persistent || state.writer.is_none() {
+                NextHead::Empty
+            } else {
+                let writer = state.writer.clone().expect("persistent writer");
+                match state.persistence_queue.front() {
+                    None => NextHead::Empty,
+                    Some(PendingPersistenceOp::RootSnapshot(_)) => NextHead::Root,
+                    Some(PendingPersistenceOp::AbandonedAdmit(req)) => {
+                        NextHead::AbandonedAdmit(writer, req.clone())
+                    }
+                    Some(PendingPersistenceOp::ReactiveAdmit(pending)) => {
+                        NextHead::ReactiveAdmit(writer, pending.admit_req.clone())
+                    }
+                    Some(PendingPersistenceOp::Outbox { .. }) => NextHead::Outbox(writer),
+                }
+            }
+        };
+
+        match head {
+            NextHead::AbortClosing => return Err(ApplicationError::Closing),
+            NextHead::Empty => {
+                let mut state = entry.lock();
+                if state.persistent
+                    && !entry.root_is_saving_work()
+                    && entry.root_active_work().is_none()
+                    && state.closing != Some(ClosePolicy::DiscardLocal)
+                    && !matches!(state.save, SaveStatus::SaveBlocked { .. })
+                    && entry.has_uncommitted_metadata_or_settings(&state)
+                {
+                    if let Err(error) = prepare(entry, &mut state) {
+                        state.lifecycle = Lifecycle::Faulted;
+                        state.error = Some(error.clone());
+                        state.fault = Some(error.clone());
+                        return Err(error);
+                    }
+                    continue;
+                }
+                return Ok(());
+            }
+            NextHead::Root => {
+                let _in_flight = InFlightSaveGuard(entry);
+                drive_head_root_snapshot(host, entry).await?;
+            }
+            NextHead::AbandonedAdmit(writer, req) => {
+                entry.lock().save_in_flight = true;
+                let _in_flight = InFlightSaveGuard(entry);
+                let Some(coord) = entry.coordinator.get() else {
+                    return Err(ApplicationError::InstanceGone);
+                };
+                coord
+                    .drive_head_abandoned_admission(entry, &writer, req)
+                    .await?;
+            }
+            NextHead::ReactiveAdmit(writer, req) => {
+                entry.lock().save_in_flight = true;
+                let _in_flight = InFlightSaveGuard(entry);
+                let Some(coord) = entry.coordinator.get() else {
+                    return Err(ApplicationError::InstanceGone);
+                };
+                coord
+                    .drive_head_reactive_admission(entry, &writer, req)
+                    .await?;
+            }
+            NextHead::Outbox(writer) => {
+                entry.lock().save_in_flight = true;
+                let _in_flight = InFlightSaveGuard(entry);
+                let Some(coord) = entry.coordinator.get() else {
+                    return Err(ApplicationError::InstanceGone);
+                };
+                coord.drive_head_outbox(entry, &writer).await?;
+            }
+        }
+    }
+}
+
+async fn drive_head_root_snapshot(
+    host: &Arc<HostInner>,
+    entry: &Arc<Entry>,
+) -> Result<(), ApplicationError> {
     let (
         writer,
         pending,
@@ -165,33 +354,29 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
         media_vault,
     ) = {
         let mut state = entry.lock();
-        state.save_requested = false;
         state.save_in_flight = true;
-        let attempted = state.pending_attempted;
-        state.pending_attempted = true;
-        let mut pending = state.pending.clone().expect("pending save");
-        if !attempted && pending.expected_revision != state.revision {
-            let mut updated_record = pending.record.clone();
-            updated_record.revision = state.revision.map_or(1, |r| r.saturating_add(1));
-            if let Ok(rebuilt) = PreparedCommit::new(state.revision, updated_record) {
-                pending = Arc::new(rebuilt);
-                state.pending = Some(pending.clone());
+        let current_revision = state.revision;
+        let (attempted, pending, consumed) = match state.persistence_queue.front_mut() {
+            Some(PendingPersistenceOp::RootSnapshot(root)) => {
+                let attempted = root.attempted;
+                root.attempted = true;
+                if !attempted && root.commit.expected_revision != current_revision {
+                    let mut updated_record = root.commit.record.clone();
+                    updated_record.revision = current_revision.map_or(1, |r| r.saturating_add(1));
+                    if let Ok(rebuilt) = PreparedCommit::new(current_revision, updated_record) {
+                        root.commit = Arc::new(rebuilt);
+                    }
+                }
+                (attempted, root.commit.clone(), root.consumed.clone())
             }
-        }
-        let consumed = state.pending_consumed.clone();
+            _ => unreachable!("RootSnapshot expected at persistence_queue head"),
+        };
         let pending_checkpoints = state.pending_checkpoints.clone();
-        if entry
-            .coordinator
-            .get()
-            .and_then(|c| c.save_blocked_error())
-            .is_none()
-        {
-            state.save = SaveStatus::Saving {
-                commit_id: pending.record.last_commit_id.clone(),
-                base_revision: pending.expected_revision,
-                material_version: entry.version(&state),
-            };
-        }
+        state.save = SaveStatus::Saving {
+            commit_id: pending.record.last_commit_id.clone(),
+            base_revision: pending.expected_revision,
+            material_version: entry.version(&state),
+        };
         entry.changed();
         let history_store = entry
             .with_root_unit(|unit| unit.effective_history_store())
@@ -245,6 +430,7 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
     };
     let mut just_opened = false;
     let mut sync_after_save = None;
+    let mut ret = Ok(());
     {
         let mut state = entry.lock();
         state.save_in_flight = false;
@@ -276,27 +462,16 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     state.saved_reasoning_effort = Some(effort);
                     state.saved_model_override = Some(record.model_override.clone());
                 }
-                state.pending = None;
+                let committed_consumed = match state.persistence_queue.pop_front() {
+                    Some(PendingPersistenceOp::RootSnapshot(root)) => root.consumed,
+                    _ => unreachable!("RootSnapshot expected at persistence_queue head"),
+                };
                 if !committed_checkpoint_ids.is_empty() {
                     state.pending_checkpoints.retain(|cp| {
                         !committed_checkpoint_ids.contains(&cp.checkpoint.checkpoint_id)
                     });
                 }
-                let committed_consumed = std::mem::take(&mut state.pending_consumed);
-                state.save_requested = false;
-                let coord_blocked = entry.coordinator.get().and_then(|c| c.save_blocked_error());
-                if let Some(blocked_err) = coord_blocked {
-                    let commit_id = match &state.save {
-                        SaveStatus::SaveBlocked { commit_id, .. } => commit_id.clone(),
-                        _ => record.last_commit_id.clone(),
-                    };
-                    state.save = SaveStatus::SaveBlocked {
-                        error: blocked_err.clone(),
-                        commit_id,
-                        material_version: entry.version(&state),
-                    };
-                    state.error = Some(ApplicationError::SaveBlocked(blocked_err));
-                } else {
+                if state.persistence_queue.is_empty() {
                     state.save = SaveStatus::Saved {
                         revision: record.revision,
                         material_version: entry.version(&state),
@@ -315,45 +490,34 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
                     unit.material_revision = record.revision;
                     unit.saving = false;
                 });
-                if state.persistent
-                    && !entry.root_is_saving_work()
-                    && entry.root_active_work().is_none()
-                    && state.closing != Some(ClosePolicy::DiscardLocal)
-                    && entry.has_uncommitted_metadata_or_settings(&state)
-                {
-                    if let Err(error) = prepare(entry, &mut state) {
-                        state.lifecycle = Lifecycle::Faulted;
-                        state.error = Some(error);
-                        state.fault = state.error.clone();
-                    } else {
-                        entry.wake.notify_one();
-                    }
-                }
             }
             Err(error) => {
-                let pending_commit_id = state
-                    .pending
-                    .as_ref()
-                    .expect("failed save retained")
-                    .record
-                    .last_commit_id
-                    .clone();
-                // Preflight failures can retry without resolving a write that never started.
-                // A different pending writer operation also refused a new root write.
-                state.pending_attempted = attempted
-                    || (reached_writer
-                        && !matches!(&*error, tars_store_sqlite::StoreError::PendingCommit));
+                let pending_commit_id = match state.persistence_queue.front_mut() {
+                    Some(PendingPersistenceOp::RootSnapshot(root)) => {
+                        // Preflight failures can retry without resolving a write that never started.
+                        // A different pending writer operation also refused a new root write.
+                        root.attempted = attempted
+                            || (reached_writer
+                                && !matches!(
+                                    &*error,
+                                    tars_store_sqlite::StoreError::PendingCommit
+                                ));
+                        root.commit.record.last_commit_id.clone()
+                    }
+                    _ => unreachable!("RootSnapshot expected at persistence_queue head"),
+                };
                 state.save = SaveStatus::SaveBlocked {
                     error: error.clone(),
                     commit_id: pending_commit_id,
                     material_version: entry.version(&state),
                 };
-                state.error = Some(ApplicationError::SaveBlocked(error));
+                state.error = Some(ApplicationError::SaveBlocked(error.clone()));
                 if state.closing == Some(ClosePolicy::Save) {
                     state.close_in_flight = false;
                 } else if !state.initialized {
                     state.lifecycle = Lifecycle::InitializationBlocked;
                 }
+                ret = Err(ApplicationError::SaveBlocked(error));
             }
         }
     }
@@ -365,8 +529,13 @@ pub(super) async fn save(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             coord.publish_lifecycle(Lifecycle::Open);
         }
     }
-    drop(_writer_guard);
+    if ret.is_err()
+        && let Some(coord) = entry.coordinator.get()
+    {
+        coord.settle_parked_outbox_operations(entry);
+    }
     entry.changed();
+    ret
 }
 
 pub(super) async fn write_io<T: Send + 'static>(
@@ -384,26 +553,6 @@ pub(super) async fn write_io<T: Send + 'static>(
             },
         )),
     }
-}
-
-fn prepare_references(
-    record: &SavedSessionRecord,
-    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
-    media_vault: &tars_context::media::MediaVault,
-) -> Result<Vec<tars_context::media::ManagedMediaBlob>, tars_store_sqlite::StoreError> {
-    check_artifact_references(record, history, Some(media_vault))?;
-    let media_refs = tars_context::media::collect_context_managed_media_refs(&record.context);
-    media_vault
-        .snapshot_blobs_for_refs(&media_refs)
-        .map_err(|err| {
-            let block_id = first_block_for_media_refs(&record.context, &media_refs);
-            tars_store_sqlite::StoreError::References(Arc::new(
-                crate::material::MaterialError::ReferenceUnavailable {
-                    block_id,
-                    source: std::io::Error::new(std::io::ErrorKind::NotFound, err.to_string()),
-                },
-            ))
-        })
 }
 
 pub(super) async fn io<T: Send + 'static>(
@@ -431,231 +580,101 @@ pub(super) async fn io_semaphore<T: Send + 'static, E: Into<ApplicationError> + 
     .map_err(Into::into)
 }
 
-/// Deep check of the record's history, spilled artifact, and media references before
-/// it is written: history references must name a record in the record's own
-/// index whose file still exists and holds that original block; spilled artifact
-/// references (`artifact:<id>`) must exist and be readable in SQLite `artifacts`;
-/// managed `media:sha256:<64hex>` references must be present in `media_vault`.
-/// Runs on the blocking pool.
-fn check_artifact_references(
-    record: &SavedSessionRecord,
-    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
-    media_vault: Option<&tars_context::media::MediaVault>,
-) -> Result<(), tars_store_sqlite::StoreError> {
-    check_blocks_artifact_references(
-        record.context.blocks(),
-        &record.history,
-        history,
-        media_vault,
-    )
-}
-
-pub(in crate::application) fn check_blocks_artifact_references(
-    blocks: &[causa::kernel::ContextBlock],
-    history_index: &[tars_context::compact::HistoryRecordEntry],
-    history: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
-    media_vault: Option<&tars_context::media::MediaVault>,
-) -> Result<(), tars_store_sqlite::StoreError> {
-    let check_media = |block_id: causa::kernel::BlockId,
-                       media: &causa::kernel::MediaRef|
-     -> Result<(), tars_store_sqlite::StoreError> {
-        let refused = |source: std::io::Error| {
-            tars_store_sqlite::StoreError::References(Arc::new(
-                crate::material::MaterialError::ReferenceUnavailable { block_id, source },
-            ))
-        };
-        tars_context::media::validate_managed_media_ref(media).map_err(|err| {
-            refused(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                err.to_string(),
-            ))
-        })?;
-        if tars_context::media::is_managed_media_ref(&media.reference) {
-            if let Some(vault) = media_vault
-                && !vault.contains(&media.reference)
-            {
-                return Err(refused(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("missing managed media blob {}", media.reference),
-                )));
-            }
-            return Ok(());
-        }
-        if let Ok(artifact_id) = tars_kernel::ids::parse_spilled_artifact_id(&media.reference) {
-            let history = history.ok_or_else(|| {
-                refused(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!(
-                        "media artifact reference {}: this session keeps no artifact store",
-                        media.reference
-                    ),
-                ))
-            })?;
-            history
-                .verify_spilled_artifact(artifact_id)
-                .map_err(|error| match error {
-                    tars_context::ports::ContextStoreError::NotFound(msg) => {
-                        refused(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            format!("media artifact reference {}: {msg}", media.reference),
-                        ))
-                    }
-                    tars_context::ports::ContextStoreError::Io(kind) => {
-                        refused(std::io::Error::other(format!(
-                            "media artifact reference {}: {kind}",
-                            media.reference
-                        )))
-                    }
-                    other => refused(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("media artifact reference {}: {other}", media.reference),
-                    )),
-                })?;
-        }
-        Ok(())
-    };
-
-    for block in blocks {
-        match block.content() {
-            causa::kernel::BlockContent::Message { parts, .. } => {
-                for part in parts {
-                    if let causa::kernel::ContentPart::Media(media) = part {
-                        check_media(block.id(), media)?;
-                    }
-                }
-            }
-            causa::kernel::BlockContent::ToolResult(result) => {
-                for media in &result.media {
-                    check_media(block.id(), media)?;
-                }
-                let Some(artifact) = &result.output.artifact else {
-                    continue;
-                };
-                let refused = |source: std::io::Error| {
-                    tars_store_sqlite::StoreError::References(Arc::new(
-                        crate::material::MaterialError::ReferenceUnavailable {
-                            block_id: block.id(),
-                            source,
-                        },
-                    ))
-                };
-                let invalid = |reason: String| {
-                    refused(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("history artifact reference {}: {reason}", artifact.id),
-                    ))
-                };
-                if artifact
-                    .id
-                    .starts_with(tars_kernel::ids::ARTIFACT_ID_PREFIX)
-                {
-                    let artifact_id = tars_kernel::ids::parse_spilled_artifact_id(&artifact.id)
-                        .map_err(|reason| invalid(reason.into()))?;
-                    let history = history.ok_or_else(|| {
-                        invalid("this session keeps no artifact directory".into())
-                    })?;
-                    history
-                        .verify_spilled_artifact(artifact_id)
-                        .map_err(|error| match error {
-                            tars_context::ports::ContextStoreError::NotFound(msg) => {
-                                refused(std::io::Error::new(
-                                    std::io::ErrorKind::NotFound,
-                                    format!("artifact reference {}: {msg}", artifact.id),
-                                ))
-                            }
-                            tars_context::ports::ContextStoreError::Io(kind) => {
-                                refused(std::io::Error::other(format!(
-                                    "artifact reference {}: {kind}",
-                                    artifact.id
-                                )))
-                            }
-                            other => invalid(other.to_string()),
-                        })?;
-                    continue;
-                }
-                let (record_id, block_id) = tars_kernel::ids::parse_artifact_id(&artifact.id)
-                    .map_err(|reason| invalid(reason.into()))?;
-                if !history_index
-                    .iter()
-                    .any(|entry| entry.record_id == record_id)
-                {
-                    return Err(invalid(
-                        "the record is not in this session's history index".into(),
-                    ));
-                }
-                let history = history
-                    .ok_or_else(|| invalid("this session keeps no history records".into()))?;
-                history
-                    .verify_artifact_reference(record_id, block_id)
-                    .map_err(|error| match error {
-                        tars_context::ports::ContextStoreError::NotFound(msg) => {
-                            refused(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                format!("history artifact reference {}: {msg}", artifact.id),
-                            ))
-                        }
-                        tars_context::ports::ContextStoreError::Io(kind) => {
-                            refused(std::io::Error::other(format!(
-                                "history artifact reference {}: {kind}",
-                                artifact.id
-                            )))
-                        }
-                        other => invalid(other.to_string()),
-                    })?;
-            }
-            causa::kernel::BlockContent::ToolCall(_)
-            | causa::kernel::BlockContent::ToolChange(_) => {}
-        }
-    }
-    Ok(())
-}
-
-fn first_block_for_media_refs(
-    context: &causa::kernel::Context,
-    refs: &std::collections::BTreeSet<String>,
-) -> causa::kernel::BlockId {
-    for block in context.blocks() {
-        match block.content() {
-            causa::kernel::BlockContent::Message { parts, .. } => {
-                if parts.iter().any(|part| {
-                    matches!(part, causa::kernel::ContentPart::Media(m) if refs.contains(&m.reference))
-                }) {
-                    return block.id();
-                }
-            }
-            causa::kernel::BlockContent::ToolResult(result) => {
-                if result.media.iter().any(|m| refs.contains(&m.reference)) {
-                    return block.id();
-                }
-            }
-            causa::kernel::BlockContent::ToolCall(_) | causa::kernel::BlockContent::ToolChange(_) => {}
-        }
-    }
-    causa::kernel::BlockId::new(uuid::Uuid::nil())
-}
-
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
+    use crate::application::coordinator::QueuedOutbox;
+    use crate::application::tests::support::definition;
+    use causa::kernel::Context;
+    use std::collections::BTreeMap;
+    use tars_execution::events::ConsumedInboxEvents;
+    use tars_execution::session::ConversationId;
+    use tars_store_sqlite::OutboxCommitRequest;
+    use tokio::sync::Semaphore;
+
+    fn test_entry() -> Entry {
+        let id = uuid::Uuid::now_v7().to_string();
+        Entry::new(
+            SessionTarget {
+                host: uuid::Uuid::now_v7(),
+                generation: uuid::Uuid::now_v7(),
+                conversation_id: ConversationId::from(id),
+            },
+            None,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            None,
+            Arc::new(Semaphore::new(2)),
+            BTreeMap::new(),
+        )
+    }
+
+    fn root_commit(session_id: &str, commit_id: &str, updated_at_ms: u64) -> Arc<PreparedCommit> {
+        let snap = StoredSessionSnapshot::new(
+            session_id.to_owned(),
+            commit_id.to_owned(),
+            None,
+            definition(),
+            Context::new(),
+            None,
+            None,
+            updated_at_ms,
+        )
+        .unwrap();
+        Arc::new(PreparedCommit::new(None, snap).unwrap())
+    }
 
     #[test]
-    fn sc05_retained_writer_operation_defines_recovery_order() {
-        let cases = [
-            (PendingWriterKind::None, false, false),
-            (PendingWriterKind::None, true, true),
-            (PendingWriterKind::RootCommit, false, true),
-            (PendingWriterKind::RootCommit, true, true),
-            (PendingWriterKind::Admit, false, false),
-            (PendingWriterKind::Admit, true, false),
-            (PendingWriterKind::Outbox, false, false),
-            (PendingWriterKind::Outbox, true, false),
-        ];
-        for (writer, root_attempted, root_first) in cases {
-            assert_eq!(
-                root_goes_first(writer, root_attempted),
-                root_first,
-                "{writer:?} {root_attempted}"
-            );
+    fn unified_persistence_queue_preserves_fifo_order_and_coalesces_unattempted_tail_root() {
+        let entry = test_entry();
+        let sid = entry.target.conversation_id.as_str().to_owned();
+        let mut state = entry.lock();
+
+        // 1. Outbox queued first stays ahead of subsequent root snapshot.
+        state
+            .persistence_queue
+            .push_back(PendingPersistenceOp::Outbox {
+                item: QueuedOutbox {
+                    req: OutboxCommitRequest {
+                        commit_id: "outbox-1".into(),
+                        expected_session_revision: 1,
+                        updated_at_ms: 1_500,
+                        agent_update: None,
+                        operation_update: None,
+                        new_events: Vec::new(),
+                        delivered_event_ids: Vec::new(),
+                        dropped_event_ids: Vec::new(),
+                    },
+                    deferred_before_write: true,
+                    media_snapshot_pending: None,
+                },
+                clear_agent_saving: None,
+                op_settlement: None,
+            });
+
+        let root_id_1 = uuid::Uuid::now_v7().to_string();
+        let root_id_2 = uuid::Uuid::now_v7().to_string();
+        let mut c1 = ConsumedInboxEvents::default();
+        c1.delivered_ids.push(10);
+        state.enqueue_root_snapshot(root_commit(&sid, &root_id_1, 1_600), c1);
+        assert_eq!(state.persistence_queue.len(), 2);
+
+        // 2. Unattempted trailing RootSnapshot coalesces commit + consumed IDs in place.
+        let mut c2 = ConsumedInboxEvents::default();
+        c2.dropped_ids.push(20);
+        state.enqueue_root_snapshot(root_commit(&sid, &root_id_2, 1_700), c2);
+        assert_eq!(state.persistence_queue.len(), 2);
+        assert_eq!(state.max_queued_updated_at_ms(), 1_700);
+        assert!(matches!(
+            &state.persistence_queue[0],
+            PendingPersistenceOp::Outbox { item, .. } if item.req.commit_id == "outbox-1"
+        ));
+        match &state.persistence_queue[1] {
+            PendingPersistenceOp::RootSnapshot(root) => {
+                assert_eq!(root.commit.record.last_commit_id, root_id_2);
+                assert_eq!(root.consumed.delivered_ids, vec![10]);
+                assert_eq!(root.consumed.dropped_ids, vec![20]);
+            }
+            _ => panic!("expected coalesced trailing RootSnapshot"),
         }
     }
 }

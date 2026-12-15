@@ -445,22 +445,33 @@ impl ManagedSession {
     ) -> Result<MaterialVersion, ApplicationError> {
         self.entry.commit_root_materials(state, candidate)
     }
-    /// Wait for the entry root commit/save barrier without checking child outboxes.
-    pub(super) async fn wait_entry_saved(&self) -> Result<SaveStatus, ApplicationError> {
+    /// Wait for this instance's current execution and unified persistence queue barrier to settle.
+    pub async fn wait_saved(&self) -> Result<SaveStatus, ApplicationError> {
+        let coord = self.entry.coordinator.get();
         loop {
             let changed = self.entry.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
+
+            let coord_changed = coord.map(|c| c.state_changed.notified());
+            tokio::pin!(coord_changed);
+            if let Some(fut) = coord_changed.as_mut().as_pin_mut() {
+                fut.enable();
+            }
+
             {
                 let state = self.entry.lock();
                 if let Some(error) = &state.fault {
                     return Err(error.clone());
                 }
-                if !state.save_requested {
+                if !state.save_requested && !state.save_in_flight {
                     if let SaveStatus::SaveBlocked { error, .. } = &state.save {
                         return Err(ApplicationError::SaveBlocked(error.clone()));
                     }
-                    if self.entry.root_active_work().is_none()
+                    let shell_finishing = coord.is_some_and(|c| c.has_shell_delivery_in_flight());
+                    if state.persistence_queue.is_empty()
+                        && !shell_finishing
+                        && self.entry.root_active_work().is_none()
                         && !self.entry.root_is_saving_work()
                         && matches!(
                             state.save,
@@ -474,105 +485,20 @@ impl ManagedSession {
                     }
                 }
             }
-            changed.await;
+
+            match coord_changed.as_pin_mut() {
+                Some(coord_notified) => {
+                    tokio::select! {
+                        _ = changed => {}
+                        _ = coord_notified => {}
+                    }
+                }
+                None => changed.await,
+            }
         }
     }
 
-    async fn wait_root_commit_settled(&self) -> Result<(), ApplicationError> {
-        loop {
-            let changed = self.entry.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
-                let state = self.entry.lock();
-                if let Some(error) = &state.fault {
-                    return Err(error.clone());
-                }
-                if !state.save_requested && !state.save_in_flight {
-                    if state.pending.is_none() {
-                        return Ok(());
-                    }
-                    if let SaveStatus::SaveBlocked { error, .. } = &state.save {
-                        return Err(ApplicationError::SaveBlocked(error.clone()));
-                    }
-                    if state.lifecycle == Lifecycle::Closed {
-                        return Err(ApplicationError::Closed);
-                    }
-                }
-            }
-            changed.await;
-        }
-    }
-
-    fn trigger_root_retry_save(&self, allow_close: bool) -> Result<(), ApplicationError> {
-        let mut state = self.entry.lock();
-        if state.lifecycle == Lifecycle::Closed {
-            return Err(ApplicationError::Closed);
-        }
-        if state.pending.is_some() && matches!(state.save, SaveStatus::SaveBlocked { .. }) {
-            state.save_requested = true;
-            state.error = None;
-            if allow_close && state.closing.is_some() {
-                state.close_in_flight = true;
-            }
-            self.entry.notify();
-        } else if state.pending.is_none() && matches!(state.save, SaveStatus::SaveBlocked { .. }) {
-            if state
-                .desired_title
-                .as_ref()
-                .is_some_and(|desired| desired != &state.saved.title)
-                && !self.entry.root_is_saving_work()
-                && self.entry.root_active_work().is_none()
-                && state.lifecycle == Lifecycle::Open
-            {
-                saving::prepare(&self.entry, &mut state)?;
-                if allow_close && state.closing.is_some() {
-                    state.close_in_flight = true;
-                }
-                self.entry.notify();
-                return Ok(());
-            }
-            if let Some(rev) = state.revision {
-                state.save = SaveStatus::Saved {
-                    revision: rev,
-                    material_version: self.entry.version(&state),
-                };
-            } else {
-                state.save = SaveStatus::NotTracked;
-            }
-            state.error = None;
-            if allow_close && state.closing.is_some() {
-                state.close_in_flight = true;
-                self.entry.notify();
-            }
-            self.entry.changed();
-        } else if allow_close && state.closing.is_some() && !state.close_in_flight {
-            state.close_in_flight = true;
-            self.entry.notify();
-        }
-        Ok(())
-    }
-
-    /// Wait for this instance's current execution/save barrier to settle.
-    pub async fn wait_saved(&self) -> Result<SaveStatus, ApplicationError> {
-        self.wait_entry_saved().await?;
-        if let Some(coord) = self.entry.coordinator.get() {
-            loop {
-                let notified = coord.state_changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if let Some(err) = coord.save_blocked_error() {
-                    return Err(ApplicationError::SaveBlocked(err));
-                }
-                if !coord.has_pending_child_saves() {
-                    break;
-                }
-                notified.await;
-            }
-        }
-        self.wait_entry_saved().await
-    }
-    /// Confirm or retry pending commits, preserving work if the retry waiter is dropped.
+    /// Confirm or retry pending commits in FIFO order, preserving work if the retry waiter is dropped.
     pub async fn retry_save(&self) -> Result<SaveStatus, ApplicationError> {
         let session = self.clone();
         tokio::spawn(async move { session.drive_save_retry().await })
@@ -583,19 +509,8 @@ impl ManagedSession {
     }
 
     async fn drive_save_retry(&self) -> Result<SaveStatus, ApplicationError> {
-        let retry_guard = self.entry.save_retry_gate.lock().await;
-        if saving::root_precedes_coordinator(&self.entry).await {
-            self.trigger_root_retry_save(false)?;
-            self.wait_root_commit_settled().await?;
-        }
-        if let Some(coord) = self.entry.coordinator.get()
-            && (coord.has_pending_child_saves() || coord.save_blocked_error().is_some())
-        {
-            coord.retry_pending_outboxes(&self.entry).await?;
-        }
-        self.trigger_root_retry_save(true)?;
-        self.wait_root_commit_settled().await?;
-        drop(retry_guard);
+        let _retry_guard = self.entry.save_retry_gate.lock().await;
+        saving::retry_persistence_queue(&self.entry).await?;
         self.wait_saved().await
     }
 
@@ -612,9 +527,8 @@ impl ManagedSession {
     pub(crate) fn pending_commit_id(&self) -> Option<String> {
         self.entry
             .lock()
-            .pending
-            .as_ref()
-            .map(|p| p.record.last_commit_id.clone())
+            .pending_root_snapshot()
+            .map(|p| p.commit.record.last_commit_id.clone())
     }
 
     #[cfg(test)]
@@ -624,9 +538,8 @@ impl ManagedSession {
     ) -> Option<Option<tars_governance::PermissionMode>> {
         self.entry
             .lock()
-            .pending
-            .as_ref()
-            .map(|p| p.record.permission_mode)
+            .pending_root_snapshot()
+            .map(|p| p.commit.record.permission_mode)
     }
 }
 

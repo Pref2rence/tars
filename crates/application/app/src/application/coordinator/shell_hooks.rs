@@ -1,4 +1,5 @@
 use super::state::*;
+use crate::application::entry::PendingPersistenceOp;
 use crate::application::saving;
 use crate::application::types::*;
 use causa::kernel::CancellationToken;
@@ -85,62 +86,54 @@ impl SessionCoordinator {
             created_at_ms: finished_at_ms,
         };
 
-        let writer_for_outbox = if self.persistent {
-            entry.lock().writer.clone()
-        } else {
-            None
-        };
-        let _writer_guard = if writer_for_outbox.is_some() {
-            Some(self.writer_gate.lock().await)
-        } else {
-            None
-        };
-        let inserted_event_ids = if let Some(writer) = writer_for_outbox {
-            let expected_session_revision = entry.lock().revision.unwrap_or(0);
-            let outbox_req = OutboxCommitRequest {
-                commit_id: uuid::Uuid::now_v7().to_string(),
-                expected_session_revision,
-                updated_at_ms: finished_at_ms,
-                agent_update: None,
-                operation_update: None,
-                new_events: vec![new_event.clone()],
-                delivered_event_ids: Vec::new(),
-                dropped_event_ids: Vec::new(),
-            };
-            let w = writer.clone();
-            let req_clone = outbox_req.clone();
-            match saving::write_io(&self.host, req_clone.commit_id.clone(), move || {
-                w.commit_outbox(&req_clone)
-            })
-            .await
-            {
-                Ok(out) => {
-                    entry.lock().reflect_writer_revision(out.session_revision);
-                    out.inserted_event_ids
-                }
-                Err(store_err) => {
-                    self.block_outbox(
-                        &entry,
-                        QueuedOutbox {
+        let has_writer = self.persistent && entry.lock().writer.is_some();
+        if has_writer {
+            let _writer_guard = self.writer_gate.lock().await;
+            let should_drive = {
+                let mut es = entry.lock();
+                let expected_session_revision = es.revision.unwrap_or(0);
+                let outbox_req = OutboxCommitRequest {
+                    commit_id: uuid::Uuid::now_v7().to_string(),
+                    expected_session_revision,
+                    updated_at_ms: finished_at_ms,
+                    agent_update: None,
+                    operation_update: None,
+                    new_events: vec![new_event],
+                    delivered_event_ids: Vec::new(),
+                    dropped_event_ids: Vec::new(),
+                };
+                let already_blocked = matches!(es.save, SaveStatus::SaveBlocked { .. });
+                es.persistence_queue
+                    .push_back(PendingPersistenceOp::Outbox {
+                        item: QueuedOutbox {
                             req: outbox_req,
                             deferred_before_write: true,
                             media_snapshot_pending: None,
                         },
-                        store_err,
-                        false,
-                    );
-                    Vec::new()
-                }
+                        clear_agent_saving: None,
+                        op_settlement: None,
+                    });
+                !already_blocked
+            };
+            if should_drive {
+                let _ = saving::drive_persistence_queue_locked(&self.host, &entry).await;
             }
+            drop(_writer_guard);
+            entry.changed();
         } else {
-            vec![self.transient_event_seq.fetch_add(1, Ordering::Relaxed)]
-        };
-        let delivery = {
-            let entry_state = entry.lock();
-            let mut state = self.state.lock().expect("coord lock");
-            self.stage_inbox_delivery(&entry_state, &mut state, &[new_event], &inserted_event_ids)
-        };
-        self.publish_inbox_delivery(delivery);
+            let inserted_event_ids = vec![self.transient_event_seq.fetch_add(1, Ordering::Relaxed)];
+            let delivery = {
+                let entry_state = entry.lock();
+                let mut state = self.state.lock().expect("coord lock");
+                self.stage_inbox_delivery(
+                    &entry_state,
+                    &mut state,
+                    &[new_event],
+                    &inserted_event_ids,
+                )
+            };
+            self.publish_inbox_delivery(delivery);
+        }
 
         self.state_changed.notify_waiters();
         self.wakeup_notify.notify_one();

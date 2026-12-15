@@ -21,8 +21,11 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         if state.closing != Some(policy) {
             return false;
         }
-        if policy == ClosePolicy::DiscardLocal && state.pending_attempted {
-            state.pending.clone().zip(state.writer.clone())
+        if policy == ClosePolicy::DiscardLocal
+            && let Some(root) = state.pending_root_snapshot()
+            && root.attempted
+        {
+            Some(root.commit.clone()).zip(state.writer.clone())
         } else {
             None
         }
@@ -42,14 +45,12 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     } else {
         let state = entry.lock();
         state
-            .pending
-            .as_ref()
+            .pending_root_snapshot()
             .map(|_| CommitDisposition::NotSubmitted)
     };
     // Release MCP connections before publishing Closed. The owner is removed
     // from the lock scope so no application lock is held across the wait; a
     // policy replacement while we wait leaves the rest to the next attempt.
-    let child_save_blocked = entry.coordinator.get().and_then(|c| c.save_blocked_error());
     let mcp = {
         let entries = host.entries.lock().expect("directory has no callbacks");
         let mut state = entry.lock();
@@ -63,11 +64,9 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         if policy == ClosePolicy::Save
             && state.persistent
             && state.fault.is_none()
-            && child_save_blocked.is_none()
-            && state.pending.is_none()
+            && !state.has_pending_persistence()
             && root_active.is_none()
             && !state.compacting
-            && !state.save_in_flight
             && matches!(state.save, SaveStatus::Saved { .. })
             && entry.has_uncommitted_metadata_or_settings(&state)
         {
@@ -87,9 +86,9 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
         if policy == ClosePolicy::Save && state.persistent {
             let error = if state.fault.is_some() {
                 state.fault.clone()
-            } else if let Some(err) = &child_save_blocked {
-                Some(ApplicationError::SaveBlocked(err.clone()))
-            } else if state.pending.is_some() {
+            } else if let SaveStatus::SaveBlocked { error, .. } = &state.save {
+                Some(ApplicationError::SaveBlocked(error.clone()))
+            } else if !state.persistence_queue.is_empty() {
                 state.error.clone().or(Some(ApplicationError::SavePending))
             } else if !matches!(state.save, SaveStatus::Saved { .. }) {
                 state.error.clone().or_else(|| {
@@ -134,7 +133,7 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     }
     if let Some(CommitDisposition::Applied { revision }) = &disposition {
         state.revision = Some(*revision);
-        if child_save_blocked.is_none() {
+        if state.persistence_queue.len() <= 1 {
             state.save = SaveStatus::Saved {
                 revision: *revision,
                 material_version: entry.version(&state),
@@ -153,7 +152,7 @@ pub(super) async fn finish(host: &Arc<HostInner>, entry: &Arc<Entry>, policy: Cl
     });
     state.lifecycle = Lifecycle::Closed;
     state.close_in_flight = false;
-    state.pending = None;
+    state.persistence_queue.clear();
     state.save_requested = false;
     state.writer = None;
     if let Some(coord) = entry.coordinator.get() {

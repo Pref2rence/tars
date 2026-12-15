@@ -6,7 +6,7 @@ use crate::history::{
     HistoryRecord, HistoryRecordEntry, MAX_HISTORY_BYTES, collect_referenced_artifact_ids,
     validate_history_record,
 };
-use crate::record::SavedSessionRecord;
+use crate::record::StoredSessionSnapshot;
 use crate::schema::{ImmediateTx, open_read_only, open_read_write};
 use causa::kernel::{BlockContent, BlockId, ContentPart, Context, ContextBlock};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -46,7 +46,7 @@ pub(crate) fn collect_blocks_managed_media_block_ids(
 
 /// Collect all managed media references in `record.context` paired with block IDs.
 pub(crate) fn collect_record_managed_media_block_ids(
-    record: &SavedSessionRecord,
+    record: &StoredSessionSnapshot,
 ) -> BTreeMap<String, BlockId> {
     let mut map = BTreeMap::new();
     collect_blocks_managed_media_block_ids(record.context.blocks(), &mut map);

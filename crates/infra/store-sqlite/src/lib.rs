@@ -13,7 +13,7 @@ pub mod diagnostics;
 mod error;
 pub mod history;
 mod idle_agents;
-mod legacy;
+pub mod legacy;
 mod media;
 mod model_preferences;
 mod multi_agent_codec;
@@ -43,7 +43,7 @@ pub use crate::error::{CommitStage, StoreError};
 pub use crate::legacy::{LegacyImportSummary, read_legacy_v2_4};
 pub use crate::media::SqliteMediaBlobRepository;
 pub use crate::record::{
-    MAX_SESSION_TITLE_CHARS, PreparedCommit, RECORD_FORMAT, RecordMetadata, SavedSessionRecord,
+    MAX_SESSION_TITLE_CHARS, PreparedCommit, RecordMetadata, StoredSessionSnapshot,
     WirePromptAnchor, WireSessionUsage, validate_session_title,
 };
 pub use crate::trust::{

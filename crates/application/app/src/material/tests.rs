@@ -279,7 +279,7 @@ fn offline_export_extracts_context_from_a_compacted_record() {
     definition.context_window = Some(1_000);
     definition.auto_compact = false;
     definition.compact_threshold = 50;
-    let record = tars_store_sqlite::SavedSessionRecord::new_with_compaction(
+    let record = tars_store_sqlite::legacy::SavedSessionRecord::new_with_compaction(
         id.clone(),
         uuid::Uuid::now_v7().to_string(),
         None,

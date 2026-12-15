@@ -73,7 +73,7 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
             let state = entry.lock();
             if state.fault.is_none()
                 && state.lifecycle != Lifecycle::Faulted
-                && state.pending.is_none()
+                && !state.has_pending_root_snapshot()
             {
                 entry
                     .with_root_unit(|unit| unit.active_work.clone().zip(unit.handle.clone()))
@@ -171,16 +171,13 @@ async fn drive(host: &Arc<HostInner>, entry: &Arc<Entry>) {
         let should_save = {
             let state = entry.lock();
             state.save_requested
-                && state.pending.is_some()
+                && !state.persistence_queue.is_empty()
                 && state.closing != Some(ClosePolicy::DiscardLocal)
                 && state.lifecycle != Lifecycle::Faulted
                 && state.fault.is_none()
         };
         if should_save {
             saving::save(host, entry).await;
-            if let Some(coord) = entry.coordinator.get() {
-                coord.state_changed.notify_waiters();
-            }
             continue;
         }
         let close = {

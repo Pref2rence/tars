@@ -513,7 +513,7 @@ impl ManagedSession {
                 if let SaveStatus::SaveBlocked { error, .. } = &entry_state.save {
                     return Err(ApplicationError::SaveBlocked(error.clone()));
                 }
-                let root_settled = entry_state.pending.is_none() && !entry_state.save_requested;
+                let root_settled = !entry_state.has_pending_persistence();
                 let coord_settled = match coord {
                     Some(c) => c.check_settled_with_entry(&entry_state)?,
                     None => true,

@@ -15,7 +15,7 @@ use crate::media::{
     collect_record_managed_media_block_ids, load_managed_media_blobs_from_conn, missing_media_error,
 };
 use crate::record::{
-    RECORD_FORMAT, SavedSessionRecord, canonical_uuid, derive_fork_title, validate_session_title,
+    StoredSessionSnapshot, canonical_uuid, derive_fork_title, validate_session_title,
 };
 use crate::schema::{self, ImmediateTx};
 use rusqlite::{OptionalExtension, params};
@@ -26,7 +26,7 @@ use tars_kernel::time::current_time_ms;
 
 impl SessionStore {
     /// Read and validate one saved record without locking or mutating any files.
-    pub fn read_saved(&self, id: &str) -> Result<Option<SavedSessionRecord>, StoreError> {
+    pub fn read_saved(&self, id: &str) -> Result<Option<StoredSessionSnapshot>, StoreError> {
         canonical_uuid(id)?;
         let Some(conn) = schema::open_read_only(&self.db_path)? else {
             return Ok(None);
@@ -39,7 +39,7 @@ impl SessionStore {
     pub fn load_managed_media_blobs(
         &self,
         id: &str,
-        record: &SavedSessionRecord,
+        record: &StoredSessionSnapshot,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
         canonical_uuid(id)?;
         let refs = collect_record_managed_media_block_ids(record);
@@ -206,7 +206,7 @@ impl SessionStore {
         &self,
         id: &str,
         title: Option<&str>,
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         canonical_uuid(id)?;
         let validated_title = validate_session_title(title)?;
         if !self.db_path.exists() {
@@ -310,7 +310,7 @@ impl SessionStore {
         source_id: &str,
         new_id: &str,
         title: Option<&str>,
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         self.fork_session_with_lock_check(source_id, new_id, title, true)
     }
 
@@ -323,7 +323,7 @@ impl SessionStore {
         new_id: &str,
         title: Option<&str>,
         require_source_unlocked: bool,
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         canonical_uuid(source_id)?;
         canonical_uuid(new_id)?;
         if source_id == new_id {
@@ -377,8 +377,7 @@ impl SessionStore {
         };
         let now_ms = current_time_ms();
         let last_commit_id = uuid::Uuid::now_v7().to_string();
-        let new_record = SavedSessionRecord {
-            format: RECORD_FORMAT.into(),
+        let new_record = StoredSessionSnapshot {
             conversation_id: new_id.to_owned(),
             revision: 1,
             last_commit_id,

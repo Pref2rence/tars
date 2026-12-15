@@ -63,7 +63,7 @@ impl SessionHost {
                 state.persistent
                     && entry.root_active_work().is_none()
                     && !state.compacting
-                    && (state.save_requested || state.save_in_flight)
+                    && state.has_pending_persistence()
             };
             if should_wait {
                 managed.wait_saved().await?;
@@ -260,11 +260,6 @@ fn verify_fork_ready(
     if let SaveStatus::SaveBlocked { error, .. } = &state.save {
         return Err(ApplicationError::SaveBlocked(error.clone()));
     }
-    if let Some(coord) = entry.coordinator.get()
-        && let Some(err) = coord.save_blocked_error()
-    {
-        return Err(ApplicationError::SaveBlocked(err));
-    }
     if entry.root_active_work().is_some() {
         return Err(ApplicationError::ForkNotReady(
             "session has active work in progress".into(),
@@ -285,11 +280,7 @@ fn verify_fork_ready(
             "session is currently being forked".into(),
         ));
     }
-    if state.pending.is_some()
-        || state.save_in_flight
-        || state.save_requested
-        || !matches!(state.save, SaveStatus::Saved { .. })
-    {
+    if state.has_pending_persistence() || !matches!(state.save, SaveStatus::Saved { .. }) {
         return Err(ApplicationError::ForkNotReady(
             "session has unsaved changes or a save in flight".into(),
         ));
@@ -300,7 +291,7 @@ fn verify_fork_ready(
         ));
     }
     if let Some(coord) = entry.coordinator.get()
-        && (coord.has_pending_child_saves() || coord.has_active_execution_with_entry(state))
+        && (coord.has_shell_delivery_in_flight() || coord.has_active_execution_with_entry(state))
     {
         return Err(ApplicationError::ForkNotReady(
             "session has active child operations or pending child saves".into(),

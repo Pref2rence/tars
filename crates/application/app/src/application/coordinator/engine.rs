@@ -12,7 +12,7 @@ use crate::application::host::HostInner;
 use crate::application::types::*;
 use causa::kernel::CancellationToken;
 use causa::runtime::TurnResult;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tars_execution::events::{
@@ -21,7 +21,7 @@ use tars_execution::events::{
 };
 use tars_execution::session::{WorkRef, WorkResult};
 use tars_governance::ApprovalsHub;
-use tars_store_sqlite::{DecodedChildMap, StoreError, StoredAgentRow};
+use tars_store_sqlite::{DecodedChildMap, StoredAgentRow};
 use tars_tools::BackgroundShellRegistry;
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
@@ -224,15 +224,10 @@ impl SessionCoordinator {
                 dedup_index: HashMap::new(),
                 active_root_turn: None,
                 auto_wakeup_turns: HashSet::new(),
-                save_blocked: None,
-                abandoned_admit: None,
-                pending_admits: VecDeque::new(),
-                pending_outboxes: VecDeque::new(),
                 shell_deliveries: HashMap::new(),
                 active_tasks: HashMap::new(),
                 utility_tasks: Vec::new(),
                 scheduler_task: None,
-                child_saves_in_flight: 0,
                 admissions_in_flight: 0,
                 pending_caller_ops: HashMap::new(),
                 pending_child_ops: 0,
@@ -335,17 +330,11 @@ impl SessionCoordinator {
         self.background_tasks.wait_all_finite_settled().await;
     }
 
-    pub(crate) fn has_pending_child_saves(&self) -> bool {
-        let state = self.state.lock().expect("coord lock");
-        state.child_saves_in_flight > 0
-            || state.has_shell_delivery_in_flight()
-            || state.abandoned_admit.is_some()
-            || !state.pending_admits.is_empty()
-            || !state.pending_outboxes.is_empty()
-    }
-
-    pub(crate) fn save_blocked_error(&self) -> Option<Arc<StoreError>> {
-        self.state.lock().expect("coord lock").save_blocked.clone()
+    pub(crate) fn has_shell_delivery_in_flight(&self) -> bool {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .has_shell_delivery_in_flight()
     }
 
     pub(crate) fn release_all_child_runtimes(&self) {
@@ -583,7 +572,6 @@ impl SessionCoordinator {
             || entry_state.forking > 0
             || matches!(entry_state.save, SaveStatus::SaveBlocked { .. })
             || entry_state.fault.is_some()
-            || state.save_blocked.is_some()
         {
             return false;
         }
@@ -614,20 +602,18 @@ impl SessionCoordinator {
         &self,
         entry_state: &crate::application::entry::State,
     ) -> Result<bool, ApplicationError> {
-        let state = self.state.lock().expect("coord lock");
-        if let Some(error) = &state.save_blocked {
+        if let SaveStatus::SaveBlocked { error, .. } = &entry_state.save {
             return Err(ApplicationError::SaveBlocked(error.clone()));
         }
-        let root_settled = state
-            .agents
-            .get(&self.entry_agent_id)
-            .is_none_or(|unit| unit.active_work.is_none() && !unit.saving);
+        let state = self.state.lock().expect("coord lock");
+        let root_settled = !entry_state.has_pending_persistence()
+            && state
+                .agents
+                .get(&self.entry_agent_id)
+                .is_none_or(|unit| unit.active_work.is_none() && !unit.saving);
         Ok(root_settled
             && self.active_finite_background_tasks() == 0
-            && state.child_saves_in_flight == 0
             && !state.has_shell_delivery_in_flight()
-            && state.pending_admits.is_empty()
-            && state.pending_outboxes.is_empty()
             && state.admissions_in_flight == 0
             && state.active_tasks.is_empty()
             && !state.operations.values().any(|op| op.status.is_active())
@@ -642,7 +628,7 @@ impl SessionCoordinator {
         entry_state: &crate::application::entry::State,
     ) -> bool {
         let state = self.state.lock().expect("coord lock");
-        let root_executing = entry_state.pending.is_none()
+        let root_executing = !entry_state.has_pending_root_snapshot()
             && entry_state.fault.is_none()
             && state
                 .agents
@@ -703,17 +689,12 @@ impl SessionCoordinator {
             let notified = self.state_changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let (more, utility, child_saves, admissions) = {
+            let (more, utility, admissions) = {
                 let mut state = self.state.lock().expect("coord lock");
                 let more: Vec<JoinHandle<()>> =
                     state.active_tasks.drain().map(|(_, h)| h).collect();
                 let utility: Vec<JoinHandle<()>> = std::mem::take(&mut state.utility_tasks);
-                (
-                    more,
-                    utility,
-                    state.child_saves_in_flight,
-                    state.admissions_in_flight,
-                )
+                (more, utility, state.admissions_in_flight)
             };
             let had_more = !more.is_empty() || !utility.is_empty();
             for task in more {
@@ -722,7 +703,7 @@ impl SessionCoordinator {
             for task in utility {
                 let _ = task.await;
             }
-            if !had_more && child_saves == 0 && admissions == 0 {
+            if !had_more && admissions == 0 {
                 break;
             }
             if !had_more {
@@ -735,7 +716,6 @@ impl SessionCoordinator {
         let state = self.state.lock().expect("coord lock");
         !state.active_tasks.is_empty()
             || !state.utility_tasks.is_empty()
-            || state.child_saves_in_flight > 0
             || state.admissions_in_flight > 0
     }
 
@@ -758,12 +738,7 @@ impl SessionCoordinator {
 
     pub(super) fn check_open_and_unblocked(&self, entry: &Entry) -> Result<(), CoordinatorError> {
         let entry_state = entry.lock();
-        self.check_open_entry_state(&entry_state)?;
-        drop(entry_state);
-        if let Some(err) = self.save_blocked_error() {
-            return Err(ApplicationError::SaveBlocked(err).into());
-        }
-        Ok(())
+        self.check_open_entry_state(&entry_state)
     }
 
     pub(super) fn check_open_entry_state(

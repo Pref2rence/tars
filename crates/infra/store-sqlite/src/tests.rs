@@ -57,7 +57,7 @@ fn context(text: &str) -> Context {
 fn op(id: &str, prior: Option<u64>, text: &str) -> PreparedCommit {
     PreparedCommit::new(
         prior,
-        SavedSessionRecord::new(
+        StoredSessionSnapshot::new(
             id.into(),
             Uuid::now_v7().to_string(),
             prior,
@@ -438,7 +438,7 @@ fn resource_limit_rejects_oversized_load_and_checked_revisions() {
         Err(StoreError::RecordTooLarge { .. })
     ));
     assert!(
-        SavedSessionRecord::new(
+        StoredSessionSnapshot::new(
             id,
             Uuid::now_v7().to_string(),
             Some(u64::MAX),
@@ -615,17 +615,15 @@ fn oversized_save_stops_before_disk_write_and_store_hook_reaches_new_writer() {
 
 #[test]
 fn measured_commit_matches_independent_digest_length_and_columns() {
-    use sha2::{Digest, Sha256};
-
     let (_folder, store, id, writer) = setup();
     let initial = op(&id, None, "多字节 🦀 \\ \"quoted\"\n");
-    let wire = serde_json::to_vec(&initial.record).unwrap();
 
     let measured = connection::RecordMeasurement::of(&initial.record).unwrap();
-    // One pass hashes every serialized byte and counts exactly those bytes.
+    let independent = codec::serialize_record_columns(&initial.record).unwrap();
+    // One pass serializes normalized columns once and hashes them deterministically.
     assert_eq!(measured.record(), &initial.record);
-    assert_eq!(measured.json_bytes(), wire.len());
-    let expected: [u8; 32] = Sha256::digest(&wire).into();
+    assert_eq!(measured.json_bytes(), independent.total_bytes);
+    let expected = codec::hash_snapshot_columns(&initial.record, &independent);
     assert_eq!(measured.fingerprint().digest, expected);
     assert_eq!(
         measured.fingerprint(),
@@ -636,9 +634,8 @@ fn measured_commit_matches_independent_digest_length_and_columns() {
         connection::PendingCommitFingerprint::of(&initial).unwrap()
     );
 
-    // Both encoding paths produce identical columns from the same record.
-    let independent = codec::serialize_record_columns(&initial.record).unwrap();
-    let reused = codec::serialize_measured_record_columns(&measured).unwrap();
+    // Reused columns borrow the exact single-pass payload without re-serializing.
+    let reused = codec::serialize_measured_record_columns(measured.columns()).unwrap();
     assert_eq!(independent.policy_json, reused.policy_json);
     assert_eq!(independent.definition_json, reused.definition_json);
     assert_eq!(independent.context_json, reused.context_json);
@@ -674,7 +671,7 @@ fn oversized_commit_keeps_size_limit_after_stage_and_identity_checks() {
     let measured_oversized = connection::RecordMeasurement::of(&oversized.record).unwrap();
     assert!(measured_oversized.json_bytes() > MAX_RECORD_BYTES);
     assert!(matches!(
-        codec::serialize_measured_record_columns(&measured_oversized),
+        codec::serialize_measured_record_columns(measured_oversized.columns()),
         Err(StoreError::RecordTooLarge {
             limit: MAX_RECORD_BYTES,
         })
@@ -798,7 +795,7 @@ fn duplicate_history_entries_in_record_are_rejected() {
             inserted_block_ids: vec![new_block_id()],
         },
     ];
-    let record = super::SavedSessionRecord::new_with_compaction(
+    let record = super::StoredSessionSnapshot::new_with_compaction(
         uuid::Uuid::now_v7().to_string(),
         uuid::Uuid::now_v7().to_string(),
         None,
@@ -958,7 +955,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
     .unwrap();
 
     let id = Uuid::now_v7().to_string();
-    let initial_record = SavedSessionRecord::new(
+    let initial_record = StoredSessionSnapshot::new(
         id.clone(),
         Uuid::now_v7().to_string(),
         None,
@@ -991,7 +988,7 @@ fn title_derivation_skips_prelude_and_compaction_blocks() {
     let (derived_title, _) = meta_after_prelude.next(&with_user, 1_000);
     assert_eq!(derived_title.as_deref(), Some("Fix the login bug"));
 
-    let saved_with_user = SavedSessionRecord::new(
+    let saved_with_user = StoredSessionSnapshot::new(
         id,
         Uuid::now_v7().to_string(),
         Some(1),
@@ -1206,7 +1203,7 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
 
     let mut def = definition();
     def.permission_mode = Some(tars_kernel::policy::PermissionMode::WorkspaceAccess);
-    let record = SavedSessionRecord::new_with_compaction(
+    let record = crate::legacy::SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(2),
@@ -1258,7 +1255,7 @@ fn legacy_v2_4_import_preserves_record_history_and_artifacts_without_modifying_s
 
     // Verify imported record, history record, and spilled artifact in SQLite.
     let saved = store.read_saved(&conv_id).unwrap().unwrap();
-    assert_eq!(saved, record);
+    assert_eq!(saved, record.into_snapshot());
     let history_store =
         super::history::HistoryStore::new_strict(store.root(), &conv_id, saved.history.clone());
     assert_eq!(history_store.read(&hist_id).unwrap(), history_doc);
@@ -1401,7 +1398,7 @@ fn import_legacy_v2_4_fails_closed_on_malformed_artifact_id_in_history_originals
 
     let mut def = definition();
     def.permission_mode = Some(tars_kernel::policy::PermissionMode::Ask);
-    let record = SavedSessionRecord::new_with_compaction(
+    let record = crate::legacy::SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(1),
@@ -1501,7 +1498,7 @@ fn import_legacy_v2_4_rejects_symlinked_directories_and_child_files() {
     };
     let mut def = definition();
     def.permission_mode = Some(tars_kernel::policy::PermissionMode::Ask);
-    let record = SavedSessionRecord::new_with_compaction(
+    let record = crate::legacy::SavedSessionRecord::new_with_compaction(
         conv_id.clone(),
         commit_id,
         Some(1),
@@ -2049,7 +2046,7 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
     let long_title = "T".repeat(MAX_SESSION_TITLE_CHARS);
     let rev2 = PreparedCommit::new(
         Some(1),
-        SavedSessionRecord::new_with_compaction(
+        StoredSessionSnapshot::new_with_compaction(
             s1.clone(),
             Uuid::now_v7().to_string(),
             Some(1),
@@ -2170,7 +2167,7 @@ fn wf03_store_fork_session_isolates_history_artifacts_and_downgrades_permissions
     w3.commit(
         &PreparedCommit::new(
             None,
-            SavedSessionRecord::new(
+            StoredSessionSnapshot::new(
                 s3.clone(),
                 Uuid::now_v7().to_string(),
                 None,
@@ -2720,7 +2717,7 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
     fs::create_dir_all(store.root()).unwrap();
 
     let session_id = uuid::Uuid::now_v7().to_string();
-    let record = SavedSessionRecord::new(
+    let record = StoredSessionSnapshot::new(
         session_id.clone(),
         uuid::Uuid::now_v7().to_string(),
         None,
@@ -2896,7 +2893,7 @@ fn schema_v2_migrates_to_v3_and_read_only_v2_remains_compatible() {
 
     // Persisting reasoning_effort override and forking preserves reasoning_effort.
     let writer = store.acquire_writer(&session_id).unwrap();
-    let updated = SavedSessionRecord::new_with_compaction(
+    let updated = StoredSessionSnapshot::new_with_compaction(
         session_id.clone(),
         uuid::Uuid::now_v7().to_string(),
         Some(1),
@@ -3826,7 +3823,7 @@ fn schema_v7_migrates_v6_preserves_rows_and_persists_model_override() {
         max_model_attempts: Some(3),
         render_options: serde_json::Map::new(),
     };
-    let next_record = SavedSessionRecord::new_with_compaction(
+    let next_record = StoredSessionSnapshot::new_with_compaction(
         session_id.clone(),
         Uuid::now_v7().to_string(),
         Some(latest.revision),
@@ -4076,7 +4073,7 @@ fn list_summaries_and_resolve_selector_match_semantics_without_context_decode() 
         let writer = store.acquire_writer(id).unwrap();
         let commit = PreparedCommit::new(
             None,
-            SavedSessionRecord::new(
+            StoredSessionSnapshot::new(
                 id.into(),
                 Uuid::now_v7().to_string(),
                 None,

@@ -109,9 +109,6 @@ impl SessionCoordinator {
                 }
 
                 let state = self.state.lock().expect("coord lock");
-                if state.save_blocked.is_some() {
-                    return None;
-                }
                 let max_auto = state.config.max_auto_wakeups;
                 let mut found = Step::None;
 
@@ -286,9 +283,6 @@ impl SessionCoordinator {
                 }
 
                 let mut state = self.state.lock().expect("coord lock");
-                if state.save_blocked.is_some() {
-                    return;
-                }
                 let max_auto = state.config.max_auto_wakeups;
                 let timeout_secs = state.config.default_timeout_secs;
                 let (is_overflow, spilled_check) = {
@@ -534,6 +528,7 @@ impl SessionCoordinator {
             };
             if let Some(writer) = writer {
                 let _writer_guard = self.writer_gate.lock().await;
+                let _ = self.flush_unblocked_persistence(&entry).await;
                 let aborted = self.check_open_and_unblocked(&entry).is_err()
                     || cancel_token.is_cancelled()
                     || self.shutdown.load(Ordering::SeqCst);
@@ -636,26 +631,27 @@ impl SessionCoordinator {
                     commit_id: admit_req.commit_id.clone(),
                     material_version: entry.version(&es),
                 };
-                es.error = Some(ApplicationError::SaveBlocked(store_err.clone()));
-                entry.changed();
-            }
-            let mut state = self.state.lock().expect("coord lock");
-            if state.save_blocked.is_none() || !is_pending_commit {
-                state.save_blocked = Some(store_err);
+                es.error = Some(ApplicationError::SaveBlocked(store_err));
             }
             if retain_pending_admit {
-                state.pending_admits.push_back(PendingReactiveAdmit {
-                    admit_req,
-                    prompt,
-                    timeout_secs,
-                    drained,
-                });
+                es.persistence_queue.push_back(
+                    crate::application::entry::PendingPersistenceOp::ReactiveAdmit(
+                        PendingReactiveAdmit {
+                            admit_req,
+                            prompt,
+                            timeout_secs,
+                            drained,
+                        },
+                    ),
+                );
             } else {
+                let mut state = self.state.lock().expect("coord lock");
                 let op_id = admit_req.operation_id;
                 let target_agent_id = admit_req.target_agent_id;
                 rollback_child_reactive_wakeup(&mut state, &op_id, &target_agent_id, &drained);
             }
         }
+        entry.changed();
         self.state_changed.notify_waiters();
     }
 }

@@ -495,7 +495,8 @@ pub(crate) fn saved_record(root: &std::path::Path, id: &str) -> serde_json::Valu
         .read_saved(id)
         .unwrap()
         .expect("saved session record in tars.db");
-    serde_json::to_value(record).unwrap()
+    serde_json::to_value(tars_store_sqlite::legacy::SavedSessionRecord::from_snapshot(record))
+        .unwrap()
 }
 
 /// Open `<root>/tars.db` read-write for white-box test inspection/mutation.

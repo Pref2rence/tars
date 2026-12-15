@@ -105,7 +105,7 @@ impl ManagedSession {
             && state.persistent
             && !self.entry.root_is_saving_work()
             && self.entry.root_active_work().is_none()
-            && state.pending.is_none()
+            && !state.has_pending_root_snapshot()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
             && state.lifecycle == Lifecycle::Open
@@ -175,7 +175,7 @@ impl ManagedSession {
         if state.persistent
             && !self.entry.root_is_saving_work()
             && self.entry.root_active_work().is_none()
-            && state.pending.is_none()
+            && !state.has_pending_root_snapshot()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
             && state.lifecycle == Lifecycle::Open
@@ -724,7 +724,7 @@ impl Drop for CompactingGuard<'_> {
         if state.persistent
             && !self.entry.root_is_saving_work()
             && self.entry.root_active_work().is_none()
-            && state.pending.is_none()
+            && !state.has_pending_root_snapshot()
             && !state.save_in_flight
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
             && (state.lifecycle == Lifecycle::Open || state.closing == Some(ClosePolicy::Save))

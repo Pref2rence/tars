@@ -11,4 +11,4 @@ mod unit;
 
 pub(in crate::application) use assembly::{AgentAssemblyParams, assemble_agent};
 pub use types::{AgentDescriptor, AgentSnapshot};
-pub(crate) use unit::AgentUnit;
+pub(crate) use unit::{AgentUnit, ReleasedAgentRuntime};

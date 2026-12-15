@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::sync::Arc;
 use tars_context::media::*;
 use tars_kernel::definition::{CredentialRef, Provider, SessionDefinition};
-use tars_store_sqlite::SavedSessionRecord;
+use tars_store_sqlite::StoredSessionSnapshot;
 use tars_store_sqlite::history::{HistoryRecordEntry, HistoryStore};
 
 fn minimal_png() -> Vec<u8> {
@@ -191,7 +191,7 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
         );
     }
 
-    // SavedSessionRecord::validate accepts valid media refs and rejects counterexamples.
+    // StoredSessionSnapshot::validate accepts valid media refs and rejects counterexamples.
     let session_id = uuid::Uuid::now_v7().to_string();
     let valid_context = Context::from_blocks(vec![
         multimodal_input(Some("look"), &[prepared.media_ref()]).unwrap(),
@@ -209,7 +209,7 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
         ),
     ])
     .unwrap();
-    let valid_record = SavedSessionRecord::new_with_compaction(
+    let valid_record = StoredSessionSnapshot::new_with_compaction(
         session_id.clone(),
         uuid::Uuid::now_v7().to_string(),
         None,
@@ -236,7 +236,7 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
             BlockMeta::from_source("user"),
         )])
         .unwrap();
-        let bad_record_res = SavedSessionRecord::new_with_compaction(
+        let bad_record_res = StoredSessionSnapshot::new_with_compaction(
             session_id.clone(),
             uuid::Uuid::now_v7().to_string(),
             None,
@@ -252,13 +252,13 @@ fn mm02_managed_reference_validator_and_record_validation_counterexamples() {
         );
         assert!(
             bad_record_res.is_err(),
-            "expected SavedSessionRecord::new_with_compaction to reject {bad:?}"
+            "expected StoredSessionSnapshot::new_with_compaction to reject {bad:?}"
         );
         let mut raw_record = valid_record.clone();
         raw_record.context = bad_ctx;
         assert!(
             raw_record.validate(&session_id).is_err(),
-            "expected SavedSessionRecord::validate to reject {bad:?}"
+            "expected StoredSessionSnapshot::validate to reject {bad:?}"
         );
     }
 

@@ -158,7 +158,7 @@ impl ManagedSession {
         if prev_mode != new_mode
             && state.persistent
             && !has_active_work
-            && state.pending.is_none()
+            && !state.has_pending_root_snapshot()
             && !state.compacting
             && !matches!(state.save, SaveStatus::SaveBlocked { .. })
             && state.lifecycle == Lifecycle::Open

@@ -86,9 +86,6 @@ impl SessionCoordinator {
                 let entry_state = entry.lock();
                 self.check_open_entry_state(&entry_state)?;
                 let mut state = self.state.lock().expect("coord lock");
-                if let Some(err) = &state.save_blocked {
-                    return Err(ApplicationError::SaveBlocked(err.clone()).into());
-                }
                 let entry_unit = state.agents.get(&self.entry_agent_id);
                 let entry_live_mode = entry_unit
                     .and_then(|u| u.permissions.as_ref().map(|p| p.get().0))
@@ -323,6 +320,7 @@ impl SessionCoordinator {
 
         if let Some(writer) = writer {
             let _writer_guard = self.writer_gate.lock().await;
+            self.flush_unblocked_persistence(&entry).await?;
             self.check_open_and_unblocked(&entry)?;
             if let Some(source_block_id) = &req.source_block_id
                 && let Some(receipt) = self.lookup_dedup_receipt(

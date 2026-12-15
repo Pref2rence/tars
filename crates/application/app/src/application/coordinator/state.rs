@@ -3,16 +3,18 @@ use super::types::*;
 use crate::application::agent::AgentUnit;
 use crate::application::entry::Entry;
 use crate::application::host::HostInner;
-use causa::kernel::{CancellationToken, TurnId};
+use causa::kernel::{CancellationToken, Context, TurnId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, Weak};
+use tars_context::compact::HistoryRecordEntry;
 use tars_execution::events::{
     BackgroundTaskRegistry, ConsumedInboxEvents, DrainedNotification, EventSourceKind, InboxEvent,
     OnParentComplete, OperationStatus, SessionBus, WakePolicy,
 };
+use tars_execution::usage::SessionUsage;
 use tars_governance::ApprovalsHub;
-use tars_store_sqlite::{AdmitOperationRequest, OutboxCommitRequest, StoreError};
+use tars_store_sqlite::{AdmitOperationRequest, OutboxCommitRequest};
 use tars_tools::BackgroundShellRegistry;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -90,28 +92,40 @@ impl OperationRecord {
     }
 }
 
-pub(super) type QueuedMediaSnapshot = (
+pub(in crate::application) type QueuedMediaSnapshot = (
     Arc<tars_context::media::MediaVault>,
     std::collections::BTreeSet<String>,
     causa::kernel::BlockId,
 );
 
-pub(super) struct QueuedOutbox {
-    pub(super) req: OutboxCommitRequest,
+pub(in crate::application) struct QueuedOutbox {
+    pub(in crate::application) req: OutboxCommitRequest,
     /// `true` when queued before touching `WriterState::pending_outbox`
     /// (e.g. `StoreError::PendingCommit` or pre-write media snapshot failure),
     /// so `expected_session_revision` can safely refresh on retry once unblocked.
-    pub(super) deferred_before_write: bool,
+    pub(in crate::application) deferred_before_write: bool,
     /// Present when pre-write media blob snapshotting failed so `retry_save`
     /// re-snapshots blobs after the underlying media store is repaired.
-    pub(super) media_snapshot_pending: Option<QueuedMediaSnapshot>,
+    pub(in crate::application) media_snapshot_pending: Option<QueuedMediaSnapshot>,
 }
 
-pub(super) struct PendingReactiveAdmit {
-    pub(super) admit_req: AdmitOperationRequest,
-    pub(super) prompt: String,
-    pub(super) timeout_secs: u64,
-    pub(super) drained: DrainedNotification,
+pub(in crate::application) struct PendingOperationSettlement {
+    pub(in crate::application) operation_id: String,
+    pub(in crate::application) target_agent_id: String,
+    pub(in crate::application) status: OperationStatus,
+    pub(in crate::application) result_text: Option<String>,
+    pub(in crate::application) error: Option<String>,
+    pub(in crate::application) finished_at_ms: u64,
+    pub(in crate::application) updated_materials:
+        Option<(Context, Vec<HistoryRecordEntry>, SessionUsage)>,
+    pub(in crate::application) consumed: ConsumedInboxEvents,
+}
+
+pub(in crate::application) struct PendingReactiveAdmit {
+    pub(in crate::application) admit_req: AdmitOperationRequest,
+    pub(in crate::application) prompt: String,
+    pub(in crate::application) timeout_secs: u64,
+    pub(in crate::application) drained: DrainedNotification,
 }
 
 #[derive(Default)]
@@ -128,16 +142,11 @@ pub(super) struct CoordinatorState {
     pub(super) dedup_index: HashMap<(Option<String>, String), String>,
     pub(super) active_root_turn: Option<TurnId>,
     pub(super) auto_wakeup_turns: HashSet<TurnId>,
-    pub(super) save_blocked: Option<Arc<StoreError>>,
-    pub(super) abandoned_admit: Option<AdmitOperationRequest>,
-    pub(super) pending_admits: VecDeque<PendingReactiveAdmit>,
-    pub(super) pending_outboxes: VecDeque<QueuedOutbox>,
     /// Track shell wake suppression from registration to inbox publication.
     pub(super) shell_deliveries: HashMap<String, ShellDeliveryState>,
     pub(super) active_tasks: HashMap<String, JoinHandle<()>>,
     pub(super) utility_tasks: Vec<JoinHandle<()>>,
     pub(super) scheduler_task: Option<JoinHandle<()>>,
-    pub(super) child_saves_in_flight: usize,
     pub(super) admissions_in_flight: usize,
     pub(super) pending_caller_ops: HashMap<String, usize>,
     pub(super) pending_child_ops: usize,
@@ -275,8 +284,7 @@ pub(super) fn passes_agent_guards(
     }
     if agent_id == entry_agent_id
         && (unit.engine.is_none()
-            || entry_state.pending.is_some()
-            || entry_state.save_requested
+            || entry_state.has_pending_root_snapshot()
             || entry_state.compacting
             || entry_state.forking > 0)
     {

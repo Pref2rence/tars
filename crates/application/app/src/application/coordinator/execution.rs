@@ -11,7 +11,6 @@ use tars_execution::events::{
     OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE,
 };
 use tars_execution::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
-use tars_store_sqlite::{AgentMaterialUpdate, OutboxCommitRequest};
 use tokio::sync::broadcast;
 
 impl SessionCoordinator {
@@ -42,87 +41,6 @@ impl SessionCoordinator {
         // Always track already-admitted operations rather than aborting so shutdown settles
         // them cleanly as `Cancelled` in SQLite and in-memory state.
         state.active_tasks.insert(op_id_for_map, handle);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn spawn_child_material_save(
-        self: &Arc<Self>,
-        writer: Arc<tars_store_sqlite::Writer>,
-        agent_id: String,
-        expected_material_revision: u64,
-        context_json: String,
-        history_index_json: String,
-        usage_json: Option<String>,
-        media_blobs: Vec<tars_context::media::ManagedMediaBlob>,
-    ) {
-        let coord = self.clone();
-        tokio::spawn(async move {
-            let _writer_guard = coord.writer_gate.lock().await;
-            let expected_session_revision = coord
-                .entry
-                .upgrade()
-                .and_then(|e| e.lock().revision)
-                .unwrap_or(0);
-            let req = OutboxCommitRequest {
-                commit_id: uuid::Uuid::now_v7().to_string(),
-                expected_session_revision,
-                updated_at_ms: tars_kernel::time::current_time_ms(),
-                agent_update: Some(AgentMaterialUpdate {
-                    agent_id: agent_id.clone(),
-                    expected_material_revision,
-                    context_json,
-                    history_index_json,
-                    usage_json,
-                    media_blobs,
-                }),
-                operation_update: None,
-                new_events: Vec::new(),
-                delivered_event_ids: Vec::new(),
-                dropped_event_ids: Vec::new(),
-            };
-            let w = writer.clone();
-            let req_clone = req.clone();
-            let res = saving::write_io(&coord.host, req_clone.commit_id.clone(), move || {
-                w.commit_outbox(&req_clone)
-            })
-            .await;
-            match res {
-                Ok(out) => {
-                    if let Some(entry) = coord.entry.upgrade() {
-                        entry.lock().reflect_writer_revision(out.session_revision);
-                    }
-                    let mut state = coord.state.lock().expect("coord lock");
-                    if let Some(unit) = state.agents.get_mut(&agent_id) {
-                        if let Some(mat_rev) = out.agent_material_revision {
-                            unit.material_revision = mat_rev;
-                        }
-                        unit.saving = false;
-                    }
-                    state.child_saves_in_flight = state.child_saves_in_flight.saturating_sub(1);
-                }
-                Err(err) => {
-                    if let Some(entry) = coord.entry.upgrade() {
-                        coord.block_outbox(
-                            &entry,
-                            QueuedOutbox {
-                                req,
-                                deferred_before_write: true,
-                                media_snapshot_pending: None,
-                            },
-                            err,
-                            false,
-                        );
-                    }
-                    let mut state = coord.state.lock().expect("coord lock");
-                    if let Some(unit) = state.agents.get_mut(&agent_id) {
-                        unit.saving = false;
-                    }
-                    state.child_saves_in_flight = state.child_saves_in_flight.saturating_sub(1);
-                }
-            }
-            coord.wakeup_notify.notify_one();
-            coord.state_changed.notify_waiters();
-        });
     }
 
     pub(super) fn restore_pre_drained(

@@ -391,6 +391,7 @@ impl SessionCoordinator {
 
         if let Some(writer) = writer {
             let _writer_guard = self.writer_gate.lock().await;
+            self.flush_unblocked_persistence(&entry).await?;
             self.check_open_and_unblocked(&entry)?;
             if let Some(source_block_id) = &req.source_block_id
                 && let Some(receipt) = self.lookup_dedup_receipt(

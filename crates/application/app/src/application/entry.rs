@@ -1,8 +1,10 @@
-use super::coordinator::SessionCoordinator;
+use super::coordinator::{
+    PendingOperationSettlement, PendingReactiveAdmit, QueuedOutbox, SessionCoordinator,
+};
 use super::saving;
 use super::types::*;
 use causa::kernel::{Context, ContextBlock};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use tars_catalog::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
@@ -29,6 +31,23 @@ pub(crate) struct PendingTurnAnchor {
     pub context_block_count: usize,
     pub history_record_count: usize,
     pub last_history_record_id: Option<String>,
+}
+
+pub(in crate::application) struct PendingRootSnapshot {
+    pub commit: Arc<PreparedCommit>,
+    pub consumed: ConsumedInboxEvents,
+    pub attempted: bool,
+}
+
+pub(in crate::application) enum PendingPersistenceOp {
+    RootSnapshot(PendingRootSnapshot),
+    AbandonedAdmit(tars_store_sqlite::AdmitOperationRequest),
+    ReactiveAdmit(PendingReactiveAdmit),
+    Outbox {
+        item: QueuedOutbox,
+        clear_agent_saving: Option<String>,
+        op_settlement: Option<Box<PendingOperationSettlement>>,
+    },
 }
 
 pub(crate) struct Entry {
@@ -76,8 +95,8 @@ pub(crate) struct State {
     pub rewinding: bool,
     /// Number of active in-flight `SessionHost::fork` operations reading this open session.
     pub forking: usize,
-    pub pending: Option<Arc<PreparedCommit>>,
-    pub pending_consumed: ConsumedInboxEvents,
+    /// Single ordered FIFO commit queue shared across root snapshots, admissions, and outboxes.
+    pub(in crate::application) persistence_queue: VecDeque<PendingPersistenceOp>,
     pub pending_turn_anchor: Option<PendingTurnAnchor>,
     /// Latest turn from before open. New turns stay in the suffix even after save.
     pub checkpoint_prefix_end: Option<u64>,
@@ -87,7 +106,6 @@ pub(crate) struct State {
     pub transient_checkpoint_blobs: HashMap<String, Vec<u8>>,
     pub save_requested: bool,
     pub save_in_flight: bool,
-    pub pending_attempted: bool,
     pub initialized: bool,
     pub closing: Option<ClosePolicy>,
     pub close_in_flight: bool,
@@ -170,8 +188,7 @@ impl Entry {
                 compacting: false,
                 rewinding: false,
                 forking: 0,
-                pending: None,
-                pending_consumed: ConsumedInboxEvents::default(),
+                persistence_queue: VecDeque::new(),
                 pending_turn_anchor: None,
                 checkpoint_prefix_end: None,
                 checkpoints: Vec::new(),
@@ -179,7 +196,6 @@ impl Entry {
                 transient_checkpoint_blobs: HashMap::new(),
                 save_requested: false,
                 save_in_flight: false,
-                pending_attempted: false,
                 initialized: false,
                 closing: None,
                 close_in_flight: false,
@@ -276,7 +292,7 @@ impl Entry {
             return Err(ApplicationError::Closed);
         }
         if let Some(work) = self.root_active_work()
-            && state.pending.is_none()
+            && !state.has_pending_root_snapshot()
             && state.fault.is_none()
         {
             return Err(SessionError::Busy { work }.into());
@@ -360,13 +376,14 @@ impl Entry {
         })
         .ok_or(ApplicationError::InstanceGone)??;
         if let Some(pending) = pending {
-            state.pending = Some(pending);
-            state.pending_attempted = false;
-            state.save_requested = true;
-            state.save = SaveStatus::Dirty {
-                base_revision: state.revision,
-                material_version: self.version(state),
-            };
+            state.enqueue_root_snapshot(pending, ConsumedInboxEvents::default());
+            if !matches!(state.save, SaveStatus::SaveBlocked { .. }) {
+                state.save_requested = true;
+                state.save = SaveStatus::Dirty {
+                    base_revision: state.revision,
+                    material_version: self.version(state),
+                };
+            }
         }
         self.notify();
         Ok(self.version(state))
@@ -377,7 +394,7 @@ impl Entry {
             .with_root_unit(|unit| {
                 if unit.active_work.is_some() {
                     unit.active_work.clone()
-                } else if unit.saving && state.pending.is_some() {
+                } else if unit.saving && state.has_pending_root_snapshot() {
                     state.last_root_work.clone()
                 } else {
                     None
@@ -542,8 +559,8 @@ impl Entry {
         })
     }
 
-    /// Runtime `reasoning_effort` override to store in [`SavedSessionRecord`], omitted
-    /// when `None` or identical to the effective definition default.
+    /// Runtime `reasoning_effort` override to store in [`tars_store_sqlite::StoredSessionSnapshot`],
+    /// omitted when `None` or identical to the effective definition default.
     pub fn reasoning_effort_record_override(&self, state: &State) -> Option<String> {
         let runtime = self
             .with_root_unit(|unit| {
@@ -580,5 +597,62 @@ impl State {
         {
             *saved = revision;
         }
+    }
+
+    pub(crate) fn has_pending_root_snapshot(&self) -> bool {
+        self.persistence_queue
+            .iter()
+            .any(|op| matches!(op, PendingPersistenceOp::RootSnapshot(_)))
+    }
+
+    pub(in crate::application) fn pending_root_snapshot(&self) -> Option<&PendingRootSnapshot> {
+        self.persistence_queue.iter().find_map(|op| match op {
+            PendingPersistenceOp::RootSnapshot(root) => Some(root),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn has_pending_persistence(&self) -> bool {
+        !self.persistence_queue.is_empty() || self.save_in_flight || self.save_requested
+    }
+
+    pub(crate) fn max_queued_updated_at_ms(&self) -> u64 {
+        self.persistence_queue
+            .iter()
+            .map(|op| match op {
+                PendingPersistenceOp::RootSnapshot(root) => root.commit.record.updated_at_ms,
+                PendingPersistenceOp::AbandonedAdmit(req) => req.created_at_ms,
+                PendingPersistenceOp::ReactiveAdmit(pending) => pending.admit_req.created_at_ms,
+                PendingPersistenceOp::Outbox { item, .. } => item.req.updated_at_ms,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn enqueue_root_snapshot(
+        &mut self,
+        commit: Arc<PreparedCommit>,
+        consumed: ConsumedInboxEvents,
+    ) {
+        let head_in_flight = self.save_in_flight && self.persistence_queue.len() == 1;
+        if !head_in_flight
+            && let Some(PendingPersistenceOp::RootSnapshot(existing)) =
+                self.persistence_queue.back_mut()
+            && !existing.attempted
+        {
+            existing.commit = commit;
+            existing
+                .consumed
+                .delivered_ids
+                .extend(consumed.delivered_ids);
+            existing.consumed.dropped_ids.extend(consumed.dropped_ids);
+            return;
+        }
+        self.persistence_queue
+            .push_back(PendingPersistenceOp::RootSnapshot(PendingRootSnapshot {
+                commit,
+                consumed,
+                attempted: false,
+            }));
     }
 }

@@ -486,7 +486,7 @@ impl SessionHost {
                 if let Some(handle) = entry.root_handle() {
                     handle.begin_shutdown();
                 }
-                if policy == ClosePolicy::Save && state.pending.is_some() {
+                if policy == ClosePolicy::Save && !state.persistence_queue.is_empty() {
                     state.save_requested = true;
                 }
                 entry.notify();

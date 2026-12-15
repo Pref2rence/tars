@@ -9,11 +9,11 @@ use crate::application::agent::{AgentAssemblyParams, AgentDescriptor, AgentUnit,
 use std::collections::HashMap;
 use std::sync::Arc;
 use tars_execution::events::{
-    AgentInteraction, BackgroundTaskRegistry, DEFAULT_NOTIFICATION_INLINE_MAX_BYTES,
-    InboxDrainHandle,
+    AgentInteraction, BackgroundTaskRegistry, ConsumedInboxEvents,
+    DEFAULT_NOTIFICATION_INLINE_MAX_BYTES, InboxDrainHandle,
 };
 use tars_governance::ApprovalsHub;
-use tars_store_sqlite::{PreparedCommit, SavedSessionRecord};
+use tars_store_sqlite::{PreparedCommit, StoredSessionSnapshot};
 use workspace_loads::{load_command_rules, load_workspace_agents, load_workspace_mcp, start_mcp};
 
 pub(super) async fn initialize(
@@ -290,7 +290,7 @@ pub(super) async fn initialize(
     let pending = if persistent && let Some(prepared) = &prepared {
         entry.cloned_snapshot();
         let (title, updated_at_ms) = saved.next(&context, 0);
-        let record = SavedSessionRecord::new(
+        let record = StoredSessionSnapshot::new(
             entry.target.conversation_id.as_str().to_owned(),
             prepared.commit_id.clone(),
             None,
@@ -538,7 +538,9 @@ pub(super) async fn initialize(
     let effective_def = definition.with_model_override(model_override.as_ref());
     state.definition = Some(definition);
     state.revision = revision;
-    state.pending = pending;
+    if let Some(pending) = pending {
+        state.enqueue_root_snapshot(pending, ConsumedInboxEvents::default());
+    }
     state.open_report = open_report;
     state.workspace_rules_snapshot = workspace_rules_snapshot;
     state.workspace_agents_snapshot = workspace_agents_snapshot;
@@ -560,7 +562,7 @@ pub(super) async fn initialize(
         }
         coordinator.begin_session_shutdown();
     }
-    if state.pending.is_some() {
+    if state.has_pending_root_snapshot() {
         state.save_requested = state.closing != Some(ClosePolicy::DiscardLocal);
     } else {
         state.initialized = true;

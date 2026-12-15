@@ -2,7 +2,8 @@
 
 use crate::checkpoints::persist_checkpoints_in_tx;
 use crate::codec::{
-    read_session_record, serialize_measured_record_columns, upsert_session_and_entry_agent,
+    read_session_fingerprint_fast, read_session_record, serialize_measured_record_columns,
+    upsert_session_and_entry_agent, verify_committed_snapshot,
 };
 use crate::connection::{
     CommitResolution, PendingCommitFingerprint, RecordFingerprint, RecordMeasurement, Writer,
@@ -11,7 +12,7 @@ use crate::error::{CommitStage, StoreError};
 use crate::history::{HistoryRecordEntry, Retained, cleanup_reopened, validate_index};
 use crate::media::{load_managed_media_blobs_from_conn, persist_and_verify_media_in_tx};
 use crate::multi_agent_codec::{mark_events_consumed_in_tx, validate_event_ownership};
-use crate::record::{PreparedCommit, SavedSessionRecord, canonical_uuid};
+use crate::record::{PreparedCommit, StoredSessionSnapshot, canonical_uuid};
 use crate::schema::ImmediateTx;
 use crate::types::NewCheckpointCommit;
 use causa::kernel::Context;
@@ -32,7 +33,7 @@ pub type DecodedChildMap = HashMap<
 impl Writer {
     /// Read the latest saved session snapshot for this writer's session and seed
     /// the optimistic baseline when unset.
-    pub fn read_latest(&self) -> Result<Option<SavedSessionRecord>, StoreError> {
+    pub fn read_latest(&self) -> Result<Option<StoredSessionSnapshot>, StoreError> {
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         let record = read_session_record(&conn, &self.id)?;
@@ -46,7 +47,7 @@ impl Writer {
     /// entry-agent `history_records`, failing closed if any blob is missing.
     pub fn load_managed_media_blobs(
         &self,
-        record: &SavedSessionRecord,
+        record: &StoredSessionSnapshot,
     ) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
         self.load_agent_managed_media_blobs(&self.id, &record.context, &record.history)
     }
@@ -69,7 +70,7 @@ impl Writer {
     /// transaction is held during document decoding or blob verification.
     pub fn restore_session_media(
         &self,
-        record: &SavedSessionRecord,
+        record: &StoredSessionSnapshot,
         children: &[crate::StoredAgentRow<Option<String>>],
         verify: impl FnMut(&str, Vec<(String, Vec<u8>)>, Vec<(String, usize)>) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
@@ -83,7 +84,7 @@ impl Writer {
     /// materials once their `plain_agents` summary is ready.
     pub fn restore_session_media_and_children(
         &self,
-        record: &SavedSessionRecord,
+        record: &StoredSessionSnapshot,
         children: &[crate::StoredAgentRow<Option<String>>],
         retain_decoded: impl Fn(&str) -> bool,
         mut verify: impl FnMut(
@@ -234,7 +235,7 @@ impl Writer {
     }
 
     /// Commit `operation` without consumed inbox events, media blobs, or checkpoints.
-    pub fn commit(&self, operation: &PreparedCommit) -> Result<SavedSessionRecord, StoreError> {
+    pub fn commit(&self, operation: &PreparedCommit) -> Result<StoredSessionSnapshot, StoreError> {
         self.commit_with_consumed_events(operation, &self.id, &[], &[])
     }
 
@@ -246,7 +247,7 @@ impl Writer {
         target_agent_id: &str,
         delivered_ids: &[i64],
         dropped_ids: &[i64],
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         self.commit_with_consumed_events_and_media(
             operation,
             target_agent_id,
@@ -266,7 +267,7 @@ impl Writer {
         delivered_ids: &[i64],
         dropped_ids: &[i64],
         media_blobs: &[(String, Arc<[u8]>)],
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         self.commit_with_consumed_events_media_and_checkpoints(
             operation,
             target_agent_id,
@@ -287,20 +288,22 @@ impl Writer {
         dropped_ids: &[i64],
         media_blobs: &[(String, Arc<[u8]>)],
         checkpoints: &[NewCheckpointCommit],
-    ) -> Result<SavedSessionRecord, StoreError> {
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         operation.validate(&self.id)?;
         canonical_uuid(target_agent_id)?;
-        // Hash every byte of the record once and keep the measured JSON length; the
-        // Serialize stage reuses that count instead of serializing the record again.
-        let measured = RecordMeasurement::of(&operation.record)?;
-        let op_fp = PendingCommitFingerprint::of_measured(operation.expected_revision, &measured);
         let mut state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
         let conn = self.conn.lock().map_err(|_| StoreError::Poisoned)?;
         if state.pending_admit.is_some() || state.pending_outbox.is_some() {
             return Err(StoreError::PendingCommit);
         }
-        let latest = match read_session_record(&conn, &self.id) {
-            Ok(latest) => latest,
+        let expected_base = state.baseline.as_ref().and_then(Option::as_ref);
+        let latest_read = match read_session_fingerprint_fast(
+            &conn,
+            &self.id,
+            expected_base,
+            &operation.record.last_commit_id,
+        ) {
+            Ok(res) => res,
             Err(error) => {
                 // Keep the exact attempted operation even when the pre-write
                 // read fails. A later confirmation can compare its known
@@ -308,36 +311,71 @@ impl Writer {
                 if state.pending.is_none()
                     && let Some(baseline) = &state.baseline
                     && baseline.as_ref().map(|fp| fp.revision) == operation.expected_revision
+                    && let Ok(op_fp) = PendingCommitFingerprint::of(operation)
                 {
                     state.pending = Some((op_fp, baseline.clone()));
                 }
                 return Err(error);
             }
         };
-        let latest_fp = RecordFingerprint::of_opt(latest.as_ref())?;
+        let (latest_decoded, latest_fp) = match latest_read {
+            Some((decoded, fp)) => (decoded, Some(fp)),
+            None => (None, None),
+        };
         if latest_fp
             .as_ref()
-            .is_some_and(|fp| fp.last_commit_id == op_fp.record.last_commit_id)
+            .is_some_and(|fp| fp.last_commit_id == operation.record.last_commit_id)
         {
+            let measured = RecordMeasurement::of(&operation.record)?;
+            let op_fp =
+                PendingCommitFingerprint::of_measured(operation.expected_revision, &measured);
             if latest_fp.as_ref() != Some(&op_fp.record) {
                 return Err(StoreError::CommitIdentityConflict);
             }
             state.baseline = Some(latest_fp);
             state.pending = None;
-            return Ok(latest.expect("matched latest"));
+            return Ok(latest_decoded.unwrap_or_else(|| operation.record.clone()));
         }
-        drop(latest);
-        if let Some((pending, _)) = &state.pending {
-            if pending.record.last_commit_id == op_fp.record.last_commit_id {
-                if pending != &op_fp {
-                    return Err(StoreError::CommitIdentityConflict);
-                }
-            } else if latest_fp.as_ref() == Some(&pending.record) {
+        drop(latest_decoded);
+        if let Some((pending, _)) = &state.pending
+            && pending.record.last_commit_id != operation.record.last_commit_id
+        {
+            if latest_fp.as_ref() == Some(&pending.record) {
                 state.pending = None;
                 state.baseline = Some(latest_fp.clone());
             } else {
                 return Err(StoreError::PendingCommit);
             }
+        }
+        if let Some((pending, _)) = &state.pending
+            && pending.record.last_commit_id == operation.record.last_commit_id
+        {
+            let measured = RecordMeasurement::of(&operation.record)?;
+            let op_fp =
+                PendingCommitFingerprint::of_measured(operation.expected_revision, &measured);
+            if pending != &op_fp {
+                return Err(StoreError::CommitIdentityConflict);
+            }
+            let baseline = state.baseline.get_or_insert_with(|| latest_fp.clone());
+            let latest_rev = latest_fp.as_ref().map(|fp| fp.revision);
+            if latest_fp != *baseline || latest_rev != operation.expected_revision {
+                return Err(StoreError::Conflict {
+                    expected: operation.expected_revision,
+                    actual: latest_rev,
+                });
+            }
+            return self.execute_measured_root_commit(
+                &mut state,
+                &conn,
+                operation,
+                &measured,
+                op_fp,
+                target_agent_id,
+                delivered_ids,
+                dropped_ids,
+                media_blobs,
+                checkpoints,
+            );
         }
         let baseline = state.baseline.get_or_insert_with(|| latest_fp.clone());
         let latest_rev = latest_fp.as_ref().map(|fp| fp.revision);
@@ -347,37 +385,66 @@ impl Writer {
                 actual: latest_rev,
             });
         }
+        let measured = RecordMeasurement::of(&operation.record)?;
+        let op_fp = PendingCommitFingerprint::of_measured(operation.expected_revision, &measured);
         if state.pending.is_none() {
             state.pending = Some((op_fp.clone(), latest_fp));
         }
+        self.execute_measured_root_commit(
+            &mut state,
+            &conn,
+            operation,
+            &measured,
+            op_fp,
+            target_agent_id,
+            delivered_ids,
+            dropped_ids,
+            media_blobs,
+            checkpoints,
+        )
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn execute_measured_root_commit(
+        &self,
+        state: &mut crate::connection::WriterState,
+        conn: &rusqlite::Connection,
+        operation: &PreparedCommit,
+        measured: &RecordMeasurement<'_>,
+        op_fp: PendingCommitFingerprint,
+        target_agent_id: &str,
+        delivered_ids: &[i64],
+        dropped_ids: &[i64],
+        media_blobs: &[(String, Arc<[u8]>)],
+        checkpoints: &[NewCheckpointCommit],
+    ) -> Result<StoredSessionSnapshot, StoreError> {
         self.hit(CommitStage::Serialize)?;
         self.counters
             .serialization_count
             .fetch_add(1, Ordering::Relaxed);
-        let serialized = serialize_measured_record_columns(&measured)?;
+        let serialized = serialize_measured_record_columns(measured.columns())?;
         let updated_at_ms_i64 = i64::try_from(operation.record.updated_at_ms)
             .map_err(|_| StoreError::InvalidDatabase("updated_at_ms overflows i64".into()))?;
 
         self.hit(CommitStage::Write)?;
-        let tx = ImmediateTx::begin(&conn)?;
+        let tx = ImmediateTx::begin(conn)?;
         for &event_id in delivered_ids {
-            validate_event_ownership(&conn, &self.id, event_id, Some(target_agent_id))?;
+            validate_event_ownership(conn, &self.id, event_id, Some(target_agent_id))?;
         }
         for &event_id in dropped_ids {
-            validate_event_ownership(&conn, &self.id, event_id, Some(target_agent_id))?;
+            validate_event_ownership(conn, &self.id, event_id, Some(target_agent_id))?;
         }
-        upsert_session_and_entry_agent(&conn, &operation.record, &serialized)?;
+        upsert_session_and_entry_agent(conn, &operation.record, serialized)?;
         persist_and_verify_media_in_tx(
-            &conn,
+            conn,
             &self.id,
             &self.id,
             &operation.record.context,
             media_blobs,
         )?;
-        persist_checkpoints_in_tx(&conn, &self.id, &self.id, checkpoints)?;
+        persist_checkpoints_in_tx(conn, &self.id, &self.id, checkpoints)?;
         mark_events_consumed_in_tx(
-            &conn,
+            conn,
             &self.id,
             delivered_ids,
             dropped_ids,
@@ -388,18 +455,14 @@ impl Writer {
         self.hit(CommitStage::Sync)?;
         self.hit(CommitStage::Replace)?;
         tx.commit()?;
-        drop(serialized);
 
         self.hit(CommitStage::Confirm)?;
-        let confirmed = read_session_record(&conn, &self.id)?;
-        if confirmed.as_ref() != Some(&operation.record) {
-            return Err(StoreError::ConfirmationUnknown);
-        }
+        verify_committed_snapshot(conn, &self.id, &operation.record, serialized)?;
 
         self.hit(CommitStage::Reply)?;
         state.baseline = Some(Some(op_fp.record));
         state.pending = None;
-        Ok(confirmed.expect("confirmed matches operation"))
+        Ok(operation.record.clone())
     }
 
     /// Resolve whether a previously interrupted root commit was applied in SQLite.

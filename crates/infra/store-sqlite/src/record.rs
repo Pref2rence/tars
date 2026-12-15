@@ -1,4 +1,4 @@
-//! Wire record format validation, session metadata derivation, and usage wire codecs.
+//! Normalized SQLite session snapshot validation, metadata derivation, and usage wire codecs.
 
 #[cfg(test)]
 mod tests;
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use tars_context::compact::estimate::PromptUsageAnchor;
-use tars_context::material::{decode_stored, validate_managed_references};
+use tars_context::material::validate_managed_references;
 use tars_execution::usage::{
     CallCounts, CallUsage, LastCall, PurposeUsage, SessionUsage, UsagePurpose, UsageTotals,
     from_unix_millis, unix_millis,
@@ -24,30 +24,16 @@ use tars_kernel::sources::is_synthetic_user_source;
 use tars_kernel::time::{created_at_from_id, current_time_ms};
 use uuid::Uuid;
 
-/// Current session record wire format identifier.
-pub const RECORD_FORMAT: &str = "tars-session-v2.4";
-
-/// Check the format before decoding the fixed permission-bearing definition.
-pub fn decode(bytes: &[u8], identity: &str) -> Result<SavedSessionRecord, StoreError> {
-    #[derive(Deserialize)]
-    struct Format {
-        format: String,
-    }
-    let format: Format = serde_json::from_slice(bytes)?;
-    if format.format != RECORD_FORMAT {
-        return Err(StoreError::UnsupportedFormat(format.format));
-    }
-    let record: SavedSessionRecord = decode_stored(bytes)?;
-    record.validate(identity)?;
-    Ok(record)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecordFingerprint {
+    pub(crate) revision: u64,
+    pub(crate) last_commit_id: String,
+    pub(crate) digest: [u8; 32],
 }
 
-/// Full wire record; Context's deserializer rejects duplicate block IDs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SavedSessionRecord {
-    /// Wire format version string (expected [`RECORD_FORMAT`]).
-    pub format: String,
+/// Normalized persisted SQLite session header paired with entry-agent materials.
+#[derive(Debug, Clone)]
+pub struct StoredSessionSnapshot {
     /// Canonical session conversation UUID.
     pub conversation_id: String,
     /// Monotonic optimistic-concurrency revision starting at `1`.
@@ -56,40 +42,31 @@ pub struct SavedSessionRecord {
     pub last_commit_id: String,
     /// Immutable execution choices frozen when the session opened.
     pub definition: SessionDefinition,
-    /// Persisted Causa `Context`.
+    /// Persisted entry-agent Causa `Context`.
     pub context: Context,
     /// Derived or explicit human-readable session title.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Last-activity timestamp in Unix epoch milliseconds.
     pub updated_at_ms: u64,
     /// Active runtime permission mode when differing from the definition default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
     /// Running automatic-compaction switch when it differs from the definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<bool>,
     /// Running trigger percentage when it differs from the definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact_threshold: Option<u8>,
     /// Running reasoning-effort override when it differs from the definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Runtime model/profile override when switched from the frozen definition.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_override: Option<SessionModelOverride>,
-    /// Replaced conversation segments, in creation order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Replaced entry-agent conversation segments, in creation order.
     pub history: Vec<HistoryRecordEntry>,
     /// Cumulative session model usage, omitted when zero or untracked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<WireSessionUsage>,
 }
 
-impl PartialEq for SavedSessionRecord {
+impl PartialEq for StoredSessionSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        self.format == other.format
-            && self.conversation_id == other.conversation_id
+        self.conversation_id == other.conversation_id
             && self.revision == other.revision
             && self.last_commit_id == other.last_commit_id
             && self.definition == other.definition
@@ -106,7 +83,7 @@ impl PartialEq for SavedSessionRecord {
     }
 }
 
-impl SavedSessionRecord {
+impl StoredSessionSnapshot {
     /// Return the session's cumulative usage statistics, or zero totals if omitted.
     pub fn session_usage(&self) -> SessionUsage {
         self.usage
@@ -193,7 +170,6 @@ impl SavedSessionRecord {
             .map(|u| WireSessionUsage::from_session_usage(&u))
             .filter(|u| !u.is_empty());
         let record = Self {
-            format: RECORD_FORMAT.into(),
             conversation_id,
             revision: successor(expected_revision)?,
             last_commit_id,
@@ -238,11 +214,8 @@ impl SavedSessionRecord {
         Ok(self)
     }
 
-    /// Verify record invariants, identity match, history index, and media/artifact references.
+    /// Verify snapshot invariants, identity match, history index, and media/artifact references.
     pub fn validate(&self, identity: &str) -> Result<(), StoreError> {
-        if self.format != RECORD_FORMAT {
-            return Err(StoreError::UnsupportedFormat(self.format.clone()));
-        }
         canonical_uuid(&self.conversation_id)?;
         canonical_uuid(&self.last_commit_id)?;
         if self.conversation_id != identity {
@@ -363,8 +336,8 @@ impl RecordMetadata {
         }
     }
 
-    /// Values of a stored record.
-    pub fn of(record: &SavedSessionRecord) -> Self {
+    /// Values of a stored snapshot.
+    pub fn of(record: &StoredSessionSnapshot) -> Self {
         Self {
             title: record.title.clone(),
             title_settled: record.title.is_some() || first_user_parts(&record.context).is_some(),
@@ -427,15 +400,15 @@ fn title_from_parts(parts: &[causa::kernel::ContentPart]) -> Option<String> {
 pub struct PreparedCommit {
     /// Expected prior revision before this commit (`None` when creating a new session).
     pub expected_revision: Option<u64>,
-    /// Validated session record payload to persist atomically.
-    pub record: SavedSessionRecord,
+    /// Validated normalized session snapshot payload to persist atomically.
+    pub record: StoredSessionSnapshot,
 }
 
 impl PreparedCommit {
     /// Validate `record` against `expected_revision` and wrap as a commit payload.
     pub fn new(
         expected_revision: Option<u64>,
-        record: SavedSessionRecord,
+        record: StoredSessionSnapshot,
     ) -> Result<Self, StoreError> {
         if record.revision != successor(expected_revision)? {
             return Err(StoreError::InvalidRevision);
@@ -464,7 +437,7 @@ pub fn canonical_uuid(id: &str) -> Result<(), StoreError> {
     }
 }
 
-fn successor(revision: Option<u64>) -> Result<u64, StoreError> {
+pub(crate) fn successor(revision: Option<u64>) -> Result<u64, StoreError> {
     revision
         .unwrap_or(0)
         .checked_add(1)

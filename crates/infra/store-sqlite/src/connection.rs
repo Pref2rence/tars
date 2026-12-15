@@ -1,13 +1,14 @@
 //! [`SessionStore`], [`Writer`], OS advisory file locks, and fault-injection hooks.
 
+use crate::codec::{SerializedRecordColumns, measure_snapshot_columns};
 use crate::error::{CommitStage, StoreError};
-use crate::record::{PreparedCommit, SavedSessionRecord, canonical_uuid};
+pub(crate) use crate::record::RecordFingerprint;
+use crate::record::{PreparedCommit, StoredSessionSnapshot, canonical_uuid};
 use crate::schema;
 use crate::types::{
     AdmitOperationOutcome, AdmitOperationRequest, OutboxCommitRequest, OutboxCommitResult,
 };
 use rusqlite::Connection;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -204,82 +205,77 @@ pub enum PendingWriterKind {
     Outbox,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecordFingerprint {
-    pub(crate) revision: u64,
-    pub(crate) last_commit_id: String,
-    pub(crate) digest: [u8; 32],
-}
-
-/// Bind a fingerprint and byte count to the exact record serialized. The
-/// count is only a size hint and limit check, never part of commit identity.
+/// Bind a fingerprint and pre-serialized SQLite columns to the exact snapshot
+/// measured in a single pass. The byte count is only a size limit check, never
+/// part of commit identity.
 #[derive(Debug)]
 pub(crate) struct RecordMeasurement<'a> {
-    record: &'a SavedSessionRecord,
+    #[cfg(test)]
+    record: &'a StoredSessionSnapshot,
+    #[cfg(not(test))]
+    _marker: std::marker::PhantomData<&'a StoredSessionSnapshot>,
+    columns: Option<SerializedRecordColumns>,
+    #[cfg(test)]
+    total_bytes: usize,
     fingerprint: RecordFingerprint,
-    json_bytes: usize,
 }
 
 impl<'a> RecordMeasurement<'a> {
-    /// Hash every serialized byte of `record` and count how many there were.
-    pub(crate) fn of(record: &'a SavedSessionRecord) -> Result<Self, StoreError> {
-        struct Sha256Counter {
-            hasher: Sha256,
-            written: usize,
-        }
-        impl io::Write for Sha256Counter {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                self.hasher.update(buf);
-                self.written += buf.len();
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut writer = Sha256Counter {
-            hasher: Sha256::new(),
-            written: 0,
-        };
-        serde_json::to_writer(&mut writer, record)?;
+    /// Serialize the normalized SQLite columns of `record` once and hash them.
+    pub(crate) fn of(record: &'a StoredSessionSnapshot) -> Result<Self, StoreError> {
+        let measured = measure_snapshot_columns(record)?;
         Ok(Self {
+            #[cfg(test)]
             record,
+            #[cfg(not(test))]
+            _marker: std::marker::PhantomData,
             fingerprint: RecordFingerprint {
                 revision: record.revision,
                 last_commit_id: record.last_commit_id.clone(),
-                digest: writer.hasher.finalize().into(),
+                digest: measured.digest,
             },
-            json_bytes: writer.written,
+            columns: measured.columns,
+            #[cfg(test)]
+            total_bytes: measured.total_bytes,
         })
     }
 
-    /// The exact record whose bytes were hashed and counted.
-    pub(crate) fn record(&self) -> &'a SavedSessionRecord {
+    /// The exact snapshot whose columns were serialized and hashed.
+    #[cfg(test)]
+    pub(crate) fn record(&self) -> &'a StoredSessionSnapshot {
         self.record
     }
 
-    /// Identity of the hashed bytes, without the measured length.
+    /// Pre-serialized SQLite column payloads when total size fits [`crate::MAX_RECORD_BYTES`].
+    pub(crate) fn columns(&self) -> Option<&SerializedRecordColumns> {
+        self.columns.as_ref()
+    }
+
+    /// Identity of the hashed columns, without the measured length.
     pub(crate) fn fingerprint(&self) -> &RecordFingerprint {
         &self.fingerprint
     }
 
-    /// Exact number of JSON bytes hashed by this pass.
+    /// Exact total UTF-8 byte count across all persisted columns.
+    #[cfg(test)]
     pub(crate) fn json_bytes(&self) -> usize {
-        self.json_bytes
+        self.total_bytes
     }
 
-    /// Keep only the commit identity of the measured bytes.
+    /// Keep only the commit identity of the measured columns.
     pub(crate) fn into_fingerprint(self) -> RecordFingerprint {
         self.fingerprint
     }
 }
 
 impl RecordFingerprint {
-    pub(crate) fn of(record: &SavedSessionRecord) -> Result<Self, StoreError> {
+    pub(crate) fn of(record: &StoredSessionSnapshot) -> Result<Self, StoreError> {
         Ok(RecordMeasurement::of(record)?.into_fingerprint())
     }
 
-    pub(crate) fn of_opt(record: Option<&SavedSessionRecord>) -> Result<Option<Self>, StoreError> {
+    pub(crate) fn of_opt(
+        record: Option<&StoredSessionSnapshot>,
+    ) -> Result<Option<Self>, StoreError> {
         record.map(Self::of).transpose()
     }
 }
@@ -430,8 +426,8 @@ impl Writer {
 /// Outcome of confirming whether a previously interrupted root commit was applied.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommitResolution {
-    /// The commit was found applied in SQLite with the returned baseline record.
-    Applied(Box<SavedSessionRecord>),
+    /// The commit was found applied in SQLite with the returned baseline snapshot.
+    Applied(Box<StoredSessionSnapshot>),
     /// The commit was never applied in SQLite.
     NotApplied,
 }

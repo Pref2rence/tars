@@ -21,6 +21,9 @@ mod types;
 pub(crate) use port_impl::EntryCollaborationBackend;
 pub(super) use restore::RestoredOperations;
 pub(super) use state::SessionCoordinator;
+pub(in crate::application) use state::{
+    PendingOperationSettlement, PendingReactiveAdmit, QueuedOutbox,
+};
 pub use types::{
     CoordinatorError, CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,

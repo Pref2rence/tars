@@ -65,7 +65,7 @@ fn create_session(store: &SessionStore) -> (String, Writer) {
     let writer = store.acquire_writer(&session_id).unwrap();
     let initial = PreparedCommit::new(
         None,
-        SavedSessionRecord::new(
+        StoredSessionSnapshot::new(
             session_id.clone(),
             Uuid::now_v7().to_string(),
             None,
@@ -939,7 +939,7 @@ fn pending_commit_blocks_cross_mode_writes_until_resolved() {
     ));
     let legacy_commit = PreparedCommit::new(
         Some(1),
-        SavedSessionRecord::new(
+        StoredSessionSnapshot::new(
             session_id,
             Uuid::now_v7().to_string(),
             Some(1),
@@ -1105,7 +1105,7 @@ fn admit_rejects_cross_session_parent_and_invalid_agent_materials() {
         .commit(
             &PreparedCommit::new(
                 None,
-                SavedSessionRecord::new(
+                StoredSessionSnapshot::new(
                     other_session_id.clone(),
                     Uuid::now_v7().to_string(),
                     None,

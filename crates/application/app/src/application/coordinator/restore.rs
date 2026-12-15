@@ -280,7 +280,7 @@ mod tests {
     use crate::application::tests::support::definition;
     use causa::kernel::Context;
     use rusqlite::params;
-    use tars_store_sqlite::{PreparedCommit, SavedSessionRecord, SessionStore};
+    use tars_store_sqlite::{PreparedCommit, SessionStore, StoredSessionSnapshot};
     use uuid::Uuid;
 
     #[test]
@@ -289,7 +289,7 @@ mod tests {
         let store = SessionStore::new(root.path().into());
         let id = Uuid::now_v7().to_string();
         let writer = store.acquire_writer(&id).unwrap();
-        let record = SavedSessionRecord::new(
+        let record = StoredSessionSnapshot::new(
             id.clone(),
             Uuid::now_v7().to_string(),
             None,

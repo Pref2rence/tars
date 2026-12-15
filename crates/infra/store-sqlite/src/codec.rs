@@ -1,69 +1,33 @@
-//! SQLite row serialization and decoding codecs for [`SavedSessionRecord`].
+//! SQLite row serialization and decoding codecs for [`StoredSessionSnapshot`].
 
-use crate::connection::RecordMeasurement;
+mod summary;
+
 use crate::error::StoreError;
-use crate::record::{RECORD_FORMAT, SavedSessionRecord, WireSessionUsage};
+use crate::record::{RecordFingerprint, StoredSessionSnapshot, WireSessionUsage};
 use crate::schema::read_user_version;
 use causa::kernel::Context;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Write};
+use sha2::{Digest, Sha256};
 use tars_context::material::decode_stored;
-use tars_kernel::definition::{
-    DefinitionError, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, SavedSessionSummary,
-    SessionDefinition, SessionModelOverride, validate_reasoning_effort,
-};
+use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
 use tars_kernel::history::HistoryRecordEntry;
 use tars_kernel::policy::PermissionMode;
 use tars_kernel::time::created_at_from_id;
 
+pub(crate) use summary::{
+    RawSessionSummaryRow, decode_session_summary_row, session_summary_select_sql,
+};
+
 /// Maximum serialized record byte size accepted by the SQLite session store.
 pub const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const CANONICAL_POLICY_FORMAT: &str = "tars-session-v2.4";
+const CANONICAL_POLICY_JSON: &str = r#"{"format":"tars-session-v2.4"}"#;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredSessionPolicy {
     pub(crate) format: String,
-}
-
-pub(crate) struct RawSessionSummaryRow {
-    pub(crate) session_id: String,
-    pub(crate) revision: i64,
-    pub(crate) policy_json: String,
-    pub(crate) title: Option<String>,
-    pub(crate) permission_mode: Option<String>,
-    pub(crate) auto_compact: Option<i64>,
-    pub(crate) compact_threshold: Option<i64>,
-    pub(crate) updated_at_ms: i64,
-    pub(crate) definition_json: Option<String>,
-    pub(crate) reasoning_effort: Option<String>,
-    pub(crate) model_override_json: Option<String>,
-    pub(crate) usage_json: Option<String>,
-    pub(crate) context_block_count: Option<i64>,
-    pub(crate) history_valid: i64,
-    pub(crate) total_bytes: i64,
-}
-
-impl RawSessionSummaryRow {
-    pub(crate) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            session_id: row.get(0)?,
-            revision: row.get(1)?,
-            policy_json: row.get(2)?,
-            title: row.get(3)?,
-            permission_mode: row.get(4)?,
-            auto_compact: row.get(5)?,
-            compact_threshold: row.get(6)?,
-            updated_at_ms: row.get(7)?,
-            definition_json: row.get(8)?,
-            reasoning_effort: row.get(9)?,
-            model_override_json: row.get(10)?,
-            usage_json: row.get(11)?,
-            context_block_count: row.get(12)?,
-            history_valid: row.get(13)?,
-            total_bytes: row.get(14)?,
-        })
-    }
 }
 
 pub(crate) struct RawSessionRow {
@@ -112,6 +76,7 @@ impl RawSessionRow {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SerializedRecordColumns {
     pub(crate) policy_json: String,
     pub(crate) definition_json: String,
@@ -122,139 +87,98 @@ pub(crate) struct SerializedRecordColumns {
     pub(crate) total_bytes: usize,
 }
 
-/// Serialize `record` into its stored columns, including an independent full-wire
-/// size pre-check for callers that have not already hashed the whole record
-/// (legacy import and fork).
-pub(crate) fn serialize_record_columns(
-    record: &SavedSessionRecord,
-) -> Result<SerializedRecordColumns, StoreError> {
-    let wire_bytes = measure_wire_bytes(record)?;
-    serialize_columns(record, wire_bytes)
+/// Outcome of single-pass column measurement: holds the pre-serialized SQLite
+/// columns when total size fits [`MAX_RECORD_BYTES`], or `None` once exceeded
+/// while still producing the exact byte count and SHA-256 digest.
+#[derive(Debug)]
+pub(crate) struct MeasuredSnapshotColumns {
+    pub(crate) columns: Option<SerializedRecordColumns>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) total_bytes: usize,
+    pub(crate) digest: [u8; 32],
 }
 
-/// Serialize the already-hashed record of `measurement`, reusing the exact JSON byte
-/// count that pass observed instead of serializing the whole record again.
-pub(crate) fn serialize_measured_record_columns(
-    measurement: &RecordMeasurement<'_>,
-) -> Result<SerializedRecordColumns, StoreError> {
-    let wire_bytes = measurement.json_bytes();
-    if wire_bytes > MAX_RECORD_BYTES {
-        return Err(StoreError::RecordTooLarge {
-            limit: MAX_RECORD_BYTES,
-        });
-    }
-    serialize_columns(measurement.record(), wire_bytes)
-}
-
-/// Check the full wire payload footprint first to match MAX_RECORD_BYTES strictly.
-fn measure_wire_bytes(record: &SavedSessionRecord) -> Result<usize, StoreError> {
-    struct BoundedCounter {
-        remaining: usize,
-        written: usize,
-        exceeded: bool,
-    }
-    impl Write for BoundedCounter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.len() > self.remaining {
-                self.exceeded = true;
-                return Err(io::Error::other("session record size limit"));
-            }
-            self.remaining -= buf.len();
-            self.written += buf.len();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut counter = BoundedCounter {
-        remaining: MAX_RECORD_BYTES,
-        written: 0,
-        exceeded: false,
+/// Serialize `record` into normalized SQLite columns and compute its SHA-256
+/// digest in a single serialization pass.
+pub(crate) fn measure_snapshot_columns(
+    record: &StoredSessionSnapshot,
+) -> Result<MeasuredSnapshotColumns, StoreError> {
+    let policy_json = CANONICAL_POLICY_JSON.to_owned();
+    let definition_json = serde_json::to_string(&record.definition)?;
+    let context_json = serde_json::to_string(&record.context)?;
+    let history_index_json = serde_json::to_string(&record.history)?;
+    let model_override_json = record
+        .model_override
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let usage_json = record
+        .usage
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
+    let total_bytes = policy_json.len()
+        + definition_json.len()
+        + context_json.len()
+        + history_index_json.len()
+        + model_override_json.as_deref().map_or(0, str::len)
+        + usage_json.as_deref().map_or(0, str::len);
+    let columns = SerializedRecordColumns {
+        policy_json,
+        definition_json,
+        context_json,
+        history_index_json,
+        model_override_json,
+        usage_json,
+        total_bytes,
     };
-    let wire_res = serde_json::to_writer(&mut counter, record);
-    if counter.exceeded {
-        return Err(StoreError::RecordTooLarge {
-            limit: MAX_RECORD_BYTES,
-        });
-    }
-    wire_res?;
-    Ok(counter.written)
+    let digest = hash_snapshot_columns(record, &columns);
+    Ok(MeasuredSnapshotColumns {
+        columns: (total_bytes <= MAX_RECORD_BYTES).then_some(columns),
+        total_bytes,
+        digest,
+    })
 }
 
-/// Split an already size-checked record into its stored columns.
-///
-/// `wire_bytes` is the measured full-wire size of exactly this record; it only guides
-/// the Context buffer pre-allocation and never replaces the per-column total limit.
-fn serialize_columns(
-    record: &SavedSessionRecord,
-    wire_bytes: usize,
+/// Serialize `record` into its stored columns with [`MAX_RECORD_BYTES`] enforcement
+/// without computing a SHA-256 commit digest (used by `fork_session` and `import_legacy_v2_4`).
+pub(crate) fn serialize_record_columns(
+    record: &StoredSessionSnapshot,
 ) -> Result<SerializedRecordColumns, StoreError> {
-    fn serialize_bounded<T: Serialize>(
-        value: &T,
-        remaining: &mut usize,
-        initial_cap: usize,
-    ) -> Result<String, StoreError> {
-        struct BoundedBuf {
-            bytes: Vec<u8>,
-            remaining: usize,
-            exceeded: bool,
-        }
-        impl Write for BoundedBuf {
-            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                if buf.len() > self.remaining {
-                    self.exceeded = true;
-                    return Err(io::Error::other("session record size limit"));
-                }
-                self.remaining -= buf.len();
-                self.bytes.extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut buf = BoundedBuf {
-            bytes: Vec::with_capacity(initial_cap),
-            remaining: *remaining,
-            exceeded: false,
-        };
-        let res = serde_json::to_writer(&mut buf, value);
-        if buf.exceeded {
-            return Err(StoreError::RecordTooLarge {
+    let mut total_bytes = CANONICAL_POLICY_JSON.len();
+    let check = |total: &mut usize, added: usize| -> Result<(), StoreError> {
+        *total = total
+            .checked_add(added)
+            .filter(|&sum| sum <= MAX_RECORD_BYTES)
+            .ok_or(StoreError::RecordTooLarge {
                 limit: MAX_RECORD_BYTES,
-            });
-        }
-        res?;
-        *remaining = buf.remaining;
-        String::from_utf8(buf.bytes)
-            .map_err(|e| StoreError::InvalidDatabase(format!("non-UTF-8 JSON serialization: {e}")))
-    }
-
-    let mut remaining = MAX_RECORD_BYTES;
-    let context_cap = wire_bytes.min(remaining);
-    let policy_json = serialize_bounded(
-        &StoredSessionPolicy {
-            format: record.format.clone(),
-        },
-        &mut remaining,
-        0,
-    )?;
-    let definition_json = serialize_bounded(&record.definition, &mut remaining, 0)?;
-    let context_json = serialize_bounded(&record.context, &mut remaining, context_cap)?;
-    let history_index_json = serialize_bounded(&record.history, &mut remaining, 0)?;
+            })?;
+        Ok(())
+    };
+    let definition_json = serde_json::to_string(&record.definition)?;
+    check(&mut total_bytes, definition_json.len())?;
+    let context_json = serde_json::to_string(&record.context)?;
+    check(&mut total_bytes, context_json.len())?;
+    let history_index_json = serde_json::to_string(&record.history)?;
+    check(&mut total_bytes, history_index_json.len())?;
     let model_override_json = match &record.model_override {
-        Some(model_override) => Some(serialize_bounded(model_override, &mut remaining, 0)?),
+        Some(ov) => {
+            let s = serde_json::to_string(ov)?;
+            check(&mut total_bytes, s.len())?;
+            Some(s)
+        }
         None => None,
     };
     let usage_json = match &record.usage {
-        Some(usage) => Some(serialize_bounded(usage, &mut remaining, 0)?),
+        Some(u) => {
+            let s = serde_json::to_string(u)?;
+            check(&mut total_bytes, s.len())?;
+            Some(s)
+        }
         None => None,
     };
-    let total_bytes = MAX_RECORD_BYTES - remaining;
     Ok(SerializedRecordColumns {
-        policy_json,
+        policy_json: CANONICAL_POLICY_JSON.to_owned(),
         definition_json,
         context_json,
         history_index_json,
@@ -264,9 +188,111 @@ fn serialize_columns(
     })
 }
 
+/// Borrow the already-serialized normalized columns after verifying `MAX_RECORD_BYTES`,
+/// performing zero additional `serde_json` passes.
+pub(crate) fn serialize_measured_record_columns(
+    columns: Option<&SerializedRecordColumns>,
+) -> Result<&SerializedRecordColumns, StoreError> {
+    columns.ok_or(StoreError::RecordTooLarge {
+        limit: MAX_RECORD_BYTES,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hash_normalized_parts(
+    conversation_id: &str,
+    revision: u64,
+    last_commit_id: &str,
+    title: Option<&str>,
+    updated_at_ms: u64,
+    permission_mode: Option<&str>,
+    auto_compact: Option<bool>,
+    compact_threshold: Option<u8>,
+    reasoning_effort: Option<&str>,
+    policy_json: &str,
+    definition_json: &str,
+    context_json: &str,
+    history_index_json: &str,
+    model_override_json: Option<&str>,
+    usage_json: Option<&str>,
+) -> [u8; 32] {
+    fn put(hasher: &mut Sha256, tag: u8, bytes: &[u8]) {
+        hasher.update([tag]);
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    fn put_opt(hasher: &mut Sha256, tag: u8, value: Option<&str>) {
+        match value {
+            Some(s) => put(hasher, tag, s.as_bytes()),
+            None => hasher.update([0]),
+        }
+    }
+    fn put_col(hasher: &mut Sha256, tag: u8, col: &str) {
+        hasher.update([tag]);
+        hasher.update(col.as_bytes());
+        hasher.update([0xff]);
+        hasher.update((col.len() as u64).to_le_bytes());
+    }
+    fn put_col_opt(hasher: &mut Sha256, tag: u8, col: Option<&str>) {
+        match col {
+            Some(s) => put_col(hasher, tag, s),
+            None => hasher.update([0]),
+        }
+    }
+    let mut hasher = Sha256::new();
+    put(&mut hasher, 1, conversation_id.as_bytes());
+    put(&mut hasher, 2, &revision.to_le_bytes());
+    put(&mut hasher, 3, last_commit_id.as_bytes());
+    put_opt(&mut hasher, 4, title);
+    put(&mut hasher, 5, &updated_at_ms.to_le_bytes());
+    put_opt(&mut hasher, 6, permission_mode);
+    match auto_compact {
+        Some(false) => hasher.update([7, 0]),
+        Some(true) => hasher.update([7, 1]),
+        None => hasher.update([0]),
+    }
+    match compact_threshold {
+        Some(v) => hasher.update([8, v]),
+        None => hasher.update([0]),
+    }
+    put_opt(&mut hasher, 9, reasoning_effort);
+    put_col(&mut hasher, 10, policy_json);
+    put_col(&mut hasher, 11, definition_json);
+    put_col(&mut hasher, 12, context_json);
+    put_col(&mut hasher, 13, history_index_json);
+    put_col_opt(&mut hasher, 14, model_override_json);
+    put_col_opt(&mut hasher, 15, usage_json);
+    hasher.finalize().into()
+}
+
+/// Compute a deterministic SHA-256 digest over `record`'s scalar header and
+/// pre-serialized column strings.
+pub(crate) fn hash_snapshot_columns(
+    record: &StoredSessionSnapshot,
+    columns: &SerializedRecordColumns,
+) -> [u8; 32] {
+    hash_normalized_parts(
+        &record.conversation_id,
+        record.revision,
+        &record.last_commit_id,
+        record.title.as_deref(),
+        record.updated_at_ms,
+        record.permission_mode.map(|m| m.as_str()),
+        record.auto_compact,
+        record.compact_threshold,
+        record.reasoning_effort.as_deref(),
+        &columns.policy_json,
+        &columns.definition_json,
+        &columns.context_json,
+        &columns.history_index_json,
+        columns.model_override_json.as_deref(),
+        columns.usage_json.as_deref(),
+    )
+}
+
 pub(crate) fn upsert_session_and_entry_agent(
     conn: &Connection,
-    record: &SavedSessionRecord,
+    record: &StoredSessionSnapshot,
     columns: &SerializedRecordColumns,
 ) -> Result<(), StoreError> {
     let created_at_ms = created_at_from_id(&record.conversation_id).unwrap_or(record.updated_at_ms);
@@ -348,8 +374,134 @@ pub(crate) fn upsert_session_and_entry_agent(
 pub(crate) fn read_session_record(
     conn: &Connection,
     id: &str,
-) -> Result<Option<SavedSessionRecord>, StoreError> {
+) -> Result<Option<StoredSessionSnapshot>, StoreError> {
     read_session_record_with_entry_agent(conn, id).map(|opt| opt.map(|(record, _)| record))
+}
+
+fn query_raw_session_row(conn: &Connection, id: &str) -> Result<Option<RawSessionRow>, StoreError> {
+    let version = read_user_version(conn)?;
+    let sql = session_select_sql(version, Some("s.session_id = ?1"), None);
+    Ok(conn
+        .query_row(&sql, params![id], RawSessionRow::from_row)
+        .optional()?)
+}
+
+/// Fast pre-write baseline check: when the persisted SQLite row hashes to the exact
+/// `expected_baseline` already validated by this [`Writer`] (and is not an idempotent
+/// replay matching `replay_commit_id`), skip deserializing `context_json` into a full
+/// `Context` AST. Any mismatch or first-read falls back to full [`decode_session_row`].
+pub(crate) fn read_session_fingerprint_fast(
+    conn: &Connection,
+    id: &str,
+    expected_baseline: Option<&RecordFingerprint>,
+    replay_commit_id: &str,
+) -> Result<Option<(Option<StoredSessionSnapshot>, RecordFingerprint)>, StoreError> {
+    let Some(row) = query_raw_session_row(conn, id)? else {
+        return Ok(None);
+    };
+    if let Some(base) = expected_baseline
+        && row.last_commit_id != replay_commit_id
+        && row.session_id == id
+        && row.entry_agent_id == id
+        && row.agent_id.as_deref() == Some(id)
+        && let Ok(policy) = serde_json::from_str::<StoredSessionPolicy>(&row.policy_json)
+        && policy.format == CANONICAL_POLICY_FORMAT
+        && let (Some(def_json), Some(ctx_json)) = (&row.definition_json, &row.context_json)
+    {
+        let hist_json = row.history_index_json.as_deref().unwrap_or("[]");
+        let usage_json = row
+            .session_usage_json
+            .as_deref()
+            .or(row.agent_usage_json.as_deref());
+        let total_bytes = row.policy_json.len()
+            + def_json.len()
+            + ctx_json.len()
+            + hist_json.len()
+            + row.model_override_json.as_deref().map_or(0, str::len)
+            + usage_json.map_or(0, str::len);
+        if total_bytes <= MAX_RECORD_BYTES
+            && let Ok(scalars) = validate_scalar_columns(
+                row.revision,
+                row.updated_at_ms,
+                row.permission_mode.as_deref(),
+                row.auto_compact,
+                row.compact_threshold,
+            )
+        {
+            let digest = hash_normalized_parts(
+                &row.session_id,
+                scalars.revision,
+                &row.last_commit_id,
+                row.title.as_deref(),
+                scalars.updated_at_ms,
+                scalars.permission_mode.map(|m| m.as_str()),
+                scalars.auto_compact,
+                scalars.compact_threshold,
+                row.reasoning_effort.as_deref(),
+                &row.policy_json,
+                def_json,
+                ctx_json,
+                hist_json,
+                row.model_override_json.as_deref(),
+                usage_json,
+            );
+            let fp = RecordFingerprint {
+                revision: scalars.revision,
+                last_commit_id: row.last_commit_id.clone(),
+                digest,
+            };
+            if &fp == base {
+                return Ok(Some((None, fp)));
+            }
+        }
+    }
+    let decoded = decode_session_row(row, id)?;
+    let measured = measure_snapshot_columns(&decoded)?;
+    let fp = RecordFingerprint {
+        revision: decoded.revision,
+        last_commit_id: decoded.last_commit_id.clone(),
+        digest: measured.digest,
+    };
+    Ok(Some((Some(decoded), fp)))
+}
+
+/// Post-commit read-back verification comparing every persisted column byte-for-byte
+/// against `expected` and `columns` without re-parsing `context_json` into an AST.
+pub(crate) fn verify_committed_snapshot(
+    conn: &Connection,
+    id: &str,
+    expected: &StoredSessionSnapshot,
+    columns: &SerializedRecordColumns,
+) -> Result<(), StoreError> {
+    let Some(row) = query_raw_session_row(conn, id)? else {
+        return Err(StoreError::ConfirmationUnknown);
+    };
+    let expected_rev_i64 =
+        i64::try_from(expected.revision).map_err(|_| StoreError::ConfirmationUnknown)?;
+    let expected_updated_i64 =
+        i64::try_from(expected.updated_at_ms).map_err(|_| StoreError::ConfirmationUnknown)?;
+    let matches = row.session_id == expected.conversation_id
+        && row.entry_agent_id == expected.conversation_id
+        && row.agent_id.as_deref() == Some(expected.conversation_id.as_str())
+        && row.revision == expected_rev_i64
+        && row.last_commit_id == expected.last_commit_id
+        && row.policy_json == columns.policy_json
+        && row.title == expected.title
+        && row.updated_at_ms == expected_updated_i64
+        && row.permission_mode.as_deref() == expected.permission_mode.map(|m| m.as_str())
+        && row.auto_compact == expected.auto_compact.map(i64::from)
+        && row.compact_threshold == expected.compact_threshold.map(i64::from)
+        && row.reasoning_effort == expected.reasoning_effort
+        && row.model_override_json == columns.model_override_json
+        && row.session_usage_json == columns.usage_json
+        && row.definition_json.as_deref() == Some(columns.definition_json.as_str())
+        && row.context_json.as_deref() == Some(columns.context_json.as_str())
+        && row.history_index_json.as_deref() == Some(columns.history_index_json.as_str())
+        && row.agent_usage_json == columns.usage_json;
+    if !matches {
+        return Err(StoreError::ConfirmationUnknown);
+    }
+    Ok(())
 }
 
 pub(crate) fn session_select_sql(
@@ -403,12 +555,8 @@ pub(crate) fn session_select_sql(
 pub(crate) fn read_session_record_with_entry_agent(
     conn: &Connection,
     id: &str,
-) -> Result<Option<(SavedSessionRecord, String)>, StoreError> {
-    let version = read_user_version(conn)?;
-    let sql = session_select_sql(version, Some("s.session_id = ?1"), None);
-    let raw = conn
-        .query_row(&sql, params![id], RawSessionRow::from_row)
-        .optional()?;
+) -> Result<Option<(StoredSessionSnapshot, String)>, StoreError> {
+    let raw = query_raw_session_row(conn, id)?;
     raw.map(|row| {
         let entry_agent_id = row.entry_agent_id.clone();
         decode_session_row(row, id).map(|record| (record, entry_agent_id))
@@ -416,175 +564,15 @@ pub(crate) fn read_session_record_with_entry_agent(
     .transpose()
 }
 
-pub(crate) fn session_summary_select_sql(
-    version: u32,
-    where_clause: Option<&str>,
-    order_clause: Option<&str>,
-) -> String {
-    let reasoning_col = if version >= 3 {
-        "s.reasoning_effort"
-    } else {
-        "NULL"
-    };
-    let model_override_col = if version >= 7 {
-        "s.model_override_json"
-    } else {
-        "NULL"
-    };
-    let where_part = where_clause
-        .map(|clause| format!(" WHERE {clause}"))
-        .unwrap_or_default();
-    let order_part = order_clause
-        .map(|clause| format!(" ORDER BY {clause}"))
-        .unwrap_or_default();
-    format!(
-        "SELECT
-            s.session_id,
-            s.revision,
-            s.policy_json,
-            s.title,
-            s.permission_mode,
-            s.auto_compact,
-            s.compact_threshold,
-            s.updated_at_ms,
-            a.definition_json,
-            {reasoning_col},
-            {model_override_col},
-            COALESCE(s.usage_json, a.usage_json),
-            CASE
-                WHEN a.context_json IS NULL THEN NULL
-                WHEN json_valid(a.context_json) AND json_type(a.context_json, '$.blocks') = 'array'
-                    THEN json_array_length(a.context_json, '$.blocks')
-                ELSE -1
-            END,
-            CASE
-                WHEN a.history_index_json IS NULL THEN 1
-                WHEN json_valid(a.history_index_json) AND json_type(a.history_index_json) = 'array'
-                    THEN 1
-                ELSE 0
-            END,
-            length(CAST(s.policy_json AS BLOB))
-                + COALESCE(length(CAST(a.definition_json AS BLOB)), 0)
-                + COALESCE(length(CAST(a.context_json AS BLOB)), 0)
-                + COALESCE(length(CAST(a.history_index_json AS BLOB)), 0)
-                + COALESCE(length(CAST({model_override_col} AS BLOB)), 0)
-                + COALESCE(length(CAST(COALESCE(s.usage_json, a.usage_json) AS BLOB)), 0)
-         FROM sessions s
-         LEFT JOIN agents a
-           ON s.session_id = a.session_id
-          AND s.entry_agent_id = a.agent_id{where_part}{order_part}"
-    )
+pub(super) struct ValidatedScalarColumns {
+    pub(super) revision: u64,
+    pub(super) updated_at_ms: u64,
+    pub(super) permission_mode: Option<PermissionMode>,
+    pub(super) auto_compact: Option<bool>,
+    pub(super) compact_threshold: Option<u8>,
 }
 
-pub(crate) fn decode_session_summary_row(
-    row: RawSessionSummaryRow,
-    expected_id: &str,
-) -> Result<SavedSessionSummary, StoreError> {
-    if row.session_id != expected_id {
-        return Err(StoreError::IdentityMismatch {
-            expected: expected_id.into(),
-            actual: row.session_id,
-        });
-    }
-    let policy: StoredSessionPolicy = serde_json::from_str(&row.policy_json)?;
-    if policy.format != RECORD_FORMAT {
-        return Err(StoreError::UnsupportedFormat(policy.format));
-    }
-
-    let definition_json = row.definition_json.ok_or_else(|| {
-        StoreError::InvalidDatabase(format!(
-            "missing entry agent row for session {}",
-            row.session_id
-        ))
-    })?;
-    let raw_block_count = row.context_block_count.ok_or_else(|| {
-        StoreError::InvalidDatabase(format!(
-            "missing context for entry agent of session {}",
-            row.session_id
-        ))
-    })?;
-    if raw_block_count < 0 || row.history_valid == 0 {
-        let json_err = serde_json::from_str::<serde_json::Value>("!").unwrap_err();
-        return Err(StoreError::Json(json_err.into()));
-    }
-    let block_count = usize::try_from(raw_block_count)
-        .map_err(|_| StoreError::InvalidDatabase("context block count overflows usize".into()))?;
-    let total_bytes = usize::try_from(row.total_bytes).map_err(|_| StoreError::RecordTooLarge {
-        limit: MAX_RECORD_BYTES,
-    })?;
-    if total_bytes > MAX_RECORD_BYTES {
-        return Err(StoreError::RecordTooLarge {
-            limit: MAX_RECORD_BYTES,
-        });
-    }
-
-    let scalars = validate_scalar_columns(
-        row.revision,
-        row.updated_at_ms,
-        row.permission_mode.as_deref(),
-        row.auto_compact,
-        row.compact_threshold,
-    )?;
-    if let Some(threshold) = scalars.compact_threshold
-        && !(MIN_COMPACT_THRESHOLD..=MAX_COMPACT_THRESHOLD).contains(&threshold)
-    {
-        return Err(StoreError::Definition(std::sync::Arc::new(
-            DefinitionError::InvalidCompactThreshold,
-        )));
-    }
-    if let Some(effort) = &row.reasoning_effort {
-        validate_reasoning_effort(effort)
-            .map_err(|e| StoreError::Definition(std::sync::Arc::new(e)))?;
-    }
-
-    let definition: SessionDefinition = serde_json::from_str(&definition_json)?;
-    definition
-        .validate()
-        .map_err(|e| StoreError::Definition(std::sync::Arc::new(e)))?;
-    if !(MIN_COMPACT_THRESHOLD..=MAX_COMPACT_THRESHOLD).contains(&definition.compact_threshold) {
-        return Err(StoreError::Definition(std::sync::Arc::new(
-            DefinitionError::InvalidCompactThreshold,
-        )));
-    }
-    let model_override: Option<SessionModelOverride> = row
-        .model_override_json
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()?;
-    if let Some(override_cfg) = &model_override {
-        override_cfg
-            .validate()
-            .map_err(|e| StoreError::Definition(std::sync::Arc::new(e)))?;
-    }
-    if let Some(usage) = row
-        .usage_json
-        .as_deref()
-        .map(serde_json::from_str::<WireSessionUsage>)
-        .transpose()?
-    {
-        usage.validate()?;
-    }
-
-    Ok(SavedSessionSummary {
-        definition,
-        model_override,
-        revision: scalars.revision,
-        block_count,
-        title: row.title,
-        created_at_ms: tars_kernel::time::created_at_from_id(expected_id),
-        updated_at_ms: scalars.updated_at_ms,
-    })
-}
-
-struct ValidatedScalarColumns {
-    revision: u64,
-    updated_at_ms: u64,
-    permission_mode: Option<PermissionMode>,
-    auto_compact: Option<bool>,
-    compact_threshold: Option<u8>,
-}
-
-fn validate_scalar_columns(
+pub(super) fn validate_scalar_columns(
     raw_revision: i64,
     raw_updated_at_ms: i64,
     raw_permission_mode: Option<&str>,
@@ -633,9 +621,9 @@ fn validate_scalar_columns(
 pub(crate) fn decode_session_row(
     row: RawSessionRow,
     expected_id: &str,
-) -> Result<SavedSessionRecord, StoreError> {
+) -> Result<StoredSessionSnapshot, StoreError> {
     let policy: StoredSessionPolicy = serde_json::from_str(&row.policy_json)?;
-    if policy.format != RECORD_FORMAT {
+    if policy.format != CANONICAL_POLICY_FORMAT {
         return Err(StoreError::UnsupportedFormat(policy.format));
     }
 
@@ -695,8 +683,7 @@ pub(crate) fn decode_session_row(
         .map(serde_json::from_str)
         .transpose()?;
 
-    let record = SavedSessionRecord {
-        format: policy.format,
+    let record = StoredSessionSnapshot {
         conversation_id: row.session_id,
         revision,
         last_commit_id: row.last_commit_id,
