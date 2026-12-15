@@ -3779,7 +3779,7 @@ fn estimate_context_breakdown_classifies_all_eight_categories_including_sealed_a
     assert_eq!(tracker.last_prompt_tokens(), Some(1_800));
 
     let breakdown =
-        estimate_context_breakdown(&ctx, tracker.last_prompt_tokens(), Some(200_000), true, 70);
+        estimate_context_breakdown(&ctx, tracker.snapshot_anchor(), Some(200_000), true, 70);
     assert!(breakdown.system_prelude_tokens > 0);
     assert!(breakdown.instructions_tokens > 0);
     assert!(breakdown.skills_agents_tokens > 0);
@@ -3789,6 +3789,10 @@ fn estimate_context_breakdown_classifies_all_eight_categories_including_sealed_a
     assert!(breakdown.tool_tokens > 0);
     assert!(breakdown.media_tokens > 0);
     assert_eq!(breakdown.upstream_prompt_tokens, Some(1_800));
+    assert_eq!(
+        breakdown.estimate_tokens,
+        tracker.estimate(tars_context::compact::estimate::context_bytes(&ctx))
+    );
     assert_eq!(breakdown.context_window, Some(200_000));
     assert!(breakdown.auto_compact);
     assert_eq!(breakdown.compact_threshold, 70);

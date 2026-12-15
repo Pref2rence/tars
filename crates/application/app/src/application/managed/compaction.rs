@@ -255,11 +255,11 @@ impl ManagedSession {
                     return Err(ApplicationError::InstanceGone);
                 }
                 let runtime = unit.resources.as_ref().and_then(|r| r.compaction());
-                let (upstream_prompt_tokens, context_window, auto_compact, compact_threshold) =
+                let (upstream_anchor, context_window, auto_compact, compact_threshold) =
                     if let Some(runtime) = &runtime {
                         let (auto_compact, compact_threshold) = runtime.settings();
                         (
-                            runtime.usage().last_prompt_tokens(),
+                            runtime.usage().snapshot_anchor(),
                             runtime.window(),
                             auto_compact,
                             compact_threshold,
@@ -276,7 +276,7 @@ impl ManagedSession {
                     self.entry.cloned_snapshot();
                     tars_context::compact::estimate_context_breakdown(
                         context,
-                        upstream_prompt_tokens,
+                        upstream_anchor,
                         context_window,
                         auto_compact,
                         compact_threshold,

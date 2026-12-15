@@ -516,11 +516,12 @@ pub(super) fn context_breakdown_lines(
     breakdown: &tars_context::compact::ContextBreakdown,
 ) -> Vec<String> {
     const BAR_WIDTH: u64 = 24;
-    let total = breakdown.total_estimated_tokens;
+    let estimate = breakdown.estimate_tokens;
+    let byte_total = breakdown.total_estimated_tokens;
     let mut lines = Vec::new();
     match breakdown.context_window.filter(|&w| w > 0) {
         Some(window) => {
-            let clamped = total.min(window);
+            let clamped = estimate.min(window);
             let filled = usize::try_from(
                 (u128::from(clamped) * u128::from(BAR_WIDTH) + u128::from(window) / 2)
                     / u128::from(window),
@@ -532,17 +533,23 @@ pub(super) fn context_breakdown_lines(
                 "█".repeat(filled),
                 "░".repeat((BAR_WIDTH as usize) - filled)
             );
-            let percent = (u128::from(total) * 100 + u128::from(window) / 2) / u128::from(window);
-            let remaining = window.saturating_sub(total);
+            let percent =
+                (u128::from(estimate) * 100 + u128::from(window) / 2) / u128::from(window);
+            let remaining = window.saturating_sub(estimate);
             lines.push(format!(
-                "Window: [{bar}] {percent}% ({total} / {window} tokens, {remaining} remaining)  "
+                "Window: [{bar}] {percent}% ({estimate} / {window} tokens, {remaining} remaining)  "
             ));
         }
         None => {
             lines.push("Context window: unknown (auto-compaction inactive)  ".to_owned());
-            lines.push(format!("Total estimated: {total} tokens  "));
         }
     }
+    let source = if breakdown.upstream_prompt_tokens.is_some() {
+        "upstream prompt + material added since"
+    } else {
+        "byte estimate; no upstream usage recorded"
+    };
+    lines.push(format!("Estimate: {estimate} tokens ({source})  "));
     let upstream = breakdown
         .upstream_prompt_tokens
         .map_or_else(|| "unknown".to_owned(), |tokens| format!("{tokens} tokens"));
@@ -550,6 +557,10 @@ pub(super) fn context_breakdown_lines(
         "Auto-compact: {} · threshold {}% · upstream prompt: {upstream}",
         if breakdown.auto_compact { "on" } else { "off" },
         breakdown.compact_threshold
+    ));
+    lines.push(String::new());
+    lines.push(format!(
+        "Byte breakdown (1 token ≈ 3 bytes; shares of {byte_total} tokens):"
     ));
     lines.push(String::new());
     lines.push("| Category | Tokens | Share |".to_owned());
@@ -565,16 +576,16 @@ pub(super) fn context_breakdown_lines(
         ("Media", breakdown.media_tokens),
     ];
     for (name, tokens) in rows {
-        let share = if total > 0 {
-            (u128::from(tokens) * 100 + u128::from(total) / 2) / u128::from(total)
+        let share = if byte_total > 0 {
+            (u128::from(tokens) * 100 + u128::from(byte_total) / 2) / u128::from(byte_total)
         } else {
             0
         };
         lines.push(format!("| {name} | {tokens} | {share}% |"));
     }
     lines.push(format!(
-        "| Total (estimated) | {total} | {}% |",
-        if total > 0 { 100 } else { 0 }
+        "| Total (byte estimate) | {byte_total} | {}% |",
+        if byte_total > 0 { 100 } else { 0 }
     ));
     lines
 }
@@ -715,4 +726,76 @@ fn longest_common_prefix(items: &[&str]) -> String {
         prefix_end = prefix_end.min(matched);
     }
     first[..prefix_end].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tars_context::compact::ContextBreakdown;
+
+    fn sample(estimate_tokens: u64, upstream_prompt_tokens: Option<u64>) -> ContextBreakdown {
+        ContextBreakdown {
+            system_prelude_tokens: 100,
+            instructions_tokens: 50,
+            skills_agents_tokens: 25,
+            env_tokens: 25,
+            briefs_tokens: 0,
+            conversation_tokens: 200,
+            tool_tokens: 50,
+            media_tokens: 0,
+            total_estimated_tokens: 450,
+            estimate_tokens,
+            upstream_prompt_tokens,
+            context_window: Some(1_000),
+            auto_compact: true,
+            compact_threshold: 70,
+        }
+    }
+
+    #[test]
+    fn context_window_bar_uses_anchored_estimate_not_byte_total() {
+        let joined = context_breakdown_lines(&sample(200, Some(180))).join("\n");
+        assert!(
+            joined.contains("20% (200 / 1000 tokens, 800 remaining)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Estimate: 200 tokens (upstream prompt + material added since)"),
+            "{joined}"
+        );
+        assert!(joined.contains("upstream prompt: 180 tokens"), "{joined}");
+        assert!(
+            joined.contains("| Total (byte estimate) | 450 | 100% |"),
+            "{joined}"
+        );
+    }
+
+    #[test]
+    fn context_window_bar_falls_back_to_byte_estimate_without_usage() {
+        let joined = context_breakdown_lines(&sample(450, None)).join("\n");
+        assert!(
+            joined.contains("45% (450 / 1000 tokens, 550 remaining)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Estimate: 450 tokens (byte estimate; no upstream usage recorded)"),
+            "{joined}"
+        );
+        assert!(joined.contains("upstream prompt: unknown"), "{joined}");
+    }
+
+    #[test]
+    fn context_window_unknown_still_reports_estimate() {
+        let mut breakdown = sample(450, None);
+        breakdown.context_window = None;
+        let joined = context_breakdown_lines(&breakdown).join("\n");
+        assert!(
+            joined.contains("Context window: unknown (auto-compaction inactive)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("Estimate: 450 tokens (byte estimate; no upstream usage recorded)"),
+            "{joined}"
+        );
+    }
 }

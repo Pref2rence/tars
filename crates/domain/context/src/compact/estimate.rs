@@ -225,6 +225,10 @@ pub struct ContextBreakdown {
     pub media_tokens: u64,
     /// Sum of estimated tokens across all eight categories.
     pub total_estimated_tokens: u64,
+    /// Current request-size estimate for the next call: the anchored upstream
+    /// prompt plus material added since, or the plain byte estimate when no
+    /// upstream usage is recorded.
+    pub estimate_tokens: u64,
     /// Most recent upstream-reported prompt tokens for the active session, if any.
     pub upstream_prompt_tokens: Option<u64>,
     /// Configured model context window in tokens, or `None` when unknown.
@@ -328,13 +332,18 @@ fn classify_block(block: &ContextBlock, bytes: &mut [u64; 8]) {
 }
 
 /// Estimate a category-by-category token breakdown for `context`.
+///
+/// `upstream_anchor` is the persisted pair of the last upstream-reported prompt
+/// size and the prepared bytes of that round; it calibrates
+/// [`ContextBreakdown::estimate_tokens`] the same way compaction does.
 pub fn estimate_context_breakdown(
     context: &Context,
-    upstream_prompt_tokens: Option<u64>,
+    upstream_anchor: Option<PromptUsageAnchor>,
     context_window: Option<u64>,
     auto_compact: bool,
     compact_threshold: u8,
 ) -> ContextBreakdown {
+    let estimate_tokens = estimate_with_anchor(context_bytes(context), upstream_anchor);
     let mut category_bytes = [0u64; 8];
     for block in context.blocks() {
         classify_block(block, &mut category_bytes);
@@ -365,7 +374,8 @@ pub fn estimate_context_breakdown(
         tool_tokens,
         media_tokens,
         total_estimated_tokens,
-        upstream_prompt_tokens,
+        estimate_tokens,
+        upstream_prompt_tokens: upstream_anchor.map(|anchor| anchor.prompt_tokens),
         context_window,
         auto_compact,
         compact_threshold,
