@@ -10,6 +10,10 @@ description = "Application orchestration and composition root for TARS"
 [features]
 test-support = []
 
+[[example]]
+name = "mcp_stdio_fixture"
+path = "../../infra/extensions/examples/mcp_ext_stdio_fixture.rs"
+
 [dependencies]
 tars-kernel.workspace = true
 tars-catalog.workspace = true

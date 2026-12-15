@@ -18,6 +18,7 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
 /// One HTTP/1.1 response; the body is written exactly as given.
+#[allow(dead_code)]
 pub(crate) struct Reply {
     pub(crate) status: &'static str,
     pub(crate) headers: Vec<(String, String)>,
@@ -25,6 +26,7 @@ pub(crate) struct Reply {
     pub(crate) body: Vec<u8>,
 }
 
+#[allow(dead_code)]
 impl Reply {
     pub(crate) fn ok(body: Vec<u8>) -> Self {
         Self {
@@ -43,18 +45,29 @@ impl Reply {
             body: Vec::new(),
         }
     }
+
+    pub(crate) fn not_found() -> Self {
+        Self {
+            status: "404 Not Found",
+            headers: Vec::new(),
+            content_length: Some(0),
+            body: Vec::new(),
+        }
+    }
 }
 
 /// Request handler: the raw request head and the fixture's address.
 pub(crate) type Handler = Arc<dyn Fn(&str, SocketAddr) -> Reply + Send + Sync>;
 
 /// A running HTTPS fixture.
+#[allow(dead_code)]
 pub(crate) struct Fixture {
     pub(crate) address: SocketAddr,
     pub(crate) ca_pem: Vec<u8>,
     pub(crate) requests: Arc<AtomicUsize>,
 }
 
+#[allow(dead_code)]
 impl Fixture {
     /// Number of HTTP requests the fixture received so far.
     pub(crate) fn requests(&self) -> usize {
@@ -174,9 +187,9 @@ fn server_config() -> (Arc<ServerConfig>, Vec<u8>) {
 
 /// One entry of a fixture archive, written as raw tar bytes so invalid names
 /// and link entries can be produced exactly.
+#[allow(dead_code)]
 pub(crate) enum Entry<'a> {
     File(&'a str, &'a [u8]),
-    #[cfg_attr(not(unix), allow(dead_code))]
     Dir(&'a str),
     Symlink(&'a str, &'a str),
     HardLink(&'a str, &'a str),

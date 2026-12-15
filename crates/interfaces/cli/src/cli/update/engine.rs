@@ -652,6 +652,7 @@ impl PartialOrd for SemVer {
 }
 
 #[cfg(test)]
+#[path = "../../../../../infra/tools/src/download_support/test_fixture.rs"]
 mod https_fixture;
 #[cfg(test)]
 mod tests;
