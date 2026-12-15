@@ -552,86 +552,23 @@ fn run_clipboard_command_with_timeout(
     Ok(stdout_bytes)
 }
 
-/// Pure-Rust RFC 4648 standard Base64 decoder enforcing `max_decoded_bytes`.
+/// Decode whitespace-wrapped RFC 4648 standard Base64 enforcing `max_decoded_bytes`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn decode_base64(
     input: &str,
     max_decoded_bytes: usize,
 ) -> Result<Vec<u8>, ClipboardImageError> {
-    fn val(byte: u8) -> Option<u8> {
-        match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
+    use base64::Engine as _;
 
     let clean: Vec<u8> = input
         .bytes()
         .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
         .collect();
-    if clean.is_empty() {
-        return Ok(Vec::new());
-    }
-    if !clean.len().is_multiple_of(4) {
-        return Err(ClipboardImageError::Failed(
-            "Clipboard returned invalid base64 length".into(),
-        ));
-    }
-
-    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    let total_groups = clean.len() / 4;
-    for (group_idx, chunk) in clean.chunks_exact(4).enumerate() {
-        let is_last = group_idx + 1 == total_groups;
-        let (a, b, c, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
-        let va = val(a).ok_or_else(|| {
-            ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
-        })?;
-        let vb = val(b).ok_or_else(|| {
-            ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
-        })?;
-
-        if c == b'=' {
-            if !is_last || d != b'=' {
-                return Err(ClipboardImageError::Failed(
-                    "Clipboard returned malformed base64 padding".into(),
-                ));
-            }
-            if out.len() + 1 > max_decoded_bytes {
-                return Err(ClipboardImageError::TooLarge);
-            }
-            out.push((va << 2) | (vb >> 4));
-        } else if d == b'=' {
-            if !is_last {
-                return Err(ClipboardImageError::Failed(
-                    "Clipboard returned malformed base64 padding".into(),
-                ));
-            }
-            let vc = val(c).ok_or_else(|| {
-                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
-            })?;
-            if out.len() + 2 > max_decoded_bytes {
-                return Err(ClipboardImageError::TooLarge);
-            }
-            out.push((va << 2) | (vb >> 4));
-            out.push((vb << 4) | (vc >> 2));
-        } else {
-            let vc = val(c).ok_or_else(|| {
-                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
-            })?;
-            let vd = val(d).ok_or_else(|| {
-                ClipboardImageError::Failed("Clipboard returned invalid base64 character".into())
-            })?;
-            if out.len() + 3 > max_decoded_bytes {
-                return Err(ClipboardImageError::TooLarge);
-            }
-            out.push((va << 2) | (vb >> 4));
-            out.push((vb << 4) | (vc >> 2));
-            out.push((vc << 6) | vd);
-        }
+    let out = base64::engine::general_purpose::STANDARD
+        .decode(&clean)
+        .map_err(|_| ClipboardImageError::Failed("Clipboard returned invalid base64".into()))?;
+    if out.len() > max_decoded_bytes {
+        return Err(ClipboardImageError::TooLarge);
     }
     Ok(out)
 }

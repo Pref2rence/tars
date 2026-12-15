@@ -1,5 +1,5 @@
 use super::{
-    MAX_OSC52_RAW_BYTES, Screen, SuppressTerminalRestore, encode_base64, terminal_restore_allowed,
+    MAX_OSC52_RAW_BYTES, Screen, SuppressTerminalRestore, terminal_restore_allowed,
     write_osc52_clipboard_with_tmux,
 };
 use std::io;
@@ -45,20 +45,6 @@ fn restore_after_unwind_and_error() {
     })();
     assert!(result.is_err());
     assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
-}
-
-#[test]
-fn encode_base64_matches_rfc4648_test_vectors_and_utf8() {
-    assert_eq!(encode_base64(b""), "");
-    assert_eq!(encode_base64(b"f"), "Zg==");
-    assert_eq!(encode_base64(b"fo"), "Zm8=");
-    assert_eq!(encode_base64(b"foo"), "Zm9v");
-    assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
-    assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
-    assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
-    assert_eq!(encode_base64(&[0x00, 0xff, 0x80, 0x7f]), "AP+Afw==");
-    // UTF-8 CJK + emoji ("你好")
-    assert_eq!(encode_base64("你好".as_bytes()), "5L2g5aW9");
 }
 
 #[test]

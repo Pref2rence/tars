@@ -2649,6 +2649,7 @@ dependencies = [
 name = "tars-tui"
 version = "0.3.3"
 dependencies = [
+ "base64 0.22.1",
  "causa",
  "crossterm",
  "futures-util",

@@ -142,38 +142,6 @@ impl Drop for Screen {
 /// Maximum raw clipboard payload accepted by OSC 52 (`1 MiB`).
 pub(crate) const MAX_OSC52_RAW_BYTES: usize = 1024 * 1024;
 
-/// Encode bytes with RFC 4648 standard Base64 (`+`, `/`, `=` padding).
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-    }
-    match chunks.remainder() {
-        [a] => {
-            let n = u32::from(*a) << 16;
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push('=');
-            out.push('=');
-        }
-        [a, b] => {
-            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-    out
-}
-
 /// Write an OSC 52 clipboard sequence (`c` selection) to `writer`, wrapping in
 /// a tmux DCS passthrough envelope when `in_tmux` is true.
 pub(crate) fn write_osc52_clipboard_with_tmux(
@@ -181,13 +149,15 @@ pub(crate) fn write_osc52_clipboard_with_tmux(
     bytes: &[u8],
     in_tmux: bool,
 ) -> io::Result<()> {
+    use base64::Engine as _;
+
     if bytes.len() > MAX_OSC52_RAW_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "clipboard payload exceeds 1 MiB limit",
         ));
     }
-    let encoded = encode_base64(bytes);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     if in_tmux {
         write!(writer, "\x1bPtmux;\x1b\x1b]52;c;{encoded}\x07\x1b\\")?;
     } else {

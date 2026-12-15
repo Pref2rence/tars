@@ -52,34 +52,17 @@ fn human_size_formats_compactly() {
 }
 
 #[test]
-fn decode_base64_round_trips_and_enforces_limits() {
-    for payload in [
-        b"".as_slice(),
-        b"f",
-        b"fo",
-        b"foo",
-        b"foob",
-        b"fooba",
-        b"foobar",
-        &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-        "你好png".as_bytes(),
-    ] {
-        let encoded = crate::terminal::encode_base64(payload);
-        let with_ws = format!("  {encoded}\n");
-        let decoded = decode_base64(&with_ws, 64).unwrap();
-        assert_eq!(decoded, payload);
-    }
+fn decode_base64_trims_whitespace_and_enforces_limits() {
+    use base64::Engine as _;
 
-    let big = crate::terminal::encode_base64(&[1u8, 2, 3, 4, 5]);
+    let payload = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+    let with_ws = format!("  {encoded}\r\n\t");
+    assert_eq!(decode_base64(&with_ws, 64).unwrap(), payload);
+    assert!(decode_base64("  \n ", 64).unwrap().is_empty());
+
+    let big = base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4, 5]);
     assert_eq!(decode_base64(&big, 4), Err(ClipboardImageError::TooLarge));
-    assert!(matches!(
-        decode_base64("abc", 64),
-        Err(ClipboardImageError::Failed(_))
-    ));
-    assert!(matches!(
-        decode_base64("ab=d", 64),
-        Err(ClipboardImageError::Failed(_))
-    ));
     assert!(matches!(
         decode_base64("ab$d", 64),
         Err(ClipboardImageError::Failed(_))
