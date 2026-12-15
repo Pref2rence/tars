@@ -29,8 +29,5 @@ pub use types::{
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
 
-#[cfg(all(test, unix))]
-mod slot_probe;
-
 #[cfg(test)]
 mod material_tests;

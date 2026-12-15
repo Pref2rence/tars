@@ -19,6 +19,3 @@ pub(super) use plan::definition_allows_builtin_tool;
 pub(super) use plan::{
     build_repair_plan_from_snapshot, capture_uncommitted_for_mode, source_check,
 };
-
-#[cfg(test)]
-mod measurements;

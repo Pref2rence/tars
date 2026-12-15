@@ -49,17 +49,10 @@ pub(super) async fn initialize(
             if record.is_some() {
                 let now_ms = tars_kernel::time::current_time_ms();
                 let writer_for_reconcile = writer.clone();
-                #[cfg(all(test, unix))]
-                let reconcile_start = std::time::Instant::now();
                 let recovery = saving::io(host, move || {
                     writer_for_reconcile.reconcile_on_reopen(now_ms)
                 })
                 .await?;
-                #[cfg(all(test, unix))]
-                super::measurements::long_session::RECONCILE.store(
-                    reconcile_start.elapsed().as_nanos() as u64,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
                 let store = host
                     .store
                     .clone()
@@ -67,18 +60,11 @@ pub(super) async fn initialize(
                 let id = entry.target.conversation_id.as_str().to_owned();
                 let writer_for_checkpoints = writer.clone();
                 saving::io(host, move || {
-                    #[cfg(all(test, unix))]
-                    let timer = std::time::Instant::now();
                     let operations = if recovery.has_operations {
                         RestoredOperations::load(&writer_for_checkpoints)?
                     } else {
                         RestoredOperations::default()
                     };
-                    #[cfg(all(test, unix))]
-                    super::measurements::long_session::READ.store(
-                        timer.elapsed().as_nanos() as u64,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
                     let pending = store.pending_inbox_by_agent(&id)?;
                     let agents =
                         writer_for_checkpoints.reopen_children(|id| pending.contains_key(id))?;
@@ -505,8 +491,6 @@ pub(super) async fn initialize(
         )));
     }
 
-    #[cfg(all(test, unix))]
-    let timer = std::time::Instant::now();
     let coordinator = SessionCoordinator::new(
         entry_id,
         host.options.coordinator,
@@ -523,11 +507,6 @@ pub(super) async fn initialize(
         decoded_children,
         restored_operations,
         restored_pending_events,
-    );
-    #[cfg(all(test, unix))]
-    super::measurements::long_session::BUILD.store(
-        timer.elapsed().as_nanos() as u64,
-        std::sync::atomic::Ordering::Relaxed,
     );
     let _ = entry.coordinator.set(coordinator.clone());
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {

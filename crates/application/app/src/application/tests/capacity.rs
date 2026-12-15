@@ -1,30 +1,30 @@
-//! Opt-in resource probe and multi-agent quota / cycle tests of managed host and SQLite store operations.
+//! Active session capacity, storage blocking concurrency, and multi-agent quota / Arc-cycle tests.
 
-use super::coordinator::{
+use crate::application::coordinator::{
     CoordinatorError, CoordinatorSettings, MessageAgentRequest, SpawnAgentRequest,
 };
-use super::{ClosePolicy, HostOptions, PreparedCreate, SaveStatus, SessionHost};
+use crate::application::{
+    ApplicationError, ClosePolicy, Entry, HostOptions, PreparedCreate, SaveStatus, SessionHost,
+};
 use crate::assembly::SessionDefinitionRuntimeExt;
 use async_trait::async_trait;
 use causa::kernel::{
     CallControl, Context, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem,
     ModelOutput, ModelRequest, ModelResponse, ModelStopReason,
 };
-use causa::runtime::{ToolExecutor, TurnResult, TurnRunner};
+use causa::runtime::{ToolExecutor, TurnRunner};
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 use tars_execution::events::{AgentInteraction, OnParentComplete, OperationStatus};
-use tars_execution::session::{SubmitRequest, TurnEngine, WorkResult, WorkState};
-use tars_kernel::definition::ChildNarrowingRequest;
-use tars_kernel::definition::CredentialRef;
-use tars_kernel::definition::Provider;
-use tars_kernel::definition::SessionDefinition;
+use tars_execution::session::TurnEngine;
+use tars_kernel::definition::{ChildNarrowingRequest, CredentialRef, Provider, SessionDefinition};
 use tokio::sync::Notify;
 
 struct ProbeGateway(Arc<AtomicU64>);
+
 #[async_trait]
 impl ModelGateway for ProbeGateway {
     async fn invoke(
@@ -41,6 +41,7 @@ impl ModelGateway for ProbeGateway {
         ))
     }
 }
+
 fn definition() -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiResponses,
@@ -73,6 +74,7 @@ fn definition() -> SessionDefinition {
         code_execution: None,
     }
 }
+
 fn fixture(host: &SessionHost, calls: Arc<AtomicU64>, assemblies: Arc<AtomicU64>) {
     *host.inner.assemble.lock().unwrap() = Some(Arc::new(move |definition, id, context| {
         assemblies.fetch_add(1, Ordering::Relaxed);
@@ -92,153 +94,6 @@ fn fixture(host: &SessionHost, calls: Arc<AtomicU64>, assemblies: Arc<AtomicU64>
             definition.session_config(),
         ))
     }));
-}
-async fn complete(view: &super::ManagedSession, key: &str) {
-    let receipt = view
-        .submit(SubmitRequest {
-            request_key: key.into(),
-            blocks: vec![super::text_input(key)],
-        })
-        .unwrap();
-    let observation = view
-        .wait(&receipt.work, Duration::from_secs(60))
-        .await
-        .unwrap();
-    let WorkState::Finished(result) = observation.state else {
-        panic!("unfinished probe work")
-    };
-    assert!(matches!(
-        &*result,
-        WorkResult::Run(TurnResult::Completed { .. })
-    ));
-    view.wait_saved().await.unwrap();
-}
-fn millis(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1000.0
-}
-
-/// Run only through the reproduction script, one isolated child per size case.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "resource measurement; use the local reproduction script"]
-async fn managed_resource_probe() {
-    let case = std::env::var("TARS_MEASURE_CASE").unwrap_or_else(|_| "small".into());
-    let (block_count, text_size, concurrent) = match case.as_str() {
-        "small" => (16, 128, 1),
-        "medium" => (1024, 1024, 1),
-        "large" => (8192, 1024, 1),
-        "concurrent" => (1024, 1024, 8),
-        other => panic!("unknown measurement case: {other}"),
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let host = SessionHost::new(Some(directory.path().into()));
-    let calls = Arc::new(AtomicU64::new(0));
-    let assemblies = Arc::new(AtomicU64::new(0));
-    fixture(&host, calls.clone(), assemblies.clone());
-    let context = Context::from_blocks(
-        (0..block_count)
-            .map(|_| super::text_input("x".repeat(text_size)))
-            .collect(),
-    )
-    .unwrap();
-    let material_bytes = serde_json::to_vec(&context).unwrap().len();
-    let start = Instant::now();
-    let mut jobs = Vec::new();
-    for _ in 0..concurrent {
-        let host = host.clone();
-        let context = context.clone();
-        jobs.push(tokio::spawn(async move {
-            host.create(PreparedCreate::persistent(definition(), context))
-                .await
-                .unwrap()
-        }));
-    }
-    let mut views = Vec::new();
-    for job in jobs {
-        views.push(job.await.unwrap());
-    }
-    let create_ms = millis(start);
-    let start = Instant::now();
-    let mut jobs = Vec::new();
-    for view in &views {
-        let view = view.clone();
-        jobs.push(tokio::spawn(async move { complete(&view, "T1").await }));
-    }
-    for job in jobs {
-        job.await.unwrap();
-    }
-    let t1_run_save_ms = millis(start);
-    let start = Instant::now();
-    let listed = host.list().await.unwrap();
-    assert_eq!(listed.len(), concurrent);
-    let list_ms = millis(start);
-    let identities: Vec<_> = views
-        .iter()
-        .map(|view| view.target().conversation_id().clone())
-        .collect();
-    let start = Instant::now();
-    for view in &views {
-        host.close(&view.target(), ClosePolicy::Save).await.unwrap();
-    }
-    let close_ms = millis(start);
-    views.clear();
-    let start = Instant::now();
-    for id in identities {
-        views.push(host.open(id).await.unwrap());
-    }
-    let reopen_ms = millis(start);
-    let start = Instant::now();
-    for view in &views {
-        complete(view, "T2").await;
-    }
-    let t2_run_save_ms = millis(start);
-    let start = Instant::now();
-    for index in 0..3 {
-        for view in &views {
-            let snapshot = view.read_materials().unwrap();
-            let mut blocks = snapshot.context.blocks().to_vec();
-            blocks.push(super::text_input(format!("edit-{index}")));
-            view.edit(snapshot.version, blocks).unwrap();
-            view.wait_saved().await.unwrap();
-        }
-    }
-    let consecutive_edit_save_ms = millis(start);
-    let final_materials = views[0].read_materials().unwrap();
-    let final_blocks = final_materials.context.blocks().len();
-    let final_material_bytes = serde_json::to_vec(&final_materials.context).unwrap().len();
-    drop(final_materials);
-    for view in &views {
-        host.close(&view.target(), ClosePolicy::Save).await.unwrap();
-    }
-    let metrics = host.inner.store.as_ref().unwrap().metrics();
-    let disk_bytes: u64 = std::fs::read_dir(directory.path())
-        .unwrap()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
-        .map(|entry| entry.metadata().unwrap().len())
-        .sum();
-    println!(
-        "TARS_MEASUREMENT {}",
-        serde_json::json!({
-            "case": case, "profile": "debug", "initial_blocks": block_count,
-            "text_bytes_per_block": text_size, "initial_material_bytes": material_bytes,
-            "final_blocks": final_blocks, "final_material_bytes": final_material_bytes,
-            "simultaneous_sessions": concurrent, "create_ms": create_ms,
-            "t1_run_save_ms": t1_run_save_ms, "list_ms": list_ms,
-            "close_ms": close_ms, "reopen_ms": reopen_ms,
-            "t2_run_save_ms": t2_run_save_ms, "consecutive_edit_save_ms": consecutive_edit_save_ms,
-            "model_calls": calls.load(Ordering::Relaxed), "assemblies": assemblies.load(Ordering::Relaxed),
-            "host_snapshot_clones": host.inner.snapshot_clones.load(Ordering::Relaxed),
-            "store_snapshot_clones": metrics.snapshot_clones,
-            "store_serializations": metrics.serialization_count, "store_writes": metrics.writes,
-            "store_bytes_written": metrics.bytes_written, "final_disk_bytes": disk_bytes,
-            "consumer_context_clones": concurrent, "consumer_block_vector_clones": concurrent * 3,
-            "host_capacity": HostOptions::default().max_active_sessions,
-            "storage_operation_capacity": HostOptions::default().max_storage_operations,
-            "record_byte_capacity": 64 * 1024 * 1024,
-        })
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), (concurrent * 2) as u64);
-    assert_eq!(metrics.writes, (concurrent * 6) as u64);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -261,7 +116,7 @@ async fn active_capacity_refuses_before_assembly_or_store_side_effects() {
     let id = candidate.conversation_id().clone();
     assert!(matches!(
         host.create(candidate).await,
-        Err(super::ApplicationError::Capacity { capacity: 32 })
+        Err(ApplicationError::Capacity { capacity: 32 })
     ));
     assert!(host.lookup(&id).is_none());
     assert!(
@@ -303,7 +158,7 @@ async fn storage_capacity_bounds_actual_blocking_operations_to_four() {
         let maximum = maximum.clone();
         let started = started.clone();
         jobs.push(tokio::spawn(async move {
-            super::saving::io(&inner, move || {
+            crate::application::saving::io(&inner, move || {
                 let active = running.fetch_add(1, Ordering::SeqCst) + 1;
                 maximum.fetch_max(active, Ordering::SeqCst);
                 started.send(()).unwrap();
@@ -470,36 +325,9 @@ fn message_request(
     }
 }
 
-fn sample_rss_kib() -> Option<u64> {
-    #[cfg(unix)]
-    {
-        let pid = std::process::id().to_string();
-        let output = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &pid])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        std::str::from_utf8(&output.stdout)
-            .ok()?
-            .trim()
-            .parse::<u64>()
-            .ok()
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
-}
-
-fn file_len(path: &std::path::Path) -> u64 {
-    std::fs::metadata(path).map_or(0, |meta| meta.len())
-}
-
 async fn wait_weak_released(
-    entry_weak: &Weak<super::Entry>,
-    coord_weak: &Weak<super::coordinator::SessionCoordinator>,
+    entry_weak: &Weak<Entry>,
+    coord_weak: &Weak<crate::application::coordinator::SessionCoordinator>,
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while (entry_weak.strong_count() > 0 || coord_weak.strong_count() > 0)
@@ -679,7 +507,7 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
 
     // Complete grandchild-1 -> session quota is immediately released and child-b2 can delegate.
     d1_release.notify_one();
-    super::tests::support::until(|| {
+    super::support::until(|| {
         session
             .agent_snapshot(&rec_d1.agent_id)
             .is_some_and(|snap| snap.active_operation_id.is_none())
@@ -706,7 +534,7 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
     a_release.notify_one();
     b2_release.notify_one();
     session.wait_background_tasks_settled().await;
-    super::tests::support::until(|| !session.has_active_execution()).await;
+    super::support::until(|| !session.has_active_execution()).await;
     session.wait_saved().await.unwrap();
 
     // Verify SQLite WAL & lock-free read-only queries while the session is open.
@@ -760,207 +588,3 @@ async fn multi_agent_quotas_release_and_no_arc_cycles_after_close() {
     let listed = host.list().await.unwrap();
     assert_eq!(listed.len(), 1);
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "multi-agent resource measurement"]
-async fn multi_agent_resource_probe() {
-    let directory = tempfile::tempdir().unwrap();
-    let host = SessionHost::new(Some(directory.path().into()));
-    let calls = Arc::new(AtomicU64::new(0));
-
-    host.set_test_gateway(Some(Arc::new(ProbeGateway(calls.clone()))));
-    let archived_reply = "archive-payload:".to_owned() + &"z".repeat(1024);
-    host.set_test_agent_gateway(Some(Arc::new(move |_, _| {
-        Some(ControlledChildGateway::instant(
-            calls.clone(),
-            archived_reply.clone(),
-        ))
-    })));
-
-    // Root carries 64 blocks x 1 KiB.
-    let root_context = Context::from_blocks(
-        (0..64)
-            .map(|i| super::text_input(format!("root-block-{i:02}: {}", "r".repeat(1024))))
-            .collect(),
-    )
-    .unwrap();
-    let session = host
-        .create(PreparedCreate::persistent(definition(), root_context))
-        .await
-        .unwrap();
-    session.wait_saved().await.unwrap();
-
-    session.set_coordinator_config(CoordinatorSettings {
-        max_concurrent_per_agent: 4,
-        max_concurrent_per_session: 4,
-        ..CoordinatorSettings::default()
-    });
-
-    let db_path = directory.path().join("tars.db");
-    let wal_path = directory.path().join("tars.db-wal");
-    let db_bytes_initial = file_len(&db_path);
-    let root_id = session.target().conversation_id().as_str().to_owned();
-
-    let mut admit_outbox_ms = Vec::new();
-
-    // Round 1: Spawn 4 concurrent Reusable child agents in Background mode.
-    let mut bg_handles = Vec::new();
-    for idx in 0..4 {
-        let s = session.clone();
-        let rid = root_id.clone();
-        bg_handles.push(tokio::spawn(async move {
-            let mut req = spawn_request(
-                &rid,
-                &format!("worker-{idx}"),
-                &format!("initial task {idx}"),
-                AgentInteraction::Reusable,
-            );
-            req.source_block_id = Some(format!("probe-spawn-{idx}"));
-            let started = Instant::now();
-            let receipt = s.spawn_agent(req).await.unwrap();
-            let elapsed = millis(started);
-            (receipt, elapsed)
-        }));
-    }
-    let mut agent_ids = Vec::new();
-    let mut first_ops = Vec::new();
-    for handle in bg_handles {
-        let (receipt, _admit_ms) = handle.await.unwrap();
-        agent_ids.push(receipt.agent_id);
-        first_ops.push(receipt.operation_id);
-    }
-    session.wait_background_tasks_settled().await;
-    super::tests::support::until(|| !session.has_active_execution()).await;
-    session.wait_saved().await.unwrap();
-
-    // Populate each of the 4 child agents with 64 blocks x 1 KiB of real Context material.
-    for (idx, agent_id) in agent_ids.iter().enumerate() {
-        let snap = session.read_agent_materials(agent_id).unwrap();
-        let mut blocks = snap.context.blocks().to_vec();
-        for b in 0..64 {
-            blocks.push(super::text_input(format!(
-                "child-{idx}-block-{b:02}: {}",
-                "c".repeat(1024)
-            )));
-        }
-        session.edit_agent_materials(snap.version, blocks).unwrap();
-    }
-    session.wait_saved().await.unwrap();
-
-    // Round 2: Concurrent message_agent rounds across all 4 child agents (measures admit + outbox).
-    for round in 0..2 {
-        let mut sync_handles = Vec::new();
-        for (idx, agent_id) in agent_ids.iter().enumerate() {
-            let s = session.clone();
-            let rid = root_id.clone();
-            let tid = agent_id.clone();
-            sync_handles.push(tokio::spawn(async move {
-                let mut req = message_request(&rid, &tid, &format!("sync-round-{round}-{idx}"));
-                req.source_block_id = Some(format!("probe-msg-{round}-{idx}"));
-                let started = Instant::now();
-                let rec = s.message_agent(req).await.unwrap();
-                let out = s.wait_agent_operation(&rec.operation_id).await.unwrap();
-                let elapsed = millis(started);
-                (out, elapsed)
-            }));
-        }
-        for handle in sync_handles {
-            let (out, elapsed) = handle.await.unwrap();
-            assert_eq!(out.status, OperationStatus::Completed);
-            admit_outbox_ms.push(elapsed);
-            let page = session.read_agent(&out.operation_id, 0, 512).await.unwrap();
-            assert!(!page.page.content.is_empty());
-        }
-        session.wait_settled().await.unwrap();
-        session.wait_saved().await.unwrap();
-    }
-
-    // Verify archived output from initial background operations is readable too.
-    for op_id in &first_ops {
-        let page = session.read_agent(op_id, 0, 512).await.unwrap();
-        assert_eq!(page.status, OperationStatus::Completed);
-        assert!(page.page.total_bytes > 512);
-    }
-
-    // Total serialized Context bytes across root + 4 child agents.
-    let mut total_context_bytes = serde_json::to_vec(&session.read_materials().unwrap().context)
-        .unwrap()
-        .len();
-    for agent_id in &agent_ids {
-        let snap = session.read_agent_materials(agent_id).unwrap();
-        assert!(snap.context.blocks().len() >= 64);
-        total_context_bytes += serde_json::to_vec(&snap.context).unwrap().len();
-    }
-
-    let db_bytes_after_agents = file_len(&db_path);
-    let wal_bytes_after_agents = file_len(&wal_path);
-    let rss_kib = sample_rss_kib();
-
-    // Measure lock-free WAL read-only inspect / inspect_agent / read_saved_history.
-    let target = session.target();
-    let conv_id = target.conversation_id().clone();
-    let mut wal_inspect_ms = Vec::new();
-    for agent_id in &agent_ids {
-        let t0 = Instant::now();
-        let summary = host.inspect(&conv_id).await.unwrap();
-        assert_eq!(summary.agents.len(), 5);
-        let agent_info = host.inspect_agent(&conv_id, agent_id).await.unwrap();
-        assert_eq!(agent_info.operations.len(), 3);
-        let _hist = host
-            .read_saved_history(&conv_id, Some(agent_id), Some(16))
-            .await
-            .unwrap();
-        wal_inspect_ms.push(millis(t0));
-    }
-
-    let admit_and_outbox_avg_ms =
-        admit_outbox_ms.iter().sum::<f64>() / admit_outbox_ms.len() as f64;
-    let admit_and_outbox_max_ms = admit_outbox_ms.iter().copied().fold(0.0_f64, f64::max);
-    let wal_readonly_inspect_avg_ms =
-        wal_inspect_ms.iter().sum::<f64>() / wal_inspect_ms.len() as f64;
-    let wal_readonly_inspect_max_ms = wal_inspect_ms.iter().copied().fold(0.0_f64, f64::max);
-
-    let entry_weak = Arc::downgrade(&session.entry);
-    let coord_weak = Arc::downgrade(
-        session
-            .entry
-            .coordinator
-            .get()
-            .expect("coordinator attached"),
-    );
-
-    drop(session);
-    let close_outcome = host.close(&target, ClosePolicy::Save).await.unwrap();
-    assert!(matches!(close_outcome.save, SaveStatus::Saved { .. }));
-    wait_weak_released(&entry_weak, &coord_weak).await;
-
-    let entry_strong_count_after_close = entry_weak.strong_count();
-    let coord_strong_count_after_close = coord_weak.strong_count();
-    assert_eq!(entry_strong_count_after_close, 0);
-    assert_eq!(coord_strong_count_after_close, 0);
-
-    println!(
-        "TARS_MULTI_AGENT_MEASUREMENT {}",
-        serde_json::json!({
-            "agents": 5,
-            "blocks_per_agent_min": 64,
-            "total_context_bytes": total_context_bytes,
-            "rss_kib": rss_kib,
-            "admit_and_outbox_avg_ms": admit_and_outbox_avg_ms,
-            "admit_and_outbox_max_ms": admit_and_outbox_max_ms,
-            "wal_readonly_inspect_avg_ms": wal_readonly_inspect_avg_ms,
-            "wal_readonly_inspect_max_ms": wal_readonly_inspect_max_ms,
-            "db_bytes_initial": db_bytes_initial,
-            "db_bytes_after_agents": db_bytes_after_agents,
-            "wal_bytes_after_agents": wal_bytes_after_agents,
-            "entry_strong_count_after_close": entry_strong_count_after_close,
-            "coord_strong_count_after_close": coord_strong_count_after_close,
-        })
-    );
-}
-
-#[cfg(unix)]
-pub(crate) mod long_session;
-
-#[cfg(unix)]
-mod materials;

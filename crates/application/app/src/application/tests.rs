@@ -1,5 +1,6 @@
 mod ask_user;
 mod background_shell;
+mod capacity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod checkpoints;
 mod claims;

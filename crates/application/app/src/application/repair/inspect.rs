@@ -220,16 +220,6 @@ fn collect_media_steps(
     (spilled, None)
 }
 
-/// Check pairing and references without a session [`tars_context::media::MediaVault`].
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn scan(
-    context: &Context,
-    history: &[HistoryRecordEntry],
-    artifacts: Option<&dyn tars_context::ports::ArtifactArchiveReader>,
-) -> Scan {
-    scan_with_media(context, history, artifacts, None)
-}
-
 /// Check pairing and references. `history` is the session's rewrite record
 /// index, `artifacts` is the session's artifact store, and `media_vault` is the
 /// session's managed image vault when inspecting an agent.
