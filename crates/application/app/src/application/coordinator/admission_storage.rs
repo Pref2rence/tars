@@ -141,6 +141,7 @@ impl SessionCoordinator {
                         Default::default(),
                         0,
                         self.host.store.as_ref().map(|store| store.root()),
+                        self.media_vault.clone(),
                     ))
                 })
                 .transpose()?;

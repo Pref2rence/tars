@@ -3,6 +3,7 @@ use super::inspect::{
     is_builtin_tool, scan_with_media, warning_kind, warning_status_applies,
 };
 use super::types::*;
+use crate::application::entry::Entry;
 use crate::application::{ApplicationError, ManagedSession, MaterialVersion};
 use causa::kernel::{
     BlockContent, BlockId, BlockMeta, ContentPart, Context, ContextBlock, Role, ToolBatch,
@@ -404,19 +405,18 @@ pub(in crate::application) fn build_repair_plan_from_snapshot(
     Ok(BuiltRepairPlan { candidate, summary })
 }
 
-impl ManagedSession {
-    /// Prepare an immutable, locally validated candidate without consuming a batch.
-    /// This copies materials and may render them; call off the interactive draw path.
-    pub fn plan_repair(&self, mode: RepairMode) -> Result<RepairPlan, ApplicationError> {
-        let state = self.entry.lock();
-        self.entry.new_mutation(&state)?;
-        let base = self.entry.version(&state);
+impl Entry {
+    pub(in crate::application) fn plan_root_repair(
+        &self,
+        mode: RepairMode,
+    ) -> Result<RepairPlan, ApplicationError> {
+        let state = self.lock();
+        self.new_mutation(&state)?;
+        let base = self.version(&state);
         let definition = self
-            .entry
             .effective_definition(&state)
             .expect("published definition");
         let (claims_revision, context, history, artifacts, media_vault, uncommitted) = self
-            .entry
             .with_root_unit_mut(|unit| {
                 let history = unit.history_entries();
                 let artifacts = unit.effective_history_store();
@@ -424,7 +424,7 @@ impl ManagedSession {
                 let engine = unit.engine.as_mut().expect("published owner");
                 let claims_revision = engine.claims_revision();
                 let context = engine.with_context(|context| {
-                    self.entry.cloned_snapshot();
+                    self.cloned_snapshot();
                     context.clone()
                 })?;
                 let uncommitted = capture_uncommitted_for_mode(Some(engine), &mode);
@@ -458,6 +458,52 @@ impl ManagedSession {
         })
     }
 
+    pub(in crate::application) fn apply_root_repair(
+        &self,
+        plan: &RepairPlan,
+    ) -> Result<MaterialVersion, ApplicationError> {
+        let candidate = plan.candidate.clone();
+        let mut state = self.lock();
+        if plan.base.target != self.target {
+            return Err(ApplicationError::StaleInstance);
+        }
+        if plan.base != self.version(&state) {
+            return Err(ApplicationError::StaleMaterial);
+        }
+        self.new_mutation(&state)?;
+        let workspace_tools = self
+            .with_root_unit(|unit| {
+                let engine = unit.engine.as_ref().expect("published owner");
+                if plan.claims_revision != engine.claims_revision() {
+                    return Err(ApplicationError::from(RepairError::StaleEvidence));
+                }
+                if let RepairMode::AdoptOriginal(work) = &plan.mode {
+                    engine.inspect_uncommitted(work, source_check)??;
+                }
+                Ok::<_, ApplicationError>(unit.resources.as_ref().and_then(|r| r.workspace_tools()))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
+        let file_write_warnings = plan.summary.write_warnings_count
+            > plan.summary.external_warnings_count + plan.summary.command_warnings_count;
+        self.cloned_snapshot();
+        let version = self.commit_root_materials(&mut state, candidate)?;
+        if plan.clear_observations_on_apply
+            && file_write_warnings
+            && let Some(wt) = workspace_tools
+        {
+            wt.clear_observations();
+        }
+        Ok(version)
+    }
+}
+
+impl ManagedSession {
+    /// Prepare an immutable, locally validated candidate without consuming a batch.
+    /// This copies materials and may render them; call off the interactive draw path.
+    pub fn plan_repair(&self, mode: RepairMode) -> Result<RepairPlan, ApplicationError> {
+        self.entry.plan_root_repair(mode)
+    }
+
     /// Inspect and, when permitted by [`AutoRepairEligibility`] (optionally
     /// including `allow_side_effects`), build a validated [`RepairPlan`] ready
     /// for [`Self::apply_repair`]. Returns `Ok(None)` when confirmation is
@@ -489,42 +535,6 @@ impl ManagedSession {
     /// Does not start work, claim/forget original results, or wait for persistence.
     /// Call `wait_saved` before sending a new work to a persistent instance.
     pub fn apply_repair(&self, plan: &RepairPlan) -> Result<MaterialVersion, ApplicationError> {
-        let candidate = plan.candidate.clone();
-        let mut state = self.entry.lock();
-        if plan.base.target != self.entry.target {
-            return Err(ApplicationError::StaleInstance);
-        }
-        if plan.base != self.entry.version(&state) {
-            return Err(ApplicationError::StaleMaterial);
-        }
-        self.entry.new_mutation(&state)?;
-        let workspace_tools = self
-            .entry
-            .with_root_unit(|unit| {
-                let engine = unit.engine.as_ref().expect("published owner");
-                if plan.claims_revision != engine.claims_revision() {
-                    return Err(ApplicationError::from(RepairError::StaleEvidence));
-                }
-                if let RepairMode::AdoptOriginal(work) = &plan.mode {
-                    // The original batch is immutable until claimed; the revision above
-                    // also makes any successful claim/forget invalidate every old plan.
-                    engine.inspect_uncommitted(work, source_check)??;
-                }
-                Ok::<_, ApplicationError>(unit.resources.as_ref().and_then(|r| r.workspace_tools()))
-            })
-            .ok_or(ApplicationError::InstanceGone)??;
-        let file_write_warnings = plan.summary.write_warnings_count
-            > plan.summary.external_warnings_count + plan.summary.command_warnings_count;
-        // Both the validated candidate and this instance's protocol definition
-        // are immutable. No repeat rendering is needed while holding the gate.
-        self.entry.cloned_snapshot();
-        let version = self.commit_materials(&mut state, candidate)?;
-        if plan.clear_observations_on_apply
-            && file_write_warnings
-            && let Some(wt) = workspace_tools
-        {
-            wt.clear_observations();
-        }
-        Ok(version)
+        self.entry.apply_root_repair(plan)
     }
 }

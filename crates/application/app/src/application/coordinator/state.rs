@@ -252,6 +252,7 @@ pub(crate) struct SessionCoordinator {
     pub(super) bus: Arc<SessionBus>,
     pub(super) background_tasks: Arc<BackgroundTaskRegistry>,
     pub(super) background_shells: Arc<BackgroundShellRegistry>,
+    pub(super) media_vault: Arc<tars_context::media::MediaVault>,
     pub(super) approvals: Arc<ApprovalsHub>,
     pub(super) writer_gate: Arc<tokio::sync::Mutex<()>>,
     pub(crate) wakeup_notify: Arc<Notify>,

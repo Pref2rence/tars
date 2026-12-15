@@ -2,10 +2,8 @@ use super::super::types::*;
 use super::super::{checkpoints, repair, saving};
 use super::ManagedSession;
 use causa::kernel::{Context, ContextBlock};
-use std::sync::Arc;
 use std::time::Duration;
 use tars_execution::session::{SessionError, SubmitRequest, WorkObservation, WorkReceipt, WorkRef};
-use tars_store_sqlite::PreparedCommit;
 
 impl ManagedSession {
     /// Submit text and/or verified raster images in a single user turn.
@@ -424,38 +422,9 @@ impl ManagedSession {
     }
     /// Copy actual idle materials, including while save is blocked, for recovery/export.
     pub fn read_materials(&self) -> Result<MaterialSnapshot, ApplicationError> {
-        let state = self.entry.lock();
-        if state.lifecycle == Lifecycle::Closed {
-            return Err(ApplicationError::Closed);
-        }
-        if let Some(work) = self.entry.root_active_work()
-            && state.pending.is_none()
-            && state.fault.is_none()
-        {
-            return Err(SessionError::Busy { work }.into());
-        }
-        let version = self.entry.version(&state);
-        // Read together under the entry lock: with no work running, no rewrite
-        // can land between the Context and its index.
-        let (history, context) = self
-            .entry
-            .with_root_unit_mut(|unit| {
-                if unit.engine.is_none() {
-                    return Err(ApplicationError::InstanceGone);
-                }
-                let history = unit.history_entries();
-                let context = unit.with_context(|context| {
-                    self.entry.cloned_snapshot();
-                    context.clone()
-                })?;
-                Ok::<_, ApplicationError>((history, context))
-            })
-            .ok_or(ApplicationError::InstanceGone)??;
-        Ok(MaterialSnapshot {
-            version,
-            context,
-            history,
-        })
+        self.entry
+            .read_root_materials_with_history()
+            .map(|(snapshot, _)| snapshot)
     }
     /// Atomically replace all blocks if the instance generation and admission gate match.
     /// Invalid identities leave the actual context unchanged; no arbitrary callbacks run.
@@ -464,32 +433,7 @@ impl ManagedSession {
         base: MaterialVersion,
         blocks: Vec<ContextBlock>,
     ) -> Result<MaterialVersion, ApplicationError> {
-        let mut state = self.entry.lock();
-        if base.target != self.entry.target {
-            return Err(ApplicationError::StaleInstance);
-        }
-        if base != self.entry.version(&state) {
-            return Err(ApplicationError::StaleMaterial);
-        }
-        self.entry.new_mutation(&state)?;
-        // Validate the complete replacement and persistent snapshot before
-        // mutating the engine. Every ordinary rejection leaves materials intact.
-        let mut candidate = self
-            .entry
-            .with_root_unit_mut(|unit| {
-                unit.with_context(|context| {
-                    self.entry.cloned_snapshot();
-                    context.clone()
-                })
-            })
-            .ok_or(ApplicationError::InstanceGone)??;
-        let len = candidate.blocks().len();
-        candidate
-            .edit()
-            .replace(0..len, blocks)
-            .commit()
-            .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
-        self.commit_materials(&mut state, candidate)
+        self.entry.edit_root_materials(base, blocks)
     }
 
     // Called only with the application gate held, after the caller validates
@@ -499,37 +443,7 @@ impl ManagedSession {
         state: &mut super::super::entry::State,
         candidate: Context,
     ) -> Result<MaterialVersion, ApplicationError> {
-        let next = self
-            .entry
-            .with_root_unit(|unit| unit.generation)
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
-        let pending = if state.persistent {
-            self.entry.cloned_snapshot();
-            let record = saving::build_record(&self.entry, state, candidate.clone())?;
-            Some(Arc::new(PreparedCommit::new(state.revision, record)?))
-        } else {
-            None
-        };
-        self.entry
-            .with_root_unit_mut(|unit| {
-                unit.with_context(|context| *context = candidate)?;
-                unit.generation = next;
-                Ok::<_, SessionError>(())
-            })
-            .ok_or(ApplicationError::InstanceGone)??;
-        if let Some(pending) = pending {
-            state.pending = Some(pending);
-            state.pending_attempted = false;
-            state.save_requested = true;
-            state.save = SaveStatus::Dirty {
-                base_revision: state.revision,
-                material_version: self.entry.version(state),
-            };
-        }
-        self.entry.notify();
-        Ok(self.entry.version(state))
+        self.entry.commit_root_materials(state, candidate)
     }
     /// Wait for the entry root commit/save barrier without checking child outboxes.
     pub(super) async fn wait_entry_saved(&self) -> Result<SaveStatus, ApplicationError> {

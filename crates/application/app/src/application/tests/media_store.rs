@@ -87,7 +87,7 @@ async fn mm01_vault_resolves_managed_and_mcp_artifact_references() {
 
     let vault = MediaVault::new();
     vault.bind_history_store(store.clone());
-    let resolver = crate::assembly::MediaVaultResolver(vault.clone());
+    let resolver = crate::assembly::MediaVaultResolver::new(vault.clone());
     let prepared = prepare_image_from_bytes(minimal_jpeg(), Some("cam.jpg")).unwrap();
     vault.insert_batch(std::slice::from_ref(&prepared)).unwrap();
 

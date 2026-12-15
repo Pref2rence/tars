@@ -316,8 +316,21 @@ impl MediaVault {
         Ok(blobs)
     }
 
-    /// Resolve a `media:sha256:<64hex>` or `artifact:<uuid>` reference into `(media_type, base64_data)`.
+    /// Resolve a `media:sha256:<64hex>` or `artifact:<uuid>` reference into `(media_type, base64_data)`
+    /// using this vault's default bound [`ArtifactArchiveReader`], if any.
     pub fn resolve_inline(&self, reference: &str, media_type: &str) -> Option<(String, String)> {
+        self.resolve_inline_with_archive(reference, media_type, None)
+    }
+
+    /// Resolve a `media:sha256:<64hex>` or `artifact:<uuid>` reference into `(media_type, base64_data)`,
+    /// preferring the caller-supplied agent `archive` for `artifact:<uuid>` lookups before falling back
+    /// to this vault's default bound [`ArtifactArchiveReader`].
+    pub fn resolve_inline_with_archive(
+        &self,
+        reference: &str,
+        media_type: &str,
+        archive: Option<&dyn ArtifactArchiveReader>,
+    ) -> Option<(String, String)> {
         if is_managed_media_ref(reference) {
             let entry = self.load_managed_entry(reference).ok()??;
             if !media_type.eq_ignore_ascii_case(entry.media_type) {
@@ -334,10 +347,17 @@ impl MediaVault {
             if !is_supported_artifact_media_mime(media_type) {
                 return None;
             }
-            let store = self.inner.history_store.read().ok()?.clone()?;
-            let bytes = store
-                .read_artifact_bytes(artifact_id, MAX_IMAGE_BYTES)
-                .ok()??;
+            let bytes = match archive {
+                Some(reader) => reader
+                    .read_artifact_bytes(artifact_id, MAX_IMAGE_BYTES)
+                    .ok()??,
+                None => {
+                    let store = self.inner.history_store.read().ok()?.clone()?;
+                    store
+                        .read_artifact_bytes(artifact_id, MAX_IMAGE_BYTES)
+                        .ok()??
+                }
+            };
             if bytes.is_empty() {
                 return None;
             }

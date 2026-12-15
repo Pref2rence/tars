@@ -1,10 +1,5 @@
 //! Public and internal domain types for homogeneous session agents.
 
-use super::super::{
-    OriginalBatchPreview, RepairDiagnosis, RepairMode, RepairSummary, SessionTarget,
-};
-use causa::kernel::Context;
-use tars_context::compact::HistoryRecordEntry;
 use tars_execution::events::AgentInteraction;
 use tars_execution::usage::SessionUsage;
 use tars_kernel::definition::SessionDefinition;
@@ -53,93 +48,4 @@ pub struct AgentSnapshot {
     pub assembly_error: Option<String>,
     /// Cumulative model usage totals for this agent.
     pub usage: SessionUsage,
-}
-
-/// Material version strictly bound to `(SessionInstance, AgentId, generation)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentMaterialVersion {
-    /// Exact active session instance target.
-    pub target: SessionTarget,
-    /// Canonical agent identifier within that session.
-    pub agent_id: String,
-    /// Monotonic in-memory material generation for this agent.
-    pub generation: u64,
-}
-
-/// Owned, versioned material copy for one specific agent.
-#[derive(Clone, Debug)]
-pub struct AgentMaterialSnapshot {
-    /// Version required for an atomic replacement edit or repair application.
-    pub version: AgentMaterialVersion,
-    /// Current idle Context of this agent.
-    pub context: Context,
-    /// Rewrite record index matching this Context, in creation order.
-    pub history: Vec<HistoryRecordEntry>,
-}
-
-impl AgentMaterialSnapshot {
-    /// Return a copy of the Context with history references detached for export.
-    pub fn detached_context(&self) -> Context {
-        crate::material::detach_history_references(&self.context, &self.history)
-    }
-}
-
-/// Read-only repair inspection scoped to one specific agent.
-#[derive(Clone, Debug)]
-pub struct AgentRepairInspection {
-    /// Exact `(SessionTarget, agent_id, generation)` inspected.
-    pub version: AgentMaterialVersion,
-    /// Complete counts and bounded material diagnostics.
-    pub diagnosis: RepairDiagnosis,
-    /// Original batch observation when an active/retained work reference was supplied.
-    pub original: Option<OriginalBatchPreview>,
-}
-
-/// Opaque, validated repair candidate bound to `(SessionTarget, agent_id, generation)`.
-#[derive(Debug)]
-pub struct AgentRepairPlan {
-    pub(crate) base: AgentMaterialVersion,
-    pub(crate) claims_revision: u64,
-    pub(crate) mode: RepairMode,
-    pub(crate) candidate: Context,
-    pub(crate) summary: RepairSummary,
-}
-
-impl AgentRepairPlan {
-    /// Construct a validated agent repair plan from its exact baseline and candidate.
-    pub(crate) fn new(
-        base: AgentMaterialVersion,
-        claims_revision: u64,
-        mode: RepairMode,
-        candidate: Context,
-        summary: RepairSummary,
-    ) -> Self {
-        Self {
-            base,
-            claims_revision,
-            mode,
-            candidate,
-            summary,
-        }
-    }
-
-    /// Exact baseline required when applying this repair plan.
-    pub fn base(&self) -> &AgentMaterialVersion {
-        &self.base
-    }
-
-    /// Repair choice used to produce this candidate.
-    pub fn mode(&self) -> &RepairMode {
-        &self.mode
-    }
-
-    /// Bounded display summary of the proposed material changes.
-    pub fn summary(&self) -> &RepairSummary {
-        &self.summary
-    }
-
-    /// Complete immutable candidate Context, including any adopted original results.
-    pub fn candidate(&self) -> &Context {
-        &self.candidate
-    }
 }

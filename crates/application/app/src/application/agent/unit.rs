@@ -68,6 +68,7 @@ impl AgentUnit {
         pending_events: Vec<InboxEvent>,
         confirmed_work_count: usize,
         store_root: Option<&Path>,
+        media_vault: Arc<tars_context::media::MediaVault>,
     ) -> Self {
         let inbox = Arc::new(InboxDrainHandle::with_initial(
             pending_events.clone(),
@@ -81,10 +82,6 @@ impl AgentUnit {
                 history.clone(),
             )) as Arc<dyn ArtifactArchiveReader>
         });
-        let media_vault = Arc::new(tars_context::media::MediaVault::new());
-        if let Some(store) = &history_store {
-            media_vault.bind_history_store(store.clone());
-        }
         let mcp_scope = tars_extensions::mcp::McpServerScope::allow_list(
             descriptor
                 .definition
@@ -129,7 +126,6 @@ impl AgentUnit {
             .compaction()
             .and_then(|c| c.artifact_reader())
         {
-            self.media_vault.bind_history_store(hs.clone());
             self.history_store = Some(hs);
         }
         self.handle = Some(assembled.engine.handle());

@@ -32,6 +32,7 @@ pub(crate) struct RuntimeModelSlot {
     usage_hub: Arc<tars_execution::usage::UsageHub>,
     usage_tracker: Arc<UsageTracker>,
     media_vault: Option<Arc<tars_context::media::MediaVault>>,
+    artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
     preview_reset_hook: super::StreamRetryHook,
     has_compaction: bool,
     #[cfg(test)]
@@ -58,6 +59,7 @@ impl RuntimeModelSlot {
         usage_hub: Arc<tars_execution::usage::UsageHub>,
         usage_tracker: Arc<UsageTracker>,
         media_vault: Option<Arc<tars_context::media::MediaVault>>,
+        artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
         preview_reset_hook: super::StreamRetryHook,
         has_compaction: bool,
         model_override: Option<SessionModelOverride>,
@@ -75,6 +77,7 @@ impl RuntimeModelSlot {
             usage_hub,
             usage_tracker,
             media_vault,
+            artifact_reader,
             preview_reset_hook,
             has_compaction,
             #[cfg(test)]
@@ -131,6 +134,7 @@ impl RuntimeModelSlot {
             effective_def,
             credentials_path,
             self.media_vault.clone(),
+            self.artifact_reader.clone(),
             &self.usage_hub,
             &self.usage_tracker,
             &self.preview_reset_hook,

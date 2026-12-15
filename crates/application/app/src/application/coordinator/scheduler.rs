@@ -426,6 +426,7 @@ impl SessionCoordinator {
                                     base_revision: entry_state.revision,
                                     material_version: crate::application::MaterialVersion {
                                         target: entry.target.clone(),
+                                        agent_id: target_agent_id.to_owned(),
                                         generation: state
                                             .agents
                                             .get(target_agent_id)

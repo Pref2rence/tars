@@ -38,10 +38,10 @@ impl SessionCoordinator {
         background_tasks: Arc<BackgroundTaskRegistry>,
         writer_gate: Arc<tokio::sync::Mutex<()>>,
         background_shells: Arc<BackgroundShellRegistry>,
+        media_vault: Arc<tars_context::media::MediaVault>,
         entry_unit: AgentUnit,
         restored_agents: Vec<StoredAgentRow<Option<String>>>,
         mut decoded_children: DecodedChildMap,
-        mut restored_child_vaults: HashMap<String, Arc<tars_context::media::MediaVault>>,
         restored_operations: RestoredOperations,
         mut restored_pending_events: HashMap<String, Vec<InboxEvent>>,
     ) -> Arc<Self> {
@@ -114,7 +114,7 @@ impl SessionCoordinator {
             let include_workspace = workspace_memo.get(&row.agent_id).copied().unwrap_or(false);
             let id = row.agent_id.clone();
             agent_order.push(id.clone());
-            let vault = restored_child_vaults.remove(&id);
+            let shared_vault = media_vault.clone();
             let root = store_root.clone();
             if let Some(Err(err)) = cold_decoded {
                 let snapshot = AgentSnapshot {
@@ -168,6 +168,7 @@ impl SessionCoordinator {
                     pending_events,
                     confirmed_work_count,
                     root.as_deref(),
+                    shared_vault,
                 );
                 unit.mcp_scope = tars_extensions::mcp::McpServerScope::new(
                     unit.descriptor
@@ -177,12 +178,6 @@ impl SessionCoordinator {
                         .map(|s| s.id.clone()),
                     include_workspace,
                 );
-                if let Some(vault) = vault {
-                    if let Some(store) = &unit.history_store {
-                        vault.bind_history_store(store.clone());
-                    }
-                    unit.media_vault = vault;
-                }
                 unit
             };
             match (initial, cold_decoded) {
@@ -214,6 +209,7 @@ impl SessionCoordinator {
             bus: Arc::new(SessionBus::default()),
             background_tasks,
             background_shells: background_shells.clone(),
+            media_vault,
             approvals,
             writer_gate,
             wakeup_notify: Arc::new(Notify::new()),
@@ -831,5 +827,18 @@ impl SessionCoordinator {
                 .as_ref()
                 .is_none_or(|tools| tools.contains(&tars_kernel::definition::BuiltinTool::AskUser))
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agent_media_vault(
+        &self,
+        agent_id: &str,
+    ) -> Option<Arc<tars_context::media::MediaVault>> {
+        self.state
+            .lock()
+            .expect("coord lock")
+            .agents
+            .get(agent_id)
+            .map(|unit| unit.media_vault.clone())
     }
 }

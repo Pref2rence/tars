@@ -34,7 +34,6 @@ pub(super) async fn initialize(
         restored_operations,
         restored_pending_events,
         checkpoint_prefix_end,
-        restored_child_vaults,
     ) = if persistent {
         let store = host
             .store
@@ -99,59 +98,49 @@ pub(super) async fn initialize(
         let writer_for_media = writer.clone();
         let eager_children: std::collections::HashSet<String> =
             restored_pending_events.keys().cloned().collect();
-        let (record, restored_agents, decoded_children, restored_child_vaults) =
-            saving::io(host, move || {
-                let map_media_err = |err: tars_context::media::MediaError| {
-                    tars_store_sqlite::StoreError::References(Arc::new(
-                        crate::material::MaterialError::ReferenceUnavailable {
-                            block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
-                            source: std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                err.to_string(),
-                            ),
-                        },
-                    ))
-                };
-                let mut child_vaults = HashMap::new();
-                let mut decoded_children = tars_store_sqlite::DecodedChildMap::new();
-                if let Some(rec) = &record {
-                    decoded_children = writer_for_media.restore_session_media_and_children(
-                        rec,
-                        &restored_agents,
-                        |agent| eager_children.contains(agent),
-                        |agent, blobs, archived| {
-                            let vault = if agent == rec.conversation_id {
-                                &media_vault
-                            } else {
-                                child_vaults.entry(agent.to_owned()).or_insert_with(|| {
-                                    Arc::new(tars_context::media::MediaVault::new())
-                                })
-                            };
-                            if !archived.is_empty() {
-                                let repo =
-                                    Arc::new(tars_store_sqlite::SqliteMediaBlobRepository::new(
-                                        &store_root,
-                                        &rec.conversation_id,
-                                        agent,
-                                    ));
-                                for (key, size) in archived {
-                                    vault
-                                        .register_archived(&key, size, repo.clone())
-                                        .map_err(map_media_err)?;
-                                }
-                            }
-                            for (reference, bytes) in blobs {
-                                vault
-                                    .load_verified_blob(&reference, bytes)
+        let (record, restored_agents, decoded_children) = saving::io(host, move || {
+            let map_media_err = |err: tars_context::media::MediaError| {
+                tars_store_sqlite::StoreError::References(Arc::new(
+                    crate::material::MaterialError::ReferenceUnavailable {
+                        block_id: causa::kernel::BlockId::new(uuid::Uuid::nil()),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            err.to_string(),
+                        ),
+                    },
+                ))
+            };
+            let mut decoded_children = tars_store_sqlite::DecodedChildMap::new();
+            if let Some(rec) = &record {
+                decoded_children = writer_for_media.restore_session_media_and_children(
+                    rec,
+                    &restored_agents,
+                    |agent| eager_children.contains(agent),
+                    |agent, blobs, archived| {
+                        if !archived.is_empty() {
+                            let repo = Arc::new(tars_store_sqlite::SqliteMediaBlobRepository::new(
+                                &store_root,
+                                &rec.conversation_id,
+                                agent,
+                            ));
+                            for (key, size) in archived {
+                                media_vault
+                                    .register_archived(&key, size, repo.clone())
                                     .map_err(map_media_err)?;
                             }
-                            Ok(())
-                        },
-                    )?;
-                }
-                Ok((record, restored_agents, decoded_children, child_vaults))
-            })
-            .await?;
+                        }
+                        for (reference, bytes) in blobs {
+                            media_vault
+                                .load_verified_blob(&reference, bytes)
+                                .map_err(map_media_err)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok((record, restored_agents, decoded_children))
+        })
+        .await?;
         (
             record,
             restored_agents,
@@ -159,7 +148,6 @@ pub(super) async fn initialize(
             restored_operations,
             restored_pending_events,
             checkpoint_prefix_end,
-            restored_child_vaults,
         )
     } else {
         (
@@ -169,7 +157,6 @@ pub(super) async fn initialize(
             RestoredOperations::default(),
             HashMap::new(),
             None,
-            HashMap::new(),
         )
     };
     let (
@@ -401,9 +388,9 @@ pub(super) async fn initialize(
         entry_pending_events,
         0,
         store_root.as_deref(),
+        entry.media_vault.clone(),
     );
     entry_unit.inbox = entry_inbox.clone();
-    entry_unit.media_vault = entry.media_vault.clone();
     entry_unit.mcp_scope = tars_extensions::mcp::McpServerScope::unrestricted();
 
     #[cfg(test)]
@@ -505,6 +492,9 @@ pub(super) async fn initialize(
             }
         }
     }
+    if let Some(hs) = entry_unit.effective_history_store() {
+        entry.media_vault.bind_history_store(hs);
+    }
     if let Some(reminder) = entry_unit
         .resources
         .as_ref()
@@ -527,10 +517,10 @@ pub(super) async fn initialize(
         background_tasks,
         entry.writer_gate.clone(),
         entry.background_shells.clone(),
+        entry.media_vault.clone(),
         entry_unit,
         restored_agents,
         decoded_children,
-        restored_child_vaults,
         restored_operations,
         restored_pending_events,
     );

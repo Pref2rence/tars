@@ -137,10 +137,28 @@ pub(crate) fn assemble(
     if let Some(anchor) = restored_anchor {
         usage.seed_anchor(anchor);
     }
+    let history_store = persistent
+        .then_some(storage_for_history.as_deref())
+        .flatten()
+        .map(|store_root| {
+            Arc::new(
+                tars_store_sqlite::history::HistoryStore::new_strict_for_agent(
+                    store_root,
+                    conversation_id.as_str(),
+                    &effective_agent_id,
+                    history,
+                ),
+            )
+        });
+    let artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>> =
+        history_store
+            .as_ref()
+            .map(|store| store.clone() as Arc<dyn tars_context::ports::ArtifactArchiveReader>);
     let mut gateways = build_protocol_gateways(
         &effective_definition,
         credentials_path.as_deref(),
         media_vault.clone(),
+        artifact_reader.clone(),
         &usage_hub,
         &usage,
         &preview_reset_hook,
@@ -156,27 +174,17 @@ pub(crate) fn assemble(
             search_runtime,
         ));
     }
-    let compaction = persistent
-        .then_some(storage_for_history.as_deref())
-        .flatten()
-        .map(|store_root| {
-            let history_store: Arc<dyn tars_context::ports::CompactionHistoryStore> = Arc::new(
-                tars_store_sqlite::history::HistoryStore::new_strict_for_agent(
-                    store_root,
-                    conversation_id.as_str(),
-                    &effective_agent_id,
-                    history,
-                ),
-            );
-            CompactionRuntime::with_history(
-                &effective_definition,
-                history_store,
-                auto_compact,
-                compact_threshold,
-                gateways.summary.clone(),
-                usage.clone(),
-            )
-        });
+    let compaction = history_store.map(|store| {
+        let store: Arc<dyn tars_context::ports::CompactionHistoryStore> = store;
+        CompactionRuntime::with_history(
+            &effective_definition,
+            store,
+            auto_compact,
+            compact_threshold,
+            gateways.summary.clone(),
+            usage.clone(),
+        )
+    });
     if let Some(runtime) = &compaction {
         runtime.attach_last_call_clock(Arc::new(crate::assembly::UsageHubLastCallClock(
             usage_hub.clone(),
@@ -190,6 +198,7 @@ pub(crate) fn assemble(
         usage_hub.clone(),
         usage.clone(),
         media_vault,
+        artifact_reader,
         preview_reset_hook,
         compaction.is_some(),
         normalized_override,

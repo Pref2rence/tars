@@ -1,11 +1,14 @@
 use super::coordinator::SessionCoordinator;
+use super::saving;
 use super::types::*;
+use causa::kernel::{Context, ContextBlock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use tars_catalog::agents::{AgentPreset, AgentRegistry, ModelProfile, WorkspaceAgentsSnapshot};
+use tars_context::ports::ArtifactArchiveReader;
 use tars_execution::events::ConsumedInboxEvents;
-use tars_execution::session::{SessionHandle, WorkRef};
+use tars_execution::session::{SessionError, SessionHandle, WorkRef};
 use tars_kernel::definition::{SessionDefinition, SessionModelOverride};
 use tars_store_sqlite::{PreparedCommit, SessionStore, StoredCheckpoint, Writer};
 use tokio::sync::{Notify, Semaphore};
@@ -122,6 +125,7 @@ impl Entry {
         let persistent = prepared.as_ref().is_none_or(|p| p.persistent);
         let version = MaterialVersion {
             target: target.clone(),
+            agent_id: target.conversation_id.as_str().to_owned(),
             generation: 0,
         };
         let saved = tars_store_sqlite::RecordMetadata::unsaved(target.conversation_id.as_str());
@@ -259,8 +263,113 @@ impl Entry {
     pub fn version(&self, _state: &State) -> MaterialVersion {
         MaterialVersion {
             target: self.target.clone(),
+            agent_id: self.target.conversation_id.as_str().to_owned(),
             generation: self.with_root_unit(|unit| unit.generation).unwrap_or(0),
         }
+    }
+
+    pub(in crate::application) fn read_root_materials_with_history(
+        &self,
+    ) -> Result<(MaterialSnapshot, Option<Arc<dyn ArtifactArchiveReader>>), ApplicationError> {
+        let state = self.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if let Some(work) = self.root_active_work()
+            && state.pending.is_none()
+            && state.fault.is_none()
+        {
+            return Err(SessionError::Busy { work }.into());
+        }
+        let version = self.version(&state);
+        let (history, context, history_store) = self
+            .with_root_unit_mut(|unit| {
+                if unit.engine.is_none() {
+                    return Err(ApplicationError::InstanceGone);
+                }
+                let history = unit.history_entries();
+                let history_store = unit.effective_history_store();
+                let context = unit.with_context(|context| {
+                    self.cloned_snapshot();
+                    context.clone()
+                })?;
+                Ok::<_, ApplicationError>((history, context, history_store))
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
+        Ok((
+            MaterialSnapshot {
+                version,
+                context,
+                history,
+            },
+            history_store,
+        ))
+    }
+
+    pub(in crate::application) fn edit_root_materials(
+        &self,
+        base: MaterialVersion,
+        blocks: Vec<ContextBlock>,
+    ) -> Result<MaterialVersion, ApplicationError> {
+        let mut state = self.lock();
+        if base.target != self.target {
+            return Err(ApplicationError::StaleInstance);
+        }
+        if base != self.version(&state) {
+            return Err(ApplicationError::StaleMaterial);
+        }
+        self.new_mutation(&state)?;
+        let mut candidate = self
+            .with_root_unit_mut(|unit| {
+                unit.with_context(|context| {
+                    self.cloned_snapshot();
+                    context.clone()
+                })
+            })
+            .ok_or(ApplicationError::InstanceGone)??;
+        let len = candidate.blocks().len();
+        candidate
+            .edit()
+            .replace(0..len, blocks)
+            .commit()
+            .map_err(|failure| SessionError::ContextEdit(failure.reason))?;
+        self.commit_root_materials(&mut state, candidate)
+    }
+
+    pub(in crate::application) fn commit_root_materials(
+        &self,
+        state: &mut State,
+        candidate: Context,
+    ) -> Result<MaterialVersion, ApplicationError> {
+        let next = self
+            .with_root_unit(|unit| unit.generation)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| ApplicationError::Faulted("material generation exhausted".into()))?;
+        let pending = if state.persistent {
+            self.cloned_snapshot();
+            let record = saving::build_record(self, state, candidate.clone())?;
+            Some(Arc::new(PreparedCommit::new(state.revision, record)?))
+        } else {
+            None
+        };
+        self.with_root_unit_mut(|unit| {
+            unit.with_context(|context| *context = candidate)?;
+            unit.generation = next;
+            Ok::<_, SessionError>(())
+        })
+        .ok_or(ApplicationError::InstanceGone)??;
+        if let Some(pending) = pending {
+            state.pending = Some(pending);
+            state.pending_attempted = false;
+            state.save_requested = true;
+            state.save = SaveStatus::Dirty {
+                base_revision: state.revision,
+                material_version: self.version(state),
+            };
+        }
+        self.notify();
+        Ok(self.version(state))
     }
     pub fn status(&self) -> SessionStatus {
         let state = self.lock();

@@ -311,3 +311,130 @@ fn mm02_managed_reference_validator_and_blob_integrity_checks() {
         "image/webp"
     );
 }
+
+#[test]
+fn shared_media_vault_isolates_per_agent_artifact_archives_and_dedups_managed_blobs() {
+    use crate::ports::{ArtifactArchiveReader, ContextStoreError};
+    use base64::Engine as _;
+    use causa::kernel::{BlockId, ContextBlock};
+    use std::collections::HashMap;
+    use std::ops::Range;
+    use std::sync::Arc;
+    use tars_kernel::history::{HistoryRecord, HistoryRecordEntry};
+
+    struct StubArchive {
+        artifacts: HashMap<String, Vec<u8>>,
+    }
+
+    impl ArtifactArchiveReader for StubArchive {
+        fn entries(&self) -> Vec<HistoryRecordEntry> {
+            Vec::new()
+        }
+        fn has_record(&self, _: &str) -> bool {
+            false
+        }
+        fn read_record(&self, id: &str) -> Result<HistoryRecord, ContextStoreError> {
+            Err(ContextStoreError::NotFound(id.to_owned()))
+        }
+        fn read_original_block(
+            &self,
+            id: &str,
+            _: BlockId,
+        ) -> Result<ContextBlock, ContextStoreError> {
+            Err(ContextStoreError::NotFound(id.to_owned()))
+        }
+        fn read_original_block_text(
+            &self,
+            id: &str,
+            _: BlockId,
+        ) -> Result<String, ContextStoreError> {
+            Err(ContextStoreError::NotFound(id.to_owned()))
+        }
+        fn verify_artifact_reference(&self, id: &str, _: BlockId) -> Result<(), ContextStoreError> {
+            Err(ContextStoreError::NotFound(id.to_owned()))
+        }
+        fn read_spilled_artifact(
+            &self,
+            id: &str,
+            _: Option<Range<u64>>,
+        ) -> Result<Vec<u8>, ContextStoreError> {
+            Err(ContextStoreError::NotFound(id.to_owned()))
+        }
+        fn read_artifact_bytes(
+            &self,
+            id: &str,
+            _: usize,
+        ) -> Result<Option<Vec<u8>>, ContextStoreError> {
+            Ok(self.artifacts.get(id).cloned())
+        }
+        fn verify_spilled_artifact(&self, id: &str) -> Result<(), ContextStoreError> {
+            if self.artifacts.contains_key(id) {
+                Ok(())
+            } else {
+                Err(ContextStoreError::NotFound(id.to_owned()))
+            }
+        }
+        fn read_count(&self) -> usize {
+            0
+        }
+        fn artifact_read_count(&self) -> usize {
+            0
+        }
+    }
+
+    let vault = MediaVault::new();
+    let shared_png = prepare_image_from_bytes(minimal_png(), Some("shared.png")).unwrap();
+    vault
+        .insert_batch(std::slice::from_ref(&shared_png))
+        .unwrap();
+    // Re-inserting the same content-addressed image from a second agent does not double-charge quota.
+    vault
+        .insert_batch(std::slice::from_ref(&shared_png))
+        .unwrap();
+    assert_eq!(vault.len(), 1);
+    assert_eq!(vault.total_bytes(), shared_png.size_bytes);
+
+    let root_id = uuid::Uuid::now_v7().to_string();
+    let child_id = uuid::Uuid::now_v7().to_string();
+    let root_archive: Arc<dyn ArtifactArchiveReader> = Arc::new(StubArchive {
+        artifacts: HashMap::from([(root_id.clone(), minimal_png())]),
+    });
+    let child_archive: Arc<dyn ArtifactArchiveReader> = Arc::new(StubArchive {
+        artifacts: HashMap::from([(child_id.clone(), minimal_jpeg())]),
+    });
+    vault.bind_history_store(root_archive.clone());
+
+    let root_ref = format!("artifact:{root_id}");
+    let child_ref = format!("artifact:{child_id}");
+
+    // Default resolve_inline sees root's bound archive only.
+    assert!(vault.resolve_inline(&root_ref, "image/png").is_some());
+    assert!(vault.resolve_inline(&child_ref, "image/jpeg").is_none());
+
+    // Explicit per-agent archive scopes artifact:<uuid> strictly to that agent while still serving shared media:sha256:*.
+    let (_, child_b64) = vault
+        .resolve_inline_with_archive(&child_ref, "image/jpeg", Some(child_archive.as_ref()))
+        .expect("child artifact resolves with child archive");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(&child_b64)
+            .unwrap(),
+        minimal_jpeg()
+    );
+    assert!(
+        vault
+            .resolve_inline_with_archive(&root_ref, "image/png", Some(child_archive.as_ref()))
+            .is_none(),
+        "child archive must not read root-only spilled artifact"
+    );
+    assert!(
+        vault
+            .resolve_inline_with_archive(
+                &shared_png.reference,
+                shared_png.media_type,
+                Some(child_archive.as_ref())
+            )
+            .is_some(),
+        "shared managed media remains accessible to child agent"
+    );
+}

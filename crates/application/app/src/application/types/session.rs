@@ -287,11 +287,15 @@ pub enum Lifecycle {
     Failed,
 }
 
-/// A material generation scoped to exactly one active instance.
+/// Material generation strictly bound to `(SessionTarget, agent_id, generation)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaterialVersion {
-    pub(in crate::application) target: SessionTarget,
-    pub(in crate::application) generation: u64,
+    /// Exact active session instance target.
+    pub target: SessionTarget,
+    /// Canonical agent identifier within that session (equals `session_id` for the entry agent).
+    pub agent_id: String,
+    /// Monotonic in-memory material generation for this agent.
+    pub generation: u64,
 }
 
 /// An owned, versioned material copy for controlled edits or explicit export.

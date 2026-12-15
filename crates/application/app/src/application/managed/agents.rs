@@ -3,13 +3,10 @@ use super::super::coordinator::CoordinatorError;
 use super::super::coordinator::{
     MessageAgentRequest, OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
-use super::super::repair::RepairMode;
+use super::super::repair::{RepairInspection, RepairMode, RepairPlan};
 use super::super::types::*;
 use super::ManagedSession;
-use crate::application::agent::{
-    AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection, AgentRepairPlan,
-    AgentSnapshot,
-};
+use crate::application::agent::AgentSnapshot;
 use causa::kernel::ContextBlock;
 use std::sync::Arc;
 use tars_execution::events::SessionEvent;
@@ -140,7 +137,7 @@ impl ManagedSession {
     pub fn read_agent_materials(
         &self,
         agent_id: &str,
-    ) -> Result<AgentMaterialSnapshot, CoordinatorError> {
+    ) -> Result<MaterialSnapshot, CoordinatorError> {
         self.coordinator()?.read_agent_materials(agent_id)
     }
 
@@ -149,7 +146,7 @@ impl ManagedSession {
     pub fn try_read_resident_agent_materials(
         &self,
         agent_id: &str,
-    ) -> Result<Option<AgentMaterialSnapshot>, CoordinatorError> {
+    ) -> Result<Option<MaterialSnapshot>, CoordinatorError> {
         self.coordinator()?
             .try_read_resident_agent_materials(agent_id)
     }
@@ -157,9 +154,9 @@ impl ManagedSession {
     /// Atomically replace an idle agent's Context blocks bound to `(SessionTarget, agent_id, generation)`.
     pub fn edit_agent_materials(
         &self,
-        base: AgentMaterialVersion,
+        base: MaterialVersion,
         blocks: Vec<ContextBlock>,
-    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+    ) -> Result<MaterialVersion, CoordinatorError> {
         self.coordinator()?.edit_agent_materials(base, blocks)
     }
 
@@ -168,7 +165,7 @@ impl ManagedSession {
         &self,
         agent_id: &str,
         work: Option<&WorkRef>,
-    ) -> Result<AgentRepairInspection, CoordinatorError> {
+    ) -> Result<RepairInspection, CoordinatorError> {
         self.coordinator()?.inspect_agent_repair(agent_id, work)
     }
 
@@ -177,15 +174,15 @@ impl ManagedSession {
         &self,
         agent_id: &str,
         mode: RepairMode,
-    ) -> Result<AgentRepairPlan, CoordinatorError> {
+    ) -> Result<RepairPlan, CoordinatorError> {
         self.coordinator()?.prepare_agent_repair(agent_id, mode)
     }
 
-    /// Apply a previously prepared [`AgentRepairPlan`] to its exact target agent and generation.
+    /// Apply a previously prepared [`RepairPlan`] to its exact target agent and generation.
     pub fn apply_agent_repair(
         &self,
-        plan: AgentRepairPlan,
-    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+        plan: RepairPlan,
+    ) -> Result<MaterialVersion, CoordinatorError> {
         self.coordinator()?.apply_agent_repair(plan)
     }
 }

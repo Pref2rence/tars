@@ -1,7 +1,7 @@
 use super::{CoordinatorError, SessionCoordinator};
 use crate::application::{
-    ApplicationError, PreparedCreate, RepairMode, SessionHost,
-    agent::{AgentMaterialVersion, AgentUnit},
+    ApplicationError, MaterialVersion, PreparedCreate, RepairMode, SessionHost,
+    agent::AgentUnit,
     tests::support::{definition, normal_fixture},
 };
 use causa::kernel::{
@@ -17,7 +17,7 @@ use tars_context::ports::{ContextStoreError, MediaBlobRepository};
 struct RacingRead {
     fail_once: AtomicBool,
     coordinator: Weak<SessionCoordinator>,
-    base: AgentMaterialVersion,
+    base: MaterialVersion,
 }
 
 impl MediaBlobRepository for RacingRead {
@@ -80,6 +80,7 @@ async fn race_child_media_read(repair: bool) {
         ),
     ])
     .unwrap();
+    let vault = session.media_vault();
     let unit = AgentUnit::new(
         &coord.session_id,
         descriptor,
@@ -91,8 +92,8 @@ async fn race_child_media_read(repair: bool) {
         vec![],
         0,
         None,
+        vault.clone(),
     );
-    let vault = unit.media_vault.clone();
     coord
         .state
         .lock()
@@ -376,6 +377,7 @@ async fn spilled_artifact_checks_never_hold_locks_across_repair_message_wakeup_a
         vec![],
         0,
         None,
+        session.media_vault(),
     );
     unit.history_store = Some(archive_dyn.clone());
     {

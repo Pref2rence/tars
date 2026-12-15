@@ -13,7 +13,7 @@ pub use types::{
 pub(crate) use inspect::PendingAdmissionCheck;
 #[cfg(test)]
 pub(crate) use inspect::admission_check_with_media;
-pub(super) use inspect::{diagnose_with_media, inspect_original_batch};
+pub(super) use inspect::{build_repair_inspection, diagnose_with_media, inspect_original_batch};
 #[cfg(test)]
 pub(super) use plan::definition_allows_builtin_tool;
 pub(super) use plan::{

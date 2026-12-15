@@ -639,7 +639,7 @@ async fn cold_reopen_isolates_corrupt_child_json_without_gc_or_empty_context_ove
         ));
         assert!(matches!(
             reopened.edit_agent_materials(
-                AgentMaterialVersion {
+                MaterialVersion {
                     target: reopened.target(),
                     agent_id: bad_id.clone(),
                     generation: 0,

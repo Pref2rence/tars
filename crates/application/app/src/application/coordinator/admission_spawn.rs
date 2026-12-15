@@ -466,6 +466,7 @@ impl SessionCoordinator {
             Vec::new(),
             0,
             store_root.as_deref(),
+            self.media_vault.clone(),
         );
         unit.mcp_scope = child_mcp_scope;
         unit.active_operation_id = Some(operation_id.clone());

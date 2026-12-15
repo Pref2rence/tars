@@ -1,11 +1,8 @@
 use super::state::*;
 use super::types::*;
-use crate::application::RepairMode;
-use crate::application::agent::{
-    AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection, AgentRepairPlan, AgentUnit,
-};
+use crate::application::agent::AgentUnit;
 use crate::application::entry::Entry;
-use crate::application::repair;
+use crate::application::repair::{self, RepairInspection, RepairMode, RepairPlan};
 use crate::application::types::*;
 use causa::kernel::{Context, ContextBlock};
 use std::sync::Arc;
@@ -16,7 +13,7 @@ impl SessionCoordinator {
     pub(crate) fn read_agent_materials(
         &self,
         agent_id: &str,
-    ) -> Result<AgentMaterialSnapshot, CoordinatorError> {
+    ) -> Result<MaterialSnapshot, CoordinatorError> {
         self.read_agent_materials_with_history(agent_id)
             .map(|(snapshot, _)| snapshot)
     }
@@ -24,7 +21,7 @@ impl SessionCoordinator {
     pub(crate) fn try_read_resident_agent_materials(
         &self,
         agent_id: &str,
-    ) -> Result<Option<AgentMaterialSnapshot>, CoordinatorError> {
+    ) -> Result<Option<MaterialSnapshot>, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
@@ -52,8 +49,8 @@ impl SessionCoordinator {
                 active_operation_id: active_op.clone(),
             });
         }
-        Ok(Some(AgentMaterialSnapshot {
-            version: AgentMaterialVersion {
+        Ok(Some(MaterialSnapshot {
+            version: MaterialVersion {
                 target: entry.target.clone(),
                 agent_id: agent_id.to_owned(),
                 generation: unit.generation,
@@ -68,7 +65,7 @@ impl SessionCoordinator {
         agent_id: &str,
     ) -> Result<
         (
-            AgentMaterialSnapshot,
+            MaterialSnapshot,
             Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
         ),
         CoordinatorError,
@@ -77,25 +74,7 @@ impl SessionCoordinator {
             return Err(ApplicationError::InstanceGone.into());
         };
         if agent_id == self.entry_agent_id {
-            let managed = crate::application::ManagedSession {
-                entry: entry.clone(),
-            };
-            let snap = managed.read_materials()?;
-            let history_store = entry
-                .with_root_unit(|unit| unit.effective_history_store())
-                .flatten();
-            return Ok((
-                AgentMaterialSnapshot {
-                    version: AgentMaterialVersion {
-                        target: snap.version.target,
-                        agent_id: agent_id.to_owned(),
-                        generation: snap.version.generation,
-                    },
-                    context: snap.context,
-                    history: snap.history,
-                },
-                history_store,
-            ));
+            return entry.read_root_materials_with_history().map_err(Into::into);
         }
 
         self.load_idle(agent_id)?;
@@ -116,8 +95,8 @@ impl SessionCoordinator {
         }
         let history_store = unit.effective_history_store();
         Ok((
-            AgentMaterialSnapshot {
-                version: AgentMaterialVersion {
+            MaterialSnapshot {
+                version: MaterialVersion {
                     target: entry.target.clone(),
                     agent_id: agent_id.to_owned(),
                     generation: unit.generation,
@@ -131,9 +110,9 @@ impl SessionCoordinator {
 
     pub(crate) fn edit_agent_materials(
         self: &Arc<Self>,
-        base: AgentMaterialVersion,
+        base: MaterialVersion,
         blocks: Vec<ContextBlock>,
-    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+    ) -> Result<MaterialVersion, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
@@ -141,19 +120,7 @@ impl SessionCoordinator {
             return Err(ApplicationError::StaleInstance.into());
         }
         if base.agent_id == self.entry_agent_id {
-            let managed = crate::application::ManagedSession { entry };
-            let next = managed.edit(
-                MaterialVersion {
-                    target: base.target,
-                    generation: base.generation,
-                },
-                blocks,
-            )?;
-            return Ok(AgentMaterialVersion {
-                target: next.target,
-                agent_id: base.agent_id,
-                generation: next.generation,
-            });
+            return entry.edit_root_materials(base, blocks).map_err(Into::into);
         }
 
         self.commit_child_materials(
@@ -177,22 +144,12 @@ impl SessionCoordinator {
         &self,
         agent_id: &str,
         work: Option<&WorkRef>,
-    ) -> Result<AgentRepairInspection, CoordinatorError> {
+    ) -> Result<RepairInspection, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
         if agent_id == self.entry_agent_id {
-            let managed = crate::application::ManagedSession { entry };
-            let inspection = managed.inspect_repair(work)?;
-            return Ok(AgentRepairInspection {
-                version: AgentMaterialVersion {
-                    target: inspection.version.target,
-                    agent_id: agent_id.to_owned(),
-                    generation: inspection.version.generation,
-                },
-                diagnosis: inspection.diagnosis,
-                original: inspection.original,
-            });
+            return entry.inspect_root_repair(work).map_err(Into::into);
         }
 
         self.load_idle(agent_id)?;
@@ -212,7 +169,7 @@ impl SessionCoordinator {
                     active_operation_id: active_op.clone(),
                 });
             }
-            let version = AgentMaterialVersion {
+            let version = MaterialVersion {
                 target: entry.target.clone(),
                 agent_id: agent_id.to_owned(),
                 generation: unit.generation,
@@ -238,35 +195,21 @@ impl SessionCoordinator {
             Some(&media_vault),
             &definition,
         );
-        Ok(AgentRepairInspection {
-            version,
-            diagnosis,
-            original,
-        })
+        Ok(repair::build_repair_inspection(
+            version, &context, diagnosis, original,
+        ))
     }
 
     pub(crate) fn prepare_agent_repair(
         &self,
         agent_id: &str,
         mode: RepairMode,
-    ) -> Result<AgentRepairPlan, CoordinatorError> {
+    ) -> Result<RepairPlan, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
         if agent_id == self.entry_agent_id {
-            let managed = crate::application::ManagedSession { entry };
-            let plan = managed.plan_repair(mode)?;
-            return Ok(AgentRepairPlan::new(
-                AgentMaterialVersion {
-                    target: plan.base().target.clone(),
-                    agent_id: agent_id.to_owned(),
-                    generation: plan.base().generation,
-                },
-                plan.claims_revision,
-                plan.mode,
-                plan.candidate,
-                plan.summary,
-            ));
+            return entry.plan_root_repair(mode).map_err(Into::into);
         }
 
         self.load_idle(agent_id)?;
@@ -302,7 +245,7 @@ impl SessionCoordinator {
                     active_operation_id: "saving_or_compacting".to_owned(),
                 });
             }
-            let base = AgentMaterialVersion {
+            let base = MaterialVersion {
                 target: entry.target.clone(),
                 agent_id: agent_id.to_owned(),
                 generation: unit.generation,
@@ -329,19 +272,20 @@ impl SessionCoordinator {
             uncommitted,
             &mode,
         )?;
-        Ok(AgentRepairPlan::new(
+        Ok(RepairPlan {
             base,
             claims_revision,
             mode,
-            built.candidate,
-            built.summary,
-        ))
+            candidate: built.candidate,
+            summary: built.summary,
+            clear_observations_on_apply: false,
+        })
     }
 
     pub(crate) fn apply_agent_repair(
         self: &Arc<Self>,
-        plan: AgentRepairPlan,
-    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+        plan: RepairPlan,
+    ) -> Result<MaterialVersion, CoordinatorError> {
         let Some(entry) = self.entry.upgrade() else {
             return Err(ApplicationError::InstanceGone.into());
         };
@@ -349,27 +293,10 @@ impl SessionCoordinator {
             return Err(ApplicationError::StaleInstance.into());
         }
         if plan.base.agent_id == self.entry_agent_id {
-            let repair_plan = crate::application::RepairPlan {
-                base: MaterialVersion {
-                    target: plan.base.target,
-                    generation: plan.base.generation,
-                },
-                claims_revision: plan.claims_revision,
-                mode: plan.mode,
-                candidate: plan.candidate,
-                summary: plan.summary,
-                clear_observations_on_apply: false,
-            };
-            let managed = crate::application::ManagedSession { entry };
-            let next = managed.apply_repair(&repair_plan)?;
-            return Ok(AgentMaterialVersion {
-                target: next.target,
-                agent_id: self.entry_agent_id.clone(),
-                generation: next.generation,
-            });
+            return entry.apply_root_repair(&plan).map_err(Into::into);
         }
 
-        let AgentRepairPlan {
+        let RepairPlan {
             base,
             claims_revision,
             mode,
@@ -406,10 +333,10 @@ impl SessionCoordinator {
     fn commit_child_materials(
         self: &Arc<Self>,
         entry: &Entry,
-        base: AgentMaterialVersion,
+        base: MaterialVersion,
         prepare: impl FnOnce(&AgentUnit) -> Result<Context, CoordinatorError>,
         revalidate: impl Fn(&AgentUnit) -> Result<(), CoordinatorError>,
-    ) -> Result<AgentMaterialVersion, CoordinatorError> {
+    ) -> Result<MaterialVersion, CoordinatorError> {
         self.load_idle(&base.agent_id)?;
         let (
             media_vault,
@@ -505,7 +432,7 @@ impl SessionCoordinator {
                 media_blobs,
             );
         }
-        Ok(AgentMaterialVersion {
+        Ok(MaterialVersion {
             target: entry.target.clone(),
             agent_id: base.agent_id,
             generation: next_gen,
@@ -516,7 +443,7 @@ impl SessionCoordinator {
 /// Look up an idle child agent under the coordinator lock and re-validate `base` against it.
 fn idle_child_unit<'a>(
     state: &'a mut CoordinatorState,
-    base: &AgentMaterialVersion,
+    base: &MaterialVersion,
 ) -> Result<&'a mut AgentUnit, CoordinatorError> {
     if let Some(err) = &state.save_blocked {
         return Err(ApplicationError::SaveBlocked(err.clone()).into());

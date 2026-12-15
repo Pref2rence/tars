@@ -120,6 +120,7 @@ pub(crate) fn build_protocol_gateways(
     definition: &SessionDefinition,
     credentials_path: Option<&std::path::Path>,
     media_vault: Option<Arc<tars_context::media::MediaVault>>,
+    artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
     usage_hub: &Arc<tars_execution::usage::UsageHub>,
     usage_tracker: &Arc<UsageTracker>,
     preview_reset_hook: &super::StreamRetryHook,
@@ -134,8 +135,10 @@ pub(crate) fn build_protocol_gateways(
             (gateway.clone(), gateway.clone())
         } else {
             let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
-                Arc::new(crate::assembly::MediaVaultResolver((*vault).clone()))
-                    as Arc<dyn MediaResolver>
+                Arc::new(crate::assembly::MediaVaultResolver::with_archive(
+                    (*vault).clone(),
+                    artifact_reader,
+                )) as Arc<dyn MediaResolver>
             });
             (
                 definition_gateway(definition, credentials_path, resolver)?,
@@ -145,8 +148,10 @@ pub(crate) fn build_protocol_gateways(
     #[cfg(not(test))]
     let (main_innermost_gateway, summary_innermost_gateway) = {
         let resolver: Option<Arc<dyn MediaResolver>> = media_vault.map(|vault| {
-            Arc::new(crate::assembly::MediaVaultResolver((*vault).clone()))
-                as Arc<dyn MediaResolver>
+            Arc::new(crate::assembly::MediaVaultResolver::with_archive(
+                (*vault).clone(),
+                artifact_reader,
+            )) as Arc<dyn MediaResolver>
         });
         (
             definition_gateway(definition, credentials_path, resolver)?,

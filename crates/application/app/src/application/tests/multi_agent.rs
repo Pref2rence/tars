@@ -1,7 +1,7 @@
 use super::support::*;
-use crate::application::agent::{AgentMaterialVersion, AgentRepairPlan};
 use crate::application::{
-    CoordinatorError, CoordinatorSettings, MessageAgentRequest, RepairMode, SpawnAgentRequest,
+    CoordinatorError, CoordinatorSettings, MaterialVersion, MessageAgentRequest, RepairMode,
+    RepairPlan, SpawnAgentRequest,
 };
 use causa::kernel::{
     BlockContent, BlockMeta, CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind,
@@ -1514,19 +1514,48 @@ async fn cross_agent_repair_and_edit_isolation() {
         ))
     ));
 
+    // Root and child units share the exact same per-Session MediaVault instance.
+    let coord = session.coordinator().unwrap();
+    assert!(Arc::ptr_eq(
+        &session.media_vault(),
+        &coord.agent_media_vault(&root_id).unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &session.media_vault(),
+        &coord.agent_media_vault(&b_out.agent_id).unwrap()
+    ));
+
     // Cross-instance version rejected.
-    let mut wrong_target_version = AgentMaterialVersion {
+    let mut wrong_target_version = MaterialVersion {
         target: a_snap.version.target.clone(),
         agent_id: b_out.agent_id.clone(),
         generation: b_v1.generation,
     };
     let inspection_b = session.inspect_agent_repair(&b_out.agent_id, None).unwrap();
     assert_eq!(inspection_b.diagnosis.unpaired_count, 1);
+    assert_eq!(inspection_b.unpaired_calls.len(), 1);
+    assert_eq!(inspection_b.unpaired_calls[0].tool_name, "read_file");
+    assert_eq!(
+        inspection_b.auto_repair,
+        crate::application::AutoRepairEligibility::Safe {
+            adopt_original: false
+        }
+    );
 
-    let plan_b: AgentRepairPlan = session
+    let plan_b: RepairPlan = session
         .prepare_agent_repair(&b_out.agent_id, RepairMode::RemoveUnpaired)
         .unwrap();
     assert_eq!(plan_b.base().agent_id, b_out.agent_id);
+
+    // Cross-agent MaterialVersion and RepairPlan passed to root entrypoints must fail closed.
+    assert!(matches!(
+        session.edit(b_v1.clone(), vec![]),
+        Err(ApplicationError::StaleMaterial)
+    ));
+    assert!(matches!(
+        session.apply_repair(&plan_b),
+        Err(ApplicationError::StaleMaterial)
+    ));
 
     // Mutate B first so plan_b becomes stale -> rejected!
     let mut b_blocks2 = session
@@ -1576,6 +1605,17 @@ async fn cross_agent_repair_and_edit_isolation() {
     let target = session.target();
     host.close(&target, ClosePolicy::Save).await.unwrap();
     let reopened = host.open(target.conversation_id().clone()).await.unwrap();
+    // Force idle child material load on reopened session and confirm MediaVault remains shared.
+    let _ = reopened.read_agent_materials(&b_out.agent_id).unwrap();
+    let reopened_coord = reopened.coordinator().unwrap();
+    assert!(Arc::ptr_eq(
+        &reopened.media_vault(),
+        &reopened_coord.agent_media_vault(&root_id).unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &reopened.media_vault(),
+        &reopened_coord.agent_media_vault(&b_out.agent_id).unwrap()
+    ));
     wrong_target_version.generation = repaired_ver.generation;
     assert!(matches!(
         reopened.edit_agent_materials(wrong_target_version, vec![]),

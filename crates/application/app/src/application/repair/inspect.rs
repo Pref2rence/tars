@@ -1,5 +1,6 @@
 use super::types::*;
-use crate::application::{ApplicationError, ManagedSession};
+use crate::application::entry::Entry;
+use crate::application::{ApplicationError, ManagedSession, MaterialVersion};
 use crate::assembly::SessionDefinitionRuntimeExt;
 use causa::kernel::{
     BlockContent, BlockId, CacheDirective, ContentPart, Context, ModelRef, Role, ToolCallPayload,
@@ -699,29 +700,43 @@ fn build_inspection_extras(
     (unpaired_calls, thinking_block_count, auto_repair)
 }
 
-impl ManagedSession {
-    /// Inspect idle materials and optionally a retained original batch without claiming it.
-    /// Performs local scans/rendering only; save-blocked materials remain inspectable.
-    pub fn inspect_repair(
+pub(in crate::application) fn build_repair_inspection(
+    version: MaterialVersion,
+    context: &Context,
+    diagnosis: RepairDiagnosis,
+    original: Option<OriginalBatchPreview>,
+) -> RepairInspection {
+    let (unpaired_calls, thinking_block_count, auto_repair) =
+        build_inspection_extras(context, &diagnosis, original.as_ref());
+    RepairInspection {
+        version,
+        diagnosis,
+        original,
+        unpaired_calls,
+        thinking_block_count,
+        auto_repair,
+    }
+}
+
+impl Entry {
+    pub(in crate::application) fn inspect_root_repair(
         &self,
         work: Option<&WorkRef>,
     ) -> Result<RepairInspection, ApplicationError> {
-        let state = self.entry.lock();
+        let state = self.lock();
         if state.lifecycle == crate::application::Lifecycle::Closed {
             return Err(ApplicationError::Closed);
         }
-        let version = self.entry.version(&state);
+        let version = self.version(&state);
         let definition = self
-            .entry
             .effective_definition(&state)
             .expect("published definition");
         let (context, history, artifacts, original) = self
-            .entry
             .with_root_unit_mut(|unit| {
                 let history = unit.history_entries();
                 let artifacts = unit.effective_history_store();
                 let context = unit.with_context(|context| {
-                    self.entry.cloned_snapshot();
+                    self.cloned_snapshot();
                     context.clone()
                 })?;
                 let engine = unit.engine.as_ref().ok_or(ApplicationError::InstanceGone)?;
@@ -736,19 +751,23 @@ impl ManagedSession {
             &context,
             &history,
             artifacts.as_deref(),
-            Some(&self.entry.media_vault),
+            Some(&self.media_vault),
             &definition,
         );
-        let (unpaired_calls, thinking_block_count, auto_repair) =
-            build_inspection_extras(&context, &diagnosis, original.as_ref());
-        Ok(RepairInspection {
-            version,
-            diagnosis,
-            original,
-            unpaired_calls,
-            thinking_block_count,
-            auto_repair,
-        })
+        Ok(build_repair_inspection(
+            version, &context, diagnosis, original,
+        ))
+    }
+}
+
+impl ManagedSession {
+    /// Inspect idle materials and optionally a retained original batch without claiming it.
+    /// Performs local scans/rendering only; save-blocked materials remain inspectable.
+    pub fn inspect_repair(
+        &self,
+        work: Option<&WorkRef>,
+    ) -> Result<RepairInspection, ApplicationError> {
+        self.entry.inspect_root_repair(work)
     }
 }
 

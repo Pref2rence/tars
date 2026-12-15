@@ -10,8 +10,5 @@ mod types;
 mod unit;
 
 pub(in crate::application) use assembly::{AgentAssemblyParams, assemble_agent};
-pub use types::{
-    AgentDescriptor, AgentMaterialSnapshot, AgentMaterialVersion, AgentRepairInspection,
-    AgentRepairPlan, AgentSnapshot,
-};
+pub use types::{AgentDescriptor, AgentSnapshot};
 pub(crate) use unit::AgentUnit;
