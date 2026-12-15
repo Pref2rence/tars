@@ -5,7 +5,7 @@ use crate::{
     transcript::{Rows, Transcript},
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 use std::sync::Arc;
 
 #[test]
@@ -345,4 +345,172 @@ fn wm11_tui_app_notice_displays_mcp_config_warnings() {
     .unwrap();
     let app = crate::app::App::new(options);
     assert!(app.notice.contains("git") && app.notice.contains("disabled"));
+}
+
+fn find_symbol(terminal: &Terminal<TestBackend>, symbol: &str) -> (u16, u16) {
+    let buf = terminal.backend().buffer();
+    // Bottom-up: the composer prompt is the lowest glyph even when a popup
+    // also renders one above it.
+    for y in (0..buf.area.height).rev() {
+        for x in 0..buf.area.width {
+            if buf[(x, y)].symbol() == symbol {
+                return (x, y);
+            }
+        }
+    }
+    panic!("symbol {symbol:?} not rendered");
+}
+
+fn find_text(terminal: &Terminal<TestBackend>, needle: &str) -> (u16, u16) {
+    let buf = terminal.backend().buffer();
+    for y in 0..buf.area.height {
+        let mut text = String::new();
+        let mut starts: Vec<(usize, u16)> = Vec::new();
+        for x in 0..buf.area.width {
+            starts.push((text.len(), x));
+            text.push_str(buf[(x, y)].symbol());
+        }
+        if let Some(idx) = text.find(needle) {
+            let x = starts
+                .iter()
+                .rev()
+                .find(|(byte, _)| *byte <= idx)
+                .map(|(_, x)| *x)
+                .unwrap();
+            return (x, y);
+        }
+    }
+    panic!("text {needle:?} not rendered");
+}
+
+fn draw_app(app: &crate::app::App) -> Terminal<TestBackend> {
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| render::draw(frame, app)).unwrap();
+    terminal
+}
+
+#[test]
+fn composer_terminal_cursor_tracks_cjk_insertion_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    app.event(key(KeyCode::Char('你')));
+    app.event(key(KeyCode::Char('好')));
+    let terminal = draw_app(&app);
+    let (prompt_x, prompt_y) = find_symbol(&terminal, "❯");
+    let editor_x = prompt_x + 2;
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(editor_x + 4, prompt_y)
+    );
+    let buf = terminal.backend().buffer();
+    assert!(
+        (editor_x..buf.area.width)
+            .all(|x| !buf[(x, prompt_y)].modifier.contains(Modifier::REVERSED)),
+        "the software caret must not be painted as well as the terminal cursor"
+    );
+
+    // Moving onto each wide character keeps the terminal cursor at its cell.
+    app.event(key(KeyCode::Left));
+    let terminal = draw_app(&app);
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(editor_x + 2, prompt_y)
+    );
+    app.event(key(KeyCode::Left));
+    let terminal = draw_app(&app);
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(editor_x, prompt_y)
+    );
+}
+
+#[test]
+fn composer_placeholder_anchors_terminal_cursor_at_input_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    let terminal = draw_app(&app);
+    let (prompt_x, prompt_y) = find_symbol(&terminal, "❯");
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(prompt_x + 2, prompt_y)
+    );
+}
+
+#[test]
+fn commands_query_anchors_terminal_cursor_after_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    app.panel = Some(crate::app::Panel::Commands {
+        query: "he".into(),
+        selected: 0,
+    });
+    let terminal = draw_app(&app);
+    let (prompt_x, prompt_y) = find_symbol(&terminal, "❯");
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(prompt_x + 2 + 3, prompt_y)
+    );
+}
+
+#[test]
+fn find_bar_anchors_terminal_cursor_after_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    app.find = Some(crate::app::state::FindState {
+        query: "你好".into(),
+        editing: true,
+        matches: Vec::new(),
+        current: 0,
+    });
+    let terminal = draw_app(&app);
+    let (find_x, find_y) = find_text(&terminal, "Find: ");
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(find_x + 6 + 4, find_y)
+    );
+}
+
+#[test]
+fn history_search_bar_anchors_terminal_cursor_after_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    app.history_search = Some(crate::app::state::HistorySearchState {
+        query: "你好".into(),
+        selected: 0,
+        current_workspace_only: false,
+        saved_draft: String::new(),
+        saved_cursor: (0, 0),
+    });
+    let terminal = draw_app(&app);
+    let (bar_x, bar_y) = find_text(&terminal, "History (");
+    let prefix_w = if app.active_or_cli_workspace().is_some() {
+        "History (workspace): ".len()
+    } else {
+        "History (all): ".len()
+    };
+    assert_eq!(
+        terminal.backend().cursor_position(),
+        ratatui::layout::Position::new(bar_x + prefix_w as u16 + 4, bar_y)
+    );
+}
+
+#[test]
+fn long_cjk_draft_wraps_inside_the_composer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.entries.push(Entry::new("draft".into(), "model".into()));
+    let draft = "一二三四五六七八九十甲乙丙丁戊己庚辛壬癸".repeat(3);
+    app.event(Event::Paste(draft));
+    let terminal = draw_app(&app);
+    let (prompt_x, prompt_y) = find_symbol(&terminal, "❯");
+    let cursor = terminal.backend().cursor_position();
+    assert!(cursor.y > prompt_y, "draft must wrap below the first row");
+    assert!(cursor.x > prompt_x);
+    let screen = app.entries[0].editor.screen_cursor();
+    assert!(screen.row > 0);
 }

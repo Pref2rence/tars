@@ -37,6 +37,7 @@ pub(super) fn render_history_search_bar(
         "all"
     };
     let prefix = format!("History ({scope}): ");
+    let prefix_w = prefix.width();
     let escaped_query = crate::text::display_single_line(&search.query);
     let matches = app.matching_history_items(search);
     let selected_idx = if matches.is_empty() {
@@ -60,7 +61,7 @@ pub(super) fn render_history_search_bar(
         format!("{preview_part}  · {controls}")
     };
     let max_q_w = width
-        .saturating_sub(prefix.width() + 1 + 2 + suffix.width().min(width / 2))
+        .saturating_sub(prefix_w + 1 + 2 + suffix.width().min(width / 2))
         .max(4);
     let shown_query = tail_slice_display_width(&escaped_query, max_q_w);
     let line1 = Line::from(truncate_spans_display_width(
@@ -72,7 +73,6 @@ pub(super) fn render_history_search_bar(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(shown_query.to_owned()),
-            Span::styled("▏", Style::default().fg(theme.accent)),
             Span::styled(format!("  {suffix}"), Style::default().fg(theme.muted)),
         ],
         width,
@@ -101,6 +101,7 @@ pub(super) fn render_history_search_bar(
     } else {
         frame.render_widget(Paragraph::new(line1), area);
     }
+    super::set_bar_cursor(frame, area, prefix_w + shown_query.width());
 }
 
 /// Footer estimate from `ManagedSession::context_usage`: a percentage of a

@@ -78,3 +78,26 @@ fn context_label_color_uses_warn_and_err_thresholds() {
         dark.err
     );
 }
+
+#[test]
+fn composer_scroll_top_matches_textarea_recurrence() {
+    use super::next_scroll_top;
+    assert_eq!(next_scroll_top(0, 0, 3), 0);
+    assert_eq!(next_scroll_top(0, 5, 3), 3);
+    assert_eq!(next_scroll_top(3, 5, 3), 3);
+    assert_eq!(next_scroll_top(3, 2, 3), 2);
+    assert_eq!(next_scroll_top(0, 4, 0), 4);
+}
+
+#[test]
+fn rendered_caret_lookup_strips_reverse_video() {
+    use super::take_rendered_caret;
+    use ratatui::{buffer::Buffer, layout::Rect, style::Modifier};
+    let area = Rect::new(2, 3, 10, 2);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 20, 10));
+    assert_eq!(take_rendered_caret(&mut buf, area), None);
+    buf[(5, 4)].modifier.insert(Modifier::REVERSED);
+    assert_eq!(take_rendered_caret(&mut buf, area), Some((5, 4)));
+    assert!(!buf[(5, 4)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(take_rendered_caret(&mut buf, area), None);
+}

@@ -18,7 +18,9 @@ pub(crate) use paste::PasteStore;
 
 pub(crate) fn editor() -> TextArea<'static> {
     let mut editor = TextArea::default();
-    editor.set_wrap_mode(WrapMode::Word);
+    // `Word` never breaks CJK runs (no spaces) or long words, so text grows
+    // past the composer box and the caret can leave the rendered area.
+    editor.set_wrap_mode(WrapMode::WordOrGlyph);
     editor.set_cursor_line_style(ratatui::style::Style::default());
     editor
 }

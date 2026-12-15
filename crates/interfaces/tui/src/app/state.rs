@@ -137,6 +137,9 @@ pub(crate) struct App {
     pub(crate) transcript_hits: std::cell::RefCell<Vec<Option<crate::transcript::RowHit>>>,
     /// Conversation row index rendered at `transcript_hit_rect.y`.
     pub(crate) transcript_viewport_start: std::cell::Cell<usize>,
+    /// Best-effort vertical scroll offset of the focused composer editor, kept
+    /// in sync from the rendered caret so IME anchoring stays correct.
+    pub(crate) composer_scroll_top: std::cell::Cell<u16>,
     /// Logical conversation row index for each visible screen row in `transcript_hit_rect` (`None` for non-transcript rows).
     pub(crate) transcript_row_indices: std::cell::RefCell<Vec<Option<usize>>>,
     /// Screen row range + target scroll row for a sticky pinned user prompt card.
@@ -291,6 +294,7 @@ impl App {
             transcript_hit_rect: std::cell::Cell::new(ratatui::layout::Rect::default()),
             transcript_hits: std::cell::RefCell::new(Vec::new()),
             transcript_viewport_start: std::cell::Cell::new(0),
+            composer_scroll_top: std::cell::Cell::new(0),
             transcript_row_indices: std::cell::RefCell::new(Vec::new()),
             sticky_prompt_target: std::cell::Cell::new(None),
             text_selection: None,

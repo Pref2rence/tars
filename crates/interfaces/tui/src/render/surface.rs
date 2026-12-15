@@ -8,6 +8,7 @@ use crate::text::tail_slice_display_width;
 use crate::transcript::RowHit;
 use ratatui::{
     Frame,
+    buffer::Buffer,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
@@ -30,6 +31,72 @@ use header::{
     build_activity_line, build_header_lines, is_empty_landing, shell_mode_color,
     sticky_user_prompt_lines, truncate_display_width,
 };
+
+/// Places the terminal cursor on the first row of `area` at display column
+/// `col`, clamped inside the area so a long query never pushes it off-screen.
+fn set_bar_cursor(frame: &mut Frame<'_>, area: Rect, col: usize) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let col = col.min(usize::from(area.width - 1)) as u16;
+    frame.set_cursor_position((area.x + col, area.y));
+}
+
+/// `ratatui-textarea` paints its caret as the only `REVERSED` cell in the
+/// editor area. Locate it, drop the reverse video so the terminal's own cursor
+/// is the only caret, and move the terminal cursor onto it. Terminals anchor
+/// IME preedit text and candidate windows at the terminal cursor, so leaving it
+/// wherever the last buffer diff ended up misplaced Chinese input.
+fn place_composer_cursor(
+    frame: &mut Frame<'_>,
+    app: &App,
+    editor: &ratatui_textarea::TextArea<'_>,
+    area: Rect,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let screen = editor.screen_cursor();
+    let row = u16::try_from(screen.row).unwrap_or(u16::MAX);
+    if let Some(pos) = take_rendered_caret(frame.buffer_mut(), area) {
+        let top = row.saturating_sub(pos.1.saturating_sub(area.y));
+        app.composer_scroll_top.set(top);
+        frame.set_cursor_position(pos);
+        return;
+    }
+    // The caret at the right edge is clipped out of the buffer; fall back to
+    // the editor's screen row plus our tracked scroll offset.
+    let top = next_scroll_top(app.composer_scroll_top.get(), row, area.height);
+    let row_on_screen = row.saturating_sub(top).min(area.height - 1);
+    let col = u16::try_from(screen.col)
+        .unwrap_or(u16::MAX)
+        .min(area.width - 1);
+    frame.set_cursor_position((area.x + col, area.y + row_on_screen));
+}
+
+fn take_rendered_caret(buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let cell = &mut buf[(x, y)];
+            if cell.modifier.contains(Modifier::REVERSED) {
+                cell.modifier.remove(Modifier::REVERSED);
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// Same recurrence as `ratatui-textarea`'s private `next_scroll_top`.
+fn next_scroll_top(prev_top: u16, cursor_row: u16, height: u16) -> u16 {
+    if height == 0 || cursor_row < prev_top {
+        cursor_row
+    } else if prev_top.saturating_add(height) <= cursor_row {
+        cursor_row + 1 - height
+    } else {
+        prev_top
+    }
+}
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
@@ -393,7 +460,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .saturating_sub(prefix_w + cursor_w + sep_w + suffix.width().min(width / 2))
             .max(4);
         let shown_query = tail_slice_display_width(&escaped_query, max_q_w);
-        let mut spans = vec![
+        let spans = vec![
             Span::styled(
                 "Find: ",
                 Style::default()
@@ -401,20 +468,17 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(shown_query.to_owned()),
+            Span::styled(format!("  {suffix}"), Style::default().fg(theme.muted)),
         ];
-        if find.editing {
-            spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
-        }
-        spans.push(Span::styled(
-            format!("  {suffix}"),
-            Style::default().fg(theme.muted),
-        ));
         frame.render_widget(
             Paragraph::new(Line::from(truncate_spans_display_width(
                 spans, width, &theme,
             ))),
             regions[4],
         );
+        if find.editing {
+            set_bar_cursor(frame, regions[4], prefix_w + shown_query.width());
+        }
     }
     if heights.history_bar > 0
         && let Some(search) = &app.history_search
@@ -504,17 +568,16 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             width: inner.width.saturating_sub(4),
             ..inner
         };
+        let composer_focused =
+            app.panel.is_none() && app.find.is_none() && app.history_search.is_none();
         if let Some(query) = commands_query {
             let escaped = crate::text::display_single_line(query);
             let full = format!("/{escaped}");
             let max_text_width = usize::from(editor_area.width.saturating_sub(1));
             let shown = tail_slice_display_width(&full, max_text_width);
-            let mut spans = vec![
-                Span::raw(shown.to_owned()),
-                Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)),
-            ];
+            let mut spans = vec![Span::raw(shown.to_owned())];
             if query.is_empty() {
-                let used = shown.width() + 1;
+                let used = shown.width();
                 let rem = usize::from(editor_area.width).saturating_sub(used);
                 if rem > 0 {
                     spans.push(Span::styled(
@@ -524,6 +587,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
                 }
             }
             frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
+            set_bar_cursor(frame, editor_area, shown.width());
         } else if !app.has_active_text_draft() && app.panel.is_none() {
             let placeholder = if app.shell_mode {
                 "Run local shell command… (! attach · Esc back)"
@@ -542,18 +606,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             } else {
                 "/new to start · /provider · /sessions"
             };
-            let mut spans = Vec::with_capacity(2);
-            if app.find.is_none() {
-                spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
-            }
-            spans.push(Span::styled(placeholder, Style::default().fg(theme.muted)));
+            let spans = vec![Span::styled(placeholder, Style::default().fg(theme.muted))];
             frame.render_widget(Paragraph::new(Line::from(spans)), editor_area);
+            if composer_focused {
+                set_bar_cursor(frame, editor_area, 0);
+            }
         } else if app.find.is_some() {
             let mut unfocused = app.active_editor().clone();
             unfocused.set_cursor_style(Style::default());
             frame.render_widget(&unfocused, editor_area);
         } else {
-            frame.render_widget(app.active_editor(), editor_area);
+            let editor = app.active_editor();
+            frame.render_widget(editor, editor_area);
+            if composer_focused {
+                place_composer_cursor(frame, app, editor, editor_area);
+            }
         }
     }
     footer(frame, app, regions[8], heights.queue_bar > 0, &theme);
