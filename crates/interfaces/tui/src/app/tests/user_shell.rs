@@ -49,7 +49,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
             "timed out waiting for pid file {}",
             path.display()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -80,7 +80,7 @@ async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
             "timed out waiting for heartbeat {} to grow beyond {initial}",
             heartbeat.display()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -95,19 +95,29 @@ async fn wait_until_dead(pid: i32, heartbeat: &std::path::Path) {
                 tokio::time::Instant::now() < deadline,
                 "timed out waiting for pid {pid} to exit"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
     #[cfg(target_os = "linux")]
     {
         let _ = pid;
-        let before = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let after = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(
-            after, before,
-            "background child continued writing heartbeat after cleanup ({before} -> {after})"
-        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut last = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        let mut quiet_ticks = 0usize;
+        while quiet_ticks < 9 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "background child continued writing heartbeat after cleanup (len={last})"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+            if now == last {
+                quiet_ticks += 1;
+            } else {
+                last = now;
+                quiet_ticks = 0;
+            }
+        }
     }
 }
 
@@ -432,7 +442,7 @@ async fn user_shell_esc_and_ctrl_c_cancel_process_group_with_grace_window() {
     type_str(
         &mut app,
         &format!(
-            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.01; done",
             pid1_path.display(),
             hb1_path.display()
         ),
@@ -463,7 +473,7 @@ async fn user_shell_esc_and_ctrl_c_cancel_process_group_with_grace_window() {
     type_str(
         &mut app,
         &format!(
-            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.01; done",
             pid2_path.display(),
             hb2_path.display()
         ),
@@ -502,7 +512,7 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
     let tool_pid_path = workspace.join("tool-bg.pid");
     let tool_hb_path = workspace.join("tool-bg.hb");
     let tool_cmd = format!(
-        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.01; done",
         tool_pid_path.display(),
         tool_hb_path.display()
     );
@@ -571,7 +581,7 @@ async fn ctrl_b_backgrounds_user_shell_and_run_command_with_bg_count_and_close_c
     type_str(
         &mut app,
         &format!(
-            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+            "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.01; done",
             user_pid_path.display(),
             user_hb_path.display()
         ),

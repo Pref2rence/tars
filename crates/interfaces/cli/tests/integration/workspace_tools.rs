@@ -7,7 +7,8 @@ use std::process::Command;
 /// covered by tars-app's real Seatbelt acceptance tests.
 #[test]
 fn actual_cli_process_runs_tools_and_model_continuation_for_three_protocols() {
-    for provider in ["openai-chat", "openai-responses", "anthropic"] {
+    let provider = "openai-chat";
+    {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();

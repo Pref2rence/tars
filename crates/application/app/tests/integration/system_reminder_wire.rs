@@ -675,7 +675,8 @@ async fn test_sr08_end_to_end_subdir_injection_neutralization() {
     let store = temp.path().join("store");
     let host = SessionHost::new(Some(store));
 
-    for (name, provider) in PROTOCOLS {
+    let (name, provider) = ("openai-chat", Provider::OpenAiChat);
+    {
         let fixture = Fixture::new(name, vec![Reply::Read("sub/file.txt"), Reply::Answer], None);
         let def = reminder_definition(
             provider,

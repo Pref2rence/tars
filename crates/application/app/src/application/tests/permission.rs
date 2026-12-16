@@ -436,13 +436,14 @@ async fn wm07_approval_wait_survives_call_timeout_and_aborts_on_cancel_or_deadli
         None,
     );
     let host = SessionHost::new(None);
+    host.set_test_timeouts(Some(Duration::from_millis(30)), None);
     let mut def = base_definition(&fixture.endpoint, root.path());
     def.tool_limits.call_timeout_secs = 1;
     let session = open_transient(&host, def).await;
     let mut rx = session.connect_approvals();
     let approval_task = tokio::spawn(async move {
         let req = rx.recv().await.expect("approval request");
-        tokio::time::sleep(Duration::from_millis(2100)).await;
+        tokio::time::sleep(Duration::from_millis(75)).await;
         req.reply.send(ApprovalDecision::Allow).unwrap();
     });
     let obs = finish(&session, &submit(&session, "delayed approval")).await;
@@ -463,11 +464,12 @@ async fn wm07_approval_wait_survives_call_timeout_and_aborts_on_cancel_or_deadli
     );
     let mut def2 = base_definition(&fixture2.endpoint, root2.path());
     def2.work_timeout_secs = Some(1);
+    host.set_test_timeouts(None, Some(Duration::from_millis(50)));
     let session2 = open_transient(&host, def2).await;
     let mut rx2 = session2.connect_approvals();
     let approval_task2 = tokio::spawn(async move {
         let _req = rx2.recv().await.expect("approval request");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        std::future::pending::<()>().await;
     });
     let work = submit(&session2, "deadline wait");
     let obs2 = session2.wait(&work, Duration::from_secs(5)).await.unwrap();
@@ -1678,7 +1680,7 @@ async fn tl07_t5_staging_clears_across_rejections_cancels_and_execution() {
                 let _req2 = rx.recv().await.expect("second approval");
             }
             notify.notify_one();
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            std::future::pending::<()>().await;
         });
 
         let work = submit(&session, "cancel during batch");

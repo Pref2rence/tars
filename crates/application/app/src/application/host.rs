@@ -52,6 +52,9 @@ pub(super) struct HostInner {
     #[cfg(test)]
     pub command_sandbox:
         Mutex<Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>>,
+    /// Test-only millisecond overrides for `(call_timeout, work_timeout)` to exercise timeout boundaries without multi-second sleeps.
+    #[cfg(test)]
+    pub test_timeouts: Mutex<(Option<std::time::Duration>, Option<std::time::Duration>)>,
 }
 #[cfg(test)]
 pub(super) type TestAgentGatewayFactory = dyn Fn(
@@ -258,6 +261,8 @@ impl SessionHost {
                 agent_gateway_override: Mutex::new(None),
                 #[cfg(test)]
                 command_sandbox: Mutex::new(None),
+                #[cfg(test)]
+                test_timeouts: Mutex::new((None, None)),
             }),
         })
     }
@@ -310,6 +315,16 @@ impl SessionHost {
             .command_sandbox
             .lock()
             .expect("test command sandbox") = sandbox;
+    }
+
+    /// Override `(call_timeout, work_timeout)` with sub-second durations during tests.
+    #[cfg(test)]
+    pub(crate) fn set_test_timeouts(
+        &self,
+        call_timeout: Option<std::time::Duration>,
+        work_timeout: Option<std::time::Duration>,
+    ) {
+        *self.inner.test_timeouts.lock().expect("test timeouts") = (call_timeout, work_timeout);
     }
 
     /// Join an existing opening or load a saved record without replaying old work.

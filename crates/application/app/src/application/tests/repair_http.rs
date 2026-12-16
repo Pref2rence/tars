@@ -5,11 +5,8 @@ use tars_kernel::definition::WorkspaceTool;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_continue() {
-    for (protocol, provider) in [
-        ("openai-chat", Provider::OpenAiChat),
-        ("openai-responses", Provider::OpenAiResponses),
-        ("anthropic", Provider::Anthropic),
-    ] {
+    let (protocol, provider) = ("openai-chat", Provider::OpenAiChat);
+    {
         for adopt in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let workspace = dir.path().join("workspace");

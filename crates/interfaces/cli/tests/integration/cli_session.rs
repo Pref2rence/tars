@@ -89,6 +89,9 @@ impl Fixture {
                     body.len()
                 );
                 let _ = socket.flush();
+                let _ = socket.shutdown(std::net::Shutdown::Write);
+                let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
+                let _ = socket.read(&mut [0; 1]);
                 drop(socket);
                 let _ = answered_tx.send(());
             }
@@ -566,10 +569,14 @@ fn second_sigint_abandons_a_blocked_save_and_exports_importable_recovery() {
     conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
     fixture.answer("blocked but returned answer");
     fixture.wait_answered();
-    // Allow the child to parse the completed HTTP response and enter the blocked
-    // SQLite commit before sending the first SIGINT, so SIGINT tests blocked-save
-    // handling rather than cancelling the in-flight model turn.
-    std::thread::sleep(Duration::from_millis(250));
+    // Wait for client TCP FIN (`wait_answered`), then briefly poll in 5ms increments so the
+    // child enters the blocked SQLite commit before the first SIGINT arrives.
+    for _ in 0..4 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     interrupt_until_prompt(&child, &stderr);
     assert!(
         child.try_wait().unwrap().is_none(),

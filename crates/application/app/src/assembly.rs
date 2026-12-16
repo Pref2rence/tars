@@ -19,8 +19,6 @@ pub(crate) use active_tasks::ActiveTasksAdapter;
 pub(crate) use agent_resources::AgentLifecycleSlots;
 pub(crate) use agent_resources::AssembledAgentResources;
 pub(crate) use compaction_support::{UsageHubLastCallClock, resolve_persisted_anchor};
-#[cfg(test)]
-pub(crate) use gateway::protocol_gateway;
 pub use gateway::{AssemblyError, CredentialUnavailableReason};
 pub(crate) use media_resolver::MediaVaultResolver;
 pub(crate) use model_slot::RuntimeModelSlot;

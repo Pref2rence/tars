@@ -247,7 +247,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
             "timed out waiting for pid file {}",
             path.display()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -284,7 +284,7 @@ async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
             "timed out waiting for background child heartbeat {} to grow beyond {initial}",
             heartbeat.display()
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -297,14 +297,24 @@ async fn wait_child_dead(desc: &str, pid: i32, heartbeat: &std::path::Path) {
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = (desc, pid);
-        let before = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let after = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(
-            after, before,
-            "{desc}: background child continued writing heartbeat after termination ({before} -> {after})"
-        );
+        let _ = pid;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut last = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+        let mut quiet_ticks = 0usize;
+        while quiet_ticks < 9 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{desc}: background child continued writing heartbeat after termination (len={last})"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
+            if now == last {
+                quiet_ticks += 1;
+            } else {
+                last = now;
+                quiet_ticks = 0;
+            }
+        }
     }
 }
 
@@ -316,7 +326,7 @@ async fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
             tokio::time::Instant::now() < deadline,
             "timed out waiting for condition: {desc}"
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -328,7 +338,7 @@ async fn run_command_background_does_not_starve_gate_reads_output_stops_and_noti
     let pid_path = root.join("bg.pid");
     let hb_path = root.join("bg.hb");
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo hello-bg-1; echo hello-bg-2 >&2; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; echo hello-bg-1; echo hello-bg-2 >&2; while :; do printf x >> '{}'; sleep 0.01; done",
         pid_path.display(),
         hb_path.display()
     );
@@ -509,7 +519,7 @@ async fn read_only_mode_rejects_background_run_command_while_read_and_stop_work(
     let pid_path = root.join("ro.pid");
     let hb_path = root.join("ro.hb");
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo ro-output; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; echo ro-output; while :; do printf x >> '{}'; sleep 0.01; done",
         pid_path.display(),
         hb_path.display()
     );
@@ -651,7 +661,7 @@ async fn ctrl_b_handoff_frees_gate_and_session_close_terminates_process_tree() {
     let pid_path = root.join("ctrlb.pid");
     let hb_path = root.join("ctrlb.hb");
     let fg_cmd = format!(
-        "echo $$ > '{}'; echo before-ctrl-b; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; echo before-ctrl-b; while :; do printf x >> '{}'; sleep 0.01; done",
         pid_path.display(),
         hb_path.display()
     );
@@ -750,7 +760,7 @@ async fn run_user_shell_works_without_run_command_tool_and_supports_cancel_and_c
     let cancel_clone = cancel.clone();
     let s_clone = session.clone();
     let cancel_cmd = format!(
-        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; while :; do printf x >> '{}'; sleep 0.01; done",
         cancel_pid_path.display(),
         cancel_hb_path.display()
     );
@@ -768,7 +778,7 @@ async fn run_user_shell_works_without_run_command_tool_and_supports_cancel_and_c
     let bg_hb_path = root.join("user-bg.hb");
     let s_clone = session.clone();
     let bg_cmd = format!(
-        "echo $$ > '{}'; echo user-bg-out; while :; do printf x >> '{}'; sleep 0.05; done",
+        "echo $$ > '{}'; echo user-bg-out; while :; do printf x >> '{}'; sleep 0.01; done",
         bg_pid_path.display(),
         bg_hb_path.display()
     );

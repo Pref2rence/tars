@@ -40,10 +40,12 @@ fn summary_body(provider: &str, text: &str) -> String {
     .to_string()
 }
 
+static NEXT_FIXTURE_ID: AtomicUsize = AtomicUsize::new(1);
+
 fn data(value: Value) -> String {
     format!("data: {value}\n\n")
 }
-fn body(provider: &str, reply: Reply, index: usize) -> String {
+fn body(provider: &str, reply: Reply, fid: usize, index: usize) -> String {
     let calls_list: Vec<(String, String)> = match reply {
         Reply::Read(path) => vec![(
             "read_file".to_string(),
@@ -58,7 +60,7 @@ fn body(provider: &str, reply: Reply, index: usize) -> String {
     };
     let text = "checked workspace";
     let is_tool = !calls_list.is_empty();
-    let id = format!("provider-call-{index}");
+    let id = format!("call-{fid}-{index}");
 
     let (tool_name, arguments) = calls_list
         .first()
@@ -73,7 +75,7 @@ fn body(provider: &str, reply: Reply, index: usize) -> String {
                     .iter()
                     .enumerate()
                     .map(|(call_idx, (name, args))| {
-                        let call_id = format!("provider-call-{index}-{call_idx}");
+                        let call_id = format!("call-{fid}-{index}-{call_idx}");
                         json!({
                             "index": call_idx,
                             "id": call_id,
@@ -171,6 +173,7 @@ pub struct Fixture {
 #[allow(dead_code)]
 impl Fixture {
     pub fn new(provider: &str, replies: Vec<Reply>, pause_at: Option<usize>) -> Self {
+        let fid = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let path = match provider {
@@ -218,17 +221,17 @@ impl Fixture {
                 socket.set_nonblocking(false).unwrap();
                 accepted_count.fetch_add(1, Ordering::SeqCst);
                 socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
                 let mut bytes = Vec::new();
                 let (start, length) = loop {
-                    let mut chunk = [0; 4096];
+                    let mut chunk = [0; 65_536];
                     let count = match socket.read(&mut chunk) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => n,
                     };
                     bytes.extend_from_slice(&chunk[..count]);
-                    assert!(bytes.len() <= 1024 * 1024, "fixture request bound");
+                    assert!(bytes.len() <= 16 * 1024 * 1024, "fixture request bound");
                     if let Some(end) = bytes.windows(4).position(|slice| slice == b"\r\n\r\n") {
                         let headers = std::str::from_utf8(&bytes[..end]).unwrap();
                         assert!(headers.starts_with(&format!("POST {path} HTTP/1.1")));
@@ -240,12 +243,12 @@ impl Fixture {
                                     .then(|| value.trim().parse::<usize>().unwrap())
                             })
                             .unwrap();
-                        assert!(length <= 1024 * 1024);
+                        assert!(length <= 16 * 1024 * 1024);
                         break (end + 4, length);
                     }
                 };
                 while bytes.len() < start + length {
-                    let mut chunk = [0; 4096];
+                    let mut chunk = [0; 65_536];
                     let count = match socket.read(&mut chunk) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => n,
@@ -287,7 +290,7 @@ impl Fixture {
                 };
                 let (content_type, body) = match resolved_reply {
                     Reply::Summary(text) => ("application/json", summary_body(&provider, text)),
-                    reply => ("text/event-stream", body(&provider, reply, index)),
+                    reply => ("text/event-stream", body(&provider, reply, fid, index)),
                 };
                 // Cancelled requests may close their socket. They still consume
                 // exactly this model step; they never substitute another response.
@@ -311,6 +314,12 @@ impl Fixture {
     }
     pub fn release(&self) {
         self.release.store(true, Ordering::SeqCst);
+    }
+    pub fn bodies(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+    pub fn request_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
     }
     pub async fn wait_for_requests(&self, count: usize) {
         tokio::time::timeout(Duration::from_secs(5), async {

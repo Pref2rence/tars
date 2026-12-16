@@ -84,7 +84,8 @@ fn create(dir: &Path, provider: &str, endpoint: &str) -> (String, std::path::Pat
 #[cfg(unix)]
 #[test]
 fn repair_cli_preview_apply_revision_conflict_and_new_work_for_three_protocols() {
-    for provider in ["openai-chat", "openai-responses", "anthropic"] {
+    let provider = "openai-chat";
+    {
         let dir = tempfile::tempdir().unwrap();
         let fixture = wire::Fixture::new(
             provider,

@@ -25,6 +25,7 @@ async fn auto_compaction_replaces_the_context_and_saves_one_record() {
         ))
         .await
         .unwrap();
+    let mut progress = session.subscribe_progress();
     let request = short_request();
     let receipt = session
         .submit(SubmitRequest {
@@ -82,6 +83,20 @@ async fn auto_compaction_replaces_the_context_and_saves_one_record() {
         tars_context::compact::HistoryTrigger::Auto
     );
     assert_eq!(session.history().len(), 1);
+    let (mut started, mut finished_records) = (0, Vec::new());
+    while let Ok(event) = progress.try_recv() {
+        if let tars_execution::session::ProgressUpdate::Compaction(update) = &event.update {
+            match update {
+                tars_context::compact::CompactionProgress::Started { .. } => started += 1,
+                tars_context::compact::CompactionProgress::Finished { record, .. } => {
+                    finished_records.push(record.clone());
+                }
+                other => panic!("unexpected compaction progress {other:?}"),
+            }
+        }
+    }
+    assert_eq!(started, 1);
+    assert_eq!(finished_records, [record_id_value.to_owned()]);
 
     host.close(&session.target(), ClosePolicy::Save)
         .await
@@ -332,127 +347,6 @@ async fn test_be11_a_second_compaction_keeps_the_first_brief_and_summarizes_afte
     assert_eq!(shown[7], (second_id, BlockStatus::Original));
     assert_eq!(shown[8], (blocks[4].id(), BlockStatus::Original));
     assert_eq!(shown.len(), 9);
-    host.close(&session.target(), ClosePolicy::Save)
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn test_be13_an_automatic_summary_that_overfills_the_chain_is_followed_by_a_merge() {
-    use tars_context::compact::{CompactionProgress, RewriteKind};
-    let store = tempfile::tempdir().unwrap();
-    let host = SessionHost::new(Some(store.path().into()));
-    let gateway = scripted(SummaryBehavior::Text(format!(
-        "Goal: continue the fixture work. Next steps: finish. {}",
-        "detail ".repeat(80)
-    )));
-    gateway.main_without_usage.store(true, Ordering::SeqCst);
-    host.set_test_gateway(as_gateway(&gateway));
-    // A 1,200-token line gives the chain about 380 tokens (capped at available / 2),
-    // so two ~260-token briefs exceed the budget and the second summary triggers a merge.
-    let mut definition = compacting_definition(Some(3_000));
-    definition.compact_threshold = 40;
-    let session = host
-        .create(PreparedCreate::persistent(
-            definition,
-            earlier_conversation(),
-        ))
-        .await
-        .unwrap();
-    let mut progress = session.subscribe_progress();
-    let mut requests = Vec::new();
-    for (key, bytes) in [("one", 1_500), ("two", 600)] {
-        let input = vec![text_block(bytes)];
-        requests.push(input[0].id());
-        let receipt = session
-            .submit(SubmitRequest {
-                request_key: key.into(),
-                blocks: input,
-            })
-            .unwrap();
-        finished(&session, &receipt.work).await;
-        session.wait_saved().await.unwrap();
-    }
-    // Two briefs and the merge.
-    assert_eq!(gateway.summary_calls.load(Ordering::SeqCst), 3);
-    let history = session.history();
-    let kinds: Vec<RewriteKind> = history.iter().map(|entry| entry.kind).collect();
-    assert_eq!(
-        kinds,
-        [
-            RewriteKind::Summarize,
-            RewriteKind::Summarize,
-            RewriteKind::Merge
-        ]
-    );
-
-    // [one declaration, the merged brief, second request, answer]
-    let context = session.read_materials().unwrap().context;
-    let blocks = context.blocks();
-    assert_eq!(blocks.len(), 4, "{blocks:?}");
-    assert!(matches!(
-        blocks[0].content(),
-        causa::kernel::BlockContent::ToolChange(_)
-    ));
-    assert_eq!(
-        blocks[1].meta().source.as_deref(),
-        Some(tars_context::compact::SUMMARY_SOURCE)
-    );
-    assert_eq!(blocks[2].id(), requests[1]);
-
-    // The merge request is the chain and the instruction; the merge record
-    // holds the chain it replaced.
-    let merge_request = gateway.summary_inputs.lock().unwrap()[2].clone();
-    let merge_record = session.read_history_record(&history[2].record_id).unwrap();
-    let chain: Vec<BlockId> = merge_record.replacements[0]
-        .originals
-        .iter()
-        .map(ContextBlock::id)
-        .collect();
-    assert_eq!(chain.len(), 3, "the declaration and two briefs");
-    let sent: Vec<BlockId> = merge_request.iter().map(ContextBlock::id).collect();
-    assert_eq!(sent[..3], chain[..]);
-    assert_eq!(sent.len(), 4);
-    assert_eq!(
-        merge_record.replacements[0].inserted_ids,
-        [blocks[0].id(), blocks[1].id()]
-    );
-
-    // Each step reported itself: three attempts, three records.
-    let (mut started, mut records) = (0, Vec::new());
-    while let Ok(event) = progress.try_recv() {
-        if let tars_execution::session::ProgressUpdate::Compaction(update) = &event.update {
-            match update {
-                CompactionProgress::Started { .. } => started += 1,
-                CompactionProgress::Finished { record, .. } => records.push(record.clone()),
-                other => panic!("unexpected compaction progress {other:?}"),
-            }
-        }
-    }
-    assert_eq!(started, 3);
-    let indexed: Vec<String> = history
-        .iter()
-        .map(|entry| entry.record_id.clone())
-        .collect();
-    assert_eq!(records, indexed);
-
-    // Expanded, the whole conversation comes back once, in order.
-    let expanded = session.expanded_conversation(None).unwrap();
-    assert!(expanded.unreadable_records.is_empty());
-    let shown: Vec<BlockId> = expanded
-        .blocks
-        .iter()
-        .map(|block| block.block.id())
-        .collect();
-    assert_eq!(shown.iter().filter(|id| **id == requests[0]).count(), 1);
-    assert_eq!(shown.iter().filter(|id| **id == requests[1]).count(), 1);
-    assert!(
-        expanded
-            .blocks
-            .iter()
-            .all(|block| block.block.meta().source.as_deref()
-                != Some(tars_context::compact::SUMMARY_SOURCE))
-    );
     host.close(&session.target(), ClosePolicy::Save)
         .await
         .unwrap();

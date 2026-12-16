@@ -73,6 +73,10 @@ pub(crate) fn assemble(
         command_sandbox,
         #[cfg(test)]
         search_sandbox,
+        #[cfg(test)]
+        test_call_timeout,
+        #[cfg(test)]
+        test_work_timeout,
     } = resources;
     let storage_for_history = storage.clone();
     definition.validate()?;
@@ -240,11 +244,21 @@ pub(crate) fn assemble(
     let call_timeout_secs = definition.tool_limits.call_timeout_secs;
     let has_extra_tools = !extra_tools.is_empty();
     let has_long_lived_builtin = has_extra_tools || ask_user_enabled;
+    let call_timeout_duration = {
+        #[cfg(test)]
+        {
+            test_call_timeout.unwrap_or_else(|| std::time::Duration::from_secs(call_timeout_secs))
+        }
+        #[cfg(not(test))]
+        {
+            std::time::Duration::from_secs(call_timeout_secs)
+        }
+    };
     let builtin_timeout = (!selected.is_empty()
         || has_persistent_compaction
         || skills_enabled
         || has_long_lived_builtin)
-        .then(|| std::time::Duration::from_secs(call_timeout_secs));
+        .then_some(call_timeout_duration);
     let builtin_timeout = match (
         builtin_timeout,
         has_long_lived_builtin.then(|| {
@@ -583,7 +597,15 @@ pub(crate) fn assemble(
                 ))
             }
         },
-        definition.session_config(),
+        {
+            #[cfg_attr(not(test), allow(unused_mut))]
+            let mut cfg = definition.session_config();
+            #[cfg(test)]
+            if let Some(work_timeout) = test_work_timeout {
+                cfg.work_timeout = Some(work_timeout);
+            }
+            cfg
+        },
     )
     .allow_builtin_repair()
     .with_lifecycle_hook(lifecycle_slots.clone())

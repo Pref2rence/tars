@@ -173,6 +173,8 @@ pub(in crate::application) fn assemble_agent(
         if let Some(host_gw) = host_gw {
             resources = resources.with_test_gateway(host_gw);
         }
+        let (call_timeout, work_timeout) = *host.test_timeouts.lock().expect("test timeouts");
+        resources = resources.with_test_timeouts(call_timeout, work_timeout);
     }
     #[cfg(not(test))]
     let _ = (

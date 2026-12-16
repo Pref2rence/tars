@@ -470,9 +470,9 @@ async fn an_unavailable_sandbox_enters_without_offering_the_download() {
 async fn a_slow_check_enters_with_the_timeout_reason_instead_of_hanging() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new(sandbox_ready(), managed_unavailable(dir.path()));
-    fake.slow_checks(Duration::from_millis(300));
+    fake.slow_checks(Duration::from_millis(50));
     let mut app = test_app(dir.path(), &fake);
-    app.set_startup_timeout(Duration::from_millis(20));
+    app.set_startup_timeout(Duration::from_millis(12));
     app.begin_startup();
     until(&mut app, |app| app.startup.is_none()).await;
     assert_eq!(
@@ -482,12 +482,7 @@ async fn a_slow_check_enters_with_the_timeout_reason_instead_of_hanging() {
     assert!(app.external_tools.is_none());
     assert!(screen(&app).contains("search unavailable"));
     // A late check result must not reopen a settled startup.
-    tokio::time::sleep(Duration::from_millis(350)).await;
-    while let Some(joined) = app.jobs.try_join_next() {
-        if let Ok(message) = joined {
-            app.complete(message);
-        }
-    }
+    until(&mut app, |app| app.jobs.is_empty()).await;
     assert!(app.startup.is_none());
     assert_eq!(
         app.search_reason.as_deref(),

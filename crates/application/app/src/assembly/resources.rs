@@ -85,6 +85,10 @@ pub(crate) struct SessionResources {
     #[cfg(test)]
     pub(crate) search_sandbox:
         Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>,
+    #[cfg(test)]
+    pub(crate) test_call_timeout: Option<std::time::Duration>,
+    #[cfg(test)]
+    pub(crate) test_work_timeout: Option<std::time::Duration>,
 }
 
 impl SessionResources {
@@ -126,6 +130,10 @@ impl SessionResources {
             command_sandbox: None,
             #[cfg(test)]
             search_sandbox: None,
+            #[cfg(test)]
+            test_call_timeout: None,
+            #[cfg(test)]
+            test_work_timeout: None,
         }
     }
 
@@ -364,6 +372,17 @@ impl SessionResources {
         sandbox: Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>,
     ) -> Self {
         self.search_sandbox = Some(sandbox);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_timeouts(
+        mut self,
+        call_timeout: Option<std::time::Duration>,
+        work_timeout: Option<std::time::Duration>,
+    ) -> Self {
+        self.test_call_timeout = call_timeout;
+        self.test_work_timeout = work_timeout;
         self
     }
 }

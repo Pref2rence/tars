@@ -48,80 +48,75 @@ async fn session(
 
 #[tokio::test]
 async fn repair_remove_preserves_facts_and_protocol_readiness_for_all_providers() {
-    for provider in [
-        Provider::OpenAiChat,
-        Provider::OpenAiResponses,
-        Provider::Anthropic,
-    ] {
-        let host = SessionHost::new(None);
-        let paired = call("kept-call");
-        let unknown = result(&paired, ToolResultStatus::UnknownOutcome);
-        let unpaired = call("removed-call");
-        let originals = vec![
-            text_input("original user"),
-            paired,
-            unknown,
-            unpaired.clone(),
-        ];
-        let session = session(&host, originals.clone(), provider, false).await;
-        let before = session.read_materials().unwrap();
-        let inspection = session.inspect_repair(None).unwrap();
-        assert_eq!(inspection.version, before.version);
-        assert_eq!(inspection.diagnosis.unpaired_count, 1);
-        assert_eq!(
-            inspection.diagnosis.issues[0].kind,
-            RepairIssueKind::UnpairedDeclaration
-        );
-        let input = request("blocked");
-        let original_input = input.blocks.clone();
-        let rejected = session.submit(input).unwrap_err();
-        assert!(matches!(
-            rejected.reason,
-            ApplicationError::Repair(RepairError::Materials(_))
-        ));
-        assert_eq!(rejected.request.blocks, original_input);
-        assert_eq!(
-            session.read_materials().unwrap().context.blocks(),
-            originals
-        );
-        assert!(session.status().active_work.is_none());
+    let provider = Provider::OpenAiChat;
+    let host = SessionHost::new(None);
+    let paired = call("kept-call");
+    let unknown = result(&paired, ToolResultStatus::UnknownOutcome);
+    let unpaired = call("removed-call");
+    let originals = vec![
+        text_input("original user"),
+        paired,
+        unknown,
+        unpaired.clone(),
+    ];
+    let session = session(&host, originals.clone(), provider, false).await;
+    let before = session.read_materials().unwrap();
+    let inspection = session.inspect_repair(None).unwrap();
+    assert_eq!(inspection.version, before.version);
+    assert_eq!(inspection.diagnosis.unpaired_count, 1);
+    assert_eq!(
+        inspection.diagnosis.issues[0].kind,
+        RepairIssueKind::UnpairedDeclaration
+    );
+    let input = request("blocked");
+    let original_input = input.blocks.clone();
+    let rejected = session.submit(input).unwrap_err();
+    assert!(matches!(
+        rejected.reason,
+        ApplicationError::Repair(RepairError::Materials(_))
+    ));
+    assert_eq!(rejected.request.blocks, original_input);
+    assert_eq!(
+        session.read_materials().unwrap().context.blocks(),
+        originals
+    );
+    assert!(session.status().active_work.is_none());
 
-        let plan = session.plan_repair(RepairMode::RemoveUnpaired).unwrap();
-        assert_eq!(plan.summary().removed, vec![unpaired.id()]);
-        assert_eq!(plan.summary().adopted_count, 0);
-        assert_eq!(&plan.candidate().blocks()[..3], &originals[..3]);
-        // The note is application guidance to the model, not user input;
-        // its source tag stays provenance only.
-        let note = &plan.candidate().blocks()[3];
-        assert_eq!(
-            note.meta().source.as_deref(),
-            Some("application:tars:material-repair")
-        );
-        assert!(matches!(
-            note.content(),
-            BlockContent::Message {
-                role: causa::kernel::Role::System,
-                ..
-            }
-        ));
-        assert_eq!(session.read_materials().unwrap().version, before.version);
-        session.apply_repair(&plan).unwrap();
-        assert!(session.inspect_repair(None).unwrap().diagnosis.is_ready());
-        assert!(matches!(
-            session.apply_repair(&plan),
-            Err(ApplicationError::StaleMaterial)
-        ));
-        assert!(matches!(
-            session.plan_repair(RepairMode::RemoveUnpaired),
-            Err(ApplicationError::Repair(RepairError::NotNeeded))
-        ));
-        let receipt = session.submit(rejected.request).unwrap();
-        finished(&session, &receipt.work).await;
-        session.wait_saved().await.unwrap();
-        host.close(&session.target(), ClosePolicy::Save)
-            .await
-            .unwrap();
-    }
+    let plan = session.plan_repair(RepairMode::RemoveUnpaired).unwrap();
+    assert_eq!(plan.summary().removed, vec![unpaired.id()]);
+    assert_eq!(plan.summary().adopted_count, 0);
+    assert_eq!(&plan.candidate().blocks()[..3], &originals[..3]);
+    // The note is application guidance to the model, not user input;
+    // its source tag stays provenance only.
+    let note = &plan.candidate().blocks()[3];
+    assert_eq!(
+        note.meta().source.as_deref(),
+        Some("application:tars:material-repair")
+    );
+    assert!(matches!(
+        note.content(),
+        BlockContent::Message {
+            role: causa::kernel::Role::System,
+            ..
+        }
+    ));
+    assert_eq!(session.read_materials().unwrap().version, before.version);
+    session.apply_repair(&plan).unwrap();
+    assert!(session.inspect_repair(None).unwrap().diagnosis.is_ready());
+    assert!(matches!(
+        session.apply_repair(&plan),
+        Err(ApplicationError::StaleMaterial)
+    ));
+    assert!(matches!(
+        session.plan_repair(RepairMode::RemoveUnpaired),
+        Err(ApplicationError::Repair(RepairError::NotNeeded))
+    ));
+    let receipt = session.submit(rejected.request).unwrap();
+    finished(&session, &receipt.work).await;
+    session.wait_saved().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

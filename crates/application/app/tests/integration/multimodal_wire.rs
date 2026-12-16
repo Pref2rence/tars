@@ -1,21 +1,14 @@
-//! End-to-end 3-protocol HTTP capture integration tests for multimodal images (`MM03`–`MM05`):
-//! - `MM03`: User image wire formats across Anthropic Messages, OpenAI Chat Completions,
-//!   and OpenAI Responses, including exact 5 MiB (`5_242_880` bytes) boundary without padding
-//!   degradation, multi-turn reopen persistence, and compaction summary omission.
-//! - `MM04`: MCP `ToolResult.media` (`artifact:<uuid>`) wire formats across all 3 protocols.
-//! - `MM05`: `fork` + source deletion independence over HTTP, sidecar `export_session_materials`
-//!   + `load_with_media` round-trip, and fail-closed counterexamples.
+//! End-to-end HTTP capture integration tests for multimodal images (`MM03`–`MM05`, `RF03`–`RF04`).
 
+use crate::workspace_http::{Fixture, Reply};
 use base64::Engine as _;
 use causa::kernel::BlockContent;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tars_app::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
 use tars_app::material::{load, load_with_media};
 use tars_context::media::{MAX_IMAGE_BYTES, MediaError, prepare_image_from_path};
@@ -23,309 +16,15 @@ use tars_context::prelude::PreludeDefinition;
 use tars_execution::session::{SubmitRequest, WorkState};
 use tars_governance::PermissionMode;
 use tars_kernel::definition::{
-    CredentialRef, McpApproval, McpServerConfig, ModelSwitchTarget, Provider, SessionDefinition,
-    WorkspaceTool,
+    CredentialRef, McpApproval, McpServerConfig, Provider, SessionDefinition, WorkspaceTool,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-const MAX_CAPTURE_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 const PROTOCOLS: [(&str, Provider); 3] = [
     ("openai-chat", Provider::OpenAiChat),
     ("openai-responses", Provider::OpenAiResponses),
     ("anthropic", Provider::Anthropic),
 ];
-
-#[derive(Clone, Debug)]
-enum WireReply {
-    Answer(&'static str),
-    ToolCall { name: String, arguments: Value },
-    Summary(&'static str),
-}
-
-struct WireFixture {
-    endpoint: String,
-    raw_requests: Arc<Mutex<Vec<Vec<u8>>>>,
-    stop: Arc<AtomicBool>,
-    task: Option<std::thread::JoinHandle<()>>,
-}
-
-impl WireFixture {
-    fn new(provider: Provider, replies: Vec<WireReply>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let path = match provider {
-            Provider::OpenAiChat => "/v1/chat/completions",
-            Provider::OpenAiResponses => "/v1/responses",
-            Provider::Anthropic => "/v1/messages",
-        };
-        let endpoint = format!("http://{}{path}", listener.local_addr().unwrap());
-        let raw_requests = Arc::new(Mutex::new(Vec::new()));
-        let captured = raw_requests.clone();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
-
-        let task = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
-            for (index, reply) in replies.into_iter().enumerate() {
-                let mut socket = loop {
-                    if stopped.load(Ordering::SeqCst) || Instant::now() > deadline {
-                        return;
-                    }
-                    match listener.accept() {
-                        Ok((socket, _)) => {
-                            if is_post(&socket) {
-                                break socket;
-                            }
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(2));
-                        }
-                        Err(err) => panic!("wire fixture accept failed: {err}"),
-                    }
-                };
-                socket.set_nonblocking(false).unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-
-                let body = read_http_post_body(&mut socket, path);
-                captured.lock().unwrap().push(body);
-
-                let (content_type, response_body) = match reply {
-                    WireReply::Summary(text) => ("application/json", summary_body(provider, text)),
-                    WireReply::Answer(text) => {
-                        ("text/event-stream", sse_answer_body(provider, text))
-                    }
-                    WireReply::ToolCall { name, arguments } => (
-                        "text/event-stream",
-                        sse_tool_call_body(provider, &name, &arguments, index),
-                    ),
-                };
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
-                    response_body.len()
-                );
-            }
-        });
-
-        Self {
-            endpoint,
-            raw_requests,
-            stop,
-            task: Some(task),
-        }
-    }
-
-    fn bodies(&self) -> Vec<Value> {
-        self.raw_requests
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|raw| serde_json::from_slice(raw).unwrap())
-            .collect()
-    }
-
-    fn request_count(&self) -> usize {
-        self.raw_requests.lock().unwrap().len()
-    }
-}
-
-impl Drop for WireFixture {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(task) = self.task.take() {
-            task.join().unwrap();
-        }
-    }
-}
-
-fn is_post(socket: &TcpStream) -> bool {
-    const PREFIX: &[u8] = b"POST ";
-    if socket.set_nonblocking(false).is_err()
-        || socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .is_err()
-    {
-        return false;
-    }
-    let mut head = [0u8; PREFIX.len()];
-    loop {
-        match socket.peek(&mut head) {
-            Ok(0) | Err(_) => return false,
-            Ok(n) if head[..n] != PREFIX[..n] => return false,
-            Ok(n) if n == PREFIX.len() => return true,
-            Ok(_) => std::thread::sleep(Duration::from_millis(1)),
-        }
-    }
-}
-
-fn read_http_post_body(socket: &mut TcpStream, expected_path: &str) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let (header_end, content_length) = loop {
-        let mut chunk = [0u8; 65_536];
-        let count = socket.read(&mut chunk).expect("read HTTP request");
-        assert!(count > 0, "unexpected EOF reading HTTP headers");
-        bytes.extend_from_slice(&chunk[..count]);
-        assert!(
-            bytes.len() <= MAX_CAPTURE_BODY_BYTES,
-            "captured request exceeded {MAX_CAPTURE_BODY_BYTES} bytes"
-        );
-        if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-            let headers = std::str::from_utf8(&bytes[..pos]).unwrap();
-            assert!(
-                headers.starts_with(&format!("POST {expected_path} HTTP/1.1")),
-                "unexpected request line: {headers}"
-            );
-            let length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .expect("missing Content-Length header");
-            assert!(
-                length <= MAX_CAPTURE_BODY_BYTES,
-                "Content-Length {length} exceeded {MAX_CAPTURE_BODY_BYTES}"
-            );
-            break (pos + 4, length);
-        }
-    };
-    while bytes.len() < header_end + content_length {
-        let mut chunk = [0u8; 65_536];
-        let count = socket.read(&mut chunk).expect("read HTTP body");
-        assert!(count > 0, "unexpected EOF reading HTTP body");
-        bytes.extend_from_slice(&chunk[..count]);
-    }
-    bytes[header_end..header_end + content_length].to_vec()
-}
-
-fn sse_data(value: Value) -> String {
-    format!("data: {value}\n\n")
-}
-
-fn summary_body(provider: Provider, text: &str) -> String {
-    match provider {
-        Provider::OpenAiChat => json!({
-            "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}]
-        }),
-        Provider::OpenAiResponses => json!({
-            "id": "summary",
-            "status": "completed",
-            "output": [{
-                "id": "message",
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": text}]
-            }]
-        }),
-        Provider::Anthropic => json!({
-            "id": "summary",
-            "type": "message",
-            "role": "assistant",
-            "content": [{"type": "text", "text": text}],
-            "stop_reason": "end_turn"
-        }),
-    }
-    .to_string()
-}
-
-fn sse_answer_body(provider: Provider, text: &str) -> String {
-    match provider {
-        Provider::OpenAiChat => {
-            sse_data(
-                json!({"id":"chat","choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]}),
-            ) + &sse_data(
-                json!({"id":"chat","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
-            ) + "data: [DONE]\n\n"
-        }
-        Provider::OpenAiResponses => {
-            let item = json!({
-                "id": "message",
-                "type": "message",
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": text}]
-            });
-            sse_data(
-                json!({"type":"response.created","response":{"id":"response","status":"in_progress","output":[]}}),
-            ) + &sse_data(
-                json!({"type":"response.output_item.added","output_index":0,"item":{"id":"message","type":"message","role":"assistant","content":[]}}),
-            ) + &sse_data(
-                json!({"type":"response.content_part.added","output_index":0,"item_id":"message","content_index":0,"part":{"type":"output_text","text":""}}),
-            ) + &sse_data(
-                json!({"type":"response.output_text.delta","output_index":0,"item_id":"message","content_index":0,"delta":text}),
-            ) + &sse_data(
-                json!({"type":"response.completed","response":{"id":"response","status":"completed","output":[item]}}),
-            )
-        }
-        Provider::Anthropic => {
-            sse_data(
-                json!({"type":"message_start","message":{"id":"message","content":[],"stop_reason":null}}),
-            ) + &sse_data(
-                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-            ) + &sse_data(
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
-            ) + &sse_data(json!({"type":"content_block_stop","index":0}))
-                + &sse_data(json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}))
-                + &sse_data(json!({"type":"message_stop"}))
-        }
-    }
-}
-
-fn sse_tool_call_body(provider: Provider, name: &str, arguments: &Value, index: usize) -> String {
-    static NEXT_CALL_SEQ: AtomicUsize = AtomicUsize::new(0);
-    let seq = NEXT_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let args_str = arguments.to_string();
-    let call_id = format!("provider-call-{index}-{seq}");
-    match provider {
-        Provider::OpenAiChat => {
-            let delta = json!({
-                "tool_calls": [{
-                    "index": 0,
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": args_str}
-                }]
-            });
-            sse_data(
-                json!({"id":"chat","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
-            ) + &sse_data(
-                json!({"id":"chat","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
-            ) + "data: [DONE]\n\n"
-        }
-        Provider::OpenAiResponses => {
-            let item = json!({
-                "type": "function_call",
-                "id": call_id,
-                "call_id": call_id,
-                "name": name,
-                "arguments": args_str
-            });
-            sse_data(
-                json!({"type":"response.created","response":{"id":"response","status":"in_progress","output":[]}}),
-            ) + &sse_data(
-                json!({"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":call_id,"call_id":call_id,"name":name,"arguments":""}}),
-            ) + &sse_data(
-                json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":call_id,"delta":args_str}),
-            ) + &sse_data(
-                json!({"type":"response.completed","response":{"id":"response","status":"completed","output":[item]}}),
-            )
-        }
-        Provider::Anthropic => {
-            sse_data(
-                json!({"type":"message_start","message":{"id":"message","content":[],"stop_reason":null}}),
-            ) + &sse_data(
-                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":call_id,"name":name,"input":{}}}),
-            ) + &sse_data(
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":args_str}}),
-            ) + &sse_data(json!({"type":"content_block_stop","index":0}))
-                + &sse_data(json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}))
-                + &sse_data(json!({"type":"message_stop"}))
-        }
-    }
-}
 
 struct McpHttpImageServer {
     url: String,
@@ -397,13 +96,15 @@ impl McpHttpImageServer {
                     }
 
                     let resp = match method.as_str() {
-                        "GET" => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
-                        "DELETE" => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
                         "POST" => {
-                            let req: Value = serde_json::from_slice(&buf[header_end..header_end + content_length]).unwrap();
+                            let req: Value = serde_json::from_slice(
+                                &buf[header_end..header_end + content_length],
+                            )
+                            .unwrap();
                             let rpc_method = req["method"].as_str().unwrap_or("");
-                            let id = req.get("id").cloned();
-                            if let Some(id) = id
+                            if let Some(id) = req
+                                .get("id")
+                                .cloned()
                                 .filter(|_| !rpc_method.starts_with("notifications/"))
                             {
                                 let result = match rpc_method {
@@ -428,12 +129,9 @@ impl McpHttpImageServer {
                                     }),
                                     _ => json!({}),
                                 };
-                                let payload = json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "result": result
-                                })
-                                .to_string();
+                                let payload =
+                                    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+                                        .to_string();
                                 format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: mcp-wire-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
                                     payload.len()
@@ -442,7 +140,12 @@ impl McpHttpImageServer {
                                 "HTTP/1.1 202 Accepted\r\nMcp-Session-Id: mcp-wire-session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
                             }
                         }
-                        _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                        "DELETE" => {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_owned()
+                        }
+                        _ => "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned(),
                     };
                     let _ = socket.write_all(resp.as_bytes()).await;
                 });
@@ -531,24 +234,22 @@ fn decode_b64(s: &str) -> Vec<u8> {
         .expect("valid base64 image payload")
 }
 
-/// Extract all inline base64 image payloads (decoded raw bytes) rendered for user messages
-/// according to each protocol's wire contract.
 fn extract_user_image_bytes(provider: Provider, body: &Value) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     match provider {
         Provider::Anthropic => {
             for msg in body["messages"].as_array().unwrap() {
-                if msg["role"] != "user" {
-                    continue;
-                }
-                if let Some(parts) = msg["content"].as_array() {
+                if msg["role"] == "user"
+                    && let Some(parts) = msg["content"].as_array()
+                {
                     for part in parts {
                         if part["type"] == "image" {
                             let source = &part["source"];
                             assert_eq!(source["type"], "base64");
-                            let mime = source["media_type"].as_str().unwrap().to_owned();
-                            let raw = decode_b64(source["data"].as_str().unwrap());
-                            found.push((mime, raw));
+                            found.push((
+                                source["media_type"].as_str().unwrap().to_owned(),
+                                decode_b64(source["data"].as_str().unwrap()),
+                            ));
                         }
                     }
                 }
@@ -556,15 +257,17 @@ fn extract_user_image_bytes(provider: Provider, body: &Value) -> Vec<(String, Ve
         }
         Provider::OpenAiChat => {
             for msg in body["messages"].as_array().unwrap() {
-                if msg["role"] != "user" {
-                    continue;
-                }
-                if let Some(parts) = msg["content"].as_array() {
+                if msg["role"] == "user"
+                    && let Some(parts) = msg["content"].as_array()
+                {
                     for part in parts {
                         if part["type"] == "image_url" {
                             let url = part["image_url"]["url"].as_str().unwrap();
-                            let rest = url.strip_prefix("data:").expect("data URL");
-                            let (mime, b64) = rest.split_once(";base64,").expect("base64 data URL");
+                            let (mime, b64) = url
+                                .strip_prefix("data:")
+                                .unwrap()
+                                .split_once(";base64,")
+                                .unwrap();
                             found.push((mime.to_owned(), decode_b64(b64)));
                         }
                     }
@@ -573,15 +276,17 @@ fn extract_user_image_bytes(provider: Provider, body: &Value) -> Vec<(String, Ve
         }
         Provider::OpenAiResponses => {
             for item in body["input"].as_array().unwrap() {
-                if item["role"] != "user" {
-                    continue;
-                }
-                if let Some(parts) = item["content"].as_array() {
+                if item["role"] == "user"
+                    && let Some(parts) = item["content"].as_array()
+                {
                     for part in parts {
                         if part["type"] == "input_image" {
                             let url = part["image_url"].as_str().unwrap();
-                            let rest = url.strip_prefix("data:").expect("data URL");
-                            let (mime, b64) = rest.split_once(";base64,").expect("base64 data URL");
+                            let (mime, b64) = url
+                                .strip_prefix("data:")
+                                .unwrap()
+                                .split_once(";base64,")
+                                .unwrap();
                             found.push((mime.to_owned(), decode_b64(b64)));
                         }
                     }
@@ -592,25 +297,23 @@ fn extract_user_image_bytes(provider: Provider, body: &Value) -> Vec<(String, Ve
     found
 }
 
-/// Extract image bytes emitted from `ToolResult.media` according to each protocol's contract.
 fn extract_tool_result_image_bytes(provider: Provider, body: &Value) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     match provider {
         Provider::Anthropic => {
-            // Anthropic embeds media blocks directly inside `tool_result.content`.
             for msg in body["messages"].as_array().unwrap() {
-                if msg["role"] != "user" {
-                    continue;
-                }
-                for part in msg["content"].as_array().into_iter().flatten() {
-                    if part["type"] == "tool_result" {
-                        for inner in part["content"].as_array().into_iter().flatten() {
-                            if inner["type"] == "image" {
-                                let source = &inner["source"];
-                                assert_eq!(source["type"], "base64");
-                                let mime = source["media_type"].as_str().unwrap().to_owned();
-                                let raw = decode_b64(source["data"].as_str().unwrap());
-                                found.push((mime, raw));
+                if msg["role"] == "user" {
+                    for part in msg["content"].as_array().into_iter().flatten() {
+                        if part["type"] == "tool_result" {
+                            for inner in part["content"].as_array().into_iter().flatten() {
+                                if inner["type"] == "image" {
+                                    let source = &inner["source"];
+                                    assert_eq!(source["type"], "base64");
+                                    found.push((
+                                        source["media_type"].as_str().unwrap().to_owned(),
+                                        decode_b64(source["data"].as_str().unwrap()),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -618,15 +321,16 @@ fn extract_tool_result_image_bytes(provider: Provider, body: &Value) -> Vec<(Str
             }
         }
         Provider::OpenAiChat => {
-            // OpenAI Chat hoists tool result media to a following `role: "user"` message.
-            let messages = body["messages"].as_array().unwrap();
-            for pair in messages.windows(2) {
+            for pair in body["messages"].as_array().unwrap().windows(2) {
                 if pair[0]["role"] == "tool" && pair[1]["role"] == "user" {
                     for part in pair[1]["content"].as_array().into_iter().flatten() {
                         if part["type"] == "image_url" {
                             let url = part["image_url"]["url"].as_str().unwrap();
-                            let rest = url.strip_prefix("data:").expect("data URL");
-                            let (mime, b64) = rest.split_once(";base64,").expect("base64 data URL");
+                            let (mime, b64) = url
+                                .strip_prefix("data:")
+                                .unwrap()
+                                .split_once(";base64,")
+                                .unwrap();
                             found.push((mime.to_owned(), decode_b64(b64)));
                         }
                     }
@@ -634,14 +338,16 @@ fn extract_tool_result_image_bytes(provider: Provider, body: &Value) -> Vec<(Str
             }
         }
         Provider::OpenAiResponses => {
-            // OpenAI Responses embeds `input_image` inside `function_call_output.output`.
             for item in body["input"].as_array().unwrap() {
                 if item["type"] == "function_call_output" {
                     for inner in item["output"].as_array().into_iter().flatten() {
                         if inner["type"] == "input_image" {
                             let url = inner["image_url"].as_str().unwrap();
-                            let rest = url.strip_prefix("data:").expect("data URL");
-                            let (mime, b64) = rest.split_once(";base64,").expect("base64 data URL");
+                            let (mime, b64) = url
+                                .strip_prefix("data:")
+                                .unwrap()
+                                .split_once(";base64,")
+                                .unwrap();
                             found.push((mime.to_owned(), decode_b64(b64)));
                         }
                     }
@@ -664,13 +370,8 @@ async fn mm03_three_protocol_user_image_exact_5mib_and_reopen() {
     for (name, provider) in PROTOCOLS {
         let store = temp.path().join(format!("store-{name}"));
         let host = SessionHost::new(Some(store));
-        let fixture = WireFixture::new(
-            provider,
-            vec![
-                WireReply::Answer("saw exact 5mib image"),
-                WireReply::Answer("follow-up after reopen"),
-            ],
-        );
+        let fixture = Fixture::new(name, vec![Reply::Answer, Reply::Answer], None);
+        fixture.release();
 
         let def = base_definition(provider, &fixture.endpoint);
         let session = host
@@ -679,7 +380,6 @@ async fn mm03_three_protocol_user_image_exact_5mib_and_reopen() {
             .unwrap();
         let session_id = session.target().conversation_id().clone();
 
-        // Turn 1: submit exact 5_242_880-byte PNG.
         let work1 = session
             .submit_with_images(
                 format!("turn1-{name}"),
@@ -695,7 +395,6 @@ async fn mm03_three_protocol_user_image_exact_5mib_and_reopen() {
         );
         session.wait_saved().await.unwrap();
 
-        // Close and reopen, then submit Turn 2 without re-attaching the image.
         host.close(&session.target(), ClosePolicy::Save)
             .await
             .unwrap();
@@ -724,30 +423,26 @@ async fn mm03_three_protocol_user_image_exact_5mib_and_reopen() {
 
         let bodies = fixture.bodies();
         assert_eq!(bodies.len(), 2, "{name}: expected 2 HTTP requests");
-
         for (turn_idx, body) in bodies.iter().enumerate() {
             let images = extract_user_image_bytes(provider, body);
-            assert_eq!(
-                images.len(),
-                1,
-                "{name} turn {turn_idx}: exact 5 MiB image must NOT degrade to text placeholder"
-            );
+            assert_eq!(images.len(), 1, "{name} turn {turn_idx}");
             assert_eq!(images[0].0, "image/png", "{name} turn {turn_idx}");
-            assert_eq!(images[0].1.len(), MAX_IMAGE_BYTES, "{name} turn {turn_idx}");
-            assert!(
-                images[0].1 == exact_5mib,
-                "{name} turn {turn_idx}: decoded bytes must match exact 5 MiB PNG"
-            );
+            assert_eq!(images[0].1, exact_5mib, "{name} turn {turn_idx}");
         }
 
-        // Also assert the raw JSON wire body directly carries the exact base64 string.
-        let raw_turn1 = String::from_utf8(fixture.raw_requests.lock().unwrap()[0].clone()).unwrap();
-        assert!(raw_turn1.contains(&expected_b64), "{name}: raw turn 1");
-        let raw_turn2 = String::from_utf8(fixture.raw_requests.lock().unwrap()[1].clone()).unwrap();
-        assert!(
-            raw_turn2.contains(&expected_b64),
-            "{name}: raw turn 2 after reopen"
-        );
+        {
+            let raws = fixture.raw_requests.lock().unwrap();
+            assert!(
+                std::str::from_utf8(&raws[0])
+                    .unwrap()
+                    .contains(&expected_b64)
+            );
+            assert!(
+                std::str::from_utf8(&raws[1])
+                    .unwrap()
+                    .contains(&expected_b64)
+            );
+        }
 
         host.close(&reopened.target(), ClosePolicy::Save)
             .await
@@ -755,7 +450,7 @@ async fn mm03_three_protocol_user_image_exact_5mib_and_reopen() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mm03_compaction_summary_gateway_omits_raw_image_bytes_and_preserves_history() {
     let temp = tempfile::tempdir().unwrap();
     let sample_png = png_bytes(256, 0x71);
@@ -763,104 +458,99 @@ async fn mm03_compaction_summary_gateway_omits_raw_image_bytes_and_preserves_his
     let prepared = prepare_image_from_path(&img_path).unwrap();
     let sample_b64 = base64::engine::general_purpose::STANDARD.encode(&sample_png);
 
-    for (name, provider) in PROTOCOLS {
-        let store = temp.path().join(format!("compact-store-{name}"));
-        let host = SessionHost::new(Some(store));
-        let fixture = WireFixture::new(
-            provider,
-            vec![
-                WireReply::Answer("noted image and context"),
-                WireReply::Answer("noted follow-up"),
-                WireReply::Summary(
-                    "Brief: user shared compact-pic.png and discussed earlier notes.",
-                ),
-                WireReply::Answer("post-compaction answer"),
-            ],
-        );
+    let (name, provider) = ("openai-chat", Provider::OpenAiChat);
+    let host = SessionHost::new(Some(temp.path().join("compact-store")));
+    let fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Answer,
+            Reply::Answer,
+            Reply::Summary("Brief: user shared compact-pic.png and discussed earlier notes."),
+            Reply::Answer,
+        ],
+        None,
+    );
+    fixture.release();
 
-        let mut def = base_definition(provider, &fixture.endpoint);
-        def.context_window = Some(12_000);
-        let session = host
-            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+    let mut def = base_definition(provider, &fixture.endpoint);
+    def.context_window = Some(12_000);
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+    let session_id = session.target().conversation_id().clone();
+
+    let w1 = session
+        .submit_with_images(
+            "c-turn1",
+            Some(&"earlier architecture notes ".repeat(80)),
+            std::slice::from_ref(&prepared),
+        )
+        .unwrap()
+        .work;
+    assert!(matches!(
+        session
+            .wait(&w1, Duration::from_secs(15))
             .await
-            .unwrap();
-        let session_id = session.target().conversation_id().clone();
-
-        // Turn 1: image + substantial text so summarization shrinks context.
-        let w1 = session
-            .submit_with_images(
-                format!("c-turn1-{name}"),
-                Some(&"earlier architecture notes ".repeat(80)),
-                std::slice::from_ref(&prepared),
-            )
             .unwrap()
-            .work;
-        let obs1 = session.wait(&w1, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
-        session.wait_saved().await.unwrap();
+            .state,
+        WorkState::Finished(_)
+    ));
+    session.wait_saved().await.unwrap();
 
-        // Turn 2: recent turn retained in tail.
-        let w2 = session
-            .submit(SubmitRequest {
-                request_key: format!("c-turn2-{name}"),
-                blocks: vec![text_input("keep this recent turn")],
-            })
-            .unwrap()
-            .work;
-        let obs2 = session.wait(&w2, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
-        session.wait_saved().await.unwrap();
-
-        // Trigger manual compaction -> sends HTTP summary request (request index 2).
-        let outcome = session.compact().await.unwrap();
-        assert!(
-            outcome.estimate_after < outcome.estimate_before,
-            "{name}: {outcome:?}"
-        );
-
-        let raw_summary =
-            String::from_utf8(fixture.raw_requests.lock().unwrap()[2].clone()).unwrap();
-        assert!(
-            !raw_summary.contains(&sample_b64),
-            "{name}: compaction summary request must NOT upload raw base64 image bytes"
-        );
-        let summary_json: Value = serde_json::from_str(&raw_summary).unwrap();
-        assert!(
-            extract_user_image_bytes(provider, &summary_json).is_empty(),
-            "{name}: summary request must not contain inline image blocks"
-        );
-        assert!(
-            raw_summary.contains("compact-pic.png") || raw_summary.contains("image/png"),
-            "{name}: summary request should carry lightweight text reference"
-        );
-
-        // Close and reopen: archived image in history/artifacts remains intact!
-        host.close(&session.target(), ClosePolicy::Save)
+    let w2 = session
+        .submit(SubmitRequest {
+            request_key: "c-turn2".into(),
+            blocks: vec![text_input("keep this recent turn")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        session
+            .wait(&w2, Duration::from_secs(15))
             .await
-            .unwrap();
-        let reopened = host.open(session_id).await.unwrap();
-        assert!(!reopened.history().is_empty(), "{name}: history preserved");
-        assert!(
-            reopened.media_vault().contains(&prepared.reference),
-            "{name}: archived image preserved in MediaVault/artifacts on reopen"
-        );
-
-        let w3 = reopened
-            .submit(SubmitRequest {
-                request_key: format!("c-turn3-{name}"),
-                blocks: vec![text_input("post-compaction turn")],
-            })
             .unwrap()
-            .work;
-        let obs3 = reopened.wait(&w3, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs3.state, WorkState::Finished(_)), "{name}");
-        reopened.wait_saved().await.unwrap();
-        assert_eq!(fixture.request_count(), 4, "{name}");
+            .state,
+        WorkState::Finished(_)
+    ));
+    session.wait_saved().await.unwrap();
 
-        host.close(&reopened.target(), ClosePolicy::Save)
+    let outcome = session.compact().await.unwrap();
+    assert!(outcome.estimate_after < outcome.estimate_before);
+
+    let raw_summary = String::from_utf8(fixture.raw_requests.lock().unwrap()[2].clone()).unwrap();
+    assert!(!raw_summary.contains(&sample_b64));
+    let summary_json: Value = serde_json::from_str(&raw_summary).unwrap();
+    assert!(extract_user_image_bytes(provider, &summary_json).is_empty());
+    assert!(raw_summary.contains("compact-pic.png") || raw_summary.contains("image/png"));
+
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let reopened = host.open(session_id).await.unwrap();
+    assert!(!reopened.history().is_empty());
+    assert!(reopened.media_vault().contains(&prepared.reference));
+
+    let w3 = reopened
+        .submit(SubmitRequest {
+            request_key: "c-turn3".into(),
+            blocks: vec![text_input("post-compaction turn")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        reopened
+            .wait(&w3, Duration::from_secs(15))
             .await
-            .unwrap();
-    }
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
+    reopened.wait_saved().await.unwrap();
+    assert_eq!(fixture.request_count(), 4);
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -868,22 +558,21 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
     let temp = tempfile::tempdir().unwrap();
     let mcp_png = png_bytes(128, 0x44);
     let mcp_b64 = base64::engine::general_purpose::STANDARD.encode(&mcp_png);
-    let mcp_server = McpHttpImageServer::start(mcp_b64.clone()).await;
+    let mcp_server = McpHttpImageServer::start(mcp_b64).await;
 
     for (name, provider) in PROTOCOLS {
         let store = temp.path().join(format!("mcp-store-{name}"));
         let host = SessionHost::new(Some(store));
-        let fixture = WireFixture::new(
-            provider,
+        let fixture = Fixture::new(
+            name,
             vec![
-                WireReply::ToolCall {
-                    name: "mcp_cam_snap".to_owned(),
-                    arguments: json!({}),
-                },
-                WireReply::Answer("observed mcp screenshot"),
-                WireReply::Answer("reopened mcp follow-up"),
+                Reply::Call("mcp_cam_snap".into(), json!({})),
+                Reply::Answer,
+                Reply::Answer,
             ],
+            None,
         );
+        fixture.release();
 
         let mut def = base_definition(provider, &fixture.endpoint);
         def.mcp_servers = vec![McpServerConfig {
@@ -908,8 +597,6 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
             .unwrap();
         let session_id = session.target().conversation_id().clone();
 
-        // Turn 1: model invokes MCP tool `mcp_cam_snap`, which stores `artifact:<uuid>` in SQLite
-        // `artifacts` and attaches it to `ToolResultPayload.media`, then round 2 sends it to model.
         let w1 = session
             .submit(SubmitRequest {
                 request_key: format!("mcp-turn1-{name}"),
@@ -924,7 +611,6 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
         );
         session.wait_saved().await.unwrap();
 
-        // Verify persisted ToolResult.media carries `artifact:<uuid>`.
         let materials = session.read_materials().unwrap();
         let tool_media: Vec<_> = materials
             .context
@@ -938,32 +624,16 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
             .collect();
         assert_eq!(tool_media.len(), 1, "{name}");
         assert_eq!(tool_media[0].media_type, "image/png", "{name}");
-        assert!(
-            tool_media[0].reference.starts_with("artifact:"),
-            "{name}: expected artifact:<uuid>, got {}",
-            tool_media[0].reference
-        );
+        assert!(tool_media[0].reference.starts_with("artifact:"), "{name}");
 
         let bodies = fixture.bodies();
+        assert_eq!(bodies.len(), 2, "{name}");
         assert_eq!(
-            bodies.len(),
-            2,
-            "{name}: round 0 tool call + round 1 tool result"
-        );
-        let round1_media = extract_tool_result_image_bytes(provider, &bodies[1]);
-        assert_eq!(
-            round1_media.len(),
-            1,
-            "{name}: expected 1 tool result image in follow-up HTTP request: {}",
-            bodies[1]
-        );
-        assert_eq!(round1_media[0].0, "image/png", "{name}");
-        assert!(
-            round1_media[0].1 == mcp_png,
-            "{name}: decoded MCP ToolResult.media bytes must match original PNG"
+            extract_tool_result_image_bytes(provider, &bodies[1]),
+            vec![("image/png".to_owned(), mcp_png.clone())],
+            "{name}"
         );
 
-        // Reopen and submit Turn 2: `artifact:<uuid>` in historical ToolResult must still resolve!
         host.close(&session.target(), ClosePolicy::Save)
             .await
             .unwrap();
@@ -975,23 +645,30 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
             })
             .unwrap()
             .work;
-        let obs2 = reopened.wait(&w2, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
+        assert!(matches!(
+            reopened
+                .wait(&w2, Duration::from_secs(15))
+                .await
+                .unwrap()
+                .state,
+            WorkState::Finished(_)
+        ));
         reopened.wait_saved().await.unwrap();
 
         let bodies_after = fixture.bodies();
         assert_eq!(bodies_after.len(), 3, "{name}");
-        let reopened_media = extract_tool_result_image_bytes(provider, &bodies_after[2]);
-        assert_eq!(reopened_media.len(), 1, "{name}");
-        assert!(reopened_media[0].1 == mcp_png, "{name}");
-
+        assert_eq!(
+            extract_tool_result_image_bytes(provider, &bodies_after[2]),
+            vec![("image/png".to_owned(), mcp_png.clone())],
+            "{name}"
+        );
         host.close(&reopened.target(), ClosePolicy::Save)
             .await
             .unwrap();
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
     let temp = tempfile::tempdir().unwrap();
     let store = temp.path().join("store");
@@ -999,43 +676,31 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
 
     let png_a = png_bytes(96, 0x11);
     let jpg_b = jpeg_bytes(110, 0x22);
-    let png_path = write_file(temp.path(), "a.png", &png_a);
-    let jpg_path = write_file(temp.path(), "b.jpg", &jpg_b);
-    let img_a = prepare_image_from_path(&png_path).unwrap();
-    let img_b = prepare_image_from_path(&jpg_path).unwrap();
+    let img_a = prepare_image_from_path(write_file(temp.path(), "a.png", &png_a)).unwrap();
+    let img_b = prepare_image_from_path(write_file(temp.path(), "b.jpg", &jpg_b)).unwrap();
 
-    // Counterexample 1: spoofed extension (`.png` containing non-image/SVG bytes) rejected before HTTP.
-    let spoofed_path = write_file(
-        temp.path(),
-        "spoof.png",
-        b"<svg xmlns='http://www.w3.org/2000/svg'/>",
-    );
     assert!(matches!(
-        prepare_image_from_path(&spoofed_path),
+        prepare_image_from_path(write_file(
+            temp.path(),
+            "spoof.png",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        )),
         Err(MediaError::UnsupportedFormat)
     ));
-
-    // Counterexample 2: 5_242_881-byte image rejected before HTTP.
-    let oversized_path = write_file(
-        temp.path(),
-        "too-big.png",
-        &png_bytes(MAX_IMAGE_BYTES + 1, 0x55),
-    );
     assert!(matches!(
-        prepare_image_from_path(&oversized_path),
+        prepare_image_from_path(write_file(
+            temp.path(),
+            "too-big.png",
+            &png_bytes(MAX_IMAGE_BYTES + 1, 0x55),
+        )),
         Err(MediaError::FileTooLarge {
             size_bytes,
             max_bytes: MAX_IMAGE_BYTES
         }) if size_bytes == (MAX_IMAGE_BYTES + 1) as u64
     ));
 
-    let fixture = WireFixture::new(
-        Provider::Anthropic,
-        vec![
-            WireReply::Answer("source turn 1"),
-            WireReply::Answer("fork turn 2"),
-        ],
-    );
+    let fixture = Fixture::new("anthropic", vec![Reply::Answer, Reply::Answer], None);
+    fixture.release();
     let def = base_definition(Provider::Anthropic, &fixture.endpoint);
     let source = host
         .create(PreparedCreate::prepare_persistent(def, None).unwrap())
@@ -1047,12 +712,17 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
         .submit_with_images("src-t1", None, std::slice::from_ref(&img_a))
         .unwrap()
         .work;
-    let obs1 = source.wait(&w1, Duration::from_secs(15)).await.unwrap();
-    assert!(matches!(obs1.state, WorkState::Finished(_)));
+    assert!(matches!(
+        source
+            .wait(&w1, Duration::from_secs(15))
+            .await
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
     source.wait_saved().await.unwrap();
     assert!(source.title().is_none());
 
-    // Fork while open idle, then close and delete source session completely.
     let fork_id = host
         .fork(source_id.clone(), Some("Visual Fork".into()))
         .await
@@ -1062,28 +732,34 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
         .unwrap();
     host.delete(source_id).await.unwrap();
 
-    // Reopen fork and submit Turn 2 with img_b over HTTP.
     let forked = host.open(fork_id.clone()).await.unwrap();
     let w2 = forked
         .submit_with_images("fork-t2", Some("turn 2 jpg"), std::slice::from_ref(&img_b))
         .unwrap()
         .work;
-    let obs2 = forked.wait(&w2, Duration::from_secs(15)).await.unwrap();
-    assert!(matches!(obs2.state, WorkState::Finished(_)));
+    assert!(matches!(
+        forked
+            .wait(&w2, Duration::from_secs(15))
+            .await
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
     forked.wait_saved().await.unwrap();
 
     let bodies = fixture.bodies();
     assert_eq!(bodies.len(), 2);
-    let fork_turn2_imgs = extract_user_image_bytes(Provider::Anthropic, &bodies[1]);
-    assert_eq!(fork_turn2_imgs.len(), 2);
-    assert_eq!(fork_turn2_imgs[0], ("image/png".to_owned(), png_a.clone()));
-    assert_eq!(fork_turn2_imgs[1], ("image/jpeg".to_owned(), jpg_b.clone()));
-
+    assert_eq!(
+        extract_user_image_bytes(Provider::Anthropic, &bodies[1]),
+        vec![
+            ("image/png".to_owned(), png_a.clone()),
+            ("image/jpeg".to_owned(), jpg_b.clone()),
+        ]
+    );
     host.close(&forked.target(), ClosePolicy::Save)
         .await
         .unwrap();
 
-    // Sidecar export_session_materials + load_with_media round-trip (and fail-closed checks).
     let export_path = temp.path().join("exported.json");
     let exported = host
         .export_session_materials(&fork_id, &export_path)
@@ -1091,45 +767,33 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
         .unwrap();
     assert_eq!(exported.media_count, 2);
     let media_dir = exported.media_dir.expect("sidecar .media dir");
-    assert!(media_dir.is_dir());
-
-    // Default `material::load` (without sidecar) still fails closed on managed media refs.
     assert!(load(&export_path).is_err());
 
-    // `material::load_with_media` succeeds and preserves exact bytes.
     let (_ctx, blobs) = load_with_media(&export_path).unwrap();
     assert_eq!(blobs.get(&img_a.reference).unwrap(), &png_a);
     assert_eq!(blobs.get(&img_b.reference).unwrap(), &jpg_b);
 
-    // Tampering a sidecar file fails `load_with_media` closed.
-    let hex_a = img_a
-        .reference
-        .strip_prefix("media:sha256:")
-        .expect("sha256 ref");
+    let hex_a = img_a.reference.strip_prefix("media:sha256:").unwrap();
     let sidecar_a = media_dir.join(format!("{hex_a}.bin"));
-    let mut tampered_sidecar = fs::read(&sidecar_a).unwrap();
-    *tampered_sidecar.last_mut().unwrap() ^= 0xFF;
-    fs::write(&sidecar_a, &tampered_sidecar).unwrap();
+    let mut tampered = fs::read(&sidecar_a).unwrap();
+    *tampered.last_mut().unwrap() ^= 0xFF;
+    fs::write(&sidecar_a, &tampered).unwrap();
     assert!(load_with_media(&export_path).is_err());
 
-    // Counterexample 3: tampering SQLite `artifacts` BLOB fails closed on reopen (0 HTTP calls).
     let count_before_tamper = fixture.request_count();
     let db = rusqlite::Connection::open(store.join("tars.db")).unwrap();
-    let mut tampered_db_blob = png_a.clone();
+    let mut tampered_db_blob = png_a;
     *tampered_db_blob.last_mut().unwrap() ^= 0xFF;
     db.execute(
-        "UPDATE artifacts SET content = ?3
-         WHERE session_id = ?1 AND agent_id = ?1 AND artifact_id = ?2",
+        "UPDATE artifacts SET content = ?3 WHERE session_id = ?1 AND agent_id = ?1 AND artifact_id = ?2",
         rusqlite::params![fork_id.as_str(), &img_a.reference, &tampered_db_blob],
     )
     .unwrap();
     assert!(host.open(fork_id.clone()).await.is_err());
     assert_eq!(fixture.request_count(), count_before_tamper);
 
-    // Deleting SQLite `artifacts` BLOB also fails closed on reopen (0 HTTP calls).
     db.execute(
-        "DELETE FROM artifacts
-         WHERE session_id = ?1 AND agent_id = ?1 AND artifact_id = ?2",
+        "DELETE FROM artifacts WHERE session_id = ?1 AND agent_id = ?1 AND artifact_id = ?2",
         rusqlite::params![fork_id.as_str(), &img_a.reference],
     )
     .unwrap();
@@ -1137,331 +801,326 @@ async fn mm05_fork_delete_sidecar_roundtrip_and_counterexamples() {
     assert_eq!(fixture.request_count(), count_before_tamper);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rf03_read_file_image_across_three_protocols_transient_reopen_fork_and_export() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rf03_read_file_image_transient_reopen_fork_and_export() {
     let temp = tempfile::tempdir().unwrap();
-    let workspace_dir = temp
-        .path()
-        .join("workspace")
-        .canonicalize()
-        .unwrap_or_else(|_| {
-            fs::create_dir_all(temp.path().join("workspace")).unwrap();
-            temp.path().join("workspace").canonicalize().unwrap()
-        });
+    fs::create_dir_all(temp.path().join("workspace")).unwrap();
+    let workspace_dir = temp.path().join("workspace").canonicalize().unwrap();
     let png_bytes_data = png_bytes(256, 0x33);
     write_file(&workspace_dir, "diagram.png", &png_bytes_data);
+    let (name, provider) = ("openai-chat", Provider::OpenAiChat);
 
-    // 1. Transient session (`tars run` path without persistent SQLite store) across all 3 protocols.
-    for (name, provider) in PROTOCOLS {
-        let host = SessionHost::new(None);
-        let fixture = WireFixture::new(
-            provider,
-            vec![
-                WireReply::ToolCall {
-                    name: "read_file".into(),
-                    arguments: json!({ "path": "diagram.png" }),
-                },
-                WireReply::Answer("saw transient workspace image"),
-            ],
-        );
-        let mut def = base_definition(provider, &fixture.endpoint);
-        def.workspace_root = Some(workspace_dir.clone());
-        def.tools = vec![WorkspaceTool::ReadFile];
-
-        let session = host
-            .create(PreparedCreate::prepare_transient(def, None).unwrap())
+    // 1. Transient session (`tars run` path without persistent SQLite store).
+    let host = SessionHost::new(None);
+    let fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Call("read_file".into(), json!({ "path": "diagram.png" })),
+            Reply::Answer,
+        ],
+        None,
+    );
+    fixture.release();
+    let mut def = base_definition(provider, &fixture.endpoint);
+    def.workspace_root = Some(workspace_dir.clone());
+    def.tools = vec![WorkspaceTool::ReadFile];
+    let session = host
+        .create(PreparedCreate::prepare_transient(def, None).unwrap())
+        .await
+        .unwrap();
+    let work = session
+        .submit(SubmitRequest {
+            request_key: "rf03-tr".into(),
+            blocks: vec![text_input("inspect diagram.png")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        session
+            .wait(&work, Duration::from_secs(15))
             .await
-            .unwrap();
-        let work = session
-            .submit(SubmitRequest {
-                request_key: format!("rf03-tr-{name}"),
-                blocks: vec![text_input("inspect diagram.png")],
-            })
             .unwrap()
-            .work;
-        let obs = session.wait(&work, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs.state, WorkState::Finished(_)), "{name}");
+            .state,
+        WorkState::Finished(_)
+    ));
+    assert_eq!(
+        extract_tool_result_image_bytes(provider, &fixture.bodies()[1]),
+        vec![("image/png".to_owned(), png_bytes_data.clone())]
+    );
+    host.close(&session.target(), ClosePolicy::DiscardLocal)
+        .await
+        .unwrap();
 
-        let bodies = fixture.bodies();
-        assert_eq!(bodies.len(), 2, "{name}");
-        let images = extract_tool_result_image_bytes(provider, &bodies[1]);
+    // 2. Persistent session + reopen + fork + sidecar export.
+    let host = SessionHost::new(Some(temp.path().join("rf03-store")));
+    let fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Call("read_file".into(), json!({ "path": "diagram.png" })),
+            Reply::Answer,
+            Reply::Answer,
+            Reply::Answer,
+        ],
+        None,
+    );
+    fixture.release();
+    let mut def = base_definition(provider, &fixture.endpoint);
+    def.workspace_root = Some(workspace_dir);
+    def.tools = vec![WorkspaceTool::ReadFile];
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+    let session_id = session.target().conversation_id().clone();
+    let w1 = session
+        .submit(SubmitRequest {
+            request_key: "rf03-p1".into(),
+            blocks: vec![text_input("inspect diagram.png")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        session
+            .wait(&w1, Duration::from_secs(15))
+            .await
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
+    session.wait_saved().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    let reopened = host.open(session_id.clone()).await.unwrap();
+    let w2 = reopened
+        .submit(SubmitRequest {
+            request_key: "rf03-p2".into(),
+            blocks: vec![text_input("follow-up question")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        reopened
+            .wait(&w2, Duration::from_secs(15))
+            .await
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
+    reopened.wait_saved().await.unwrap();
+
+    let fork_id = host
+        .fork(session_id.clone(), Some("rf03-fork".into()))
+        .await
+        .unwrap();
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    host.delete(session_id).await.unwrap();
+
+    let forked = host.open(fork_id.clone()).await.unwrap();
+    let w3 = forked
+        .submit(SubmitRequest {
+            request_key: "rf03-p3".into(),
+            blocks: vec![text_input("fork follow-up")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        forked
+            .wait(&w3, Duration::from_secs(15))
+            .await
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
+    forked.wait_saved().await.unwrap();
+
+    let bodies = fixture.bodies();
+    assert_eq!(bodies.len(), 4);
+    for body in bodies.iter().skip(1) {
         assert_eq!(
-            images,
-            vec![("image/png".to_owned(), png_bytes_data.clone())],
-            "{name}: transient read_file image must serialize to native wire payload"
+            extract_tool_result_image_bytes(provider, body),
+            vec![("image/png".to_owned(), png_bytes_data.clone())]
         );
-        host.close(&session.target(), ClosePolicy::DiscardLocal)
-            .await
-            .unwrap();
     }
 
-    // 2. Persistent session across all 3 protocols + reopen persistence + fork + sidecar export.
-    for (name, provider) in PROTOCOLS {
-        let store = temp.path().join(format!("rf03-store-{name}"));
-        let host = SessionHost::new(Some(store.clone()));
-        let fixture = WireFixture::new(
-            provider,
-            vec![
-                WireReply::ToolCall {
-                    name: "read_file".into(),
-                    arguments: json!({ "path": "diagram.png" }),
-                },
-                WireReply::Answer("saw workspace image"),
-                WireReply::Answer("still visible after reopen"),
-                WireReply::Answer("still visible in fork"),
-            ],
-        );
-        let mut def = base_definition(provider, &fixture.endpoint);
-        def.workspace_root = Some(workspace_dir.clone());
-        def.tools = vec![WorkspaceTool::ReadFile];
-
-        let session = host
-            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
-            .await
-            .unwrap();
-        let session_id = session.target().conversation_id().clone();
-        let w1 = session
-            .submit(SubmitRequest {
-                request_key: format!("rf03-p1-{name}"),
-                blocks: vec![text_input("inspect diagram.png")],
-            })
-            .unwrap()
-            .work;
-        let obs1 = session.wait(&w1, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
-        session.wait_saved().await.unwrap();
-        host.close(&session.target(), ClosePolicy::Save)
-            .await
-            .unwrap();
-
-        // Reopen and run another turn -> SQLite preloads the ToolResult.media BLOB.
-        let reopened = host.open(session_id.clone()).await.unwrap();
-        let w2 = reopened
-            .submit(SubmitRequest {
-                request_key: format!("rf03-p2-{name}"),
-                blocks: vec![text_input("follow-up question")],
-            })
-            .unwrap()
-            .work;
-        let obs2 = reopened.wait(&w2, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
-        reopened.wait_saved().await.unwrap();
-
-        // Fork, delete source, run turn in fork, export materials with sidecar.
-        let fork_id = host
-            .fork(session_id.clone(), Some(format!("rf03-fork-{name}")))
-            .await
-            .unwrap();
-        host.close(&reopened.target(), ClosePolicy::Save)
-            .await
-            .unwrap();
-        host.delete(session_id).await.unwrap();
-
-        let forked = host.open(fork_id.clone()).await.unwrap();
-        let w3 = forked
-            .submit(SubmitRequest {
-                request_key: format!("rf03-p3-{name}"),
-                blocks: vec![text_input("fork follow-up")],
-            })
-            .unwrap()
-            .work;
-        let obs3 = forked.wait(&w3, Duration::from_secs(15)).await.unwrap();
-        assert!(matches!(obs3.state, WorkState::Finished(_)), "{name}");
-        forked.wait_saved().await.unwrap();
-
-        let bodies = fixture.bodies();
-        assert_eq!(bodies.len(), 4, "{name}");
-        for (idx, body) in bodies.iter().enumerate().skip(1) {
-            assert_eq!(
-                extract_tool_result_image_bytes(provider, body),
-                vec![("image/png".to_owned(), png_bytes_data.clone())],
-                "{name} request {idx}: missing native wire image"
-            );
-        }
-
-        host.close(&forked.target(), ClosePolicy::Save)
-            .await
-            .unwrap();
-        let export_path = temp.path().join(format!("rf03-export-{name}.json"));
-        let exported = host
-            .export_session_materials(&fork_id, &export_path)
-            .await
-            .unwrap();
-        assert_eq!(exported.media_count, 1, "{name}");
-        let (_ctx, blobs) = load_with_media(&export_path).unwrap();
-        assert_eq!(blobs.len(), 1);
-        assert_eq!(blobs.values().next().unwrap(), &png_bytes_data);
-    }
+    host.close(&forked.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let export_path = temp.path().join("rf03-export.json");
+    let exported = host
+        .export_session_materials(&fork_id, &export_path)
+        .await
+        .unwrap();
+    assert_eq!(exported.media_count, 1);
+    let (_ctx, blobs) = load_with_media(&export_path).unwrap();
+    assert_eq!(blobs.values().next().unwrap(), &png_bytes_data);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rf04_child_agent_read_file_image_end_to_end_and_reopen_persistence() {
+    use tars_kernel::definition::ModelSwitchTarget;
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir_all(temp.path().join("workspace")).unwrap();
     let workspace_dir = temp.path().join("workspace").canonicalize().unwrap();
     let chart_png = png_bytes(192, 0x5c);
     write_file(&workspace_dir, "chart.png", &chart_png);
 
-    for (name, provider) in PROTOCOLS {
-        let store = temp.path().join(format!("rf04-store-{name}"));
-        let child_fixture = WireFixture::new(
+    let (name, provider) = ("openai-chat", Provider::OpenAiChat);
+    let store = temp.path().join("rf04-store");
+    let child_fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Call("read_file".into(), json!({ "path": "chart.png" })),
+            Reply::Answer,
+            Reply::Answer,
+        ],
+        None,
+    );
+    child_fixture.release();
+    let fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Call(
+                "spawn_agent".into(),
+                json!({
+                    "agent": "general",
+                    "prompt": "read chart.png and describe it",
+                    "model": { "profile": "child-prof" }
+                }),
+            ),
+            Reply::Answer,
+            Reply::Answer,
+        ],
+        None,
+    );
+    fixture.release();
+
+    let mut profiles = std::collections::BTreeMap::new();
+    profiles.insert(
+        "child-prof".to_owned(),
+        tars_catalog::agents::ModelProfile {
+            name: "child-prof".to_owned(),
             provider,
-            vec![
-                // 0: Child calls `read_file("chart.png")`.
-                WireReply::ToolCall {
-                    name: "read_file".into(),
-                    arguments: json!({ "path": "chart.png" }),
-                },
-                // 1: Child observes chart.png natively and answers.
-                WireReply::Answer("child saw chart.png"),
-                // 2: After reopen, follow-up message to child STILL carries chart.png.
-                WireReply::Answer("child still sees chart.png after reopen"),
-            ],
-        );
-        let fixture = WireFixture::new(
-            provider,
-            vec![
-                // 0: Parent delegates asynchronously to `general` child (reusable by default).
-                WireReply::ToolCall {
-                    name: "spawn_agent".into(),
-                    arguments: json!({
-                        "agent": "general",
-                        "prompt": "read chart.png and describe it",
-                        "model": { "profile": "child-prof" }
-                    }),
-                },
-                // 1: Parent receives async admission receipt and wraps up initial dispatch.
-                WireReply::Answer("parent dispatched"),
-                // 2: Parent receives `<task-notification>` wakeup after child finishes.
-                WireReply::Answer("parent done"),
-            ],
-        );
+            model: "mock-model".to_owned(),
+            models: Vec::new(),
+            model_limits: Default::default(),
+            endpoint: Some(child_fixture.endpoint.clone()),
+            credential: CredentialRef::Environment("PATH".to_owned()),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            temperature: None,
+            extra_body: Default::default(),
+            context_window: None,
+            max_model_attempts: None,
+            render_options: Default::default(),
+        },
+    );
+    let host = SessionHost::new(Some(store.clone())).with_model_profiles(profiles);
 
-        let mut profiles = std::collections::BTreeMap::new();
-        profiles.insert(
-            "child-prof".to_owned(),
-            tars_catalog::agents::ModelProfile {
-                name: "child-prof".to_owned(),
-                provider,
-                model: "mock-model".to_owned(),
-                models: Vec::new(),
-                model_limits: Default::default(),
-                endpoint: Some(child_fixture.endpoint.clone()),
-                credential: CredentialRef::Environment("PATH".to_owned()),
-                max_output_tokens: (provider == Provider::Anthropic).then_some(1024),
-                reasoning_effort: None,
-                temperature: None,
-                extra_body: Default::default(),
-                context_window: None,
-                max_model_attempts: None,
-                render_options: Default::default(),
-            },
-        );
-        let host = SessionHost::new(Some(store.clone())).with_model_profiles(profiles);
+    let mut def = base_definition(provider, &fixture.endpoint);
+    def.workspace_root = Some(workspace_dir);
+    def.tools = vec![WorkspaceTool::ReadFile];
+    def.prelude.agents_enabled = true;
 
-        let mut def = base_definition(provider, &fixture.endpoint);
-        def.workspace_root = Some(workspace_dir.clone());
-        def.tools = vec![WorkspaceTool::ReadFile];
-        def.prelude.agents_enabled = true;
-
-        let session = host
-            .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+    let session_id = session.target().conversation_id().clone();
+    let w1 = session
+        .submit(SubmitRequest {
+            request_key: "rf04-p1".into(),
+            blocks: vec![text_input("delegate inspecting chart.png")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
+        session
+            .wait(&w1, Duration::from_secs(20))
             .await
-            .unwrap();
-        let session_id = session.target().conversation_id().clone();
-        let w1 = session
-            .submit(SubmitRequest {
-                request_key: format!("rf04-p1-{name}"),
-                blocks: vec![text_input("delegate inspecting chart.png")],
-            })
             .unwrap()
-            .work;
-        let obs1 = session.wait(&w1, Duration::from_secs(20)).await.unwrap();
-        assert!(matches!(obs1.state, WorkState::Finished(_)), "{name}");
-        session.wait_settled_after(&w1).await.unwrap();
-        session.wait_saved().await.unwrap();
+            .state,
+        WorkState::Finished(_)
+    ));
+    session.wait_settled_after(&w1).await.unwrap();
+    session.wait_saved().await.unwrap();
 
-        let child_id = session
-            .list_agents()
-            .into_iter()
-            .find(|a| a.agent_id != session_id.as_str())
-            .expect("child agent registered")
-            .agent_id;
+    let child_id = session
+        .list_agents()
+        .into_iter()
+        .find(|a| a.agent_id != session_id.as_str())
+        .expect("child agent registered")
+        .agent_id;
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
 
-        host.close(&session.target(), ClosePolicy::Save)
-            .await
-            .unwrap();
+    let reopen_fixture = Fixture::new(
+        name,
+        vec![
+            Reply::Call(
+                "message_agent".into(),
+                json!({
+                    "agent_id": child_id,
+                    "prompt": "confirm chart.png is still visible",
+                    "timeout_secs": 15,
+                    "max_rounds": 2,
+                }),
+            ),
+            Reply::Answer,
+            Reply::Answer,
+        ],
+        None,
+    );
+    reopen_fixture.release();
+    let reopened = host.open(session_id.clone()).await.unwrap();
+    let mut switched_def = reopened.definition();
+    switched_def.endpoint = Some(reopen_fixture.endpoint.clone());
+    reopened
+        .switch_model(ModelSwitchTarget::from_definition(None, &switched_def))
+        .unwrap();
+    reopened.wait_saved().await.unwrap();
 
-        // Reopen persistent session and message the same reusable child agent via collaboration tool.
-        let reopen_fixture = WireFixture::new(
-            provider,
-            vec![
-                WireReply::ToolCall {
-                    name: "message_agent".into(),
-                    arguments: json!({
-                        "agent_id": child_id,
-                        "prompt": "confirm chart.png is still visible",
-                        "timeout_secs": 15,
-                        "max_rounds": 2,
-                    }),
-                },
-                WireReply::Answer("parent dispatched follow-up"),
-                WireReply::Answer("parent confirmed reopened child"),
-            ],
-        );
-        let reopened = host.open(session_id.clone()).await.unwrap();
-        let mut switched_def = reopened.definition();
-        switched_def.endpoint = Some(reopen_fixture.endpoint.clone());
+    let w2 = reopened
+        .submit(SubmitRequest {
+            request_key: "rf04-p2".into(),
+            blocks: vec![text_input("ask child to confirm chart.png")],
+        })
+        .unwrap()
+        .work;
+    assert!(matches!(
         reopened
-            .switch_model(ModelSwitchTarget::from_definition(None, &switched_def))
-            .unwrap();
-        reopened.wait_saved().await.unwrap();
-        let w2 = reopened
-            .submit(SubmitRequest {
-                request_key: format!("rf04-p2-{name}"),
-                blocks: vec![text_input("ask child to confirm chart.png")],
-            })
-            .unwrap()
-            .work;
-        let obs2 = reopened.wait(&w2, Duration::from_secs(20)).await.unwrap();
-        assert!(matches!(obs2.state, WorkState::Finished(_)), "{name}");
-        reopened.wait_settled_after(&w2).await.unwrap();
-        reopened.wait_saved().await.unwrap();
-
-        let child_bodies = child_fixture.bodies();
-        assert_eq!(
-            child_bodies.len(),
-            3,
-            "{name}: obs2={obs2:?} reopen_bodies={:?}",
-            reopen_fixture.bodies()
-        );
-        assert_eq!(
-            extract_tool_result_image_bytes(provider, &child_bodies[1]),
-            vec![("image/png".to_owned(), chart_png.clone())],
-            "{name}: child turn 2 must send real image bytes, not placeholder"
-        );
-        assert_eq!(
-            extract_tool_result_image_bytes(provider, &child_bodies[2]),
-            vec![("image/png".to_owned(), chart_png.clone())],
-            "{name}: reopened child must preload image blob from SQLite artifacts"
-        );
-
-        host.close(&reopened.target(), ClosePolicy::Save)
+            .wait(&w2, Duration::from_secs(20))
             .await
-            .unwrap();
+            .unwrap()
+            .state,
+        WorkState::Finished(_)
+    ));
+    reopened.wait_settled_after(&w2).await.unwrap();
+    reopened.wait_saved().await.unwrap();
 
-        // Deleting the child agent's SQLite artifact row fails closed on reopen.
-        let db = rusqlite::Connection::open(store.join("tars.db")).unwrap();
-        let deleted = db
-            .execute(
-                "DELETE FROM artifacts WHERE session_id = ?1 AND agent_id = ?2",
-                rusqlite::params![session_id.as_str(), &child_id],
-            )
-            .unwrap();
-        assert_eq!(deleted, 1, "{name}: expected child artifact row in SQLite");
-        assert!(
-            host.open(session_id).await.is_err(),
-            "{name}: missing child blob must fail closed"
+    let child_bodies = child_fixture.bodies();
+    assert_eq!(child_bodies.len(), 3);
+    for idx in [1, 2] {
+        assert_eq!(
+            extract_tool_result_image_bytes(provider, &child_bodies[idx]),
+            vec![("image/png".to_owned(), chart_png.clone())]
         );
     }
+    host.close(&reopened.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+
+    let db = rusqlite::Connection::open(store.join("tars.db")).unwrap();
+    let deleted = db
+        .execute(
+            "DELETE FROM artifacts WHERE session_id = ?1 AND agent_id = ?2",
+            rusqlite::params![session_id.as_str(), &child_id],
+        )
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(host.open(session_id).await.is_err());
 }

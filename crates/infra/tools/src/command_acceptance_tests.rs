@@ -148,7 +148,7 @@ async fn wait_dead(pid: &str) {
             let _ = Command::new("/bin/kill").args(["-9", pid]).status();
             panic!("command child {pid} survived cleanup");
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -157,21 +157,31 @@ async fn wait_dead(pid: &str) {
 ///
 /// On macOS Seatbelt the child shares the host PID namespace, so `/bin/kill -0`
 /// probes it directly. On Linux Bubblewrap `--unshare-pid` gives the child a
-/// namespace-local PID (such as `2`), so we verify the `SIGTERM`-ignoring
-/// child's `child.heartbeat` stops growing after namespace teardown.
+/// namespace-local PID (such as `2`), so we poll `child.heartbeat` in `5ms`
+/// steps until it stays quiet for `45ms` (> 4x the `10ms` heartbeat write loop).
 async fn verify_child_dead(base: &Path) {
     let child = read_pid(&base.join("child.pid"));
     #[cfg(target_os = "linux")]
     {
         let _ = child;
         let heartbeat = base.join("child.heartbeat");
-        let before = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let after = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
-        assert_eq!(
-            after, before,
-            "background child continued writing heartbeat after cleanup ({before} -> {after})"
-        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut last = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
+        let mut quiet_ticks = 0usize;
+        while quiet_ticks < 9 {
+            assert!(
+                Instant::now() < deadline,
+                "background child continued writing heartbeat after cleanup (len={last})"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let now = std::fs::metadata(&heartbeat).map(|m| m.len()).unwrap_or(0);
+            if now == last {
+                quiet_ticks += 1;
+            } else {
+                last = now;
+                quiet_ticks = 0;
+            }
+        }
     }
     #[cfg(not(target_os = "linux"))]
     wait_dead(&child).await;
@@ -179,7 +189,7 @@ async fn verify_child_dead(base: &Path) {
 
 const LONG_COMMAND: &str = r#"echo partial
 trap '' TERM
-/bin/bash -c 'trap "" TERM; while :; do printf x >> child.heartbeat; sleep 0.05; done' &
+/bin/bash -c 'trap "" TERM; while :; do printf x >> child.heartbeat; sleep 0.01; done' &
 echo $! > child.pid
 wait
 "#;
@@ -494,7 +504,6 @@ async fn dropping_the_command_future_kills_the_group() {
         matches!(task.await, Err(error) if error.is_cancelled()),
         "the aborted command task must be cancelled"
     );
-    tokio::time::sleep(Duration::from_millis(200)).await;
     verify_child_dead(base.path()).await;
 }
 

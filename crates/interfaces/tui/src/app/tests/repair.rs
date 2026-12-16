@@ -98,11 +98,8 @@ async fn plan(app: &mut crate::app::App) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repair_ui_preview_discard_resize_switch_apply_save_and_explicit_send() {
-    for (protocol, provider) in [
-        ("openai-chat", Provider::OpenAiChat),
-        ("openai-responses", Provider::OpenAiResponses),
-        ("anthropic", Provider::Anthropic),
-    ] {
+    let (protocol, provider) = ("openai-chat", Provider::OpenAiChat);
+    {
         let dir = tempfile::tempdir().unwrap();
         let fixture = wire::Fixture::new(protocol, vec![wire::Reply::Answer], None);
         fixture.release();

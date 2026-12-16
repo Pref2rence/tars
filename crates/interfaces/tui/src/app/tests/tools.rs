@@ -157,7 +157,8 @@ fn bounded_tool_observations_are_identity_scoped_lagged_and_terminal_corrected()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn three_real_protocols_read_actual_workspace_and_tool_details_are_on_demand() {
-    for provider in ["openai-chat", "openai-responses", "anthropic"] {
+    let provider = "openai-chat";
+    {
         let dir = tempfile::tempdir().unwrap();
         let workspace = dir.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();

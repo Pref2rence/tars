@@ -1108,7 +1108,7 @@ async fn wm13_mcp_call_cancelled_during_approval_wait() {
             ApprovalSubject::McpCall { ref tool, .. } if tool == "echo"
         ));
         entered_clone.notify_one();
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        std::future::pending::<()>().await;
     });
 
     let work = session

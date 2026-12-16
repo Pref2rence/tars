@@ -379,6 +379,7 @@ async fn ask_user_survives_longer_than_call_timeout_secs_within_work_timeout() {
     );
     let host = SessionHost::new(None).with_ask_user_enabled(true);
     host.set_test_gateway(Some(gw.clone()));
+    host.set_test_timeouts(Some(Duration::from_millis(30)), None);
 
     let mut def = ask_definition(Some(&root), PermissionMode::Ask, false);
     def.tool_limits = WorkspaceToolLimits {
@@ -395,7 +396,7 @@ async fn ask_user_survives_longer_than_call_timeout_secs_within_work_timeout() {
 
     let delayed_responder = tokio::spawn(async move {
         let req = clarifications.recv().await.expect("clarification request");
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        tokio::time::sleep(Duration::from_millis(75)).await;
         answer_first_option(req);
         clarifications
     });
