@@ -746,4 +746,40 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn completion_scripts_cover_interactive_trust_tools_and_update_surfaces() {
+        use super::{BASH_SCRIPT, FISH_SCRIPT, ZSH_SCRIPT};
+
+        for token in [
+            "-c",
+            "--continue",
+            "-r",
+            "--resume",
+            "--workspace",
+            "trust",
+            "list",
+            "revoke",
+            "tools",
+            "update",
+            "--yes",
+        ] {
+            assert!(BASH_SCRIPT.contains(token), "bash missing '{token}'");
+            assert!(ZSH_SCRIPT.contains(token), "zsh missing '{token}'");
+        }
+        for token in [
+            "-s c",
+            "-l continue",
+            "-s r",
+            "-l resume",
+            "-l workspace",
+            "-a trust",
+            "-a list",
+            "-a revoke",
+            "__fish_seen_subcommand_from update",
+            "-l yes",
+        ] {
+            assert!(FISH_SCRIPT.contains(token), "fish missing '{token}'");
+        }
+    }
 }

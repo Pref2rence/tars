@@ -66,24 +66,21 @@ decision = "deny"
         "openai-chat",
         vec![
             // Session create (no model call) -> session run 1 (untrusted):
-            // 1. `pwd` (user allow -> succeeds)
+            // Round 1 `pwd` (user allow -> succeeds) -> Round 2 `echo hi` (untrusted workspace allow -> rejected without route)
             tools::tool(
                 "openai-chat",
                 "run_command",
                 json!({"command": "pwd"}),
                 "c1",
             ),
-            tools::answer_with_text("openai-chat", "pwd ok"),
-            // 2. `echo hi` (untrusted workspace allow -> rejected without route)
             tools::tool(
                 "openai-chat",
                 "run_command",
                 json!({"command": "echo hi"}),
                 "c2",
             ),
-            tools::answer_with_text("openai-chat", "echo blocked"),
+            tools::answer_with_text("openai-chat", "pwd ok and echo blocked"),
             // Session run 2 (with --trust-workspace-rules):
-            // 3. `echo hi` (now trusted -> succeeds)
             tools::tool(
                 "openai-chat",
                 "run_command",
@@ -92,7 +89,6 @@ decision = "deny"
             ),
             tools::answer_with_text("openai-chat", "echo ok"),
             // Session run 3 (without --trust-workspace-rules; trust persisted in Store):
-            // 4. `echo persisted` (still trusted -> succeeds)
             tools::tool(
                 "openai-chat",
                 "run_command",
@@ -100,21 +96,20 @@ decision = "deny"
                 "c4",
             ),
             tools::answer_with_text("openai-chat", "echo persisted ok"),
-            // Transient `tars run` (user `pwd` allowed, workspace `echo` ignored + stderr notice):
+            // Transient `tars run` (user `pwd` allowed -> workspace `echo` ignored + stderr notice):
             tools::tool(
                 "openai-chat",
                 "run_command",
                 json!({"command": "pwd"}),
                 "c5",
             ),
-            tools::answer_with_text("openai-chat", "transient pwd ok"),
             tools::tool(
                 "openai-chat",
                 "run_command",
                 json!({"command": "echo transient"}),
                 "c6",
             ),
-            tools::answer_with_text("openai-chat", "transient echo blocked"),
+            tools::answer_with_text("openai-chat", "transient pwd ok and echo blocked"),
             // Transient `tars run --no-config` skips user rules (`pwd` rejected in ask mode):
             tools::tool(
                 "openai-chat",
@@ -183,7 +178,7 @@ decision = "deny"
                 "--store",
                 store.to_str().unwrap(),
                 "--input",
-                "run pwd",
+                "run pwd then echo",
                 "--json",
             ])
             .stdin(Stdio::null())
@@ -195,41 +190,12 @@ decision = "deny"
     );
     assert!(run1.status.success());
     let run1_json: Value = serde_json::from_slice(&run1.stdout).expect("valid run1 json");
-    assert_eq!(run1_json["text"], "pwd ok");
+    assert_eq!(run1_json["text"], "pwd ok and echo blocked");
     let run1_stderr = String::from_utf8_lossy(&run1.stderr);
     assert!(
-        run1_stderr.contains("ignored 1 allow rule"),
-        "{run1_stderr}"
+        run1_stderr.contains("ignored 1 allow rule")
+            && run1_stderr.contains("allowed by user rule `pwd`")
     );
-    assert!(
-        run1_stderr.contains("allowed by user rule `pwd`"),
-        "{run1_stderr}"
-    );
-
-    let run1b = wait_child_bounded(
-        Command::new(env!("CARGO_BIN_EXE_tars"))
-            .env("TARS_HOME", &tars_home)
-            .env_remove("TARS_CONFIG")
-            .args([
-                "session",
-                "run",
-                &id,
-                "--store",
-                store.to_str().unwrap(),
-                "--input",
-                "run echo",
-                "--json",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-        Duration::from_secs(10),
-    );
-    assert!(run1b.status.success());
-    let run1b_json: Value = serde_json::from_slice(&run1b.stdout).unwrap();
-    assert_eq!(run1b_json["text"], "echo blocked");
 
     // 3. session run WITH --trust-workspace-rules: no ignored warning, `echo` succeeds.
     let run2 = wait_child_bounded(
@@ -291,24 +257,7 @@ decision = "deny"
     assert_eq!(run3_json["text"], "echo persisted ok");
     assert!(!String::from_utf8_lossy(&run3.stderr).contains("ignored"));
 
-    // 5. Transient `tars run` rejects `--trust-workspace-rules` as argument error (exit 2).
-    let bad_flag = Command::new(env!("CARGO_BIN_EXE_tars"))
-        .args([
-            "run",
-            "--no-config",
-            "--trust-workspace-rules",
-            "--provider",
-            "openai-chat",
-            "--model",
-            "m",
-            "--input",
-            "hi",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(bad_flag.status.code(), Some(2));
-
-    // 6. Transient `tars run`: user `pwd` succeeds, workspace `echo` ignored with stderr hint, JSON stdout clean.
+    // 5. Transient `tars run`: user `pwd` succeeds, workspace `echo` ignored with stderr hint, JSON stdout clean.
     let tr_pwd = wait_child_bounded(
         Command::new(env!("CARGO_BIN_EXE_tars"))
             .env("TARS_HOME", &tars_home)
@@ -330,7 +279,7 @@ decision = "deny"
                 "--permission-mode",
                 "ask",
                 "--input",
-                "transient pwd",
+                "transient pwd and echo",
                 "--json",
             ])
             .stdin(Stdio::null())
@@ -342,43 +291,8 @@ decision = "deny"
     );
     assert!(tr_pwd.status.success());
     let tr_pwd_json: Value = serde_json::from_slice(&tr_pwd.stdout).unwrap();
-    assert_eq!(tr_pwd_json["text"], "transient pwd ok");
+    assert_eq!(tr_pwd_json["text"], "transient pwd ok and echo blocked");
     assert!(String::from_utf8_lossy(&tr_pwd.stderr).contains("ignored 1 allow rule"));
-
-    let tr_echo = wait_child_bounded(
-        Command::new(env!("CARGO_BIN_EXE_tars"))
-            .env("TARS_HOME", &tars_home)
-            .env_remove("TARS_CONFIG")
-            .args([
-                "run",
-                "--provider",
-                "openai-chat",
-                "--model",
-                "test-model",
-                "--api-key-env",
-                "PATH",
-                "--endpoint",
-                &fixture.endpoint,
-                "--workspace",
-                workspace.to_str().unwrap(),
-                "--tools",
-                "run_command",
-                "--permission-mode",
-                "ask",
-                "--input",
-                "transient echo",
-                "--json",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-        Duration::from_secs(10),
-    );
-    assert!(tr_echo.status.success());
-    let tr_echo_json: Value = serde_json::from_slice(&tr_echo.stdout).unwrap();
-    assert_eq!(tr_echo_json["text"], "transient echo blocked");
 
     // 7. Transient `tars run --no-config`: skips user rules (`pwd` rejected without confirmation route).
     let tr_nocfg = wait_child_bounded(
@@ -418,24 +332,21 @@ decision = "deny"
     assert_eq!(tr_nocfg_json["text"], "no-config pwd blocked");
 
     let reqs = fixture.requests.lock().unwrap();
-    // Request #3 observed `echo hi` rejected without route; request #13 (`tr_nocfg`) observed `pwd` rejected.
+    assert_eq!(reqs.len(), 12);
     assert!(
-        reqs[3]
+        reqs[2]
             .to_string()
-            .contains("no confirmation route available"),
-        "expected untrusted echo rejection in req[3]"
+            .contains("no confirmation route available")
+    );
+    assert!(
+        reqs[9]
+            .to_string()
+            .contains("no confirmation route available")
     );
     assert!(
         reqs[11]
             .to_string()
-            .contains("no confirmation route available"),
-        "expected transient echo rejection in req[11]"
-    );
-    assert!(
-        reqs[13]
-            .to_string()
-            .contains("no confirmation route available"),
-        "expected --no-config pwd rejection in req[13]"
+            .contains("no confirmation route available")
     );
 }
 

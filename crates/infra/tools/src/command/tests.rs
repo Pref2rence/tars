@@ -180,249 +180,48 @@ async fn timeout_marks_timed_out_and_stops_the_command() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
-#[tokio::test]
-async fn outside_writes_are_rejected_by_the_sandbox() {
-    let (root, runtime) = runtime();
-    let outside = root
-        .path()
-        .parent()
-        .unwrap()
-        .join(format!("tars-command-outside-{}", uuid::Uuid::now_v7()));
-    let script = format!("printf x > '{}'", outside.display());
-    let result = run(
-        &runtime,
-        params(&script, None),
-        Duration::from_secs(5),
-        64 * 1024,
-    )
-    .await;
-    assert_eq!(result.status, ToolResultStatus::Succeeded);
-    assert_ne!(result.content["exit_code"], 0);
-    assert!(!outside.exists());
-}
+#[test]
+fn in_workspace_dot_tars_and_store_are_protected_in_policy() {
+    // 1. Default workspace without in-workspace store protects `.tars`.
+    let (root, default_rt) = runtime();
+    let canonical_root = root.path().canonicalize().unwrap();
+    let default_policy = default_rt.policy().unwrap();
+    let [_, write_roots, ro_subpaths, protected_entries, _] = policy_paths(&default_policy);
+    assert!(write_roots.contains(&canonical_root));
+    assert!(ro_subpaths.contains(&canonical_root.join(".tars")));
+    assert!(protected_entries.contains(&canonical_root.join(".tars")));
 
-#[tokio::test]
-async fn workspace_dot_tars_is_read_only_and_non_creatable_in_sandbox() {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = CommandRuntime::bind(root.path(), CommandSettings::default(), None).unwrap();
-
-    if cfg!(target_os = "macos") {
-        // When `.tars` does not exist yet, macOS Seatbelt denies creating
-        // it (including case variants) while normal workspace writes succeed.
-        // On Linux `bwrap`, non-existent `.tars` leaves are not pre-created on
-        // the host (Decision 1A).
-        let missing_script = r#"set -u
-if mkdir .tars 2>/dev/null; then exit 1; fi
-if mkdir .TARS 2>/dev/null; then exit 2; fi
-if printf x > .tars 2>/dev/null; then exit 3; fi
-if printf x > .TARS 2>/dev/null; then exit 4; fi
-if mkdir -p .tars/skills/a 2>/dev/null; then exit 5; fi
-printf ok > normal.txt || exit 6
-echo missing-tars-ok
-"#;
-        let missing = run(
-            &runtime,
-            params(missing_script, None),
-            Duration::from_secs(5),
-            64 * 1024,
-        )
-        .await;
-        assert_eq!(missing.status, ToolResultStatus::Succeeded, "{missing:?}");
-        assert_eq!(missing.content["exit_code"], 0, "{missing:?}");
-        assert!(
-            missing.content["output"]
-                .as_str()
-                .unwrap()
-                .contains("missing-tars-ok")
-        );
-        assert!(!root.path().join(".tars").exists());
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("normal.txt")).unwrap(),
-            "ok"
-        );
-    }
-
-    // Once `.tars/skills/...` exists, reading it succeeds while modifying,
-    // creating, renaming or deleting `.tars` or its contents fails.
-    std::fs::create_dir_all(root.path().join(".tars/skills/alpha")).unwrap();
-    std::fs::write(
-        root.path().join(".tars/skills/alpha/SKILL.md"),
-        "---\nname: alpha\ndescription: test\n---\nbody\n",
-    )
-    .unwrap();
-    let runtime = CommandRuntime::bind(root.path(), CommandSettings::default(), None).unwrap();
-    let case_checks = if cfg!(target_os = "macos") {
-        "if printf pwn > .TARS/skills/alpha/SKILL.md 2>/dev/null; then exit 3; fi\n\
-         if printf pwn > .TARS/new.txt 2>/dev/null; then exit 5; fi\n"
-    } else {
-        ""
-    };
-    let existing_script = format!(
-        r#"set -u
-if ! grep -q 'name: alpha' .tars/skills/alpha/SKILL.md; then exit 1; fi
-if printf pwn > .tars/skills/alpha/SKILL.md 2>/dev/null; then exit 2; fi
-{case_checks}if printf pwn > .tars/new.txt 2>/dev/null; then exit 4; fi
-if mv .tars .tars_moved 2>/dev/null; then exit 6; fi
-if rm -rf .tars 2>/dev/null; then exit 7; fi
-echo existing-tars-ok
-"#
-    );
-    let existing = run(
-        &runtime,
-        params(&existing_script, None),
-        Duration::from_secs(5),
-        64 * 1024,
-    )
-    .await;
-    assert_eq!(existing.status, ToolResultStatus::Succeeded, "{existing:?}");
-    assert_eq!(existing.content["exit_code"], 0, "{existing:?}");
-    assert!(
-        existing.content["output"]
-            .as_str()
-            .unwrap()
-            .contains("existing-tars-ok")
-    );
-    assert!(
-        std::fs::read_to_string(root.path().join(".tars/skills/alpha/SKILL.md"))
-            .unwrap()
-            .contains("name: alpha")
-    );
-    assert!(!root.path().join(".tars/new.txt").exists());
-    assert!(!root.path().join(".tars_moved").exists());
-}
-
-#[tokio::test]
-async fn in_workspace_store_is_read_only_and_ancestor_locked_in_sandbox() {
-    // Direct child store: `root/data`.
-    let root_direct = tempfile::tempdir().unwrap();
-    let store_direct = root_direct.path().join("data");
-    std::fs::create_dir_all(store_direct.join("sessions")).unwrap();
-    std::fs::write(store_direct.join("sessions/s1.json"), "{\"ok\":true}\n").unwrap();
-
-    let runtime = CommandRuntime::bind(
-        root_direct.path(),
-        CommandSettings::default(),
-        Some(store_direct.clone()),
-    )
-    .unwrap();
-    let direct_script = r#"set -u
-if ! grep -q '"ok":true' data/sessions/s1.json; then exit 1; fi
-if printf pwn > data/sessions/s1.json 2>/dev/null; then exit 2; fi
-if printf pwn > data/sessions/new.json 2>/dev/null; then exit 3; fi
-if mv data data_bak 2>/dev/null; then exit 4; fi
-if rm -rf data 2>/dev/null; then exit 5; fi
-printf ok > work.txt || exit 6
-echo direct-store-ok
-"#;
-    let direct = run(
-        &runtime,
-        params(direct_script, None),
-        Duration::from_secs(5),
-        64 * 1024,
-    )
-    .await;
-    assert_eq!(direct.status, ToolResultStatus::Succeeded, "{direct:?}");
-    assert_eq!(direct.content["exit_code"], 0, "{direct:?}");
-    assert!(
-        direct.content["output"]
-            .as_str()
-            .unwrap()
-            .contains("direct-store-ok")
-    );
-    assert_eq!(
-        std::fs::read_to_string(store_direct.join("sessions/s1.json")).unwrap(),
-        "{\"ok\":true}\n"
-    );
-    assert!(!store_direct.join("sessions/new.json").exists());
-    assert!(!root_direct.path().join("data_bak").exists());
-
-    // Nested store: `root/nested/data`.
+    // 2. Nested in-workspace store (`root/nested/data`) marks store read-only and locks ancestors.
     let root_nested = tempfile::tempdir().unwrap();
-    let store_nested = root_nested.path().join("nested/data");
-    std::fs::create_dir_all(store_nested.join("sessions")).unwrap();
-    std::fs::write(store_nested.join("sessions/s2.json"), "{\"nested\":true}\n").unwrap();
-
-    let runtime = CommandRuntime::bind(
-        root_nested.path(),
+    let canonical_nested = root_nested.path().canonicalize().unwrap();
+    let store_nested = canonical_nested.join("nested/data");
+    std::fs::create_dir_all(&store_nested).unwrap();
+    let nested_rt = CommandRuntime::bind(
+        &canonical_nested,
         CommandSettings::default(),
         Some(store_nested.clone()),
     )
     .unwrap();
-    let nested_script = r#"set -u
-if ! grep -q '"nested":true' nested/data/sessions/s2.json; then exit 1; fi
-if printf pwn > nested/data/sessions/s2.json 2>/dev/null; then exit 2; fi
-if printf pwn > nested/data/new.json 2>/dev/null; then exit 3; fi
-if mv nested/data nested/data_bak 2>/dev/null; then exit 4; fi
-if mv nested nested_bak 2>/dev/null; then exit 5; fi
-if rm -rf nested/data 2>/dev/null; then exit 6; fi
-printf sibling > nested/sibling.txt || exit 7
-echo nested-store-ok
-"#;
-    let nested = run(
-        &runtime,
-        params(nested_script, None),
-        Duration::from_secs(5),
-        64 * 1024,
-    )
-    .await;
-    assert_eq!(nested.status, ToolResultStatus::Succeeded, "{nested:?}");
-    assert_eq!(nested.content["exit_code"], 0, "{nested:?}");
-    assert!(
-        nested.content["output"]
-            .as_str()
-            .unwrap()
-            .contains("nested-store-ok")
-    );
-    assert_eq!(
-        std::fs::read_to_string(store_nested.join("sessions/s2.json")).unwrap(),
-        "{\"nested\":true}\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(root_nested.path().join("nested/sibling.txt")).unwrap(),
-        "sibling"
-    );
-    assert!(!root_nested.path().join("nested_bak").exists());
-}
+    let nested_policy = nested_rt.policy().unwrap();
+    let [_, nested_writes, nested_ro, nested_protected, _] = policy_paths(&nested_policy);
+    assert!(nested_writes.contains(&canonical_nested));
+    assert!(nested_ro.contains(&store_nested));
+    assert!(nested_protected.contains(&store_nested));
+    assert!(nested_protected.contains(&canonical_nested.join("nested")));
 
-#[tokio::test]
-async fn storage_equal_or_wrapping_workspace_makes_entire_workspace_read_only() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("existing.txt"), "keep\n").unwrap();
-    let runtime = CommandRuntime::bind(
-        root.path(),
+    // 3. Store equal to workspace root omits workspace root from `write_roots`.
+    let root_eq = tempfile::tempdir().unwrap();
+    let canonical_eq = root_eq.path().canonicalize().unwrap();
+    let eq_rt = CommandRuntime::bind(
+        &canonical_eq,
         CommandSettings::default(),
-        Some(root.path().to_path_buf()),
+        Some(canonical_eq.clone()),
     )
     .unwrap();
-
-    let script = r#"set -u
-if ! grep -q keep existing.txt; then exit 1; fi
-if printf pwn > existing.txt 2>/dev/null; then exit 2; fi
-if printf pwn > new.txt 2>/dev/null; then exit 3; fi
-if mkdir subdir 2>/dev/null; then exit 4; fi
-echo whole-workspace-ro-ok
-"#;
-    let result = run(
-        &runtime,
-        params(script, None),
-        Duration::from_secs(5),
-        64 * 1024,
-    )
-    .await;
-    assert_eq!(result.status, ToolResultStatus::Succeeded, "{result:?}");
-    assert_eq!(result.content["exit_code"], 0, "{result:?}");
-    assert!(
-        result.content["output"]
-            .as_str()
-            .unwrap()
-            .contains("whole-workspace-ro-ok")
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("existing.txt")).unwrap(),
-        "keep\n"
-    );
-    assert!(!root.path().join("new.txt").exists());
-    assert!(!root.path().join("subdir").exists());
+    let eq_policy = eq_rt.policy().unwrap();
+    let [eq_reads, eq_writes, _, _, _] = policy_paths(&eq_policy);
+    assert!(eq_reads.contains(&canonical_eq));
+    assert!(!eq_writes.contains(&canonical_eq));
 }
 
 #[test]

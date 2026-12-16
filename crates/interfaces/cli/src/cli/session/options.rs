@@ -597,3 +597,103 @@ impl SessionCommand {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::SessionCommand;
+    use std::ffi::OsString;
+
+    fn parse_err(args: &[&str]) -> String {
+        let owned: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let err = SessionCommand::parse(&owned)
+            .err()
+            .expect("session parse must fail");
+        assert!(err.is_argument(), "args={args:?}: {}", err.message());
+        err.message().to_owned()
+    }
+
+    #[test]
+    fn session_command_rejects_invalid_repair_mcp_export_and_list_options_in_memory() {
+        for args in [
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--apply",
+            ][..],
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--expected-revision",
+                "1",
+            ],
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--apply",
+                "--expected-revision",
+                "0",
+            ],
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--apply",
+                "--expected-revision",
+                "1",
+                "--dry-run",
+            ],
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--apply",
+                "--apply",
+                "--expected-revision",
+                "1",
+            ],
+            &[
+                "repair",
+                "not-opened",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+                "--provider",
+                "anthropic",
+            ],
+            &["create", "--mcp"],
+            &[
+                "run",
+                "00000000-0000-0000-0000-000000000000",
+                "--mcp",
+                "git",
+            ],
+            &[
+                "export-markdown",
+                "01940000",
+                "--last",
+                "0",
+                "--no-config",
+                "--store",
+                "/tmp/s",
+            ],
+            &["list", "--bogus"],
+            &["list", "--store"],
+        ] {
+            let msg = parse_err(args);
+            assert!(!msg.is_empty(), "{args:?}");
+        }
+    }
+}

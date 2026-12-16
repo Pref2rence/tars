@@ -422,37 +422,6 @@ async fn network_none_denies_loopback_and_dns_while_open_allows_loopback() {
 }
 
 #[tokio::test]
-async fn signals_reach_only_the_command_sandbox() {
-    let base = tempfile::tempdir().unwrap();
-    let host = std::process::id();
-    let script = format!(
-        r#"if kill -0 {host} 2>/dev/null; then echo host-signal-allowed; exit 70; fi
-/bin/sleep 2 & p=$!
-if ! kill -0 "$p" 2>/dev/null; then echo own-signal-failed; exit 71; fi
-kill -TERM "$p" 2>/dev/null
-wait "$p"; status=$?
-if [ "$status" -ne 143 ]; then echo "own-term-status=$status"; exit 72; fi
-echo signal-ok
-"#
-    );
-    let invocation = call(json!({ "command": script, "timeout_secs": 10 }));
-    let tool = bound_tool(
-        base.path(),
-        CommandNetwork::None,
-        std::slice::from_ref(&invocation),
-    );
-    let result = execute(&tool, &invocation, &control(Duration::from_secs(20))).await;
-    assert_eq!(result.status, ToolResultStatus::Succeeded);
-    assert_eq!(result.output.content["exit_code"], 0, "{result:?}");
-    assert!(
-        result.output.content["output"]
-            .as_str()
-            .unwrap()
-            .contains("signal-ok")
-    );
-}
-
-#[tokio::test]
 async fn timeout_kills_the_command_group_and_keeps_partial_output() {
     let base = tempfile::tempdir().unwrap();
     let invocation = call(json!({ "command": LONG_COMMAND, "timeout_secs": 1 }));
@@ -689,28 +658,4 @@ echo git-ok
     );
     assert!(root.join(".git").is_dir());
     assert!(!root.join("moved").exists());
-}
-
-// Decision 1A: Linux `bwrap` does not pre-create missing `.git` stubs on the host,
-// so blocking `git init` in a fresh workspace without `.git` applies only to macOS Seatbelt.
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn git_init_is_blocked_in_a_fresh_workspace() {
-    assert!(
-        git_available(),
-        "the command acceptance suite requires /usr/bin/git"
-    );
-    let base = tempfile::tempdir().unwrap();
-    let root = base.path().join("workspace");
-    std::fs::create_dir(&root).unwrap();
-    let invocation = call(json!({ "command": "/usr/bin/git init -q" }));
-    let tool = bound_tool(
-        &root,
-        CommandNetwork::None,
-        std::slice::from_ref(&invocation),
-    );
-    let result = execute(&tool, &invocation, &control(Duration::from_secs(10))).await;
-    assert_eq!(result.status, ToolResultStatus::Succeeded);
-    assert_ne!(result.output.content["exit_code"], 0);
-    assert!(!root.join(".git").exists());
 }

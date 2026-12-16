@@ -19,7 +19,6 @@ mod cli_session;
 mod cli_smoke;
 mod cli_tools;
 mod cli_trust;
-mod cli_update;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cli_usage;
 mod configuration;

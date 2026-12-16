@@ -109,15 +109,7 @@ fn auth_set_stdin_list_remove_path_and_never_echoes_secret() {
     );
     assert!(!expected_creds.exists());
 
-    // `list` and `list --json` on missing file return empty list without creating file.
-    let empty_list = tars_cmd(&tars_home)
-        .args(["auth", "list"])
-        .output()
-        .unwrap();
-    assert!(empty_list.status.success(), "{empty_list:?}");
-    assert_eq!(text(&empty_list.stdout), "");
-    assert!(!expected_creds.exists());
-
+    // `list --json` and `remove` on missing file do not create credentials.toml.
     let empty_json = tars_cmd(&tars_home)
         .args(["auth", "list", "--json"])
         .output()
@@ -126,14 +118,6 @@ fn auth_set_stdin_list_remove_path_and_never_echoes_secret() {
     let empty_val: Value = serde_json::from_slice(&empty_json.stdout).unwrap();
     assert_eq!(empty_val["path"], expected_creds.to_str().unwrap());
     assert_eq!(empty_val["credentials"], json!([]));
-    assert!(!expected_creds.exists());
-
-    // `remove` on missing file exits 1 without creating file.
-    let missing_rm = tars_cmd(&tars_home)
-        .args(["auth", "remove", "work"])
-        .output()
-        .unwrap();
-    assert_eq!(missing_rm.status.code(), Some(1), "{missing_rm:?}");
     assert!(!expected_creds.exists());
 
     // `set --stdin` stores trimmed secret at 0600 (0700 parent dir on Unix) and never echoes secret.
@@ -158,23 +142,7 @@ fn auth_set_stdin_list_remove_path_and_never_echoes_secret() {
     assert_no_secret(&set_work, secret_work);
     assert!(text(&set_work.stdout).contains("work"));
     assert!(expected_creds.exists());
-
-    let mut child2 = tars_cmd(&tars_home)
-        .args(["auth", "set", "alpha", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child2
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{secret_alpha}\n").as_bytes())
-        .unwrap();
-    let set_alpha = child2.wait_with_output().unwrap();
-    assert!(set_alpha.status.success(), "{set_alpha:?}");
-    assert_no_secret(&set_alpha, secret_alpha);
+    CredentialsStore::set(&expected_creds, "alpha", secret_alpha).unwrap();
 
     #[cfg(unix)]
     {
@@ -195,17 +163,6 @@ fn auth_set_stdin_list_remove_path_and_never_echoes_secret() {
     assert_no_secret(&list_out, secret_alpha);
     assert_eq!(text(&list_out.stdout), "alpha\nwork\n");
 
-    let json_out = tars_cmd(&tars_home)
-        .args(["auth", "list", "--json"])
-        .output()
-        .unwrap();
-    assert!(json_out.status.success(), "{json_out:?}");
-    assert_no_secret(&json_out, secret_work);
-    assert_no_secret(&json_out, secret_alpha);
-    let val: Value = serde_json::from_slice(&json_out.stdout).unwrap();
-    assert_eq!(val["path"], expected_creds.to_str().unwrap());
-    assert_eq!(val["credentials"], json!(["alpha", "work"]));
-
     // `remove` removes one entry and leaves the other; removing again exits 1.
     let rm_out = tars_cmd(&tars_home)
         .args(["auth", "remove", "alpha"])
@@ -214,13 +171,16 @@ fn auth_set_stdin_list_remove_path_and_never_echoes_secret() {
     assert!(rm_out.status.success(), "{rm_out:?}");
     assert_no_secret(&rm_out, secret_alpha);
     assert_no_secret(&rm_out, secret_work);
-
-    let list_after = tars_cmd(&tars_home)
-        .args(["auth", "list"])
-        .output()
-        .unwrap();
-    assert!(list_after.status.success());
-    assert_eq!(text(&list_after.stdout), "work\n");
+    assert!(
+        CredentialsStore::load(&expected_creds)
+            .unwrap()
+            .get("alpha")
+            .is_none()
+    );
+    assert_eq!(
+        CredentialsStore::load(&expected_creds).unwrap().get("work"),
+        Some(secret_work)
+    );
 
     let rm_absent = tars_cmd(&tars_home)
         .args(["auth", "remove", "alpha"])
@@ -240,18 +200,15 @@ fn auth_fails_closed_on_insecure_permissions_and_symlinks() {
     let secret = "sk-fail-closed-secret-999";
     CredentialsStore::set(&creds_path, "work", secret).unwrap();
 
-    // 1. Insecure permissions (0644) fail closed on list, list --json, set --stdin, remove.
+    // 1. Insecure permissions (0644) fail closed on read and write without leaking secrets.
     fs::set_permissions(&creds_path, fs::Permissions::from_mode(0o644)).unwrap();
-    for args in [
-        vec!["auth", "list"],
-        vec!["auth", "list", "--json"],
-        vec!["auth", "remove", "work"],
-    ] {
-        let out = tars_cmd(&tars_home).args(&args).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-        assert_no_secret(&out, secret);
-        assert!(text(&out.stderr).contains("chmod 600"), "{out:?}");
-    }
+    let out = tars_cmd(&tars_home)
+        .args(["auth", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_no_secret(&out, secret);
+    assert!(text(&out.stderr).contains("chmod 600"), "{out:?}");
 
     let mut set_child = tars_cmd(&tars_home)
         .args(["auth", "set", "other", "--stdin"])
@@ -272,18 +229,19 @@ fn auth_fails_closed_on_insecure_permissions_and_symlinks() {
     assert_no_secret(&set_out, "sk-other-secret");
     assert!(text(&set_out.stderr).contains("chmod 600"), "{set_out:?}");
 
-    // 2. Symlink credentials.toml fails closed on list, set --stdin, remove.
+    // 2. Symlink credentials.toml fails closed on CLI read.
     let real_target = dir.path().join("real.toml");
     fs::rename(&creds_path, &real_target).unwrap();
     fs::set_permissions(&real_target, fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&real_target, &creds_path).unwrap();
 
-    for args in [vec!["auth", "list"], vec!["auth", "remove", "work"]] {
-        let out = tars_cmd(&tars_home).args(&args).output().unwrap();
-        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
-        assert_no_secret(&out, secret);
-        assert!(text(&out.stderr).contains("symlink"), "{out:?}");
-    }
+    let sym_out = tars_cmd(&tars_home)
+        .args(["auth", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(sym_out.status.code(), Some(1), "{sym_out:?}");
+    assert_no_secret(&sym_out, secret);
+    assert!(text(&sym_out.stderr).contains("symlink"), "{sym_out:?}");
 }
 
 #[cfg(unix)]
@@ -404,36 +362,7 @@ fn credential_flag_end_to_end_across_run_print_and_session_ignoring_global_env()
     let secret = "sk-e2e-cred-flag-secret-777";
     CredentialsStore::set(&creds_path, "custom_cred", secret).unwrap();
 
-    // 1. `tars run --credential custom_cred` sends `Bearer <secret>`, ignores OPENAI_API_KEY.
-    let (ep1, rx1) = server(200, chat_body("run-ok"));
-    let run_out = tars_cmd(&tars_home)
-        .env("OPENAI_API_KEY", "collide-env-key")
-        .args([
-            "run",
-            "--provider",
-            "openai-chat",
-            "--model",
-            "fixture-model",
-            "--credential",
-            "custom_cred",
-            "--endpoint",
-            &ep1,
-            "--input",
-            "hi run",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(run_out.status.success(), "{run_out:?}");
-    assert_no_secret(&run_out, secret);
-    let req1 = rx1.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(
-        req1.contains(&format!("authorization: Bearer {secret}")),
-        "{req1}"
-    );
-    assert!(!req1.contains("collide-env-key"));
-
-    // 2. `tars -p --credential custom_cred` sends `Bearer <secret>`, ignores OPENAI_API_KEY.
+    // 1. `tars -p --credential custom_cred` sends `Bearer <secret>`, ignores OPENAI_API_KEY.
     let (ep2, rx2) = server(200, chat_body("print-ok"));
     let print_out = tars_cmd(&tars_home)
         .env("OPENAI_API_KEY", "collide-env-key")

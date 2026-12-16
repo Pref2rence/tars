@@ -328,6 +328,7 @@ mod tests {
 
     #[test]
     fn parser_accepts_empty_and_yes_and_rejects_invalid_args() {
+        assert!(HELP.contains("Usage: tars update [--yes]") && HELP.contains("SHA256SUMS.txt"));
         assert!(!UpdateCommand::parse(&os(&[])).unwrap().yes);
         assert!(UpdateCommand::parse(&os(&["--yes"])).unwrap().yes);
 

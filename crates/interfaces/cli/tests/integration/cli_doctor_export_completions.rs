@@ -62,19 +62,7 @@ fn doctor_cli_reports_ok_fail_invalid_args_and_never_leaks_secrets() {
     )
     .unwrap();
 
-    // Healthy config exits 0 in both text and --json modes and never echoes secret value.
-    let ok_text = tars_bin()
-        .args(["doctor", "--config"])
-        .arg(&healthy_cfg)
-        .output()
-        .unwrap();
-    assert!(ok_text.status.success(), "{ok_text:?}");
-    assert_no_secret(&ok_text);
-    let stdout = text(&ok_text.stdout);
-    assert!(stdout.contains("[ok] [runtime] TARS:"), "{stdout}");
-    assert!(stdout.contains("Summary:"), "{stdout}");
-    assert!(stdout.contains("0 fail"), "{stdout}");
-
+    // Healthy config exits 0 in --json mode and never echoes secret value.
     let ok_json = tars_bin()
         .args(["doctor", "--config"])
         .arg(&healthy_cfg)
@@ -83,11 +71,11 @@ fn doctor_cli_reports_ok_fail_invalid_args_and_never_leaks_secrets() {
         .unwrap();
     assert!(ok_json.status.success(), "{ok_json:?}");
     let val = json_out(&ok_json);
-    assert!(val["ok"].as_u64().unwrap() > 0);
-    assert_eq!(val["fail"], 0);
-    let items = val["items"].as_array().unwrap();
+    assert!(val["ok"].as_u64().unwrap() > 0 && val["fail"] == 0);
     assert!(
-        items
+        val["items"]
+            .as_array()
+            .unwrap()
             .iter()
             .any(|item| item["category"] == "credentials" && item["status"] == "ok")
     );
@@ -113,54 +101,6 @@ fn doctor_cli_reports_ok_fail_invalid_args_and_never_leaks_secrets() {
     assert_eq!(fail_text.status.code(), Some(1), "{fail_text:?}");
     assert_no_secret(&fail_text);
     assert!(text(&fail_text.stdout).contains("[fail]"), "{fail_text:?}");
-
-    let fail_json = tars_bin()
-        .env_remove("TARS_MISSING_CRED_FOR_DOCTOR")
-        .args(["doctor", "--config"])
-        .arg(&bad_cfg)
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert_eq!(fail_json.status.code(), Some(1), "{fail_json:?}");
-    let fail_val = json_out(&fail_json);
-    assert!(fail_val["fail"].as_u64().unwrap() >= 2, "{fail_val}");
-
-    // Non-existent config file exits 1.
-    let missing_cfg = tars_bin()
-        .args(["doctor", "--config", "/nonexistent/tars-doctor.toml"])
-        .output()
-        .unwrap();
-    assert_eq!(missing_cfg.status.code(), Some(1));
-
-    // Invalid CLI flags exit 2 with precise diagnostics.
-    for (args, expected) in [
-        (vec!["doctor", "--bogus"], "unknown option: --bogus"),
-        (
-            vec!["doctor", "--config", "a.toml", "--no-config"],
-            "--config and --no-config are mutually exclusive",
-        ),
-        (
-            vec!["doctor", "--profile"],
-            "option --profile requires a value",
-        ),
-        (
-            vec!["doctor", "--store", ""],
-            "option --store must not be empty",
-        ),
-        (
-            vec!["doctor", "extra"],
-            "unexpected positional argument: extra",
-        ),
-    ] {
-        let out = tars_bin().args(&args).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        assert!(out.stdout.is_empty());
-        assert!(
-            text(&out.stderr).contains(expected),
-            "{args:?}: stderr={}",
-            text(&out.stderr)
-        );
-    }
 }
 
 #[test]
@@ -367,68 +307,7 @@ fn export_markdown_supports_stdout_file_last_agent_dynamic_fences_and_unreadable
         "{md}"
     );
 
-    // 2. stdout --json mode.
-    let md_json = tars_bin()
-        .args([
-            "session",
-            "export-markdown",
-            "latest",
-            "--no-config",
-            "--store",
-        ])
-        .arg(&store)
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert!(md_json.status.success(), "{md_json:?}");
-    let json_val = json_out(&md_json);
-    assert_eq!(json_val["status"], "exported");
-    assert_eq!(json_val["conversation_id"], conv_id);
-    assert!(json_val["agent"].is_null());
-    assert_eq!(json_val["unreadable_records"], 0);
-    assert!(
-        json_val["markdown"]
-            .as_str()
-            .unwrap()
-            .contains("Markdown Demo")
-    );
-
-    // 3. --last 1 restricts blocks exported.
-    let md_last = tars_bin()
-        .args([
-            "session",
-            "export-markdown",
-            conv_id,
-            "--last",
-            "1",
-            "--no-config",
-            "--store",
-        ])
-        .arg(&store)
-        .output()
-        .unwrap();
-    assert!(md_last.status.success(), "{md_last:?}");
-    let last_text = text(&md_last.stdout);
-    assert!(last_text.contains("### Tool Result (ok)"), "{last_text}");
-    assert!(!last_text.contains("archived question"), "{last_text}");
-
-    // Invalid --last 0 exits 2.
-    let bad_last = tars_bin()
-        .args([
-            "session",
-            "export-markdown",
-            conv_id,
-            "--last",
-            "0",
-            "--no-config",
-            "--store",
-        ])
-        .arg(&store)
-        .output()
-        .unwrap();
-    assert_eq!(bad_last.status.code(), Some(2));
-
-    // 4. --agent <child> exports child conversation with child's model & agent label.
+    // 2. --agent <child> --json exports child conversation with child's model & agent label.
     let md_child = tars_bin()
         .args([
             "session",
@@ -445,23 +324,26 @@ fn export_markdown_supports_stdout_file_last_agent_dynamic_fences_and_unreadable
         .unwrap();
     assert!(md_child.status.success(), "{md_child:?}");
     let child_val = json_out(&md_child);
+    assert_eq!(child_val["status"], "exported");
     assert_eq!(child_val["agent"], "specialist");
+    assert_eq!(child_val["unreadable_records"], 0);
     let child_md = child_val["markdown"].as_str().unwrap();
     assert!(
         child_md.contains("- **Model:** `child-specialist-model`\n"),
         "{child_md}"
     );
     assert!(child_md.contains("- **Agent:** specialist\n"), "{child_md}");
-    assert!(child_md.contains("child inspect prompt"), "{child_md}");
-    assert!(child_md.contains("child inspect answer"), "{child_md}");
+    assert!(child_md.contains("child inspect prompt") && child_md.contains("child inspect answer"));
 
-    // 5. --output <new-file> text & --json, plus refusing existing file without overwriting.
+    // 3. --last 1 + --output <new-file>, plus refusing existing file without overwriting.
     let out_file_text = dir.path().join("exported.md");
     let file_text_res = tars_bin()
         .args([
             "session",
             "export-markdown",
-            conv_id,
+            "latest",
+            "--last",
+            "1",
             "--no-config",
             "--store",
         ])
@@ -475,31 +357,10 @@ fn export_markdown_supports_stdout_file_last_agent_dynamic_fences_and_unreadable
         text(&file_text_res.stdout),
         format!("{}\n", out_file_text.display())
     );
+    let written_md = fs::read_to_string(&out_file_text).unwrap();
     assert!(
-        fs::read_to_string(&out_file_text)
-            .unwrap()
-            .contains("Markdown Demo")
+        written_md.contains("### Tool Result (ok)") && !written_md.contains("archived question")
     );
-
-    let out_file_json = dir.path().join("exported-json.md");
-    let file_json_res = tars_bin()
-        .args([
-            "session",
-            "export-markdown",
-            conv_id,
-            "--no-config",
-            "--store",
-        ])
-        .arg(&store)
-        .arg("--output")
-        .arg(&out_file_json)
-        .arg("--json")
-        .output()
-        .unwrap();
-    assert!(file_json_res.status.success(), "{file_json_res:?}");
-    let fj_val = json_out(&file_json_res);
-    assert_eq!(fj_val["status"], "exported");
-    assert_eq!(fj_val["path"], out_file_json.to_str().unwrap());
 
     // Refuses overwrite of existing file and exits 1.
     fs::write(&out_file_text, "sentinel content").unwrap();

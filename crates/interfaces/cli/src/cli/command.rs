@@ -412,3 +412,91 @@ fn is_session_subcommand(command: Option<&str>) -> bool {
         )
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HELP, is_interactive_invocation};
+    use std::ffi::OsString;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn top_level_help_documents_current_commands_flags_and_omits_legacy_terms() {
+        for expected in [
+            "Usage: tars [interactive options]",
+            "--no-config",
+            "--code-execution",
+            "-c, --continue",
+            "-r, --resume",
+            "--workspace",
+            "/doctor",
+            "/trust",
+            "/init",
+            "/new",
+            "/clear",
+            "/resume",
+            "/model",
+            "/sessions",
+            "/agents",
+            "/mode",
+            "/compact",
+            "/help",
+            "tars run --provider <protocol>",
+            "tars session <create | run | list | show | compact | history | repair | rename | delete | fork | rewind | export-materials | export-markdown | import-legacy>",
+            "tars trust <list | revoke>",
+            "tars tools <status | install>",
+            "tars doctor",
+            "tars completions <bash | zsh | fish>",
+            "tars update [--yes]",
+            "Download and install the latest verified tars release",
+        ] {
+            assert!(HELP.contains(expected), "missing '{expected}' in HELP");
+        }
+        for legacy in [
+            "tars demo",
+            "offline single-session",
+            "tars-tui",
+            "prototype",
+        ] {
+            assert!(
+                !HELP.contains(legacy),
+                "unexpected legacy '{legacy}' in HELP"
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_invocation_routing_detects_interactive_flags_and_rejects_unknown_args() {
+        for valid in [
+            &["-c"][..],
+            &["--continue"],
+            &["-r"],
+            &["--resume", "abc"],
+            &["-r", "--profile", "fast"],
+            &["--store", "/tmp/s", "-c", "-h"],
+            &["--workspace", "/tmp/ws"],
+            &["-r", "prefix", "-V"],
+            &["--no-config"],
+            &["--code-execution"],
+        ] {
+            assert!(
+                is_interactive_invocation(&os(valid)),
+                "expected interactive: {valid:?}"
+            );
+        }
+        for invalid in [
+            &[][..],
+            &["--", "-c"],
+            &["foo", "--help"],
+            &["unknown"],
+            &["run"],
+        ] {
+            assert!(
+                !is_interactive_invocation(&os(invalid)),
+                "expected non-interactive: {invalid:?}"
+            );
+        }
+    }
+}

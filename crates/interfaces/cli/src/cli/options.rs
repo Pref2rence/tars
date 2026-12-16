@@ -242,3 +242,92 @@ impl RunOptions {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RunOptions;
+    use std::ffi::OsString;
+    use tars_kernel::definition::WorkspaceTool;
+
+    fn parse_err(extra: &[&str]) -> String {
+        let mut raw = vec![
+            "--no-config",
+            "--provider",
+            "openai-chat",
+            "--model",
+            "fixture-model",
+            "--api-key-env",
+            "PATH",
+        ];
+        raw.extend_from_slice(extra);
+        let owned: Vec<OsString> = raw.into_iter().map(OsString::from).collect();
+        let err = RunOptions::parse(&owned).err().expect("parse must fail");
+        assert!(
+            err.is_argument(),
+            "expected argument error: {}",
+            err.message()
+        );
+        err.message().to_owned()
+    }
+
+    #[test]
+    fn run_options_rejects_malformed_flags_timeouts_and_tool_selections_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        let missing = dir.path().join("missing");
+
+        assert!(parse_err(&[]).contains("--input") || parse_err(&[]).contains("prompt"));
+        let both = parse_err(&["--input", "a", "--stdin"]);
+        assert!(
+            both.contains("--input") && both.contains("--stdin"),
+            "{both}"
+        );
+        assert!(
+            parse_err(&["--input", "a", "--json", "--json"]).contains("duplicate option: --json")
+        );
+        assert!(parse_err(&["--input", "a", "--timeout-secs", "0"]).contains("timeout"));
+        assert!(parse_err(&["--input", "a", "--timeout-secs", "86401"]).contains("timeout"));
+        assert!(parse_err(&["--input", "a", "--trust-workspace-rules"]).contains("unknown option"));
+        assert!(
+            parse_err(&["--input", "a", "--trust-workspace-mcp"]).contains("--trust-workspace-mcp")
+        );
+        assert!(
+            parse_err(&[
+                "--input",
+                "a",
+                "--workspace",
+                missing.to_str().unwrap(),
+                "--tools",
+                "read_file"
+            ])
+            .contains("workspace")
+        );
+        assert!(
+            parse_err(&[
+                "--input",
+                "a",
+                "--workspace",
+                ws,
+                "--tools",
+                "read_file,read_file"
+            ])
+            .contains("duplicate")
+        );
+
+        let bad_tool = parse_err(&[
+            "--input",
+            "a",
+            "--workspace",
+            ws,
+            "--tools",
+            "list_directory,bogus",
+        ]);
+        for tool in WorkspaceTool::ALL {
+            assert!(
+                bad_tool.contains(tool.name()),
+                "missing {}: {bad_tool}",
+                tool.name()
+            );
+        }
+    }
+}

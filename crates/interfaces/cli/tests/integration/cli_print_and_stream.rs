@@ -144,34 +144,7 @@ fn ce01_print_positional_profile_double_dash_image_and_piped_stdin_approval_isol
     let workspace = dir.path().join("ws");
     std::fs::create_dir_all(&workspace).unwrap();
 
-    // 1. `tars -p "hello"` transient execution.
-    let (endpoint, requests) = serve(
-        "openai-chat",
-        vec![MockReply::Sse(tools::answer_with_text(
-            "openai-chat",
-            "transient ok",
-        ))],
-    );
-    let mut cmd = tars_cmd(dir.path());
-    cmd.args([
-        "-p",
-        "hello",
-        "--no-config",
-        "--provider",
-        "openai-chat",
-        "--model",
-        "fixture-model",
-        "--api-key-env",
-        "TARS_TEST_KEY",
-        "--endpoint",
-        &endpoint,
-    ]);
-    let out = cmd.output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "transient ok\n");
-    assert!(requests.lock().unwrap()[0].to_string().contains("hello"));
-
-    // 2. `tars --profile fast -p "via profile"` + `tars -p -- -leading-dash`.
+    // 1. `tars --profile fast -p "via profile"` + `tars -p -- -leading-dash`.
     let (endpoint2, requests2) = serve(
         "openai-chat",
         vec![
@@ -236,31 +209,14 @@ fn ce01_print_positional_profile_double_dash_image_and_piped_stdin_approval_isol
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "image ok\n");
 
-    // 4. Piped stdin alone (`echo "hello" | tars -p`) & piped stdin + positional (`printf "diff" | tars -p "review"`).
+    // 3. Piped stdin + positional (`printf "diff" | tars -p "review"`).
     let (endpoint3, requests3) = serve(
         "openai-chat",
-        vec![
-            MockReply::Sse(tools::answer_with_text("openai-chat", "stdin only ok")),
-            MockReply::Sse(tools::answer_with_text("openai-chat", "combined ok")),
-        ],
+        vec![MockReply::Sse(tools::answer_with_text(
+            "openai-chat",
+            "combined ok",
+        ))],
     );
-    let mut cmd = tars_cmd(dir.path());
-    cmd.args([
-        "-p",
-        "--no-config",
-        "--provider",
-        "openai-chat",
-        "--model",
-        "fixture-model",
-        "--api-key-env",
-        "TARS_TEST_KEY",
-        "--endpoint",
-        &endpoint3,
-    ]);
-    let out = run_with_stdin(cmd, b"hello from pipe\n");
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "stdin only ok\n");
-
     let mut cmd = tars_cmd(dir.path());
     cmd.args([
         "-p",
@@ -278,10 +234,12 @@ fn ce01_print_positional_profile_double_dash_image_and_piped_stdin_approval_isol
     let out = run_with_stdin(cmd, b"diff");
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "combined ok\n");
-    let captured3 = requests3.lock().unwrap();
-    assert!(captured3[0].to_string().contains("hello from pipe"));
     assert_eq!(
-        captured3[1]["messages"].as_array().unwrap().last().unwrap()["content"],
+        requests3.lock().unwrap()[0]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"],
         "review\n\ndiff"
     );
 
@@ -476,66 +434,14 @@ fn ce04_stream_json_ndjson_format_conflicts_and_json_backward_compat() {
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(workspace.join("a.txt"), "content\n").unwrap();
 
-    // 1. Format conflicts exit 2 naming offending flags across `-p`, `run`, `session run`.
-    for (args, expected_parts) in [
-        (
-            vec!["-p", "hi", "--json", "--stream"],
-            vec!["--json", "--stream"],
-        ),
-        (
-            vec!["-p", "hi", "--stream", "--stream-json"],
-            vec!["--stream", "--stream-json"],
-        ),
-        (
-            vec!["-p", "hi", "--output-format", "json", "--stream"],
-            vec!["--output-format json", "--stream"],
-        ),
-        (
-            vec!["-p", "hi", "--output-format", "xml"],
-            vec!["invalid --output-format 'xml'"],
-        ),
-        (
-            vec![
-                "run",
-                "--no-config",
-                "--provider",
-                "openai-chat",
-                "--model",
-                "m",
-                "--input",
-                "hi",
-                "--json",
-                "--stream-json",
-            ],
-            vec!["--json", "--stream-json"],
-        ),
-        (
-            vec![
-                "session",
-                "run",
-                "00000000-0000-0000-0000-000000000000",
-                "--no-config",
-                "--store",
-                "/tmp/s",
-                "--input",
-                "hi",
-                "--stream",
-                "--output-format",
-                "text",
-            ],
-            vec!["--stream", "--output-format text"],
-        ),
-    ] {
-        let out = tars_cmd(dir.path()).args(&args).output().unwrap();
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        for part in expected_parts {
-            assert!(
-                stderr.contains(part),
-                "{args:?}: '{part}' not in '{stderr}'"
-            );
-        }
-    }
+    // 1. Format conflict exits 2 naming offending flags (exhaustive matrix in output_format::tests).
+    let conflict = tars_cmd(dir.path())
+        .args(["-p", "hi", "--json", "--stream"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2), "{conflict:?}");
+    let conflict_err = String::from_utf8_lossy(&conflict.stderr);
+    assert!(conflict_err.contains("--json") && conflict_err.contains("--stream"));
 
     // 2. `--stream-json` on `tars -p` with tool call + `--output-format stream-json` on `tars run` + `tars session run`.
     let (endpoint, _) = serve(
@@ -550,7 +456,6 @@ fn ce04_stream_json_ndjson_format_conflicts_and_json_backward_compat() {
             MockReply::Sse(chat_chunked_sse(&["Done."])),
             MockReply::Sse(chat_chunked_sse(&["Run ok."])),
             MockReply::Sse(chat_chunked_sse(&["Session ok."])),
-            MockReply::Sse(chat_chunked_sse(&["Legacy json ok."])),
         ],
     );
 
@@ -666,32 +571,7 @@ fn ce04_stream_json_ndjson_format_conflicts_and_json_backward_compat() {
     assert_eq!(s_term["saved"], true);
     assert!(s_term["revision"].is_number());
 
-    // 3. Existing `--json` single-object output has NO `"type"` field.
-    let out_json = tars_cmd(dir.path())
-        .args([
-            "run",
-            "--no-config",
-            "--provider",
-            "openai-chat",
-            "--model",
-            "fixture-model",
-            "--api-key-env",
-            "TARS_TEST_KEY",
-            "--endpoint",
-            &endpoint,
-            "--input",
-            "hi",
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(out_json.status.success(), "{out_json:?}");
-    let single: Value = serde_json::from_slice(&out_json.stdout).unwrap();
-    assert!(single.get("type").is_none(), "{single}");
-    assert_eq!(single["status"], "completed");
-    assert_eq!(single["text"], "Legacy json ok.");
-
-    // 4. Early failure in `--stream-json` mode emits NDJSON `result` line.
+    // 3. Early failure in `--stream-json` mode emits NDJSON `result` line.
     let early = tars_cmd(dir.path())
         .args([
             "-p",

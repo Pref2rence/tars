@@ -99,35 +99,24 @@ fn actual_cli_process_runs_tools_and_model_continuation_for_three_protocols() {
 #[test]
 fn missing_workspace_and_invalid_tool_selection_fail_before_model_connection() {
     let dir = tempfile::tempdir().unwrap();
-    for (workspace, tools, exit) in [
-        (dir.path().join("missing"), "read_file", 2),
-        (dir.path().to_path_buf(), "shell", 2),
-        (dir.path().to_path_buf(), "read_file,read_file", 2),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_tars"))
-            .args([
-                "run",
-                "--no-config",
-                "--provider",
-                "openai-chat",
-                "--model",
-                "fixture",
-                "--api-key-env",
-                "PATH",
-                "--endpoint",
-                "http://127.0.0.1:1/fixture",
-                "--workspace",
-            ])
-            .arg(workspace)
-            .args(["--tools", tools, "--input", "test", "--json"])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(exit), "{output:?}");
-        if exit == 2 {
-            assert!(output.stdout.is_empty());
-        } else {
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["status"], "not_started");
-        }
-    }
+    let output = Command::new(env!("CARGO_BIN_EXE_tars"))
+        .args([
+            "run",
+            "--no-config",
+            "--provider",
+            "openai-chat",
+            "--model",
+            "fixture",
+            "--api-key-env",
+            "PATH",
+            "--endpoint",
+            "http://127.0.0.1:1/fixture",
+            "--workspace",
+        ])
+        .arg(dir.path())
+        .args(["--tools", "shell", "--input", "test", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
 }

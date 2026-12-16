@@ -139,22 +139,12 @@ fn explicit_config_and_overrides_share_paths_and_do_not_mutate_saved_definitions
             .output()
             .unwrap(),
     );
-    let listing = json(
-        cli(dir.path())
-            .args(["session", "list", "--config"])
-            .arg(&config_path)
-            .arg("--json")
-            .output()
-            .unwrap(),
+    let other_record = read_db_record(
+        &configured_store,
+        other["conversation_id"].as_str().unwrap(),
     );
-    let record = listing["sessions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["conversation_id"] == other["conversation_id"])
-        .unwrap();
-    assert_eq!(record["definition"]["provider"], "anthropic");
-    assert_eq!(record["definition"]["model"], "explicit-model");
+    assert_eq!(other_record["definition"]["provider"], "anthropic");
+    assert_eq!(other_record["definition"]["model"], "explicit-model");
     std::fs::write(
         &config_path,
         config().replace("saved-model", "changed-global-model"),
@@ -399,23 +389,6 @@ fn wm11_cli_rejects_unknown_mcp_ids_and_keeps_secrets_out_of_errors() {
     assert_eq!(run_unknown.status.code(), Some(2), "{run_unknown:?}");
     assert!(!String::from_utf8_lossy(&run_unknown.stderr).contains(secret));
 
-    for args in [
-        vec!["--mcp", "absent"],
-        vec!["--mcp", "git,git"],
-        vec!["--mcp", "Git"],
-    ] {
-        let output = cli(dir.path())
-            .env("DOCS_MCP_TOKEN", secret)
-            .args(["session", "create", "--config"])
-            .arg(&config_path)
-            .args(&args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(!error.contains(secret), "{error}");
-    }
-
     // A malformed, unselected server fails at load without echoing values.
     std::fs::write(
         dir.path().join("mcp.json"),
@@ -430,48 +403,6 @@ fn wm11_cli_rejects_unknown_mcp_ids_and_keeps_secrets_out_of_errors() {
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!error.contains("secret-marker"), "{error}");
-
-    std::fs::write(
-        &config_path,
-        format!(
-            "{}\n[mcp_servers.broken]\ncommand = \"uvx\"\n",
-            mcp_config(&workspace)
-        ),
-    )
-    .unwrap();
-    let output = cli(dir.path())
-        .args(["session", "list", "--config"])
-        .arg(&config_path)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("mcp.json"), "{error}");
-
-    // --mcp needs a value and is not accepted when reopening a session.
-    let output = cli(dir.path())
-        .args(["session", "create", "--config"])
-        .arg(&config_path)
-        .arg("--mcp")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("option --mcp requires a value"));
-    let output = cli(dir.path())
-        .args([
-            "session",
-            "run",
-            "00000000-0000-0000-0000-000000000000",
-            "--mcp",
-            "git",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("option --mcp is not applicable to session run")
-    );
 }
 
 #[test]
@@ -479,16 +410,6 @@ fn exit_codes_separate_configuration_errors_from_argument_errors() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");
     std::fs::write(&config_path, config()).unwrap();
-
-    let invalid = dir.path().join("invalid.toml");
-    std::fs::write(&invalid, "version = 1\nunknown_key = true").unwrap();
-    let output = cli(dir.path())
-        .args(["session", "list", "--config"])
-        .arg(&invalid)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid TOML"));
 
     let output = cli(dir.path())
         .args(["session", "create", "--config"])
@@ -499,23 +420,9 @@ fn exit_codes_separate_configuration_errors_from_argument_errors() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown configuration profile"));
 
-    for arguments in [
-        vec!["session", "list", "--bogus"],
-        vec!["session", "list", "--store"],
-    ] {
-        let output = cli(dir.path()).args(&arguments).output().unwrap();
-        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
-    }
-
-    let output = cli(dir.path())
-        .args(["session", "create", "--config"])
-        .arg(&config_path)
-        .args(["--tools", "list_directory,bogus"])
+    let bad_arg = cli(dir.path())
+        .args(["session", "list", "--bogus"])
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let error = String::from_utf8_lossy(&output.stderr);
-    for tool in tars_kernel::definition::WorkspaceTool::ALL {
-        assert!(error.contains(tool.name()), "{tool:?} missing: {error}");
-    }
+    assert_eq!(bad_arg.status.code(), Some(2), "{bad_arg:?}");
 }

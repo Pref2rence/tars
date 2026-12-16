@@ -376,3 +376,48 @@ fn command_failure(error: CliError) -> ExitCode {
     let _ = writeln!(io::stderr().lock(), "TARS: {}{hint}", error.message());
     error.exit_code()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HELP, ToolsCommand, subcommand_help};
+    use std::ffi::OsString;
+    use tars_tools::external_tools::RIPGREP_VERSION;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn tools_help_and_parser_validate_subcommands_and_flags() {
+        assert!(HELP.contains("tars tools status") && HELP.contains("tars tools install rg"));
+        assert!(
+            HELP.contains(&format!("ripgrep {RIPGREP_VERSION}"))
+                && HELP.contains("[external_tools] rg")
+        );
+        assert!(subcommand_help("status").contains("Usage: tars tools status"));
+        assert!(subcommand_help("install").contains("Usage: tars tools install rg"));
+
+        assert!(ToolsCommand::parse(&os(&["status", "--json", "--no-config"])).is_ok());
+        assert!(ToolsCommand::parse(&os(&["install", "rg", "--yes", "--no-config"])).is_ok());
+
+        for (args, expected) in [
+            (&[][..], "tools command is required"),
+            (&["unknown"], "unknown tools command: unknown"),
+            (&["install"], "install requires a tool name"),
+            (&["install", "other"], "unknown tool 'other'"),
+            (&["status", "--yes"], "not applicable to tools status"),
+            (
+                &["install", "rg", "--json"],
+                "not applicable to tools install",
+            ),
+            (&["status", "--unknown"], "unknown option: --unknown"),
+        ] {
+            let err = ToolsCommand::parse(&os(args)).err().expect("must fail");
+            assert!(
+                err.is_argument() && err.message().contains(expected),
+                "{args:?}: {}",
+                err.message()
+            );
+        }
+    }
+}

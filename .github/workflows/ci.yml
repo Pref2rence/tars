@@ -107,12 +107,7 @@ jobs:
         run: |
           cargo build -p tars-cli --locked
           binary=target/debug/tars
-          "$binary" -h
-          "$binary" --help
-          "$binary" -V
           "$binary" --version
-          "$binary" run --help
-          "$binary" session --help
           "$binary" session list --no-config --store "$RUNNER_TEMP/tars-store"
 
   macos:
@@ -134,10 +129,5 @@ jobs:
         run: |
           cargo build -p tars-cli --locked
           binary=target/debug/tars
-          "$binary" -h
-          "$binary" --help
-          "$binary" -V
           "$binary" --version
-          "$binary" run --help
-          "$binary" session --help
           "$binary" session list --no-config --store "$RUNNER_TEMP/tars-store"

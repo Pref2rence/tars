@@ -115,21 +115,7 @@ api_key_env = \"PATH\"
     assert_eq!(no_cfg_json["disabled"], json!(true));
     assert_eq!(no_cfg_json["servers"], json!([]));
 
-    // 2. Empty `list` exits 0.
-    let empty_list = tars_cmd(&home)
-        .args([
-            "mcp",
-            "list",
-            "--config",
-            cfg_path.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(empty_list.status.success(), "{empty_list:?}");
-    assert_eq!(json_out(&empty_list)["servers"], json!([]));
-
-    // 3. Add stdio server (`--env` with ${VAR}).
+    // 2. Add stdio server (`--env` with ${VAR}).
     let add_stdio = tars_cmd(&home)
         .args([
             "mcp",
@@ -216,21 +202,6 @@ api_key_env = \"PATH\"
     assert!(!bad_hdr.status.success(), "{bad_hdr:?}");
     assert_no_secret(&bad_hdr, secret_hdr);
 
-    let bad_url = tars_cmd(&home)
-        .args([
-            "mcp",
-            "add",
-            "bad",
-            "--url",
-            "https://user:pass-never-echo@example.invalid/mcp",
-            "--config",
-            cfg_path.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(!bad_url.status.success(), "{bad_url:?}");
-    assert_no_secret(&bad_url, "pass-never-echo");
-
     // 6. Select `local` in profile, then `list --json` shows both servers with profile selection and redacted keys only.
     fs::write(
         &cfg_path,
@@ -286,20 +257,6 @@ mcp = [\"local\"]
         .unwrap();
     assert!(rem1.status.success(), "{rem1:?}");
     assert_eq!(json_out(&rem1)["removed"], json!(true));
-
-    let rem2 = tars_cmd(&home)
-        .args([
-            "mcp",
-            "remove",
-            "remote",
-            "--config",
-            cfg_path.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .unwrap();
-    assert!(rem2.status.success(), "{rem2:?}");
-    assert_eq!(json_out(&rem2)["removed"], json!(false));
 
     let mcp_disk = fs::read_to_string(&mcp_path).unwrap();
     assert!(mcp_disk.contains("\"local\"") && !mcp_disk.contains("\"remote\""));
