@@ -24,6 +24,7 @@ GLOBAL_TRIGGER_EXACT = {
     ".github/scripts/scoped-test.py",
 }
 GLOBAL_TRIGGER_PREFIXES = ("crates/kernel/",)
+BENCHMARK_TRIGGER_PREFIXES = ("benchmark/",)
 BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-app", "tars-tui", "tars-cli"}
 MACOS_PR_CRATES = {"tars-sandbox", "tars-tools", "tars-tui"}
 
@@ -85,7 +86,10 @@ def compute_plan(
     narrow: bool,
     force_workspace: bool,
     skip_non_rust: bool = False,
+    has_benchmark_suite: bool | None = None,
 ) -> dict[str, Any]:
+    if has_benchmark_suite is None:
+        has_benchmark_suite = (root / "benchmark" / "tests").is_dir()
     members = load_workspace_members(root)
     all_names = {m["name"] for m in members}
     dir_to_member = {m["rel_dir"]: m for m in members}
@@ -101,10 +105,13 @@ def compute_plan(
     direct_crates: set[str] = set()
     global_trigger = force_workspace or (mode == "workspace" and not skip_non_rust)
     cargo_manifest_or_deny_changed = False
+    benchmark_changed = False
 
     for f in changed_files:
         if f in GLOBAL_TRIGGER_EXACT or f.startswith(GLOBAL_TRIGGER_PREFIXES):
             global_trigger = True
+        if f == "benchmark" or f.startswith(BENCHMARK_TRIGGER_PREFIXES):
+            benchmark_changed = True
         if f.endswith("Cargo.toml") or f in ("Cargo.lock", "deny.toml"):
             cargo_manifest_or_deny_changed = True
         for rel_dir, member in dir_to_member.items():
@@ -194,6 +201,11 @@ def compute_plan(
     run_cli_smoke = full_workspace or ("tars-cli" in affected_crates)
     run_bwrap = full_workspace or bool(set(affected_crates) & BWRAP_CRATES)
     run_deny = full_workspace or cargo_manifest_or_deny_changed
+    run_benchmark_tests = has_benchmark_suite and (
+        benchmark_changed
+        or force_workspace
+        or (mode == "workspace" and not skip_non_rust)
+    )
 
     if full_workspace:
         run_macos = True
@@ -224,6 +236,7 @@ def compute_plan(
         "run_cli_smoke": run_cli_smoke,
         "run_bwrap": run_bwrap,
         "run_deny": run_deny,
+        "run_benchmark_tests": run_benchmark_tests,
         "run_macos": run_macos,
         "macos_scope_flags": macos_scope_flags,
         "run_macos_cli_smoke": run_macos_cli_smoke,
@@ -232,35 +245,47 @@ def compute_plan(
 
 def build_commands(plan: dict[str, Any]) -> list[list[str]]:
     cmds: list[list[str]] = [[sys.executable, str(SCRIPT_DIR / "check-workspace.py")]]
-    if not plan["run_rust"]:
-        return cmds
+    if plan["run_rust"]:
+        scope_args = ["--workspace"] if plan["full_workspace"] else [
+            arg for p in plan["affected_crates"] for arg in ("-p", p)
+        ]
 
-    scope_args = ["--workspace"] if plan["full_workspace"] else [
-        arg for p in plan["affected_crates"] for arg in ("-p", p)
-    ]
+        if plan["mode"] in ("affected", "workspace"):
+            cmds.append(["cargo", "fmt", "--all", "--check"])
 
-    if plan["mode"] in ("affected", "workspace"):
-        cmds.append(["cargo", "fmt", "--all", "--check"])
-
-    cmds.append(
-        ["cargo", "clippy", *scope_args, "--locked", "--all-targets", "--", "-D", "warnings"]
-    )
-
-    if plan["mode"] in ("affected", "workspace"):
         cmds.append(
-            ["cargo", "doc", *scope_args, "--locked", "--no-deps"]
+            ["cargo", "clippy", *scope_args, "--locked", "--all-targets", "--", "-D", "warnings"]
         )
 
-    narrowed: dict[str, list[str]] = plan.get("narrowed_targets", {})
-    if plan["mode"] == "direct" and narrowed:
-        other = [p for p in plan["affected_crates"] if p not in narrowed]
-        if other:
-            other_args = [arg for p in other for arg in ("-p", p)]
-            cmds.append(["cargo", "test", *other_args, "--locked"])
-        for crate_name, t_args in sorted(narrowed.items()):
-            cmds.append(["cargo", "test", "-p", crate_name, *t_args, "--locked"])
-    else:
-        cmds.append(["cargo", "test", *scope_args, "--locked"])
+        if plan["mode"] in ("affected", "workspace"):
+            cmds.append(
+                ["cargo", "doc", *scope_args, "--locked", "--no-deps"]
+            )
+
+        narrowed: dict[str, list[str]] = plan.get("narrowed_targets", {})
+        if plan["mode"] == "direct" and narrowed:
+            other = [p for p in plan["affected_crates"] if p not in narrowed]
+            if other:
+                other_args = [arg for p in other for arg in ("-p", p)]
+                cmds.append(["cargo", "test", *other_args, "--locked"])
+            for crate_name, t_args in sorted(narrowed.items()):
+                cmds.append(["cargo", "test", "-p", crate_name, *t_args, "--locked"])
+        else:
+            cmds.append(["cargo", "test", *scope_args, "--locked"])
+
+    if plan.get("run_benchmark_tests"):
+        cmds.append(
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "benchmark/tests",
+                "-t",
+                "benchmark",
+            ]
+        )
 
     return cmds
 
@@ -289,9 +314,27 @@ def main(argv: list[str]) -> int:
         help="in workspace mode without --force-workspace, skip Cargo if changed files do not touch Rust/CI/manifests",
     )
     parser.add_argument("--github-output", help="write GitHub Actions outputs to this file")
+    parser.add_argument("--self-test", action="store_true", help="verify scoped routing invariants")
     args = parser.parse_args(argv)
 
     root = repo_root()
+    if args.self_test:
+        p_bench = compute_plan(root, ["benchmark/runner/stats.py"], "affected", False, False, False, True)
+        assert not p_bench["run_rust"] and p_bench["run_benchmark_tests"], p_bench
+        p_push_bench = compute_plan(root, ["benchmark/tests/test_phase1_perf.py"], "workspace", False, False, True, True)
+        assert not p_push_bench["run_rust"] and p_push_bench["run_benchmark_tests"], p_push_bench
+        p_rust_pr = compute_plan(root, ["crates/domain/context/src/lib.rs"], "affected", False, False, False, True)
+        assert p_rust_pr["run_rust"] and not p_rust_pr["run_benchmark_tests"], p_rust_pr
+        p_push_rust = compute_plan(root, ["crates/domain/context/src/lib.rs"], "workspace", False, False, True, True)
+        assert p_push_rust["run_rust"] and not p_push_rust["run_benchmark_tests"], p_push_rust
+        p_docs = compute_plan(root, ["docs/README.md"], "workspace", False, False, True, True)
+        assert not p_docs["run_rust"] and not p_docs["run_benchmark_tests"], p_docs
+        p_full = compute_plan(root, ["docs/README.md"], "workspace", False, True, False, True)
+        assert p_full["run_rust"] and p_full["run_benchmark_tests"], p_full
+        p_absent = compute_plan(root, ["docs/README.md"], "workspace", False, True, False, False)
+        assert p_absent["run_rust"] and not p_absent["run_benchmark_tests"], p_absent
+        print("scoped-test self-test OK.")
+        return 0
     changed = sorted(args.files) if args.files is not None else detect_changed_files(root, args.base)
     plan = compute_plan(
         root,
@@ -313,6 +356,7 @@ def main(argv: list[str]) -> int:
             fh.write(f"run_cli_smoke={'true' if plan['run_cli_smoke'] else 'false'}\n")
             fh.write(f"run_bwrap={'true' if plan['run_bwrap'] else 'false'}\n")
             fh.write(f"run_deny={'true' if plan['run_deny'] else 'false'}\n")
+            fh.write(f"run_benchmark_tests={'true' if plan['run_benchmark_tests'] else 'false'}\n")
             fh.write(f"run_macos={'true' if plan['run_macos'] else 'false'}\n")
             fh.write(f"macos_scope_flags={plan['macos_scope_flags']}\n")
             fh.write(f"run_macos_cli_smoke={'true' if plan['run_macos_cli_smoke'] else 'false'}\n")
@@ -333,7 +377,9 @@ def main(argv: list[str]) -> int:
         if res.returncode != 0:
             return res.returncode
 
-    if not plan["run_rust"]:
+    if not plan["run_rust"] and not plan["run_benchmark_tests"]:
+        print("scoped-test: no Rust crates or benchmark tests affected; skipped test suites.")
+    elif not plan["run_rust"]:
         print("scoped-test: no Rust crates affected; skipped Cargo build/clippy/test.")
     return 0
 

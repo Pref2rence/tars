@@ -27,6 +27,7 @@ jobs:
       run_cli_smoke: ${{ steps.plan.outputs.run_cli_smoke }}
       run_bwrap: ${{ steps.plan.outputs.run_bwrap }}
       run_deny: ${{ steps.plan.outputs.run_deny }}
+      run_benchmark_tests: ${{ steps.plan.outputs.run_benchmark_tests }}
       run_macos: ${{ steps.plan.outputs.run_macos }}
       macos_scope_flags: ${{ steps.plan.outputs.macos_scope_flags }}
       run_macos_cli_smoke: ${{ steps.plan.outputs.run_macos_cli_smoke }}
@@ -60,6 +61,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  benchmark-tests:
+    needs: workspace-checks
+    if: needs.workspace-checks.outputs.run_benchmark_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Benchmark offline unit tests
+        run: |
+          if [ -d benchmark/tests ]; then
+            python3 -m unittest discover -s benchmark/tests -t benchmark -v
+          fi
 
   linux:
     needs: workspace-checks
