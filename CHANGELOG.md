@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-17
+
+### Added
+
+- **Native & client `web_search` support on `causa 0.4` (`c21005e`, `b885830`)**: Upgraded `causa` to `0.4.0`, added `extra_tools` / `web_search` configuration (`[[profiles.<name>.extra_tools]]`, `[web_search]`, `--web-search` / `--no-web-search`, `--extra-tools`), implemented the read-only client `web_search` tool backed by the DeepSeek Search API (`POST /v1/tools/search`, refusing redirects and reusing official DeepSeek preset keys while deduplicating against active provider-native search), streamed `ServerToolDelta` and `citations` across CLI/TUI, and added the `/web_search` command and configuration panel.
+- **Source-grouped `/skills` browser, `$skill` completion, & session skill controls (`cf391b5`, `b885830`)**: Added `SkillEntry.source_root`, global `~/.agents/skills` discovery under the default `~/.tars` config directory, `ManagedSession::{set_skill_source, set_skill_enabled, skill_catalog, loaded_skill_digests}` with persisted `disabled_skills`, `/skills` grouped picker with `Ctrl+P`/`N`/`A`/`E` navigation, detail view, `[draft]`/`[loaded]`/`[version differs]`/`[off]` markers, `Ctrl+T` session toggling, `/skills add|remove <dir>`, and `$` inline skill completion.
+- **Bottom-anchored TUI drawer pickers, `@image` attachment, & provider defaults (`b885830`)**: Replaced full-screen/top command overlays with 140 ms bottom-anchored slide drawers (`Drawer`, `ChoiceMenu` for `/settings` and `/export`, `/effort` picker, category-grouped `/` menu, and workspace recent session hint on landing), added `Enter`-to-attach / `Tab`-to-reference for `@image` candidates, extended `Ctrl-V`/`Alt-V` text clipboard paste across panels and input modals, and auto-prefilled Anthropic `max_output_tokens` (`8192`) and discovered `context_window` in `/provider` Step 4.
+- **Anchored request token estimate in `/context` (`05e9558`)**: Added `ContextBreakdown::estimate_tokens` calibrated against the session's persisted `snapshot_anchor()` so the TUI `/context` window bar matches compaction's anchored token estimate while labeling the category table as an explicit byte-share breakdown.
+
+### Changed
+
+- **5-ring DDD boundary cleanup & `tars-app` facade removal (`e181341`, `090a439`, `1fe94b6`, `97fb198`)**: Removed vestigial synchronous subagent execution types (`OperationExecutionMode`, `SpawnAgentOutcome`, `AdmittedOutcome::WaitSync`) so `CollaborationBackend` returns `OperationReceipt` directly; deleted all 17 `tars-app` Strangler-Fig re-export facades and relocated `ToolSource` (`tars-config::tool_source`) and `tars update` HTTP transport (`tars-tools::release_download`) to Ring 2; split `HistoryArchiveRepository` into `ArtifactArchiveReader` and `CompactionHistoryStore` while unifying `CoordinatorSettings` and `StoredCheckpoint`; extracted `ResolvedCliConfig` across CLI subcommands; and replaced handwritten TUI clipboard Base64 helpers with the `base64` crate.
+- **Unified material/repair contracts, session-shared `MediaVault`, & single persistence queue (`34e2295`, `1b0741b`)**: Upgraded `MaterialVersion` to bind `(SessionTarget, agent_id, generation)` across root and child agents, shared one content-addressed `MediaVault` per open session across `AgentUnit`s via per-agent `MediaVaultResolver::with_archive`, isolated legacy v2.4 records behind `tars_store_sqlite::legacy` in favor of single-pass `StoredSessionSnapshot` SQLite serialization, and consolidated root snapshots, wakeup admissions, and child/shell outbox commits onto one FIFO `persistence_queue` on `Entry::State`.
+- **Test pyramid pruning & scoped CI benchmark gate (`4773e55`–`9fb6c54`, `5cc8ded`–`357c651`)**: Relocated 136 pure domain unit tests from `tars-app` to `tars-execution` (`TurnEngine`) and `tars-context` (`InMemoryCompactionStore` compaction/recall suites) plus `HistoryStore` tests to `tars-store-sqlite` (raising Ring 0–1 domain test share from `11.0%` to `20.6%`), shared MCP stdio and local HTTPS fixtures across crates, deduplicated cross-ring permission/sandbox matrices and moved CLI parser/completion checks to unit tests (`tars-cli` integration subprocess spawns `319 -> 157`, `-50.8%`), folded sequential SQLite DDL migration tests into `schema_migration_tests.rs` (`-89.6%` inline DDL) while trimming non-wire `3×` protocol loops and fixed sleeps above `500 ms`, and wired offline `benchmark/tests` into `.github/scripts/scoped-test.py` and `.github/workflows/ci.yml`.
+
+### Fixed
+
+- **TUI hardware cursor anchoring for CJK IME input (`2ca0a93`)**: Positioned the native terminal cursor directly on the active caret cell across the main composer, empty placeholder, slash-command query, `/find` bar, and `Ctrl-R` history search bar (removing the reversed-cell software caret) and wrapped long CJK runs with `WordOrGlyph` so IME preedit text and candidate windows anchor accurately.
+- **Repair HTTP test wire ID assertion (`e9296b4`)**: Updated `repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_continue` to match the recorded `provider_call_id` from per-fixture `workspace_http` IDs.
+
 ## [0.3.3] - 2026-12-14
 
 ### Added
