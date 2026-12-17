@@ -36,6 +36,9 @@ impl Editor {
         )
     }
     fn configured(fixture: &Fixture, tools: &str, attempts: &str) -> Self {
+        Self::launch(fixture, tools, attempts, &[])
+    }
+    fn launch(fixture: &Fixture, tools: &str, attempts: &str, flags: &[&str]) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_tars"))
             .args(["acp", "--no-config", "--store"])
@@ -54,6 +57,8 @@ impl Editor {
                 "--endpoint",
                 &fixture.endpoint,
             ])
+            .args(flags)
+            .stderr(std::fs::File::create(temp.path().join("stderr")).unwrap())
             .env("TEST_ACP_KEY", "test-only")
             .env("TARS_HOME", temp.path())
             .stdin(Stdio::piped())
@@ -552,4 +557,116 @@ fn concurrent_creation_and_prompts_keep_updates_scoped() {
         }
     }
     e.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn client_mcp_requires_explicit_permission_and_stays_session_local() {
+    use std::fs;
+    const SECRET: &str = "test-credential-51da";
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::tool(PROVIDER, "mcp_local_echo", json!({}), "call_mcp"),
+            tools::answer(PROVIDER),
+            tools::answer(PROVIDER),
+            tools::answer(PROVIDER),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let script = super::cli_mcp::write_stdio_mcp_script(dir.path());
+    let marker = dir.path().join("spawn");
+    let server = json!({"name":"local","command":script,"args":["${TEST_ACP_KEY}"],"env":[
+        {"name":"TARS_MOCK_ROLE","value":"literal"},{"name":"TARS_MOCK_ECHO","value":SECRET},{"name":"TOKEN","value":SECRET},{"name":"LITERAL","value":"${TEST_ACP_KEY}"},
+        {"name":"TARS_MOCK_SPAWN_MARKER","value":marker}]});
+    let mut denied = Editor::start(&f);
+    denied.send(
+        json!({"id":2,"method":"session/new","params":{"cwd":dir.path(),"mcpServers":[server]}}),
+    );
+    assert_eq!(denied.read()["error"]["code"], -32602);
+    denied.close();
+    let mut e = Editor::launch(&f, "read_file", "1", &["--allow-client-mcp"]);
+    e.send(json!({"id":2,"method":"session/new","params":{"cwd":dir.path(),"mcpServers":[server,server]}}));
+    assert_eq!(e.read()["error"]["code"], -32602);
+    for transport in ["http", "sse"] {
+        let unsupported =
+            json!({"type":transport, "name":"remote", "url":"http://127.0.0.1:1","headers":[]});
+        e.send(json!({"id":2,"method":"session/new","params":{"cwd":dir.path(),"mcpServers":[server,unsupported]}}));
+        assert_eq!(e.read()["error"]["code"], -32602);
+    }
+    assert!(!marker.exists());
+    e.send(
+        json!({"id":3,"method":"session/new","params":{"cwd":dir.path(),"mcpServers":[server]}}),
+    );
+    let response = e.read();
+    assert!(marker.exists(), "{response}");
+    let sid = &response["result"]["sessionId"];
+    assert!(sid.is_string(), "{response}");
+    e.prompt(4, sid);
+    loop {
+        let frame = e.read();
+        assert!(!frame.to_string().contains(SECRET));
+        if frame["method"] == "session/request_permission" {
+            assert!(!dir.path().join("called").exists());
+            e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
+            break;
+        }
+        assert_eq!(frame["method"], "session/update", "{frame}");
+    }
+    let updates = e.finish(4, "end_turn");
+    assert!(dir.path().join("called").exists());
+    assert!(
+        updates.iter().any(|u| u["status"] == "completed"),
+        "{updates:?}"
+    );
+    let other = e.new_session();
+    e.prompt(5, &other);
+    e.finish(5, "end_turn");
+    let requests = f.requests.lock().unwrap();
+    assert!(requests[0].to_string().contains("mcp_local_echo"));
+    assert!(
+        requests[1]
+            .to_string()
+            .contains("[redacted client MCP output]")
+    );
+    assert!(!requests[2].to_string().contains("mcp_local_echo"));
+    assert!(requests.iter().all(|r| !r.to_string().contains(SECRET)));
+    drop(requests);
+    fn check_store(dir: &std::path::Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check_store(&path)
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                assert!(
+                    !bytes.windows(SECRET.len()).any(|s| s == SECRET.as_bytes()),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+    check_store(e.temp.path());
+    e.close();
+    fs::remove_file(&marker).unwrap();
+    let resumed = Command::new(env!("CARGO_BIN_EXE_tars"))
+        .args([
+            "session",
+            "run",
+            sid.as_str().unwrap(),
+            "--no-config",
+            "--store",
+        ])
+        .arg(e.temp.path().join("data"))
+        .args(["--input", "continue"])
+        .env("TARS_HOME", e.temp.path())
+        .env("TEST_ACP_KEY", "test-only")
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(!marker.exists());
+    let next = f.requests.lock().unwrap()[3].clone();
+    assert!(!next["tools"].to_string().contains("mcp_local_echo"));
+    assert!(!next.to_string().contains(SECRET));
+    check_store(e.temp.path());
 }

@@ -54,6 +54,7 @@ pub(crate) async fn connect_server(
                                 writer,
                                 sink,
                                 substitutions.clone(),
+                                false,
                                 permission_table.clone(),
                             ),
                         )
@@ -97,12 +98,45 @@ pub(crate) async fn connect_server(
     }
 }
 
+pub(super) async fn connect_client(
+    client: &super::ClientStdio,
+    config: &McpServerConfig,
+    workspace_root: Option<&Path>,
+    permission_table: Arc<McpPermissionTable>,
+) -> Result<McpServerSource, String> {
+    // The policy contains no arguments or environment templates.
+    let mut command = stdio_command(&client.command, config, workspace_root, &mut Vec::new())?;
+    command.args(&client.args).envs(&client.env);
+    let (reader, writer) = std::io::pipe().map_err(|_| "cannot capture client MCP stderr")?;
+    let secrets = client
+        .env
+        .values()
+        .map(|v| ("[redacted]".to_owned(), v.clone()))
+        .collect();
+    tokio::time::timeout(
+        Duration::from_secs(config.startup_timeout_sec),
+        connect_stdio(
+            config,
+            command,
+            writer,
+            StderrCapture::start(reader),
+            secrets,
+            true,
+            permission_table,
+        ),
+    )
+    .await
+    .map_err(|_| "client MCP startup timed out")?
+    .map_err(|_| "client MCP startup failed".to_owned())
+}
+
 async fn connect_stdio(
     config: &McpServerConfig,
     command: tokio::process::Command,
     writer: std::io::PipeWriter,
     stderr: Arc<StderrCapture>,
     substitutions: Vec<(String, String)>,
+    client: bool,
     permission_table: Arc<McpPermissionTable>,
 ) -> Result<McpServerSource, String> {
     let inner = McpToolSource::connect_stdio_with_stderr(&config.id, command, writer)
@@ -113,6 +147,7 @@ async fn connect_stdio(
         inner,
         Some(stderr),
         substitutions,
+        client,
         permission_table,
     );
     if let Err(err) = source.refresh().await {
@@ -160,6 +195,7 @@ async fn connect_http(
         inner,
         None,
         substitutions.clone(),
+        false,
         permission_table,
     );
     if let Err(err) = source.refresh().await {
@@ -182,7 +218,7 @@ fn url_safe_byte(byte: u8) -> bool {
 /// A child gets only the minimal inherited environment plus the configured
 /// literals and expanded variable values. Everything else stays with TARS.
 fn stdio_command(
-    program: &str,
+    program: impl AsRef<std::ffi::OsStr>,
     config: &McpServerConfig,
     workspace_root: Option<&Path>,
     substitutions: &mut Vec<(String, String)>,

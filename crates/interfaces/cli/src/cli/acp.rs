@@ -20,6 +20,7 @@ use std::{
 use tars_app::application::{
     ClosePolicy, HostOptions, ManagedSession, PreparedCreate, SessionHost,
 };
+use tars_extensions::mcp::ClientStdio;
 use tars_governance::PermissionMode;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -31,7 +32,8 @@ Usage: tars acp [--config FILE | --no-config] [--profile NAME] [--store DIR] [--
   --no-config requires --store. Model options: --provider, --model, --endpoint,
   --credential, --api-key-env, --max-output-tokens, --max-model-attempts, --timeout-secs.
   Each session uses the editor's absolute cwd, platform tools and ask permissions.
-  Client MCP servers and session load are unavailable in this preview.
+  --allow-client-mcp trusts the editor to launch arbitrary local stdio servers
+  outside the sandbox for this process. Disabled by default. No session load.
 ";
 
 pub(super) fn run(args: &[OsString]) -> ExitCode {
@@ -63,6 +65,7 @@ struct Server {
     config: ResolvedCliConfig,
     flags: HashMap<&'static str, OsString>,
     host: SessionHost,
+    allow_client_mcp: bool,
     initialized: AtomicBool,
     sessions: Mutex<HashMap<s::SessionId, Arc<Session>>>,
     tasks: TaskTracker,
@@ -87,10 +90,12 @@ impl Server {
         let mut values = HashMap::new();
         let mut seen = HashMap::new();
         let mut args = args.iter();
+        let mut allow_client_mcp = false;
         let mut disabled = false;
         while let Some(arg) = args.next() {
             let key = arg.to_str().ok_or("option must be UTF-8")?;
             match key {
+                "--allow-client-mcp" if !allow_client_mcp => allow_client_mcp = true,
                 "--no-config" if !disabled => disabled = true,
                 "--config"
                 | "--store"
@@ -145,6 +150,7 @@ impl Server {
             host,
             config,
             flags,
+            allow_client_mcp,
             initialized: AtomicBool::new(false),
             sessions: Mutex::default(),
             tasks: TaskTracker::new(),
@@ -162,10 +168,8 @@ impl Server {
     }
 
     async fn create(&self, req: s::NewSessionRequest) -> Result<s::NewSessionResponse> {
-        if !req.mcp_servers.is_empty() {
-            return Err(invalid(
-                "client MCP servers are unsupported in this preview",
-            ));
+        if !req.mcp_servers.is_empty() && !self.allow_client_mcp {
+            return Err(invalid("client MCP launch requires --allow-client-mcp"));
         }
         if !req.additional_directories.is_empty() || req.system_prompt.is_some() {
             return Err(invalid(
@@ -189,8 +193,15 @@ impl Server {
                 eprintln!("TARS: {}", e.message());
                 invalid("check TARS profile and tool settings")
             })?;
+        let clients = req
+            .mcp_servers
+            .into_iter()
+            .map(client_stdio)
+            .collect::<Result<Vec<_>>>()?;
+        ClientStdio::preflight(&clients, &definition.mcp_servers, &[]).map_err(invalid)?;
         let prepared = PreparedCreate::prepare_persistent(definition, None)
-            .map_err(|_| failed("session preparation failed"))?;
+            .map_err(|_| failed("session preparation failed"))?
+            .with_client_mcp(clients);
         let id = prepared.conversation_id().clone();
         let managed = match self.host.create(prepared).await {
             Ok(session) => session,
@@ -313,6 +324,24 @@ impl Server {
         }
         result
     }
+}
+
+fn client_stdio(server: s::McpServer) -> Result<ClientStdio> {
+    let s::McpServer::Stdio(server) = server else {
+        return Err(invalid("only stdio MCP servers are supported"));
+    };
+    let mut env = std::collections::BTreeMap::new();
+    for var in server.env {
+        if env.insert(var.name, var.value).is_some() {
+            return Err(invalid("duplicate MCP environment variable"));
+        }
+    }
+    Ok(ClientStdio {
+        id: server.name,
+        command: server.command,
+        args: server.args,
+        env,
+    })
 }
 
 const MODES: [(&str, &str); 4] = [

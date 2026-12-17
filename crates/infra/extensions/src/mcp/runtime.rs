@@ -52,6 +52,7 @@ impl std::error::Error for McpStartError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotOrigin {
     Definition,
+    Client,
     Workspace,
 }
 
@@ -176,6 +177,53 @@ impl McpRuntime {
             closed: AtomicBool::new(false),
             permission_table,
         })))
+    }
+
+    /// Start a session with separately authorized, in-memory client servers.
+    pub async fn start_with_clients(
+        definition: &SessionDefinition,
+        workspace: &[McpServerConfig],
+        clients: &[super::ClientStdio],
+    ) -> Result<Arc<Self>, McpStartError> {
+        super::ClientStdio::preflight(clients, &definition.mcp_servers, workspace).map_err(
+            |reason| McpStartError {
+                server_id: "client".into(),
+                reason: reason.into(),
+            },
+        )?;
+        let runtime = Self::start(definition)
+            .await?
+            .unwrap_or_else(|| Arc::new(Self::empty()));
+        for client in clients {
+            let config = client.policy();
+            let source = match super::transport::connect_client(
+                client,
+                &config,
+                definition.workspace_root.as_deref(),
+                runtime.permission_table.clone(),
+            )
+            .await
+            {
+                Ok(source) => source,
+                Err(reason) => {
+                    runtime.close().await;
+                    return Err(McpStartError {
+                        server_id: client.id.clone(),
+                        reason,
+                    });
+                }
+            };
+            runtime
+                .servers
+                .write()
+                .expect("MCP runtime servers lock")
+                .push(ServerSlot {
+                    config,
+                    origin: SlotOrigin::Client,
+                    state: SlotState::Ready(Arc::new(source)),
+                });
+        }
+        Ok(runtime)
     }
 
     /// Registered sources of the servers that started, in slot order.
@@ -315,9 +363,15 @@ impl McpRuntime {
                 .map_err(|_| format!("invalid workspace MCP server '{}'", server.id))?;
         }
         let guard = self.servers.read().expect("MCP runtime servers lock");
+        if guard
+            .iter()
+            .any(|slot| slot.origin == SlotOrigin::Client && seen.contains(slot.config.id.as_str()))
+        {
+            return Err("workspace server conflicts with client MCP server".into());
+        }
         let def_ids: HashSet<&str> = guard
             .iter()
-            .filter(|slot| slot.origin == SlotOrigin::Definition)
+            .filter(|slot| slot.origin != SlotOrigin::Workspace)
             .map(|slot| slot.config.id.as_str())
             .collect();
         let accepted_count = servers
@@ -348,7 +402,7 @@ impl McpRuntime {
             let mut guard = self.servers.write().expect("MCP runtime servers lock");
             let def_ids: HashSet<String> = guard
                 .iter()
-                .filter(|slot| slot.origin == SlotOrigin::Definition)
+                .filter(|slot| slot.origin != SlotOrigin::Workspace)
                 .map(|slot| slot.config.id.clone())
                 .collect();
             let accepted: Vec<McpServerConfig> = servers
@@ -418,6 +472,9 @@ impl McpRuntime {
             let Some(slot) = guard.iter_mut().find(|slot| slot.config.id == server_id) else {
                 return Err(format!("unknown MCP server '{server_id}'"));
             };
+            if slot.origin == SlotOrigin::Client {
+                return Err("client servers require a new authorized launch".into());
+            }
             let config = slot.config.clone();
             let temp_status = failed_status(&config, "reconnecting".to_owned());
             let prev = std::mem::replace(&mut slot.state, SlotState::Failed(temp_status));
@@ -715,4 +772,48 @@ async fn shutdown_sources(sources: Vec<Arc<McpServerSource>>) {
         shutdowns.spawn(async move { source.shutdown().await });
     }
     while shutdowns.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+    use crate::mcp::ClientStdio;
+
+    #[tokio::test]
+    async fn workspace_refresh_preserves_client_slots_and_rejects_collisions() {
+        let client = ClientStdio {
+            id: "editor".to_owned(),
+            command: std::env::current_exe().unwrap(),
+            args: vec!["private-argument".into()],
+            env: [("TOKEN".into(), "private-token".into())].into(),
+        };
+        assert!(!format!("{client:?}").contains("private"));
+        let config = client.policy();
+        let one = std::slice::from_ref(&config);
+        let clients = std::slice::from_ref(&client);
+        assert!(ClientStdio::preflight(clients, one, &[]).is_err());
+        assert!(ClientStdio::preflight(clients, &[], one).is_err());
+        let runtime = McpRuntime::empty();
+        runtime.servers.write().unwrap().push(ServerSlot {
+            config: config.clone(),
+            origin: SlotOrigin::Client,
+            state: SlotState::Disabled(disabled_status(&config)),
+        });
+        runtime.insert_test_failed_workspace_slot("old");
+        assert!(
+            runtime
+                .merge_trusted_workspace_servers(vec![config], None)
+                .await
+                .is_err()
+        );
+        assert_eq!(runtime.status().len(), 2);
+        runtime
+            .merge_trusted_workspace_servers(vec![], None)
+            .await
+            .unwrap();
+        let statuses = runtime.status();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].id, "editor");
+        assert!(runtime.reconnect("editor", None).await.is_err());
+    }
 }

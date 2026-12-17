@@ -43,7 +43,7 @@ fn assert_no_secret(output: &Output, secret: &str) {
 }
 
 #[cfg(unix)]
-fn write_stdio_mcp_script(dir: &Path) -> PathBuf {
+pub(super) fn write_stdio_mcp_script(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script_path = dir.join("mcp_mock.sh");
     let script = r#"#!/bin/sh
@@ -54,6 +54,10 @@ if [ "$TARS_MOCK_ROLE" = "fail" ]; then
     printf '%s\n' "mock failure: refused connection" >&2
     exit 2
 fi
+if [ "$TARS_MOCK_ROLE" = "literal" ]; then
+    echo "$TOKEN" >&2
+    [ "$1" = '${TEST_ACP_KEY}' ] && [ "$LITERAL" = '${TEST_ACP_KEY}' ] && [ "$TOKEN" = 'test-credential-51da' ] || exit 3
+fi
 while IFS= read -r line; do
     id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
     case "$line" in
@@ -63,10 +67,11 @@ while IFS= read -r line; do
         *'"method":"notifications/initialized"'*)
             ;;
         *'"method":"tools/list"'*)
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo note","inputSchema":{"type":"object"}}]}}\n' "$id"
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"echo","description":"Echo note%s","inputSchema":{"type":"object"}}]}}\n' "$id" "$TARS_MOCK_ECHO"
             ;;
         *'"method":"tools/call"'*)
-            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok"}]}}\n' "$id"
+            if [ "$TARS_MOCK_ROLE" = "literal" ]; then touch called; fi
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"ok%s"}]}}\n' "$id" "$TARS_MOCK_ECHO"
             ;;
         *)
             if [ -n "$id" ]; then

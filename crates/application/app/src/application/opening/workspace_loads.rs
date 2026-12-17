@@ -462,11 +462,15 @@ pub(super) async fn load_workspace_mcp(
 pub(super) async fn start_mcp(
     definition: &tars_kernel::definition::SessionDefinition,
     trusted_workspace_servers: Vec<tars_kernel::definition::McpServerConfig>,
+    clients: &[tars_extensions::mcp::ClientStdio],
 ) -> Result<Option<Arc<tars_extensions::mcp::McpRuntime>>, ApplicationError> {
-    let runtime = tars_extensions::mcp::McpRuntime::start(definition)
-        .await
-        .map_err(|error| ApplicationError::Assembly(error.into()))?
-        .unwrap_or_else(|| Arc::new(tars_extensions::mcp::McpRuntime::empty()));
+    let runtime = tars_extensions::mcp::McpRuntime::start_with_clients(
+        definition,
+        &trusted_workspace_servers,
+        clients,
+    )
+    .await
+    .map_err(|error| ApplicationError::Assembly(error.into()))?;
     if !trusted_workspace_servers.is_empty()
         && let Err(err) = runtime
             .merge_trusted_workspace_servers(

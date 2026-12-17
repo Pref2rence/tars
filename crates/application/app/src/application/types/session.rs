@@ -35,9 +35,15 @@ pub struct PreparedCreate {
     pub(in crate::application) persistent: bool,
     pub(in crate::application) prelude_diagnostics: Vec<PreludeDiagnostic>,
     pub(in crate::application) skill_registry: Option<tars_catalog::skills::SkillRegistry>,
+    pub(in crate::application) client_mcp: Vec<tars_extensions::mcp::ClientStdio>,
     pub(in crate::application) media_blobs: Vec<(String, Vec<u8>)>,
 }
 impl PreparedCreate {
+    /// Attach explicitly authorized stdio servers for this opening only.
+    pub fn with_client_mcp(mut self, clients: Vec<tars_extensions::mcp::ClientStdio>) -> Self {
+        self.client_mcp = clients;
+        self
+    }
     /// Prepare a durable initial snapshot before any asynchronous operation.
     pub fn persistent(definition: SessionDefinition, context: Context) -> Self {
         Self::new(definition, context, true, Vec::new(), None)
@@ -136,6 +142,7 @@ impl PreparedCreate {
             persistent,
             prelude_diagnostics,
             skill_registry,
+            client_mcp: Vec::new(),
             media_blobs: Vec::new(),
         }
     }

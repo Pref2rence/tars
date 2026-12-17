@@ -428,6 +428,7 @@ impl SessionHost {
                 let mut state = entry.lock();
                 let matching = state.prepared.as_ref().is_some_and(|original| {
                     original.commit_id == candidate.commit_id
+                        && original.client_mcp == candidate.client_mcp
                         && original.definition == candidate.definition
                         && original.persistent == candidate.persistent
                         && original.context.blocks() == candidate.context.blocks()

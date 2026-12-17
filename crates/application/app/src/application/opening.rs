@@ -298,7 +298,12 @@ pub(super) async fn initialize(
     #[cfg(not(test))]
     let connect = host.options.connect_mcp_servers;
     let mcp = if connect {
-        start_mcp(&definition, trusted_workspace_mcp_servers).await?
+        start_mcp(
+            &definition,
+            trusted_workspace_mcp_servers,
+            prepared.as_ref().map_or(&[], |p| p.client_mcp.as_slice()),
+        )
+        .await?
     } else {
         None
     };

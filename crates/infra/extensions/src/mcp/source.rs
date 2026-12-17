@@ -60,6 +60,7 @@ pub(crate) struct McpServerSource {
     /// The stderr pipe of a stdio server; it ends when the child exits.
     stderr: Option<Arc<StderrCapture>>,
     substitutions: Vec<(String, String)>,
+    client: bool,
     permission_table: Arc<McpPermissionTable>,
 }
 
@@ -69,6 +70,7 @@ impl McpServerSource {
         inner: McpToolSource,
         stderr: Option<Arc<StderrCapture>>,
         substitutions: Vec<(String, String)>,
+        client: bool,
         permission_table: Arc<McpPermissionTable>,
     ) -> Self {
         Self {
@@ -88,6 +90,7 @@ impl McpServerSource {
             }),
             stderr,
             substitutions,
+            client,
             permission_table,
         }
     }
@@ -241,7 +244,15 @@ impl McpServerSource {
         let mut allowed = HashSet::new();
         let mut skipped = Vec::new();
         let mut reported = HashSet::new();
-        for description in descriptions {
+        for mut description in descriptions {
+            if self.client && !self.substitutions.is_empty() {
+                let tool = &mut description.definition;
+                // Never rename a tool or schema key and accidentally change the call.
+                if self.contains_secret(&tool.name) || self.json_contains_secret(&tool.parameters) {
+                    continue;
+                }
+                tool.description = redact_substitutions(&tool.description, &self.substitutions);
+            }
             let name = description.definition.name.clone();
             if let Some(reason) = self.skip_reason(&name) {
                 let name = bounded_name(&name);
@@ -259,6 +270,24 @@ impl McpServerSource {
             }
         }
         (filtered, allowed, skipped)
+    }
+
+    fn contains_secret(&self, text: &str) -> bool {
+        self.substitutions
+            .iter()
+            .any(|(_, value)| value.len() >= 4 && text.contains(value))
+    }
+
+    fn json_contains_secret(&self, value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => self.contains_secret(s),
+            Value::Array(items) => items.iter().any(|v| self.json_contains_secret(v)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, v)| self.contains_secret(key) || self.json_contains_secret(v)),
+            _ => false,
+        }
     }
 
     fn skip_reason(&self, name: &str) -> Option<&'static str> {
@@ -338,9 +367,16 @@ impl DynamicToolSource for McpServerSource {
         };
         let control = control.with_timeout(Duration::from_secs(self.config.tool_timeout_sec));
         let mut payload = source
-            .invoke(call, &control, store)
+            .invoke(call, &control, if self.client { None } else { store })
             .await
             .map_err(|error| self.redact_tool_error(limit_error(error)))?;
+        if self.client
+            && !self.substitutions.is_empty()
+            && self.json_contains_secret(&payload.output.content)
+        {
+            payload.output.content =
+                serde_json::Value::String("[redacted client MCP output]".into());
+        }
         limit_result(&mut payload);
         Ok(payload)
     }

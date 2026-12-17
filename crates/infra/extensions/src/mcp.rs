@@ -9,6 +9,8 @@
 //! MCP servers run as separate processes or remote endpoints with the user's
 //! authority. TARS's workspace boundary does not constrain them.
 
+mod client;
+pub use client::ClientStdio;
 mod permissions;
 mod runtime;
 mod scope;
