@@ -87,7 +87,7 @@ _tars_completions() {
         prev="${COMP_WORDS[COMP_CWORD-1]}"
     fi
 
-    local top_commands="run session auth mcp trust tools doctor completions update"
+    local top_commands="run acp session auth mcp trust tools doctor completions update"
     local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --web-search --no-web-search --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --extra-tools --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
     local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
@@ -276,6 +276,7 @@ _tars() {
         'mcp:Manage and test MCP servers in mcp.json'
         'trust:List or revoke trusted workspace folders'
         'tools:Check or install external tools'
+        'acp:Serve an ACP editor over stdio'
         'doctor:Run read-only environment and configuration diagnostics'
         'completions:Generate static shell completion scripts'
         'update:Update tars to the latest release'
@@ -599,7 +600,7 @@ compdef _tars tars
 
 const FISH_SCRIPT: &str = r#"# fish completion for tars
 
-set -l top_cmds run session auth mcp trust tools doctor completions update
+set -l top_cmds run acp session auth mcp trust tools doctor completions update
 set -l session_cmds create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy
 set -l auth_cmds set list remove path
 set -l mcp_cmds list add remove test
@@ -614,6 +615,7 @@ complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a auth -d "Mana
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a mcp -d "Manage and test MCP servers"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a trust -d "List or revoke trusted workspace folders"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a tools -d "Check or install external tools"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a acp -d "Serve an ACP editor over stdio"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a doctor -d "Run read-only diagnostics"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a completions -d "Generate shell completion script"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds" -a update -d "Update tars to the latest release"

@@ -13,6 +13,7 @@ Usage: tars [interactive options]
        tars mcp <list | add | remove | test> [options]
        tars trust <list | revoke> [options]
        tars tools <status | install> [options]
+       tars acp [options]
        tars doctor [options]
        tars completions <bash | zsh | fish>
        tars update [--yes]
@@ -52,6 +53,7 @@ Commands:
   mcp            Manage and test MCP servers in mcp.json; see tars mcp --help
   trust          List or revoke trusted workspace folders; see tars trust --help
   tools          Check or install the external search tool; see tars tools --help
+  acp            Serve an editor over ACP v1 stdio (preview); see tars acp --help
   doctor         Run read-only environment and configuration diagnostics; see tars doctor --help
   completions    Generate static shell completion scripts; see tars completions --help
   update         Download and install the latest verified tars release; see tars update --help
@@ -136,6 +138,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         [one] if one == "-V" || one == "--version" => {
             output(&format!("tars {}\n", env!("CARGO_PKG_VERSION")))
         }
+        [one, rest @ ..] if one == "acp" => super::acp::run(rest),
         [one] if one == "run" => output(super::options::HELP),
         [one, help] if one == "run" && (help == "--help" || help == "-h") => {
             output(super::options::HELP)

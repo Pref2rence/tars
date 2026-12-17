@@ -1,5 +1,6 @@
 //! Command-line entry point. Agent execution is implemented separately.
 
+mod acp;
 mod approval;
 mod auth;
 mod command;

@@ -10,6 +10,7 @@ Inspect full flags and options at any level with `tars --help` or `tars <subcomm
 | --- | --- |
 | `tars [options]` | Launch the interactive TUI (see [TUI guide](tui.md)) |
 | `tars -p [prompt] [options]` | Headless print mode (transient one-shot or `-c` / `--resume` continuation) |
+| `tars acp [options]` | Run as a local Agent Client Protocol v1 agent over stdio (preview) |
 | `tars run [options]` | Explicit transient execution with `--input`/`--stdin`/`--image` and `--load`/`--save` |
 | `tars session <subcommand>` | `create`, `run`, `list`, `show`, `history`, `compact`, `repair`, `rename`, `fork`, `rewind`, `export-materials`, `export-markdown`, `import-legacy`, `delete` |
 | `tars auth <subcommand>` | Manage `0600` `credentials.toml` (`set`, `list`, `remove`, `path`) |
@@ -19,6 +20,19 @@ Inspect full flags and options at any level with `tars --help` or `tars <subcomm
 | `tars doctor [options]` | Read-only, zero-network environment and config diagnostics |
 | `tars completions <shell>` | Generate static shell completions (`bash`, `zsh`, `fish`) |
 | `tars update [--yes]` | Upgrade `tars` in place from the latest verified GitHub release |
+
+## Editor integration (`tars acp`, preview)
+
+Configure a trusted ACP client to launch `tars` with arguments `["acp"]`. To select a named profile, use `["acp", "--profile", "work"]`. The editor process needs access to your usual TARS configuration and credentials. For a separate store, add `--store DIR`. With `--no-config`, supply a store, provider, model and explicit credential environment variable.
+
+The client owns stdin. Stdout carries newline-delimited JSON-RPC only. Diagnostics go to stderr. Initialize with protocol version 1, then send `session/new` with an absolute directory in `cwd` and an empty `mcpServers` array. Use the returned session ID for `session/prompt` and `session/cancel`. Each connection can hold multiple persistent sessions, with one active prompt per session. Closing stdin cancels active work and attempts to save and close sessions. Shutdown is bounded to 15 seconds and reports failure with exit code 1.
+
+- Text, resource links, embedded text and base64 images are supported. Resource links are passed as text without fetching the URI. Images use the same format and size checks as CLI image input.
+- TARS streams messages, reasoning when provided, and tool status via `session/update`. With model retries enabled, text waits until the model output is accepted. An incomplete stream or failed save can produce a request error. Check the saved session before retrying a prompt with side effects.
+- Each session starts in `ask` with the platform's interactive tool set. Pass `--tools` to override it. TARS uses its own workspace tools and sandbox. Approvals go through `session/request_permission`. Cancelling a prompt cannot undo completed operations.
+- When cancellation leaves unmatched tool calls, the next prompt uses [session repair](session-continuation.md). Safe repairs are automatic. TARS requests one-time approval if the previous operation may have changed files or external state. Declining keeps the history and cancels the new prompt. Repair never replays the command.
+- Only connect a trusted editor. It chooses the workspace and can change permissions through `session/set_mode` or the `mode` configuration option, including `full-access`. Workspace trust follows existing TARS store decisions.
+- This preview rejects client-supplied MCP servers, additional workspace roots and custom system prompts. It has no ACP history loading, session listing or interactive clarification forms. After disconnecting, inspect a saved conversation using `tars session show <session-id>` or resume it using `tars -r <session-id>` with the same store.
 
 ## Credentials (`tars auth`)
 

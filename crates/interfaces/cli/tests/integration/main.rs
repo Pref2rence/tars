@@ -8,6 +8,7 @@ mod tools;
 #[allow(dead_code)]
 mod wire;
 
+mod cli_acp;
 mod cli_auth;
 mod cli_doctor_export_completions;
 mod cli_interactive_launch;

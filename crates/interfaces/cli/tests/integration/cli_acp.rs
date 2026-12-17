@@ -1,0 +1,538 @@
+//! Raw newline JSON-RPC against the real executable and local scripted provider.
+use crate::tools::{self, Fixture};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const PROVIDER: &str = "openai-chat";
+
+struct Editor {
+    child: Child,
+    frames: mpsc::Receiver<String>,
+    temp: tempfile::TempDir,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Editor {
+    fn start(fixture: &Fixture) -> Self {
+        Self::configured(
+            fixture,
+            if cfg!(unix) {
+                "read_file,write_file"
+            } else {
+                ""
+            },
+            "1",
+        )
+    }
+    fn configured(fixture: &Fixture, tools: &str, attempts: &str) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tars"))
+            .args(["acp", "--no-config", "--store"])
+            .arg(temp.path().join("data"))
+            .args([
+                "--tools",
+                tools,
+                "--max-model-attempts",
+                attempts,
+                "--provider",
+                PROVIDER,
+                "--model",
+                "test",
+                "--api-key-env",
+                "TEST_ACP_KEY",
+                "--endpoint",
+                &fixture.endpoint,
+            ])
+            .env("TEST_ACP_KEY", "test-only")
+            .env("TARS_HOME", temp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        let (tx, frames) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                if tx.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut editor = Self {
+            child,
+            frames,
+            temp,
+        };
+        editor.send(json!({"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}));
+        let hello = editor.read();
+        assert_eq!(hello["result"]["protocolVersion"], 1, "{hello}");
+        assert_eq!(hello["result"]["agentCapabilities"]["loadSession"], false);
+        editor
+    }
+    fn send(&mut self, mut frame: Value) {
+        frame["jsonrpc"] = "2.0".into();
+        writeln!(self.child.stdin.as_mut().unwrap(), "{frame}").unwrap();
+    }
+    fn read(&self) -> Value {
+        let line = self.frames.recv_timeout(Duration::from_secs(10)).unwrap();
+        let frame: Value =
+            serde_json::from_str(&line).unwrap_or_else(|_| panic!("unexpected stdout {line}"));
+        assert_eq!(frame["jsonrpc"], "2.0");
+        frame
+    }
+    fn new_session(&mut self) -> Value {
+        self.send(json!({"id":2,"method":"session/new","params":{"cwd":self.temp.path(),"mcpServers":[]}}));
+        let frame = self.read();
+        assert_eq!(frame["result"]["modes"]["currentModeId"], "ask", "{frame}");
+        assert_eq!(frame["result"]["configOptions"][0]["currentValue"], "ask");
+        frame["result"]["sessionId"].clone()
+    }
+    fn prompt(&mut self, id: i32, sid: &Value) {
+        self.send(json!({"id":id,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"text","text":"go"}]}}));
+    }
+    #[cfg(unix)]
+    fn permission(&self) -> Value {
+        let mut declared = Value::Null;
+        loop {
+            let frame = self.read();
+            match frame["method"].as_str() {
+                Some("session/update") => {
+                    if frame["params"]["update"]["sessionUpdate"] == "tool_call" {
+                        declared = frame["params"]["update"]["toolCallId"].clone()
+                    }
+                }
+                Some("session/request_permission") => {
+                    assert!(declared.is_string());
+                    assert_eq!(frame["params"]["toolCall"]["toolCallId"], declared);
+                    assert_eq!(frame["params"]["toolCall"]["kind"], "edit");
+                    assert!(
+                        frame["params"]["toolCall"]["locations"][0]["path"]
+                            .as_str()
+                            .unwrap()
+                            .ends_with("out.txt")
+                    );
+                    return frame["id"].clone();
+                }
+                _ => panic!("{frame}"),
+            }
+        }
+    }
+    fn finish(&self, id: i32, stop: &str) -> Vec<Value> {
+        let mut updates = Vec::new();
+        loop {
+            let frame = self.read();
+            if frame["id"] == id {
+                assert_eq!(frame["result"]["stopReason"], stop, "{frame}");
+                return updates;
+            }
+            if frame["method"] == "session/update" {
+                updates.push(frame["params"]["update"].clone())
+            } else {
+                assert_eq!(frame["method"], "$/cancel_request", "{frame}")
+            }
+        }
+    }
+    fn close(&mut self) {
+        drop(self.child.stdin.take());
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write() -> String {
+    tools::tool(
+        PROVIDER,
+        "write_file",
+        json!({"path":"out.txt","content":"accepted"}),
+        "call_1",
+    )
+}
+
+#[test]
+fn handshake_scope_modes_and_persistent_prompt() {
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer_with_text(PROVIDER, "hello")]);
+    let mut e = Editor::start(&f);
+    for params in [
+        json!({"cwd":".","mcpServers":[]}),
+        json!({"cwd":e.temp.path(),"mcpServers":[{"name":"bad","command":"never","args":[],"env":[]}]}),
+    ] {
+        e.send(json!({"id":3,"method":"session/new","params":params}));
+        assert_eq!(e.read()["error"]["code"], -32602);
+    }
+    let sid = e.new_session();
+    assert_ne!(e.new_session(), sid);
+    e.prompt(9, &json!("unknown"));
+    assert_eq!(e.read()["error"]["code"], -32602);
+    e.send(
+        json!({"id":10,"method":"session/set_mode","params":{"sessionId":sid,"modeId":"invalid"}}),
+    );
+    assert_eq!(e.read()["error"]["code"], -32602);
+    for (method, params) in [
+        (
+            "session/set_mode",
+            json!({"sessionId":sid,"modeId":"read-only"}),
+        ),
+        (
+            "session/set_config_option",
+            json!({"sessionId":sid,"configId":"mode","value":"ask"}),
+        ),
+    ] {
+        e.send(json!({"id":4,"method":method,"params":params}));
+        assert_eq!(
+            e.read()["params"]["update"]["sessionUpdate"],
+            "current_mode_update"
+        );
+        assert_eq!(
+            e.read()["params"]["update"]["sessionUpdate"],
+            "config_option_update"
+        );
+        assert_eq!(e.read()["id"], 4);
+    }
+    e.send(json!({"id":5,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"image","data":"AA==","mimeType":"image/png"}]}}));
+    assert_eq!(e.read()["error"]["code"], -32602);
+    e.prompt(6, &sid);
+    let updates = e.finish(6, "end_turn");
+    assert_eq!(updates[0]["content"]["text"], "hello", "{updates:?}");
+    assert!(updates[0]["messageId"].is_string());
+    e.close();
+    let shown = Command::new(env!("CARGO_BIN_EXE_tars"))
+        .args([
+            "session",
+            "export-markdown",
+            sid.as_str().unwrap(),
+            "--no-config",
+            "--store",
+        ])
+        .arg(e.temp.path().join("data"))
+        .output()
+        .unwrap();
+    assert!(shown.status.success(), "{shown:?}");
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("hello"),
+        "{shown:?}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn approvals_reject_then_allow_and_close_tools() {
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            write(),
+            tools::answer(PROVIDER),
+            write().replace("call_1", "call_2"),
+            tools::answer(PROVIDER),
+        ],
+    );
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    for (id, choice, status) in [(6, "deny", "failed"), (7, "once", "completed")] {
+        e.prompt(id, &sid);
+        let rpc = e.permission();
+        e.send(json!({"id":rpc,"result":{"outcome":{"outcome":"selected","optionId":choice}}}));
+        let updates = e.finish(id, "end_turn");
+        assert!(updates.iter().any(|u| u["status"] == status), "{updates:?}");
+        assert_eq!(e.temp.path().join("out.txt").exists(), choice == "once");
+    }
+    e.close();
+}
+
+#[test]
+#[cfg(unix)]
+fn cancel_or_disconnect_during_permission_never_writes() {
+    for disconnect in [false, true] {
+        let f = Fixture::with_responses(PROVIDER, vec![write()]);
+        let mut e = Editor::start(&f);
+        let sid = e.new_session();
+        e.prompt(6, &sid);
+        let rpc = e.permission();
+        if !disconnect {
+            e.prompt(7, &sid);
+            assert_eq!(e.read()["error"]["code"], -32602);
+            e.send(json!({"method":"session/cancel","params":{"sessionId":sid}}));
+            e.finish(6, "cancelled");
+            e.send(json!({"id":rpc,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
+        }
+        e.close();
+        assert!(!e.temp.path().join("out.txt").exists());
+    }
+}
+
+#[test]
+fn model_cancellation_is_scoped_and_session_accepts_mode_changes() {
+    let f = Fixture::with_responses_and_pause(
+        PROVIDER,
+        vec![tools::answer(PROVIDER), tools::answer(PROVIDER)],
+        true,
+    );
+    let mut e = Editor::start(&f);
+    let a = e.new_session();
+    let b = e.new_session();
+    e.prompt(3, &a);
+    e.finish(3, "end_turn");
+    e.prompt(4, &a);
+    let start = Instant::now();
+    while f.requests.lock().unwrap().len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    e.send(json!({"method":"session/cancel","params":{"sessionId":b}}));
+    e.prompt(5, &a);
+    assert_eq!(e.read()["error"]["code"], -32602);
+    e.send(json!({"method":"session/cancel","params":{"sessionId":a}}));
+    e.finish(4, "cancelled");
+    f.finish();
+    e.send(json!({"id":6,"method":"session/set_mode","params":{"sessionId":a,"modeId":"ask"}}));
+    assert_eq!(
+        e.read()["params"]["update"]["sessionUpdate"],
+        "current_mode_update"
+    );
+    assert_eq!(
+        e.read()["params"]["update"]["sessionUpdate"],
+        "config_option_update"
+    );
+    assert_eq!(e.read()["id"], 6);
+    e.close();
+}
+
+#[test]
+fn truncated_final_delta_is_completed_once_and_references_stay_text() {
+    let text = "界".repeat(7000);
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer_with_text(PROVIDER, &text)]);
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    e.send(
+        json!({"id":3,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
+            {"type":"resource_link","uri":"file:///not-a-real-path","name":"context"},
+            {"type":"resource","resource":{"uri":"file:///embedded","text":"embedded text"}}
+        ]}}),
+    );
+    let updates = e.finish(3, "end_turn");
+    let body: String = updates
+        .iter()
+        .map(|u| u["content"]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(body, text);
+    let model = f.requests.lock().unwrap()[0].to_string();
+    assert!(model.contains("not-a-real-path") && model.contains("embedded text"));
+    e.close();
+}
+
+#[test]
+fn image_and_retry_buffer_preserve_one_answer() {
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![tools::answer_with_text(PROVIDER, "received")],
+    );
+    let mut e = Editor::configured(&f, "", "2");
+    let sid = e.new_session();
+    let content = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    e.send(
+        json!({"id":3,"method":"session/prompt","params":{"sessionId":sid,"prompt":[
+            {"type":"text","text":"inspect"},{"type":"image","data":content,"mimeType":"image/png"}
+        ]}}),
+    );
+    let updates = e.finish(3, "end_turn");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["content"]["text"], "received");
+    assert!(f.requests.lock().unwrap()[0].to_string().contains(content));
+    e.close();
+}
+
+#[test]
+#[cfg(unix)]
+fn cancelled_permission_and_unoffered_choice_are_denials() {
+    for outcome in [
+        json!({"outcome":"cancelled"}),
+        json!({"outcome":"selected","optionId":"workspace"}),
+    ] {
+        let f = Fixture::with_responses(PROVIDER, vec![write(), tools::answer(PROVIDER)]);
+        let mut e = Editor::start(&f);
+        let sid = e.new_session();
+        e.prompt(3, &sid);
+        let rpc = e.permission();
+        e.send(json!({"id":rpc,"result":{"outcome":outcome}}));
+        assert!(
+            e.finish(3, "end_turn")
+                .iter()
+                .any(|u| u["status"] == "failed")
+        );
+        e.close();
+        assert!(!e.temp.path().join("out.txt").exists());
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn command_permission_displays_scope_before_execution() {
+    if tars_sandbox::Sandbox::open().is_err() {
+        return;
+    }
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::tool(
+                PROVIDER,
+                "run_command",
+                json!({"command":"echo editor > marker"}),
+                "cmd",
+            ),
+            tools::answer(PROVIDER),
+        ],
+    );
+    let mut e = Editor::configured(&f, "run_command", "1");
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let frame = loop {
+        let frame = e.read();
+        if frame["method"] == "session/request_permission" {
+            break frame;
+        }
+        assert_eq!(frame["method"], "session/update", "{frame}");
+    };
+    let call = &frame["params"]["toolCall"];
+    assert_eq!(call["kind"], "execute");
+    assert_eq!(call["rawInput"]["command"], "echo editor > marker");
+    assert!(
+        call["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Working directory")
+    );
+    assert!(!e.temp.path().join("marker").exists());
+    e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"deny"}}}));
+    e.finish(3, "end_turn");
+    e.close();
+    assert!(!e.temp.path().join("marker").exists());
+}
+
+#[test]
+fn model_length_limit_is_not_a_successful_end_turn() {
+    let reply = tools::answer_with_text(PROVIDER, "partial").replace("\"stop\"", "\"length\"");
+    let f = Fixture::with_responses(PROVIDER, vec![reply]);
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let updates = e.finish(3, "max_tokens");
+    assert_eq!(updates[0]["content"]["text"], "partial");
+    e.close();
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cancel_running_sandbox_command_and_continue_session() {
+    if tars_sandbox::Sandbox::open().is_err() {
+        return;
+    }
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::tool(
+                PROVIDER,
+                "run_command",
+                json!({"command":"echo started > running; sleep 30"}),
+                "run",
+            ),
+            tools::answer_with_text(PROVIDER, "continued"),
+        ],
+    );
+    let mut e = Editor::configured(&f, "run_command", "1");
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    loop {
+        let frame = e.read();
+        if frame["method"] == "session/request_permission" {
+            e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
+            break;
+        }
+        assert_eq!(frame["method"], "session/update", "{frame}");
+    }
+    let start = Instant::now();
+    while !e.temp.path().join("running").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    e.send(json!({"method":"session/cancel","params":{"sessionId":sid}}));
+    e.finish(3, "cancelled");
+    for (id, choice) in [(4, "keep"), (5, "repair")] {
+        e.prompt(id, &sid);
+        let call = e.read();
+        assert_eq!(
+            call["params"]["update"]["sessionUpdate"], "tool_call",
+            "{call}"
+        );
+        let frame = e.read();
+        assert_eq!(frame["method"], "session/request_permission", "{frame}");
+        assert_eq!(
+            frame["params"]["toolCall"]["toolCallId"],
+            call["params"]["update"]["toolCallId"]
+        );
+        assert_eq!(f.requests.lock().unwrap().len(), 1);
+        e.send(
+            json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":choice}}}),
+        );
+        if choice == "keep" {
+            e.finish(id, "cancelled");
+        }
+    }
+    let updates = e.finish(5, "end_turn");
+    assert!(updates.iter().any(|u| u["content"]["text"] == "continued"));
+    assert_eq!(f.requests.lock().unwrap().len(), 2);
+    e.close();
+}
+
+#[test]
+fn concurrent_creation_and_prompts_keep_updates_scoped() {
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![tools::answer(PROVIDER), tools::answer(PROVIDER)],
+    );
+    let mut e = Editor::start(&f);
+    let mut ids = std::collections::BTreeMap::new();
+    for id in [10, 11] {
+        e.send(
+            json!({"id":id,"method":"session/new","params":{"cwd":e.temp.path(),"mcpServers":[]}}),
+        );
+    }
+    for _ in 0..2 {
+        let response = e.read();
+        let sid = response["result"]["sessionId"].clone();
+        assert!(sid.is_string(), "{response}");
+        ids.insert(response["id"].as_i64().unwrap(), sid);
+    }
+    assert_ne!(ids[&10], ids[&11]);
+    e.prompt(20, &ids[&10]);
+    e.prompt(21, &ids[&11]);
+    let mut seen = Vec::new();
+    while !ids.is_empty() {
+        let frame = e.read();
+        if frame["method"] == "session/update" {
+            seen.push(frame["params"]["sessionId"].clone());
+        } else {
+            assert_eq!(frame["result"]["stopReason"], "end_turn", "{frame}");
+            let sid = ids.remove(&(frame["id"].as_i64().unwrap() - 10)).unwrap();
+            assert!(seen.contains(&sid));
+        }
+    }
+    e.close();
+}

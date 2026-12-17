@@ -11,6 +11,7 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+agent-client-protocol = { version = "5.9", default-features = false, features = ["stdio"] }
 causa = { version = "0.4", default-features = false }
 tars-kernel = { path = "crates/kernel" }
 tars-catalog = { path = "crates/domain/catalog" }
