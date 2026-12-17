@@ -61,12 +61,26 @@ struct CanonicalModelOverride<'a> {
     reasoning_effort: Option<Option<&'a str>>,
     enabled_reasoning_efforts: Option<Option<&'a [String]>>,
     temperature: Option<Option<tars_kernel::definition::Temperature>>,
+    #[serde(serialize_with = "sorted_json")]
     extra_body: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    #[serde(serialize_with = "sorted_json")]
     extra_tools: Option<&'a [serde_json::Value]>,
     web_search: Option<Option<bool>>,
     context_window: Option<Option<u64>>,
     max_model_attempts: Option<Option<u32>>,
+    #[serde(serialize_with = "sorted_json")]
     render_options: Option<&'a serde_json::Map<String, serde_json::Value>>,
+}
+
+// Fingerprints predate serde_json/preserve_order. Sort only free-form JSON,
+// keeping both the surrounding struct field order and array order intact.
+fn sorted_json<T: Serialize, S: serde::Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut json = serde_json::to_value(value).map_err(serde::ser::Error::custom)?;
+    json.sort_all_objects();
+    json.serialize(serializer)
 }
 
 #[derive(Serialize)]
@@ -528,5 +542,34 @@ pub(super) fn map_coordinator_error(
         | CoordinatorError::DelegationCycle
         | CoordinatorError::NotReusable(_) => CollaborationError::Rejected(err.to_string()),
         _ => CollaborationError::Failed(err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tars_kernel::definition::ChildModelOverride;
+
+    #[test]
+    fn spawn_fingerprint_keeps_legacy_sorted_json_without_reordering_tool_arrays() {
+        let req = ChildNarrowingRequest {
+            model_override: Some(ChildModelOverride {
+                extra_body: Some(serde_json::from_str(r#"{"z":{"c":1,"b":2},"a":0}"#).unwrap()),
+                extra_tools: Some(vec![
+                    serde_json::json!({"z":1,"a":2}),
+                    serde_json::json!({"a":0}),
+                ]),
+                render_options: Some(serde_json::from_str(r#"{"z":false,"a":true}"#).unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&canonical_narrowing_view(&req)).unwrap();
+        assert!(
+            encoded.contains(r#""extra_body":{"a":0,"z":{"b":2,"c":1}}"#),
+            "{encoded}"
+        );
+        assert!(encoded.contains(r#""extra_tools":[{"a":2,"z":1},{"a":0}]"#));
+        assert!(encoded.contains(r#""render_options":{"a":true,"z":false}"#));
     }
 }

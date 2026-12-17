@@ -59,7 +59,11 @@ pub fn classify_mcp_tool(
 /// Formats arguments JSON compactly, truncated at a UTF-8 character boundary to at most 1024 bytes.
 /// If truncated, an ellipsis is appended.
 pub(crate) fn format_mcp_arguments(value: &serde_json::Value) -> String {
-    let full = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+    // Keep the approval preview (including its truncation point) deterministic
+    // even when another workspace dependency enables serde_json/preserve_order.
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
+    let full = serde_json::to_string(&sorted).unwrap_or_else(|_| "{}".to_string());
     if full.len() <= 1024 {
         full
     } else {
