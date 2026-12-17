@@ -1,6 +1,6 @@
 # Terminal interface (TUI)
 
-`tars` opens the full-screen terminal interface when started on an interactive TTY without a subcommand (supports `-c` / `--continue`, `-r` / `--resume [selector]`, `--workspace DIR`, `--config FILE`, `--no-config`, `--profile NAME`, `--code-execution`, `--no-code-execution`).
+`tars` opens the full-screen terminal interface when started on an interactive TTY without a subcommand (supports `-c` / `--continue`, `-r` / `--resume [selector]`, `--workspace DIR`, `--config FILE`, `--no-config`, `--profile NAME`, `--code-execution`, `--no-code-execution`, `--web-search`, `--no-web-search`).
 
 ## Startup and folder trust
 
@@ -16,12 +16,25 @@
 ## Providers, models, and sessions
 
 - **`/provider`**: lists configured profiles (`Enter` to edit in place) and `+ Add model provider` (7 presets + `Custom`) across a 4-step flow (`Preset` → `Connection & API Key` → `/models` live search & `Space` multi-select → per-model `Max output tokens`, `Context window`, `Thinking` effort chips, and `Default effort`). Saves secrets into `0600` `credentials.toml`, writes `config.toml` atomically, hot-reloads active host config, and zeroizes key buffers on exit/cancel. Refused under `--no-config`.
+- **`/web_search [on | off | default]`**: toggles web search for the active conversation (`on` enables native server search on `openai-responses`/`anthropic` or client `web_search` on DeepSeek/Chat, `off` disables both, `default` restores profile/preset defaults) without rewriting `config.toml`; invoked without arguments, opens the `/web_search` settings panel (`Status: <on|off|auto>` adjusted with `←`/`→` + `Current web search backend` → provider picker with built-in DeepSeek Search and `+ Add custom search provider` → API key / endpoint setup saved in `0600 credentials.toml` and `config.toml`, taking effect immediately on the next turn).
 - **`/model [profile | profile:model | model]`**: switches the active idle session's model **in place** without mutating the frozen initial `SessionDefinition`, persisting the active override in SQLite and stripping incompatible sealed thinking blocks on cross-provider switches. Refused while a turn, compaction, rewind, fork, or save is running.
 - **`/new` (`F2`), `/clear`, `/resume`, `/sessions`, `/rename`, `/fork`**: `/new` and `/clear` start a fresh persistent session inheriting current effective settings; `/sessions` filters by title, model, workspace, or ID (`Tab` toggles workspace filter, `Delete`/`Ctrl-D` deletes closed unlocked sessions).
 
+On larger screens, the landing view shows the most recently updated titled, closed session in the same workspace when available. Use `/sessions` to browse and reopen sessions.
+
 ## Commands and shortcuts
 
-Type `/` on an empty composer (or `F1` / `Ctrl-P`) for commands and `/skill:<name>` entries; press `?` on an empty composer for shortcuts.
+Type `/` on an empty composer (or `F1` / `Ctrl-P`) for commands; press `?` on an empty composer for shortcuts. The initial menu hides aliases and advanced shortcuts. Type their names to find them, including `/queue`, `/image`, `/resume`, `/clear`, `/help` and `/provider`. Wide command menus show categories until you start filtering. Matching text is underlined.
+
+Command panels slide up above the composer over 140 ms. Short menus size to their choices. Longer reports such as `/help`, `/context` and `/tools` use a larger scrollable panel. Use ↑/↓ or PageUp/PageDown to read them. Configuration forms expand in the same place. Folder trust, approvals and confirmation prompts keep their separate controls.
+
+For `/model`, `/sessions`, `/provider`, `/mode` and `/effort`, use ↑/↓ and Enter to select. Type to filter models or sessions without changing your draft. Esc returns to the previous list when you chose a suggestion, or to the composer after a fully typed command. Adding or editing a provider opens the configuration steps in the panel. The effort picker lists the active model’s enabled levels, off and default. Direct arguments such as `/effort high` still work.
+
+- `/sessions [ID or prefix]` opens the session picker or resumes a session. `/model` includes provider setup.
+- `/settings` groups theme, notifications and thinking preview. Direct commands `/theme`, `/notify` and `/thinking` remain available.
+- `/context` shows usage and automatic compaction settings. Use `/context summary` or `/context auto [on | off | PERCENT]` for details and changes.
+- `/export` opens a format picker. `/export md [path]` and `/export-md [path]` export Markdown. Use `/export recovery` for the previous recovery export action.
+- While a turn runs, sending another message queues it automatically. `/queue` lists queued messages, `/queue pop` retrieves the next one, and `/queue clear` removes all waiting messages.
 
 | Area | Keys / Commands |
 | --- | --- |
@@ -40,7 +53,13 @@ Inline approval, `ask_user`, and `.tars/` trust cards replace the composer while
 - **`/diff` & `/rewind`**: inspects Git or checkpoint diffs and rewinds `Both`, `Conversation only`, or `Files only` (failing closed on disk modification conflicts unless forced; `run_command` effects are not checkpointed). In `/rewind`, checkpoints appear newest first, 20 per page. Use PgDn for older turns, PgUp for newer ones and ↑/↓ or j/k to select within a page. Esc closes the picker even during loading.
 - **`/mcp`**: inspects session/global servers, reconnects (`r`), toggles server activation for the current session only (`Space`), or adds `${VAR}`-clean entries (`a`).
 - **`/agents`**: switches to read-only child agent transcripts live or cancels active child operations (`x`).
-- **Images**: `/image <path>`, drag-dropped image paths, or `Ctrl-V`/`Alt-V` clipboard paste attach PNG/JPEG/GIF/WebP (up to 5 MiB each, 8 per turn).
+- **Skills** — `/skills` groups discovered skills by source directory. Project `.tars/skills` takes precedence over `.agents/skills`, then configured directories. Only the winning entry for each name appears. Type to filter names and descriptions, use ↑/↓ to select, `Ctrl+P` / `Ctrl+N` to jump between source headings and `Ctrl+A` / `Ctrl+E` to reach the first or last skill. PgUp/PgDn and Home/End also work. Press → to inspect the file path and bundled resource names, then Esc to return. Enter or Tab inserts a reference at the cursor without sending.
+- In an idle session, press `Ctrl+T` to disable or enable the selected name. Disabled skills stay visible with `[off]` and are excluded from completion, future catalog updates and `load_skill`. This keeps earlier messages and loaded instructions in history. Disabling a name covers all sources with that name.
+- Use `/skills add /path/to/skills` to attach a local directory containing `<name>/SKILL.md` packages. Use `/skills remove /path/to/skills` to detach a configured source. Both accept absolute paths or `~/`. Attach only trusted directories. A later configured source wins over an earlier one, and project sources keep precedence. These commands leave the files and global configuration untouched. Persistent sessions save their source list and disabled names.
+- For ordinary messages, the model decides which skills to load from the available catalog using `load_skill`. The TUI leaves the message unchanged unless you explicitly reference a known skill.
+- The picker marks references in the editor with `[draft]`. The root session’s latest load record adds `[loaded]` for a matching digest or `[version differs]` if the catalog entry differs. These markers do not trigger a load or scan the filesystem.
+- In a normal message, type `$` to complete a skill name. Combine space-separated references such as `$review $check inspect the diff`. TARS asks the model to load each known skill once in first-mention order. Unknown names remain plain text. The legacy `/skill:<name> [request]` command still works.
+- **Images**: In an open session, select a PNG, JPEG, GIF or WebP file in the `@` workspace menu. Enter attaches it to the draft without sending. Tab inserts only its path. Use `/image remove N` or `/image clear` to remove attachments. `/image <path>`, drag-dropped image paths, or `Ctrl-V`/`Alt-V` clipboard paste attach PNG/JPEG/GIF/WebP (up to 5 MiB each, 8 per turn).
 
 ## Save-failure recovery and terminal limits
 

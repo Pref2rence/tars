@@ -13,6 +13,7 @@ pub(crate) mod repair;
 mod rewind;
 mod startup;
 mod state;
+mod web_search;
 
 #[cfg(test)]
 pub(crate) use crate::text::{CONFIRM_GUARD_WINDOW, CTRL_C_EXIT_GRACE_WINDOW};
@@ -35,6 +36,10 @@ pub(crate) use state::{
 };
 #[allow(unused_imports)]
 pub(crate) use state::{ChildAgentLiveState, FindState, HistorySearchState, UserShellCard};
+pub(crate) use web_search::{
+    SessionSearchSetting, WebSearchCredentialMode, WebSearchField, WebSearchPanelState,
+    WebSearchStep, has_custom_backend_configured, has_official_deepseek_profile,
+};
 
 #[cfg(test)]
 mod tests;

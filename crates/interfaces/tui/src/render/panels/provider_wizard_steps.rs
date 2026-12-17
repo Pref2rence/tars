@@ -140,14 +140,25 @@ pub(super) fn render_model_steps(
                                 .as_deref()
                                 .map(display_single_line)
                                 .filter(|own| !own.is_empty());
-                            let meta = match (display, owner) {
-                                (Some(d), Some(o)) => Some(format!("  {d} · {o}")),
-                                (Some(d), None) => Some(format!("  {d}")),
-                                (None, Some(o)) => Some(format!("  {o}")),
-                                (None, None) => None,
-                            };
-                            if let Some(meta) = meta {
-                                spans.push(Span::styled(meta, Style::default().fg(theme.muted)));
+                            let ctx = candidate
+                                .context_window
+                                .filter(|&w| w > 0)
+                                .map(|w| format!("{} ctx", crate::app::history::window_label(w)));
+                            let mut parts = Vec::with_capacity(3);
+                            if let Some(d) = display {
+                                parts.push(d);
+                            }
+                            if let Some(o) = owner {
+                                parts.push(o);
+                            }
+                            if let Some(c) = ctx {
+                                parts.push(c);
+                            }
+                            if !parts.is_empty() {
+                                spans.push(Span::styled(
+                                    format!("  {}", parts.join(" · ")),
+                                    Style::default().fg(theme.muted),
+                                ));
                             }
                         }
                         ListItem::new(Line::from(truncate_spans_display_width(

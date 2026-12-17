@@ -152,27 +152,19 @@ impl App {
         let trimmed = arg.trim();
         if trimmed.is_empty() {
             let effective = session.reasoning_effort();
-            let default_effort = session
-                .effective_definition()
-                .unwrap_or_else(|| session.definition())
-                .reasoning_effort;
-            let current_label = effective
-                .as_deref()
-                .map(tars_governance::escape_untrusted_text)
-                .unwrap_or_else(|| "unset".to_owned());
-            let source_note = if effective == default_effort {
-                "default"
-            } else {
-                "override"
-            };
-            let mut choices = Vec::with_capacity(7);
-            choices.push("off".to_owned());
+            let mut choices = vec!["off".to_owned()];
             choices.extend(session.enabled_reasoning_efforts());
             choices.push("default".to_owned());
-            let usage = choices.join(" | ");
-            self.set_active_notice(format!(
-                "Reasoning effort: {current_label} ({source_note}) · /effort {usage}"
-            ));
+            let current = effective.unwrap_or_else(|| "default".to_owned());
+            let selected = choices
+                .iter()
+                .position(|v| v == &current)
+                .unwrap_or(choices.len() - 1);
+            self.panel = Some(Panel::Effort {
+                choices,
+                selected,
+                current,
+            });
             self.dirty = true;
             return;
         }
@@ -490,7 +482,18 @@ impl App {
                 self.panel = Some(Panel::Info {
                     title: "Context breakdown".into(),
                     kind: InfoKind::Markdown,
-                    lines: context_breakdown_lines(&breakdown),
+                    lines: {
+                        let mut lines = context_breakdown_lines(&breakdown);
+                        lines.push("## Context management".into());
+                        lines.push("- `/context summary` — read the current summary".into());
+                        lines.push(
+                            "- `/context auto [on | off | PERCENT]` — automatic compaction".into(),
+                        );
+                        if let Some(settings) = session.compaction_settings() {
+                            lines.extend(auto_compact_lines(&settings, session.context_usage()));
+                        }
+                        lines
+                    },
                     scroll: 0,
                 });
             }

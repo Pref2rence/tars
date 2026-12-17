@@ -111,6 +111,9 @@ impl App {
             Message::ProviderSaved(result) => {
                 self.provider_saved(result);
             }
+            Message::WebSearchSaved(result) => {
+                self.web_search_saved(result);
+            }
             Message::PromptHistoryLoaded {
                 seq,
                 workspace_root,
@@ -200,26 +203,66 @@ impl App {
                     self.refresh_viewport_height();
                 }
             }
-            Message::ClipboardReady { key, result } => {
+            Message::ClipboardReady {
+                key,
+                target,
+                result,
+            } => {
+                self.update_approval_guard();
+                let is_guarded = self.is_approval_guarded();
+                let current_target = self.active_clipboard_paste_target(is_guarded);
+                let session_scoped = matches!(
+                    target,
+                    super::ClipboardPasteTarget::Composer
+                        | super::ClipboardPasteTarget::ApprovalReason
+                        | super::ClipboardPasteTarget::ClarificationCustom
+                );
+                let active_key = self.entries.get(self.selected).map(|e| &e.key);
+                let target_still_active = current_target == Some(target)
+                    && (!session_scoped || key.as_ref() == active_key);
+
+                if target != super::ClipboardPasteTarget::Composer {
+                    if !target_still_active {
+                        return;
+                    }
+                    match result {
+                        Ok(ClipboardPayload::Text(secret)) => {
+                            self.paste_text_into_target(target, &secret.0);
+                        }
+                        Ok(ClipboardPayload::Image(_)) => {
+                            self.set_clipboard_target_error(
+                                target,
+                                "Clipboard does not contain text.".into(),
+                            );
+                        }
+                        Err(err) => {
+                            let detail = match err {
+                                ClipboardReadError::Text(d) | ClipboardReadError::Image(d) => d,
+                            };
+                            let sanitized = crate::transcript::display_single_line(&detail);
+                            self.set_clipboard_target_error(
+                                target,
+                                format!("Clipboard text failed: {sanitized}"),
+                            );
+                        }
+                    }
+                    return;
+                }
+
                 let mut attached = false;
                 match result {
-                    Ok(ClipboardPayload::Text(text)) => {
-                        let active_key = self.entries.get(self.selected).map(|e| &e.key);
-                        if key.as_ref() == active_key {
-                            if key.is_some() {
-                                self.paste_into_composer(&text);
-                            } else {
-                                self.scratch_paste_store.paste(
-                                    &mut self.scratch_editor,
-                                    &text,
-                                    true,
-                                );
-                            }
-                            self.sync_at_popup();
-                            self.refresh_viewport_height();
+                    Ok(ClipboardPayload::Text(secret)) => {
+                        if target_still_active {
+                            self.paste_text_into_target(
+                                super::ClipboardPasteTarget::Composer,
+                                &secret.0,
+                            );
                         }
                     }
                     Ok(ClipboardPayload::Image(maybe_bytes)) => {
+                        if !target_still_active {
+                            return;
+                        }
                         let Some(key) = key else {
                             self.notice = match maybe_bytes {
                                 Some(_) => "Open a session first to attach clipboard images".into(),

@@ -47,13 +47,40 @@ pub(crate) enum Confirmation {
 
 /// Floating `@` workspace path completion popup state anchored above the composer.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InlineCandidate {
+    pub(crate) name: String,
+    pub(crate) is_dir: bool,
+    pub(crate) description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AtPopupState {
+    pub(crate) skills: bool,
+    pub(crate) attachment_root: Option<PathBuf>,
     pub(crate) query: String,
-    pub(crate) candidates: Vec<tars_tools::workspace::WorkspacePathCandidate>,
+    pub(crate) candidates: Vec<InlineCandidate>,
     pub(crate) selected: usize,
     pub(crate) line_idx: usize,
     pub(crate) token_start: usize,
     pub(crate) cursor_byte: usize,
+}
+
+impl AtPopupState {
+    pub(crate) fn image_selected(&self) -> bool {
+        self.attachment_root.is_some()
+            && self.candidates.get(self.selected).is_some_and(|c| {
+                !c.is_dir
+                    && std::path::Path::new(&c.name)
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| {
+                            matches!(
+                                s.to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg" | "gif" | "webp"
+                            )
+                        })
+            })
+    }
 }
 
 /// In-conversation search bar state over wrapped transcript lines (`history_rows` + `rows`).
@@ -123,6 +150,7 @@ pub(crate) struct App {
     pub(crate) initial_cwd: Option<PathBuf>,
     pub confirmation: Option<Confirmation>,
     pub panel: Option<super::commands::Panel>,
+    pub picker_parents: Vec<super::commands::Panel>,
     pub viewport_height: usize,
     pub notice: String,
     pub quitting: bool,
@@ -284,6 +312,7 @@ impl App {
             initial_cwd: std::env::current_dir().ok(),
             confirmation: None,
             panel: None,
+            picker_parents: Vec::new(),
             viewport_height: 12,
             notice,
             quitting: false,

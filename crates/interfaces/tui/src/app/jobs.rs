@@ -64,9 +64,25 @@ pub(super) enum FolderTrustCheck {
     InvalidWorkspace(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipboardPasteTarget {
+    Composer,
+    CommandsPanel,
+    SessionsPanel,
+    SkillsPanel,
+    ModelsPanel,
+    ProviderPanel,
+    McpPanel,
+    WebSearchPanel,
+    ApprovalReason,
+    ClarificationCustom,
+    FindBar,
+    HistorySearch,
+}
+
 #[derive(Debug)]
 pub(super) enum ClipboardPayload {
-    Text(String),
+    Text(super::provider::SecretBox),
     Image(Option<Vec<u8>>),
 }
 
@@ -192,9 +208,12 @@ pub(super) enum Message {
     },
     /// Persisting provider preset & API key from `/provider` finished.
     ProviderSaved(Result<super::provider::ProviderSavedState, String>),
+    /// Persisting `[web_search]` backend & API key from `/web_search` finished.
+    WebSearchSaved(Result<super::web_search::WebSearchSavedState, String>),
     /// Reading text or a raster image from the system clipboard finished.
     ClipboardReady {
         key: Option<Key>,
+        target: ClipboardPasteTarget,
         result: Result<ClipboardPayload, ClipboardReadError>,
     },
     /// Cross-session persistent prompt history finished loading.
@@ -307,6 +326,8 @@ pub(super) enum JobKind {
     FetchProviderModels,
     /// Writing `credentials.toml` and `config.toml` from `/provider`.
     SaveProvider,
+    /// Writing `credentials.toml` and `[web_search]` in `config.toml` from `/web_search`.
+    SaveWebSearch,
     /// Reading a binary image from the system clipboard.
     ReadClipboardImage,
     /// Loading cross-session persistent prompt history.
@@ -524,6 +545,7 @@ impl App {
             | Message::CredentialNamesLoaded(_)
             | Message::ProviderModelsFetched { .. }
             | Message::ProviderSaved(_)
+            | Message::WebSearchSaved(_)
             | Message::PromptHistoryLoaded { .. }
             | Message::UserShellFinished(_, _, _, _)
             | Message::ClipboardReady { .. }

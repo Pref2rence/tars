@@ -7,7 +7,7 @@ use crate::text::display_single_line;
 use crate::theme::Theme;
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
@@ -20,10 +20,23 @@ pub(super) fn provider_wizard(
     frame: &mut Frame<'_>,
     app: &App,
     wizard: &ProviderWizardState,
-    area: Rect,
+    drawer: &mut super::Drawer,
     theme: &Theme,
 ) {
-    let compact = area.height < 16 || area.width < 46;
+    let compact = drawer.available().height < 16 || drawer.available().width < 46;
+    let size = match wizard.step {
+        ProviderWizardStep::ConfiguredProviders => {
+            let count = app.options.config.model_profiles().len();
+            super::Size::List(usize::from(count == 0) + (count + 1) * if compact { 1 } else { 2 })
+        }
+        ProviderWizardStep::SelectPreset => {
+            super::Size::List(tars_config::PROVIDER_PRESETS.len() + if compact { 1 } else { 2 })
+        }
+        _ => super::Size::Form,
+    };
+    let form = matches!(size, super::Size::Form);
+    let area = drawer.place(frame, size);
+    let compact = compact || (form && area.height < 16);
     match wizard.step {
         ProviderWizardStep::ConfiguredProviders => {
             let profiles = app.options.config.model_profiles();
@@ -47,13 +60,16 @@ pub(super) fn provider_wizard(
                 Constraint::Length(1),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new("Model providers").style(
+            super::render_panel_header(
+                frame,
+                Line::styled(
+                    "Model providers",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 rows[0],
+                theme,
             );
             if intro_rows > 0 {
                 frame.render_widget(
@@ -161,13 +177,16 @@ pub(super) fn provider_wizard(
                 Constraint::Length(1),
             ])
             .split(area);
-            frame.render_widget(
-                Paragraph::new("Add model provider (1/4 · select preset)").style(
+            super::render_panel_header(
+                frame,
+                Line::styled(
+                    "Add model provider (1/4 · select preset)",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 rows[0],
+                theme,
             );
             let profiles = app.options.config.model_profiles();
             let mut items: Vec<ListItem<'_>> = tars_config::PROVIDER_PRESETS

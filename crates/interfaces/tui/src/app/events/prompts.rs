@@ -151,6 +151,9 @@ impl App {
         if let Some(super::super::commands::Panel::Provider(wizard)) = self.panel.as_mut() {
             wizard.clear_secret();
         }
+        if let Some(super::super::commands::Panel::WebSearch(ws)) = self.panel.as_mut() {
+            ws.clear_secret();
+        }
         self.panel = None;
         self.at_popup = None;
         self.last_ctrl_c_cancel_at = None;

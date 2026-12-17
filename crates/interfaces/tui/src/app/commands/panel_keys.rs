@@ -22,6 +22,10 @@ impl App {
             self.mcp_panel_key(key);
             return;
         }
+        if matches!(self.panel, Some(Panel::WebSearch(_))) {
+            self.web_search_panel_key(key);
+            return;
+        }
         let Some(mut panel) = self.panel.take() else {
             return;
         };
@@ -32,8 +36,42 @@ impl App {
             return;
         }
         let (query, selected, current_workspace_only, commands) = match &mut panel {
-            Panel::Repair(_) | Panel::Provider(_) | Panel::Rewind(_) | Panel::Mcp(_) => {
-                unreachable!("repair, provider, rewind, and mcp keys handled separately")
+            Panel::Repair(_)
+            | Panel::Provider(_)
+            | Panel::Rewind(_)
+            | Panel::Mcp(_)
+            | Panel::WebSearch(_) => {
+                unreachable!(
+                    "repair, provider, rewind, mcp, and web_search keys handled separately"
+                )
+            }
+            Panel::Choices { menu, selected } => {
+                match key.code {
+                    KeyCode::Up => *selected = selected.saturating_sub(1),
+                    KeyCode::Down => *selected = (*selected + 1).min(menu.labels().len() - 1),
+                    KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                        self.choose(*menu, *selected);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.panel = Some(panel);
+                return;
+            }
+            Panel::Effort {
+                choices, selected, ..
+            } => {
+                match key.code {
+                    KeyCode::Up => *selected = selected.saturating_sub(1),
+                    KeyCode::Down => *selected = (*selected + 1).min(choices.len() - 1),
+                    KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                        self.effort_command(&choices[*selected]);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.panel = Some(panel);
+                return;
             }
             Panel::ModeSelect { selected } => {
                 const MODES: [tars_governance::PermissionMode; 4] = [
@@ -130,6 +168,10 @@ impl App {
                 selected,
                 current_workspace_only,
             } => (query, selected, Some(current_workspace_only), false),
+            Panel::Skills { query, selected } => {
+                self.skill_key(query, selected, key);
+                return;
+            }
             Panel::Models { query, selected } => {
                 let choices = self.matching_model_choices(query);
                 let total = choices.len() + 1;
@@ -147,6 +189,9 @@ impl App {
                         }
                         self.panel = None;
                         self.open_provider_wizard();
+                        if matches!(self.panel, Some(Panel::Provider(_))) {
+                            self.picker_parents.push(panel);
+                        }
                         return;
                     }
                     KeyCode::Backspace => {
@@ -334,7 +379,18 @@ impl App {
                         let query_str = query.clone();
                         self.clear_unknown_command_notice();
                         self.panel = None;
+                        self.picker_parents.clear();
                         self.execute_slash_command_item(&item, &query_str, false);
+                        // Browsing a suggestion has a parent; a fully typed command is direct.
+                        if !query_str
+                            .trim_start_matches('/')
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|word| word.eq_ignore_ascii_case(&item.name))
+                            && self.panel.is_some()
+                        {
+                            self.picker_parents.push(panel);
+                        }
                         return;
                     }
                     let token = query
@@ -402,7 +458,7 @@ impl App {
         self.panel = Some(panel);
     }
 
-    fn clear_unknown_command_notice(&mut self) {
+    pub(in super::super) fn clear_unknown_command_notice(&mut self) {
         let is_unknown = |notice: &str| {
             notice.starts_with("Unknown command '/") || notice.starts_with("No matching commands ·")
         };
@@ -636,11 +692,11 @@ pub(super) fn keyboard_shortcuts_lines() -> Vec<String> {
         "## Session & Models",
         "- `?` (empty draft) · `/help` — open keyboard shortcuts (`Esc` / `?` / `Enter` / `Space` closes)",
         "- `/new` / `F2`, `/clear` — start a fresh session keeping current model and settings",
-        "- `/resume [selector]` · `/sessions` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
-        "- `/model` · `/provider` — switch session model or open the 3-step provider wizard",
+        "- `/sessions [selector]` — open session picker (`Tab` workspace filter, `Ctrl-D`/`Del` delete)",
+        "- `/model` · `/provider` — switch session model or open the 4-step provider wizard",
         "- `/rename <title>` · `/fork` — rename or fork the current idle session",
         "- `F3` · `F4` · `F5` · `/` · `Ctrl-P` — open sessions, next session, refresh, or open commands",
-        "- `/theme [auto|dark|light|high-contrast]` — switch TUI color theme in memory",
+        "- `/settings` — theme, notifications and thinking preview",
         "",
         "## Editing & Input",
         "- `Enter` / `Ctrl-S` — send (or queue while running)",
@@ -649,6 +705,8 @@ pub(super) fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `↑` / `↓` · `Ctrl-R` — prompt history & reverse history search (`Ctrl-S` scope, `Esc` cancel)",
         "- `Ctrl-Z` / `Ctrl-Y` — undo or redo draft edits",
         "- `Tab` · `@` — complete `/command`, arguments, or `@workspace/path` files",
+        "- `/skills` · `$name` — browse by source or insert a skill into the draft",
+        "- `@image` — Enter attaches the selected image, Tab inserts its path",
         "- `/image` · `/queue` — manage pending image attachments and queued prompts",
         "",
         "## Navigation & Search",
@@ -656,7 +714,7 @@ pub(super) fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `PgUp`/`PgDn` · `Alt-U/D` · `Alt/Shift-↑↓` — scroll conversation (mouse wheel also scrolls)",
         "- `◇ Thought` header — click to fold/unfold (wheel scrolls expanded body)",
         "- `Ctrl-Home` / `Ctrl-End` — jump to top / bottom (`Home`/`End` when empty)",
-        "- `/export-md [path]` — export conversation to Markdown",
+        "- `/export md [path]` — export conversation to Markdown",
         "- `Mouse drag` · `/copy [code [N] | id]` — drag-select output or copy reply, code block, or session ID",
         "",
         "## Tools, Permissions & Agents",
@@ -665,14 +723,14 @@ pub(super) fn keyboard_shortcuts_lines() -> Vec<String> {
         "- `Ctrl-O` / `F6` / `/tools` — expand recorded tool calls and complete results",
         "- `!` (empty draft) · `Ctrl-B` — workspace shell (`!` local silent, `!!` attach next turn, `Ctrl-B` background)",
         "- `/agents [name|id|main]` — list session agents (`x` cancels running, `Enter` switches view)",
-        "- `/compact` · `/auto_compact` · `/summary` · `/context` — manage compaction and inspect token breakdown",
+        "- `/compact` · `/context [auto | summary]` — manage compaction and inspect token breakdown",
         "- `/diff` · `/rewind` — inspect workspace changes or rewind to a turn checkpoint",
         "- `/trust` · `/doctor` · `/init` · `F7` / `/repair` · `/status` — trust, diagnostics, status, and repair",
         "",
         "## Exit & Recovery",
         "- `Esc` · `Ctrl-C` — interrupt work, or save and exit when idle (1.5s grace after cancel)",
         "- `Ctrl-Q` / `/quit` · `Ctrl-W` / `/close` — save and quit or close session · `Ctrl-D` / `/discard` discard unsaved",
-        "- `Ctrl-R` (save-blocked) / `/retry` · `Ctrl-E` / `/export` — retry blocked save or export recovery materials",
+        "- `Ctrl-R` (save-blocked) / `/retry` · `Ctrl-E` / `/export recovery` — retry blocked save or export recovery materials",
     ]
     .into_iter()
     .map(str::to_owned)

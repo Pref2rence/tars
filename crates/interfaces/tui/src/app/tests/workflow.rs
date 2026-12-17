@@ -916,3 +916,443 @@ async fn wf08_ctrl_g_with_real_subprocess_editor_script() {
     let target = app.entries[0].session.as_ref().unwrap().target();
     app.host.close(&target, ClosePolicy::Save).await.unwrap();
 }
+
+#[tokio::test]
+async fn landing_and_picker_hints_stay_near_their_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let landing = screen(&app, 120, 44);
+    assert!(landing.find("Welcome to TARS").unwrap() > 120 * 22);
+    app.event(key(KeyCode::Char('/')));
+    for width in [60, 80, 120] {
+        let popup = screen(&app, width, 24);
+        assert!(
+            popup.contains("Commands") && popup.contains("Esc"),
+            "{popup}"
+        );
+        assert!(!popup.contains("Welcome to TARS"));
+        if width == 120 {
+            assert!(popup.contains("Session") && popup.contains("Tools"));
+        }
+    }
+    app.panel = Some(Panel::Models {
+        query: String::new(),
+        selected: 0,
+    });
+    let models = screen(&app, 120, 44);
+    assert!(models.contains("Search models"));
+    assert!(models.find("Esc back").unwrap() > 120 * 30);
+    app.panel = Some(Panel::Sessions {
+        query: String::new(),
+        selected: 0,
+        current_workspace_only: false,
+    });
+
+    let sessions = screen(&app, 60, 44);
+    assert!(sessions.contains("Search sessions") && sessions.contains('╯'));
+    assert!(sessions.find("Tab filter").unwrap() > 60 * 30);
+}
+
+#[tokio::test]
+async fn bottom_pickers_restore_suggestions_and_preserve_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    app.event(Event::Paste("draft\nsecond line".into()));
+    app.event(key(KeyCode::F(1)));
+    for c in "sess".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    app.event(key(KeyCode::Enter));
+    assert!(matches!(app.panel, Some(Panel::Sessions { .. })));
+    app.event(Event::Paste("missing".into()));
+    for (width, height) in [(30, 12), (60, 16), (80, 24), (120, 44)] {
+        let view = screen(&app, width, height);
+        assert!(
+            view.contains("/sessions missing") && view.contains("Tab filter"),
+            "{view}"
+        );
+        assert!(!view.contains("Del delete"));
+    }
+    app.event(key(KeyCode::Esc));
+    assert!(matches!(&app.panel, Some(Panel::Commands {query,..}) if query=="sess"));
+    app.event(key(KeyCode::Esc));
+    assert!(app.panel.is_none());
+    assert_eq!(app.active_editor().lines().join("\n"), "draft\nsecond line");
+}
+
+#[tokio::test]
+async fn effort_and_permission_pickers_select_without_applying_on_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let server = Server::new().await;
+    create(&mut app, &server.endpoint).await;
+    let session = app.entries[0].session.clone().unwrap();
+    let before = (session.reasoning_effort(), session.permission_mode());
+    for (name, title) in [("effort", "Reasoning effort"), ("mode", "Permission Mode")] {
+        command(&mut app, name);
+        app.event(key(KeyCode::Down));
+        for (width, height) in [(30, 12), (80, 24), (120, 44)] {
+            let view = screen(&app, width, height);
+            assert!(
+                view.contains(title) && view.contains(&format!("/{name}")),
+                "{view}"
+            );
+            assert!(
+                view.find(title).unwrap() > usize::from(width) * usize::from(height) / 4
+                    || height == 12
+            );
+        }
+        app.event(key(KeyCode::Esc));
+        assert!(app.panel.is_none());
+    }
+    assert_eq!(
+        before,
+        (session.reasoning_effort(), session.permission_mode())
+    );
+}
+
+#[tokio::test]
+async fn compact_command_menu_keeps_direct_commands_and_nested_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    let menu = app.matching_slash_command_items("");
+    assert_eq!(menu.len(), 27);
+    for name in [
+        "queue",
+        "image",
+        "clear",
+        "resume",
+        "theme",
+        "provider",
+        "auto_compact",
+        "export-md",
+    ] {
+        assert!(!menu.iter().any(|v| v.name == name));
+        assert_eq!(app.matching_slash_command_items(name)[0].name, name);
+    }
+    command(&mut app, "settings");
+    assert!(screen(&app, 80, 24).contains("Thinking preview"));
+    app.event(key(KeyCode::Enter));
+    assert!(screen(&app, 80, 24).contains("high-contrast"));
+    app.event(key(KeyCode::Esc));
+    assert!(screen(&app, 80, 24).contains("Thinking preview"));
+    app.event(key(KeyCode::Esc));
+    command(&mut app, "export");
+    assert!(screen(&app, 80, 24).contains("Recovery materials"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn at_image_enter_attaches_tab_references_and_symlinks_fail_closed() {
+    use super::support::{create_with_definition, fixture_definition};
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("workspace");
+    std::fs::create_dir(&ws).unwrap();
+    let image = ws.join("sample.PNG");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    let mut app = app(dir.path());
+    let server = Server::new().await;
+    let mut def = fixture_definition("openai-chat", &server.endpoint);
+    def.workspace_root = Some(ws);
+    create_with_definition(&mut app, def).await;
+    for c in "see @sample".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    assert!(screen(&app, 80, 24).contains("Enter attach"));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.active_editor().lines()[0], "see @sample.PNG ");
+    assert!(app.entries[0].pending_images.is_empty());
+    for c in "@sample".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.active_editor().lines()[0], "see @sample.PNG ");
+    assert_eq!(app.entries[0].pending_images.len(), 1);
+    for c in "@sample".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    let outside = dir.path().join("outside.png");
+    std::fs::rename(&image, &outside).unwrap();
+    std::os::unix::fs::symlink(outside, image).unwrap();
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.active_editor().lines()[0], "see @sample.PNG @sample");
+    assert_eq!(app.entries[0].pending_images.len(), 1);
+    assert!(server.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn drawer_rises_without_moving_composer_or_reflowing_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path());
+    for (name, heading) in [
+        ("help", "Keyboard shortcuts"),
+        ("sessions", "Sessions"),
+        ("settings", "Settings"),
+    ] {
+        command(&mut app, name);
+        for (w, h) in [(30, 12), (80, 24), (120, 44)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut positions = Vec::new();
+            for progress in [0.0, 0.5, 1.0] {
+                terminal
+                    .draw(|frame| render::draw_motion(frame, &app, progress))
+                    .unwrap();
+                let lines = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .chunks(usize::from(w))
+                    .map(|cells| cells.iter().map(|c| c.symbol()).collect::<String>())
+                    .collect::<Vec<_>>();
+                let top = lines
+                    .iter()
+                    .position(|s| s.contains(heading))
+                    .unwrap_or_else(|| panic!("{name} {lines:?}"));
+                let composer = lines.iter().position(|s| s.contains('╭')).unwrap();
+                assert!(top < composer);
+                positions.push((top, composer));
+            }
+            assert!(
+                positions[0].0 > positions[1].0 && positions[1].0 > positions[2].0,
+                "{positions:?}"
+            );
+            assert!(positions.iter().all(|p| p.1 == positions[0].1));
+        }
+        app.event(key(KeyCode::Esc));
+    }
+}
+
+#[tokio::test]
+async fn skills_group_winners_and_insert_ordered_mentions_in_draft() {
+    let store = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    for (root, name, desc) in [
+        (".tars/skills", "review", "Current review"),
+        (".agents/skills", "review", "Shadowed review"),
+        (".agents/skills", "check", "Verify code"),
+        ("shared", "design", "Design layouts"),
+    ] {
+        let dir = ws.path().join(root).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\nInstructions."),
+        )
+        .unwrap();
+    }
+    let refs = ws.path().join(".agents/skills/check/references");
+    std::fs::create_dir_all(&refs).unwrap();
+    std::fs::write(refs.join("tips.md"), "private contents").unwrap();
+    let mut app = app(store.path());
+    let mut def = unpaired_definition("http://127.0.0.1:1");
+    def.workspace_root = Some(ws.path().into());
+    def.prelude.skill_dirs = vec![ws.path().join("shared")];
+    super::support::create_with_definition(&mut app, def).await;
+    assert!(
+        !app.matching_slash_command_items("")
+            .iter()
+            .any(|i| i.name.starts_with("skill:"))
+    );
+    assert_eq!(app.matching_slash_command_items("skill:check").len(), 1);
+    app.active_editor_mut().insert_str("draft");
+    command(&mut app, "skills");
+    let ui = screen(&app, 110, 38);
+    for s in [
+        "Project · .tars/skills",
+        "Project · .agents/skills",
+        "/shared",
+        "Current review",
+        "$check",
+        "$design",
+    ] {
+        assert!(ui.contains(s), "{s}: {ui}");
+    }
+    assert!(!ui.contains("Shadowed"));
+    assert!(ui.contains("Ctrl+P/N source"));
+    app.event(ctrl('e'));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 2, .. })));
+    app.event(ctrl('p'));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
+    app.event(ctrl('a'));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 0, .. })));
+    app.event(ctrl('n'));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
+    app.event(key(KeyCode::PageDown));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 2, .. })));
+    assert!(screen(&app, 44, 24).contains("/shared"));
+    app.event(key(KeyCode::PageUp));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
+    app.event(key(KeyCode::Home));
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Right));
+    let detail = screen(&app, 100, 32);
+    assert!(
+        detail.contains("Verify code")
+            && detail.contains("references")
+            && detail.contains("tips.md")
+            && !detail.contains("private contents"),
+        "{detail}"
+    );
+    app.event(key(KeyCode::Esc));
+    assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(app.active_editor().lines()[0], "draft $check ");
+    for c in "$rev".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    assert!(screen(&app, 80, 24).contains("$review"));
+    app.event(key(KeyCode::Tab));
+    assert_eq!(app.active_editor().lines()[0], "draft $check $review ");
+    command(&mut app, "skills");
+    let draft = screen(&app, 100, 36);
+    assert_eq!(draft.matches("[draft]").count(), 2);
+    assert!(!draft.contains("[loaded]"));
+    app.event(Event::Paste("layouts".into()));
+    let ui = screen(&app, 80, 24);
+    assert!(ui.contains("$design") && !ui.contains(".agents/skills"));
+    app.event(key(KeyCode::Enter));
+    assert_eq!(
+        app.active_editor().lines()[0],
+        "draft $check $review $design "
+    );
+    assert!(!app.entries[0].turn_in_flight);
+    let session = app.entries[0].session.as_ref().unwrap();
+    assert!(
+        crate::app::App::expand_skill_mentions(session, "$review $check $review".into())
+            .contains("order: `review`, `check`.")
+    );
+    assert_eq!(
+        crate::app::App::expand_skill_mentions(session, "$HOME $unknown".into()),
+        "$HOME $unknown"
+    );
+}
+
+#[tokio::test]
+async fn skill_controls_filter_explicit_mentions_and_leave_plain_text_unchanged() {
+    let store = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".tars/skills/code-review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: code-review\ndescription: Inspect patches PRIVATE_METADATA\n---\nPRIVATE_BODY",
+    )
+    .unwrap();
+    let mut app = app(store.path());
+    let mut def = unpaired_definition("http://127.0.0.1:1");
+    def.workspace_root = Some(ws.path().into());
+    super::support::create_with_definition(&mut app, def).await;
+    let session = app.entries[0].session.clone().unwrap();
+    session.wait_saved().await.unwrap();
+    let route = |text: &str| crate::app::App::expand_skill_mentions(&session, text.into());
+    for request in [
+        "请帮我做代码审查",
+        "review this code",
+        "code-review",
+        "$missing review this code",
+    ] {
+        assert_eq!(route(request), request);
+    }
+    command(&mut app, "skills");
+    assert!(!screen(&app, 100, 32).contains("Ctrl+R"));
+    assert!(route("$code-review").contains("Load and follow"));
+    app.event(ctrl('t'));
+    session.wait_saved().await.unwrap();
+    assert!(screen(&app, 100, 32).contains("[off]"));
+    assert_eq!(route("review this code"), "review this code");
+    assert_eq!(route("$code-review"), "$code-review");
+    assert!(
+        app.matching_slash_command_items("skill:code-review")
+            .is_empty()
+    );
+    app.event(key(KeyCode::Enter));
+    assert!(matches!(app.panel, Some(Panel::Skills { .. })));
+    app.event(key(KeyCode::Esc));
+    for c in "$cod".chars() {
+        app.event(key(KeyCode::Char(c)));
+    }
+    assert!(app.at_popup.is_none());
+    command(&mut app, "skills");
+    app.event(ctrl('t'));
+    session.wait_saved().await.unwrap();
+    assert!(route("$code-review").contains("Load and follow"));
+}
+
+#[tokio::test]
+async fn model_can_load_skill_after_unmodified_user_request() {
+    use super::wire;
+    let server = Server::with_streaming_rounds(vec![
+        vec![wire::tool(
+            "openai-chat",
+            "load_skill",
+            serde_json::json!({"name":"code-review"}),
+            "call_review",
+        )],
+        vec![wire::answer_with_text("openai-chat", "Reviewed")],
+    ])
+    .await;
+    let store = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join(".tars/skills/code-review");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: code-review\ndescription: Inspect patches\n---\nREVIEW_BODY_FIXTURE",
+    )
+    .unwrap();
+    let mut app = app(store.path());
+    let mut def = super::support::fixture_definition("openai-chat", &server.endpoint);
+    def.workspace_root = Some(ws.path().into());
+    super::support::create_with_definition(&mut app, def).await;
+    app.active_editor_mut().insert_str("请做代码审查");
+    app.event(key(KeyCode::Enter));
+    wait_idle_saved(&mut app, 0).await;
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0]["messages"].to_string();
+    assert!(
+        requests[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "user" && m["content"] == "请做代码审查"),
+        "{first}"
+    );
+    assert!(first.contains("code-review"));
+    assert!(!first.contains("REVIEW_BODY_FIXTURE"));
+    assert!(
+        requests[1]["messages"]
+            .to_string()
+            .contains("REVIEW_BODY_FIXTURE")
+    );
+    command(&mut app, "skills");
+    assert!(screen(&app, 96, 32).contains("[loaded]"));
+}
+
+#[tokio::test]
+async fn skills_attach_and_detach_a_local_directory_without_deleting_packages() {
+    let store = tempfile::tempdir().unwrap();
+    let mut app = app(store.path());
+    super::support::create_with_definition(&mut app, unpaired_definition("http://127.0.0.1:1"))
+        .await;
+    let session = app.entries[0].session.clone().unwrap();
+    session.wait_saved().await.unwrap();
+    let root = store.path().join("Local Skills");
+    let file = root.join("check/SKILL.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "---\nname: check\ndescription: Verify patches\n---\nCheck.",
+    )
+    .unwrap();
+    for action in ["add", "remove"] {
+        let line = format!("/skills {action} {}", root.display());
+        app.active_editor_mut().insert_str(line);
+        app.event(key(KeyCode::Enter));
+        session.wait_saved().await.unwrap();
+        assert!(matches!(app.panel, Some(Panel::Skills { .. })));
+        assert_eq!(screen(&app, 96, 32).contains("$check"), action == "add");
+        assert!(file.is_file());
+        app.event(key(KeyCode::Esc));
+    }
+}

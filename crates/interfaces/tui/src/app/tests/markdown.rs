@@ -464,6 +464,9 @@ async fn md08_tools_diff_expansion_and_summary_markdown_panel_render_and_scroll(
     assert!(has_styled_text(&tools_buf, "Diff (src/demo.rs):", |c| {
         c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
     }));
+    // The drawer leaves part of the conversation visible. Scroll the patch into view.
+    app.event(key(KeyCode::PageDown));
+    let tools_buf = render_buffer(&app, 100, 32);
     assert!(has_styled_text(&tools_buf, "@@ -1,2 +1,2 @@", |c| {
         c.fg == Color::Cyan
     }));

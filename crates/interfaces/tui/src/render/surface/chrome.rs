@@ -157,6 +157,9 @@ pub(super) fn welcome(
     entry: Option<&Entry>,
     theme: &Theme,
 ) {
+    if app.panel.is_some() || app.at_popup.is_some() {
+        return;
+    }
     let open = entry.is_some_and(|e| e.session.is_some());
     let displayed_workspace = if let Some(entry) = entry {
         entry
@@ -275,16 +278,37 @@ pub(super) fn welcome(
         ));
     }
 
-    let avail_gap = usize::from(area.height).saturating_sub(content.len());
-    let top_pad = if area.height >= 24 {
-        (avail_gap * 2 / 5).max(1)
-    } else if area.height >= 16 {
-        avail_gap.checked_div(3).unwrap_or(0).clamp(1, 5)
-    } else if area.height > 5 {
-        1
-    } else {
-        0
-    };
+    if area.height >= 16
+        && area.width >= 52
+        && let Some(workspace) = app.active_or_cli_workspace()
+        && let Some(recent) = app
+            .entries
+            .iter()
+            .filter(|e| {
+                e.session.is_none()
+                    && e.title.is_some()
+                    && e.workspace_root.as_ref() == Some(&workspace)
+            })
+            .max_by_key(|e| e.updated_at_ms())
+        && let Some(title) = recent.title()
+    {
+        content.push(Line::default());
+        content.push(Line::from(vec![
+            Span::styled("Recent  ", Style::default().fg(theme.muted)),
+            Span::raw(truncate_display_width(
+                &crate::text::display_single_line(&title),
+                usize::from(area.width) - 22,
+            )),
+            Span::styled("  /sessions", Style::default().fg(theme.accent)),
+        ]));
+    }
+    // Keep the landing text near the composer, allowing space for wrapped lines.
+    let width = usize::from(area.width.max(1));
+    let height: usize = content
+        .iter()
+        .map(|line| line.width().max(1).div_ceil(width))
+        .sum();
+    let top_pad = usize::from(area.height).saturating_sub(height + 2);
     let mut lines = Vec::with_capacity(top_pad + content.len());
     lines.extend(std::iter::repeat_n(Line::default(), top_pad));
     lines.extend(content);
@@ -657,7 +681,7 @@ pub(super) fn footer(
             "! attach · Esc back"
         }
     } else {
-        "/command · @ file/directory"
+        "/command · @ file/directory · $ skill"
     };
     let has_queue = show_queue && entry.is_some_and(|e| !e.queued_prompts.is_empty());
     let stacked = area.width < FOOTER_STACK_BELOW;

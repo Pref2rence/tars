@@ -11,6 +11,9 @@ impl App {
             return;
         }
         self.dirty = true;
+        if self.panel.is_none() {
+            self.picker_parents.clear();
+        }
         if self.startup.is_some() {
             self.startup_event(event);
             return;
@@ -68,87 +71,9 @@ impl App {
                 return;
             }
             self.ctrl_c_exit_armed = false;
-            if let Some(panel) = &mut self.panel {
-                match panel {
-                    super::commands::Panel::Commands { query, selected }
-                    | super::commands::Panel::Sessions {
-                        query, selected, ..
-                    }
-                    | super::commands::Panel::Models { query, selected } => {
-                        query.extend(text.chars().filter(|c| !c.is_control()));
-                        *selected = 0;
-                    }
-                    super::commands::Panel::Provider(wizard) => {
-                        wizard.paste_single_line(text);
-                    }
-                    super::commands::Panel::Mcp(mcp) => {
-                        mcp.paste_single_line(text);
-                    }
-                    _ => {}
-                }
-                return;
+            if let Some(target) = self.active_clipboard_paste_target(is_guarded) {
+                self.paste_text_into_target(target, text);
             }
-            if self.folder_trust.is_some() {
-                return;
-            }
-            if let Some(entry) = self.entries.get_mut(self.selected) {
-                if entry.workspace_rules_trust.is_some()
-                    || entry.workspace_agents_trust.is_some()
-                    || entry.workspace_mcp_trust.is_some()
-                {
-                    return;
-                }
-                if let Some(front_kind) = entry.front_prompt_kind() {
-                    match front_kind {
-                        super::state::PromptKind::Approval => {
-                            if let Some(reason) = &mut entry.approval_reason
-                                && !is_guarded
-                            {
-                                reason.extend(text.chars().filter(|c| !c.is_control()));
-                            }
-                            return;
-                        }
-                        super::state::PromptKind::Clarification => {
-                            let too_small = self.too_small
-                                || self.view_height < 19
-                                || self.view_width.saturating_add(4) < 30;
-                            if !is_guarded
-                                && !too_small
-                                && let Some(clar) = entry.clarification_queue.front_mut()
-                                && clar.custom_editing
-                            {
-                                let remaining = super::state::MAX_CLARIFICATION_CUSTOM_CHARS
-                                    .saturating_sub(clar.custom_draft.chars().count());
-                                clar.custom_draft.extend(
-                                    text.chars().filter(|c| !c.is_control()).take(remaining),
-                                );
-                            }
-                            return;
-                        }
-                    }
-                }
-            }
-            if let Some(find) = &mut self.find
-                && find.editing
-            {
-                find.query.extend(text.chars().filter(|c| !c.is_control()));
-                self.recompute_find_matches(true);
-                return;
-            }
-            if let Some(search) = &mut self.history_search {
-                search
-                    .query
-                    .extend(text.chars().filter(|c| !c.is_control()));
-                search.selected = 0;
-                return;
-            }
-            if self.entries.get(self.selected).is_some() {
-                self.paste_into_composer(text);
-            } else {
-                self.scratch_paste_store
-                    .paste(&mut self.scratch_editor, text, true);
-            }
-            self.sync_at_popup();
             return;
         }
         let Event::Key(key) = event else {
@@ -204,8 +129,33 @@ impl App {
             self.handle_ctrl_c();
             return;
         }
+        let is_ctrl_v = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char('v' | 'V'));
+        let is_alt_v = key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('v' | 'V'));
+        if is_ctrl_v || is_alt_v {
+            if key.kind == KeyEventKind::Press
+                && let Some(target) = self.active_clipboard_paste_target(is_guarded)
+            {
+                if target == super::jobs::ClipboardPasteTarget::Composer {
+                    self.at_popup = None;
+                }
+                self.paste_clipboard(target);
+            }
+            return;
+        }
         if self.panel.is_some() {
+            let back = key.code == KeyCode::Esc
+                && !matches!(self.panel, Some(super::Panel::Commands { .. }));
             self.panel_key(key);
+            if back && self.panel.is_none() {
+                self.panel = self.picker_parents.pop();
+            }
+            if self.panel.is_none() {
+                self.picker_parents.clear();
+            }
             self.update_approval_guard();
             self.update_workspace_trust_guard();
             return;
@@ -299,7 +249,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|popup| !popup.candidates.is_empty())
             {
-                self.accept_at_popup_candidate();
+                self.accept_at_popup_candidate(false);
             } else {
                 self.complete_input();
             }
@@ -334,7 +284,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|popup| !popup.candidates.is_empty())
                 {
-                    self.accept_at_popup_candidate();
+                    self.accept_at_popup_candidate(true);
                 } else {
                     self.submit();
                 }
@@ -347,19 +297,6 @@ impl App {
                 entry.reset_history_cursor();
             }
             self.sync_at_popup();
-            return;
-        }
-        let is_ctrl_v = key.modifiers.contains(KeyModifiers::CONTROL)
-            && !key.modifiers.contains(KeyModifiers::ALT)
-            && matches!(key.code, KeyCode::Char('v' | 'V'));
-        let is_alt_v = key.modifiers.contains(KeyModifiers::ALT)
-            && !key.modifiers.contains(KeyModifiers::CONTROL)
-            && matches!(key.code, KeyCode::Char('v' | 'V'));
-        if is_ctrl_v || is_alt_v {
-            if key.kind == KeyEventKind::Press {
-                self.at_popup = None;
-                self.paste_clipboard();
-            }
             return;
         }
         if input::control(key, 's') {
@@ -584,6 +521,206 @@ impl App {
                     self.sync_at_popup();
                 }
             }
+        }
+    }
+
+    pub(super) fn active_clipboard_paste_target(
+        &self,
+        is_guarded: bool,
+    ) -> Option<super::jobs::ClipboardPasteTarget> {
+        use super::jobs::ClipboardPasteTarget;
+
+        if self.quitting || self.confirmation.is_some() || self.startup.is_some() {
+            return None;
+        }
+        if let Some(panel) = &self.panel {
+            return match panel {
+                super::commands::Panel::Commands { .. } => {
+                    Some(ClipboardPasteTarget::CommandsPanel)
+                }
+                super::commands::Panel::Sessions { .. } => {
+                    Some(ClipboardPasteTarget::SessionsPanel)
+                }
+                super::commands::Panel::Skills { .. } => Some(ClipboardPasteTarget::SkillsPanel),
+                super::commands::Panel::Models { .. } => Some(ClipboardPasteTarget::ModelsPanel),
+                super::commands::Panel::Provider(wizard) => wizard
+                    .accepts_text_paste()
+                    .then_some(ClipboardPasteTarget::ProviderPanel),
+                super::commands::Panel::Mcp(mcp) => mcp
+                    .accepts_text_paste()
+                    .then_some(ClipboardPasteTarget::McpPanel),
+                super::commands::Panel::WebSearch(ws) => ws
+                    .accepts_text_paste()
+                    .then_some(ClipboardPasteTarget::WebSearchPanel),
+                _ => None,
+            };
+        }
+        if self.folder_trust.is_some() {
+            return None;
+        }
+        if let Some(entry) = self.entries.get(self.selected) {
+            if entry.workspace_rules_trust.is_some()
+                || entry.workspace_agents_trust.is_some()
+                || entry.workspace_mcp_trust.is_some()
+            {
+                return None;
+            }
+            if let Some(front_kind) = entry.front_prompt_kind() {
+                return match front_kind {
+                    super::state::PromptKind::Approval => (entry.approval_reason.is_some()
+                        && !is_guarded)
+                        .then_some(ClipboardPasteTarget::ApprovalReason),
+                    super::state::PromptKind::Clarification => {
+                        let too_small = self.too_small
+                            || self.view_height < 19
+                            || self.view_width.saturating_add(4) < 30;
+                        (!is_guarded
+                            && !too_small
+                            && entry
+                                .clarification_queue
+                                .front()
+                                .is_some_and(|clar| clar.custom_editing))
+                        .then_some(ClipboardPasteTarget::ClarificationCustom)
+                    }
+                };
+            }
+        }
+        if self.find.as_ref().is_some_and(|f| f.editing) {
+            return Some(ClipboardPasteTarget::FindBar);
+        }
+        if self.history_search.is_some() {
+            return Some(ClipboardPasteTarget::HistorySearch);
+        }
+        Some(ClipboardPasteTarget::Composer)
+    }
+
+    pub(super) fn paste_text_into_target(
+        &mut self,
+        target: super::jobs::ClipboardPasteTarget,
+        text: &str,
+    ) {
+        use super::jobs::ClipboardPasteTarget;
+
+        match target {
+            ClipboardPasteTarget::CommandsPanel => {
+                if let Some(super::commands::Panel::Commands { query, selected }) = &mut self.panel
+                {
+                    query.extend(text.chars().filter(|c| !c.is_control()));
+                    *selected = 0;
+                    self.clear_unknown_command_notice();
+                }
+            }
+            ClipboardPasteTarget::SessionsPanel => {
+                if let Some(super::commands::Panel::Sessions {
+                    query, selected, ..
+                }) = &mut self.panel
+                {
+                    query.extend(text.chars().filter(|c| !c.is_control()));
+                    *selected = 0;
+                }
+            }
+            ClipboardPasteTarget::SkillsPanel => {
+                if let Some(super::commands::Panel::Skills { query, selected }) = &mut self.panel {
+                    query.extend(text.chars().filter(|c| !c.is_control()));
+                    *selected = 0;
+                }
+            }
+            ClipboardPasteTarget::ModelsPanel => {
+                if let Some(super::commands::Panel::Models { query, selected }) = &mut self.panel {
+                    query.extend(text.chars().filter(|c| !c.is_control()));
+                    *selected = 0;
+                }
+            }
+            ClipboardPasteTarget::ProviderPanel => {
+                if let Some(super::commands::Panel::Provider(wizard)) = &mut self.panel {
+                    wizard.paste_single_line(text);
+                }
+            }
+            ClipboardPasteTarget::McpPanel => {
+                if let Some(super::commands::Panel::Mcp(mcp)) = &mut self.panel {
+                    mcp.paste_single_line(text);
+                }
+            }
+            ClipboardPasteTarget::WebSearchPanel => {
+                if let Some(super::commands::Panel::WebSearch(ws)) = &mut self.panel {
+                    ws.paste_single_line(text);
+                }
+            }
+            ClipboardPasteTarget::ApprovalReason => {
+                if let Some(entry) = self.entries.get_mut(self.selected)
+                    && entry.front_prompt_kind() == Some(super::state::PromptKind::Approval)
+                    && let Some(reason) = &mut entry.approval_reason
+                {
+                    reason.extend(text.chars().filter(|c| !c.is_control()));
+                }
+            }
+            ClipboardPasteTarget::ClarificationCustom => {
+                if let Some(entry) = self.entries.get_mut(self.selected)
+                    && entry.front_prompt_kind() == Some(super::state::PromptKind::Clarification)
+                    && let Some(clar) = entry.clarification_queue.front_mut()
+                    && clar.custom_editing
+                {
+                    let remaining = super::state::MAX_CLARIFICATION_CUSTOM_CHARS
+                        .saturating_sub(clar.custom_draft.chars().count());
+                    clar.custom_draft
+                        .extend(text.chars().filter(|c| !c.is_control()).take(remaining));
+                }
+            }
+            ClipboardPasteTarget::FindBar => {
+                if let Some(find) = &mut self.find
+                    && find.editing
+                {
+                    find.query.extend(text.chars().filter(|c| !c.is_control()));
+                    self.recompute_find_matches(true);
+                }
+            }
+            ClipboardPasteTarget::HistorySearch => {
+                if let Some(search) = &mut self.history_search {
+                    search
+                        .query
+                        .extend(text.chars().filter(|c| !c.is_control()));
+                    search.selected = 0;
+                }
+            }
+            ClipboardPasteTarget::Composer => {
+                if self.entries.get(self.selected).is_some() {
+                    self.paste_into_composer(text);
+                } else {
+                    self.scratch_paste_store
+                        .paste(&mut self.scratch_editor, text, true);
+                }
+                self.sync_at_popup();
+                self.refresh_viewport_height();
+            }
+        }
+    }
+
+    pub(super) fn set_clipboard_target_error(
+        &mut self,
+        target: super::jobs::ClipboardPasteTarget,
+        msg: String,
+    ) {
+        use super::jobs::ClipboardPasteTarget;
+
+        match target {
+            ClipboardPasteTarget::ProviderPanel => {
+                if let Some(super::commands::Panel::Provider(wizard)) = &mut self.panel {
+                    wizard.error = msg;
+                }
+            }
+            ClipboardPasteTarget::WebSearchPanel => {
+                if let Some(super::commands::Panel::WebSearch(ws)) = &mut self.panel {
+                    ws.error = msg;
+                }
+            }
+            ClipboardPasteTarget::McpPanel => {
+                if let Some(super::commands::Panel::Mcp(mcp)) = &mut self.panel
+                    && let Some(form) = &mut mcp.add_form
+                {
+                    form.error = Some(msg);
+                }
+            }
+            _ => self.set_active_notice(msg),
         }
     }
 }

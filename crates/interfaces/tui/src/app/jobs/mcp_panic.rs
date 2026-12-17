@@ -243,6 +243,16 @@ impl App {
                     }
                     return;
                 }
+                if kind == JobKind::SaveWebSearch {
+                    if let Some(super::super::commands::Panel::WebSearch(ws)) = self.panel.as_mut()
+                    {
+                        ws.saving = false;
+                        ws.error = message.clone();
+                    } else {
+                        self.notice = message;
+                    }
+                    return;
+                }
                 if kind == JobKind::SaveMcpServer {
                     if let Some(super::super::commands::Panel::Mcp(panel)) = self.panel.as_mut()
                         && let Some(form) = &mut panel.add_form
@@ -281,6 +291,7 @@ impl App {
                         | JobKind::LoadCredentialNames
                         | JobKind::FetchProviderModels
                         | JobKind::SaveProvider
+                        | JobKind::SaveWebSearch
                         | JobKind::SaveMcpServer
                         | JobKind::LoadPromptHistory
                         | JobKind::RecordPromptHistory

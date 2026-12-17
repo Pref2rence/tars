@@ -99,6 +99,10 @@ fn next_scroll_top(prev_top: u16, cursor_row: u16, height: u16) -> u16 {
 }
 
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
+    draw_motion(frame, app, 1.0);
+}
+
+pub(crate) fn draw_motion(frame: &mut Frame<'_>, app: &App, progress: f32) {
     let theme = app.theme();
     app.transcript_hit_rect.set(Rect::default());
     app.transcript_hits.replace(Vec::new());
@@ -185,7 +189,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         );
         return;
     }
-    let between_header_and_footer = regions[8].y.saturating_sub(regions[1].y);
     let mut active_viewport_stats: Option<(usize, usize)> = None;
     let show_content_notices =
         !inline_confirm && app.panel.is_none() && app.at_popup.is_none() && regions[1].height > 0;
@@ -517,6 +520,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             }
         }
     } else {
+        let picker = app.panel.as_ref().and_then(|p| p.picker_input());
         let commands_query = match &app.panel {
             Some(crate::app::Panel::Commands { query, .. }) => Some(query.as_str()),
             _ => None,
@@ -525,7 +529,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             .panel
             .as_ref()
             .is_some_and(|panel| !matches!(panel, crate::app::Panel::Commands { .. }));
-        let border_color = if commands_query.is_some() {
+        let border_color = if commands_query.is_some() || picker.is_some() {
             theme.accent
         } else if app.find.is_some() || has_modal_panel {
             theme.muted
@@ -544,16 +548,17 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         };
         let inner = block.inner(regions[7]);
         frame.render_widget(block, regions[7]);
-        let (prompt_glyph, prompt_style) = if app.shell_mode && commands_query.is_none() {
-            (
-                "!",
-                Style::default()
-                    .fg(shell_mode_color(app, &theme))
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            ("❯", Style::default().fg(theme.accent))
-        };
+        let (prompt_glyph, prompt_style) =
+            if app.shell_mode && commands_query.is_none() && picker.is_none() {
+                (
+                    "!",
+                    Style::default()
+                        .fg(shell_mode_color(app, &theme))
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                ("❯", Style::default().fg(theme.accent))
+            };
         let prompt_area = Rect {
             x: inner.x.saturating_add(1).min(inner.right()),
             width: inner.width.saturating_sub(1),
@@ -570,7 +575,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         };
         let composer_focused =
             app.panel.is_none() && app.find.is_none() && app.history_search.is_none();
-        if let Some(query) = commands_query {
+        if let Some((name, query, placeholder)) = picker {
+            let text = format!("/{name} {}", crate::text::display_single_line(query));
+            let shown =
+                tail_slice_display_width(&text, usize::from(editor_area.width.saturating_sub(1)));
+            let mut line = Line::from(shown);
+            if query.is_empty() {
+                line.push_span(Span::styled(placeholder, Style::default().fg(theme.muted)));
+            }
+            frame.render_widget(Paragraph::new(line), editor_area);
+            if !placeholder.is_empty() {
+                set_bar_cursor(frame, editor_area, shown.width());
+            }
+        } else if let Some(query) = commands_query {
             let escaped = crate::text::display_single_line(query);
             let full = format!("/{escaped}");
             let max_text_width = usize::from(editor_area.width.saturating_sub(1));
@@ -611,7 +628,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             if composer_focused {
                 set_bar_cursor(frame, editor_area, 0);
             }
-        } else if app.find.is_some() {
+        } else if app.find.is_some() || app.panel.is_some() {
             let mut unfocused = app.active_editor().clone();
             unfocused.set_cursor_style(Style::default());
             frame.render_widget(&unfocused, editor_area);
@@ -624,70 +641,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         }
     }
     footer(frame, app, regions[8], heights.queue_bar > 0, &theme);
-    if let Some(crate::app::Panel::Commands { query, selected }) = &app.panel {
-        let matches = app.matching_slash_command_items(query);
-        let max_rows = usize::from(regions[1].height.saturating_sub(2)).clamp(1, 12);
-        let desired_rows = if matches.is_empty() {
-            if body.width < 33 { 2 } else { 1 }
-        } else {
-            matches.len().min(max_rows) as u16
-        };
-        let show_header = regions[1].height >= 2;
-        let popup_height = (desired_rows + u16::from(show_header))
-            .min(regions[1].height)
-            .max(1);
-        let show_header = show_header && popup_height >= 2;
-        let popup_y = regions[1].y + regions[1].height.saturating_sub(popup_height);
-        let popup_area = Rect {
-            x: body.x,
-            y: popup_y,
-            width: body.width,
-            height: popup_height,
-        };
-        super::panels::commands_popup(
-            frame,
-            app,
-            query,
-            *selected,
-            show_header,
-            popup_area,
-            &theme,
-        );
-    } else if let Some(panel) = &app.panel {
-        let (panel_notices, panel_notice_h) = content_notice_lines_and_height(
-            app,
-            entry,
-            body.width,
-            between_header_and_footer,
-            area.height,
-            &theme,
-        );
-        let panel_height = between_header_and_footer.saturating_sub(panel_notice_h);
-        super::panels::draw(
-            frame,
-            app,
-            panel,
-            Rect {
-                y: regions[1].y,
-                height: panel_height,
-                ..body
-            },
-            &theme,
-        );
-        if panel_notice_h > 0 {
-            let notice_area = Rect {
-                y: regions[1].y + panel_height,
-                height: panel_notice_h,
-                ..body
-            };
-            let visible_count = usize::from(notice_area.height);
-            let lines = if panel_notices.len() > visible_count {
-                panel_notices[panel_notices.len() - visible_count..].to_vec()
-            } else {
-                panel_notices
-            };
-            frame.render_widget(Paragraph::new(lines), notice_area);
-        }
+    if let Some(panel) = &app.panel {
+        super::panels::show(frame, app, panel, regions[1], &theme, progress);
     } else if !inline_confirm
         && let Some(at_popup) = &app.at_popup
         && regions[1].height > 0

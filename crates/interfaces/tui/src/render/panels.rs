@@ -37,32 +37,75 @@ pub(super) fn popup_overflow_title(
     Some(Line::from(text).alignment(Alignment::Right))
 }
 
-pub(super) fn commands_popup(
+mod drawer;
+mod picker;
+mod skills;
+pub(super) use drawer::show;
+use drawer::{Drawer, Size};
+use picker::quick_choices;
+
+fn command_category(kind: &SlashCommandKind, name: &str) -> &'static str {
+    match kind {
+        SlashCommandKind::Custom { .. } => "Custom",
+        SlashCommandKind::Skill { .. } => "Skill",
+        SlashCommandKind::Builtin(_) => match name {
+            "new" | "clear" | "resume" | "sessions" | "rename" | "fork" | "repair" | "rewind"
+            | "close" => "Session",
+            "model" | "provider" | "effort" | "thinking" => "Model",
+            "context" | "compact" | "auto_compact" | "summary" => "Context",
+            "settings" | "theme" | "mode" | "rules" | "notify" | "trust" => "Settings",
+            "find" | "queue" | "image" | "edit" | "copy" | "export-md" => "Chat",
+            "skills" | "agents" | "mcp" | "web_search" | "tools" | "init" => "Tools",
+            _ => "General",
+        },
+    }
+}
+
+fn commands_popup(
     frame: &mut Frame<'_>,
     app: &App,
     query: &str,
     selected: usize,
-    show_header: bool,
-    area: Rect,
+    drawer: &mut Drawer,
     theme: &Theme,
 ) {
-    frame.render_widget(Clear, area);
     let matches = app.matching_slash_command_items(query);
-    let list_area = if show_header && area.height >= 2 {
-        let title = if area.width < 66 {
-            " Commands "
+    let area = drawer.place(frame, Size::Commands(matches.len()));
+    let list_area = if area.height >= 2 {
+        let count = if matches.len() >= usize::from(area.height) {
+            format!(
+                " {}/{} ",
+                selected.min(matches.len() - 1) + 1,
+                matches.len()
+            )
         } else {
-            " Commands · ↑↓ select · Tab complete · Enter run · Esc close "
+            String::new()
         };
+        let hints = [
+            " · ↑↓ select · Tab complete · Enter run · Esc close ",
+            " · ↑↓ move · Tab fill · Enter run · Esc ",
+            " · ↑↓ Tab Enter Esc ",
+            "",
+        ]
+        .into_iter()
+        .find(|h| 10 + h.width() + count.width() <= usize::from(area.width))
+        .unwrap_or("");
         let mut block = Block::default()
             .borders(Borders::TOP)
             .border_style(Style::default().fg(theme.muted))
-            .title(Span::styled(title, Style::default().fg(theme.muted)));
-        let visible_rows = usize::from(area.height.saturating_sub(1));
-        if let Some(overflow) =
-            popup_overflow_title(selected, matches.len(), visible_rows, area.width)
-        {
-            block = block.title(overflow.style(Style::default().fg(theme.accent)));
+            .title(Line::from(vec![
+                Span::styled(
+                    " Commands ",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(hints, Style::default().fg(theme.muted)),
+            ]));
+        if !count.is_empty() && usize::from(area.width) >= 10 + count.width() {
+            block = block.title(
+                Line::styled(count, Style::default().fg(theme.accent)).alignment(Alignment::Right),
+            );
         }
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -91,7 +134,15 @@ pub(super) fn commands_popup(
         );
         return;
     }
-    let max_item_width = usize::from(list_area.width).saturating_sub(2);
+    let word = query
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    let categories = list_area.width >= 92 && word.is_empty();
+    let max_item_width =
+        usize::from(list_area.width).saturating_sub(if categories { 12 } else { 2 });
     let format_cmd_prefix = |item: &crate::app::SlashCommandItem| -> String {
         match &item.kind {
             SlashCommandKind::Builtin(_) => format!("/{}", item.name),
@@ -155,11 +206,34 @@ pub(super) fn commands_popup(
                     }
                 }
             };
-            let mut spans = vec![
-                Span::raw(label),
-                Span::styled(detail, Style::default().fg(theme.muted)),
-            ];
+            let mut spans = Vec::new();
+            if !word.is_empty()
+                && let Some(start) = label.find(&word)
+            {
+                spans.push(Span::raw(label[..start].to_owned()));
+                spans.push(Span::styled(
+                    word.clone(),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                spans.push(Span::raw(label[start + word.len()..].to_owned()));
+            } else {
+                spans.push(Span::raw(label));
+            }
+            spans.push(Span::styled(detail, Style::default().fg(theme.muted)));
             spans = truncate_spans_display_width(spans, max_item_width, theme);
+            if categories {
+                let used = spans.iter().map(Span::width).sum::<usize>();
+                let category = command_category(&item.kind, &item.name);
+                spans.push(Span::styled(
+                    format!(
+                        "{category:>width$}",
+                        width = max_item_width.saturating_sub(used) + 10
+                    ),
+                    Style::default().fg(theme.muted),
+                ));
+            }
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -182,7 +256,15 @@ pub(super) fn at_popup(
 ) {
     frame.render_widget(Clear, area);
     let list_area = if show_header && area.height >= 2 {
-        let title = if area.width < 58 {
+        let title = if popup.skills {
+            if area.width < 42 {
+                " Skills "
+            } else {
+                " Skills · Tab/Enter insert · Esc close "
+            }
+        } else if popup.image_selected() {
+            " Enter attach · Tab path "
+        } else if area.width < 58 {
             " Files "
         } else {
             " Files · ↑↓ select · Tab/Enter insert · Esc close "
@@ -197,7 +279,8 @@ pub(super) fn at_popup(
             popup.candidates.len(),
             visible_rows,
             area.width,
-        ) {
+        ) && title.width() + overflow.width() <= usize::from(area.width)
+        {
             block = block.title(overflow.style(Style::default().fg(theme.accent)));
         }
         let inner = block.inner(area);
@@ -220,13 +303,21 @@ pub(super) fn at_popup(
         .candidates
         .iter()
         .map(|candidate| {
-            let escaped = display_single_line(&candidate.relative_path);
+            let escaped = display_single_line(&candidate.name);
             let span = if candidate.is_dir {
                 Span::styled(format!("{escaped}/"), Style::default().fg(theme.accent))
             } else {
                 Span::raw(escaped)
             };
-            let spans = truncate_spans_display_width(vec![span], max_item_width, theme);
+            let mut spans = vec![span];
+            if let Some(desc) = &candidate.description {
+                spans.insert(0, Span::styled("$", Style::default().fg(theme.accent)));
+                spans.push(Span::styled(
+                    format!("  {}", display_single_line(desc)),
+                    Style::default().fg(theme.muted),
+                ));
+            }
+            let spans = truncate_spans_display_width(spans, max_item_width, theme);
             ListItem::new(Line::from(spans))
         })
         .collect();
@@ -271,14 +362,48 @@ pub(super) fn render_panel_header(
     }
 }
 
-pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, theme: &Theme) {
-    frame.render_widget(Clear, area);
+fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, drawer: &mut Drawer, theme: &Theme) {
     let (query, selected, current_workspace_only) = match panel {
+        Panel::Skills { query, selected } => {
+            return skills::draw_skills(frame, drawer, app, query, *selected, theme);
+        }
+        Panel::Choices { menu, selected } => {
+            let items = menu
+                .labels()
+                .iter()
+                .enumerate()
+                .map(|(i, label)| {
+                    let value = menu.detail(app, i);
+                    ListItem::new(Line::from(vec![
+                        Span::raw(*label),
+                        Span::styled(format!("  {value}"), Style::default().fg(theme.muted)),
+                    ]))
+                })
+                .collect();
+            quick_choices(frame, drawer, theme, menu.title(), items, *selected);
+            return;
+        }
+        Panel::Effort {
+            choices,
+            selected,
+            current,
+        } => {
+            let items = choices
+                .iter()
+                .map(|value| {
+                    let suffix = if value == current { "  (current)" } else { "" };
+                    ListItem::new(format!("{value}{suffix}"))
+                })
+                .collect();
+            quick_choices(frame, drawer, theme, "Reasoning effort", items, *selected);
+            return;
+        }
         Panel::ModeSelect { selected } => {
+            let area = drawer.place(frame, Size::List(8));
             let regions = Layout::vertical([
                 Constraint::Length(2),
                 Constraint::Min(1),
-                Constraint::Length(2),
+                Constraint::Length(1),
             ])
             .split(area);
             render_panel_header(
@@ -323,6 +448,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                     } else {
                         name.to_string()
                     };
+                    if regions[1].height < 8 && area.width >= 72 {
+                        return ListItem::new(Line::from(vec![
+                            Span::raw(format!("{title:<28}")),
+                            Span::styled(desc, Style::default().fg(theme.muted)),
+                        ]));
+                    }
                     ListItem::new(vec![
                         Line::from(title),
                         Line::styled(format!("  {desc}"), Style::default().fg(theme.muted)),
@@ -338,8 +469,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 &mut state,
             );
             frame.render_widget(
-                Paragraph::new("↑↓ select · Enter apply · Esc return")
-                    .style(Style::default().fg(theme.muted)),
+                Paragraph::new(if area.width < 36 {
+                    "↑↓ · Enter · Esc"
+                } else {
+                    "↑↓ select · Enter apply · Esc back"
+                })
+                .style(Style::default().fg(theme.muted)),
                 regions[2],
             );
             return;
@@ -350,6 +485,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 .and_then(|e| e.session.as_ref())
                 .map(|s| s.list_agents())
                 .unwrap_or_default();
+            let area = drawer.place(frame, Size::List(agents.len().max(1) * 2 + 1));
             let regions = Layout::vertical([
                 Constraint::Length(2),
                 Constraint::Min(1),
@@ -450,19 +586,28 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             return;
         }
         Panel::Repair(panel) => {
+            let area = drawer.place(frame, Size::Form);
             repair_panel(frame, app, panel, area, theme);
             return;
         }
         Panel::Rewind(panel) => {
+            let area = drawer.place(frame, Size::Form);
             rewind_panel(frame, panel, area, theme);
             return;
         }
         Panel::Mcp(panel) => {
+            let size = if panel.add_form.is_some() || panel.expanded {
+                Size::Form
+            } else {
+                Size::List(panel.rows().len().max(1) + 2)
+            };
+            let area = drawer.place(frame, size);
             mcp_panel(frame, panel, area, theme);
             return;
         }
-        Panel::Commands { .. } => {
-            unreachable!("Panel::Commands is rendered as a floating popup in surface::draw")
+        Panel::Commands { query, selected } => {
+            commands_popup(frame, app, query, *selected, drawer, theme);
+            return;
         }
         Panel::Sessions {
             query,
@@ -470,6 +615,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             current_workspace_only,
         } => (query, *selected, *current_workspace_only),
         Panel::Models { query, selected } => {
+            let choices = app.matching_model_choices(query);
+            let area = drawer.place(frame, Size::List((choices.len() + 1) * 2));
             let rows = Layout::vertical([
                 Constraint::Length(2),
                 Constraint::Min(1),
@@ -478,19 +625,16 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             .split(area);
             render_panel_header(
                 frame,
-                Line::from(vec![
-                    Span::styled(
-                        "Models  /",
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::raw(query.clone()),
-                ]),
+                Line::from(vec![Span::styled(
+                    "Models",
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )]),
                 rows[0],
                 theme,
             );
-            let choices = app.matching_model_choices(query);
+
             let mut items: Vec<ListItem<'_>> = choices
                 .iter()
                 .map(|choice| {
@@ -533,14 +677,28 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
                 &mut state,
             );
             frame.render_widget(
-                Paragraph::new("↑↓ select · type to filter · Enter switch · Esc back")
-                    .style(Style::default().fg(theme.muted)),
+                Paragraph::new(if area.width < 42 {
+                    "↑↓ · Enter · Esc"
+                } else {
+                    "↑↓ select · Enter switch · Esc back"
+                })
+                .style(Style::default().fg(theme.muted)),
                 rows[2],
             );
             return;
         }
         Panel::Provider(wizard) => {
-            provider_wizard(frame, app, wizard, area, theme);
+            provider_wizard(frame, app, wizard, drawer, theme);
+            return;
+        }
+        Panel::WebSearch(ws) => {
+            let size = if matches!(ws.step, crate::app::WebSearchStep::Configure) {
+                Size::Form
+            } else {
+                Size::Document(14)
+            };
+            let area = drawer.place(frame, size);
+            web_search_panel(frame, app, ws, area, theme);
             return;
         }
         Panel::Info {
@@ -549,24 +707,34 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             lines,
             scroll,
         } => {
-            let regions = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
-            render_panel_header(
-                frame,
-                Line::styled(
-                    title.clone(),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                regions[0],
-                theme,
-            );
+            let width = drawer.available().width;
             let rendered =
                 if title == crate::app::KEYBOARD_SHORTCUTS_TITLE || title == "Keyboard shortcuts" {
-                    crate::transcript::shortcuts_panel_lines(lines, regions[1].width, theme)
+                    crate::transcript::shortcuts_panel_lines(lines, width, theme)
                 } else {
-                    crate::transcript::info_panel_lines(kind, lines, regions[1].width, theme)
+                    crate::transcript::info_panel_lines(kind, lines, width, theme)
                 };
+            let area = drawer.place(frame, Size::Document(rendered.len()));
+            let regions = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(area);
+            let mut heading = Line::styled(
+                title.clone(),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
+            let visible = usize::from(regions[1].height);
+            if rendered.len() > visible {
+                let pos = format!(
+                    "  {}–{} / {}",
+                    scroll + 1,
+                    (scroll + visible).min(rendered.len()),
+                    rendered.len()
+                );
+                if heading.width() + pos.width() <= usize::from(width) {
+                    heading.push_span(Span::styled(pos, Style::default().fg(theme.muted)));
+                }
+            }
+            render_panel_header(frame, heading, regions[0], theme);
             let lines: Vec<_> = rendered
                 .into_iter()
                 .skip(*scroll)
@@ -576,6 +744,15 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             return;
         }
     };
+    let indices = app.matching_sessions_filtered(query, current_workspace_only);
+    let area = drawer.place(
+        frame,
+        Size::List(if indices.is_empty() {
+            4
+        } else {
+            indices.len() * 2
+        }),
+    );
     let rows = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -584,7 +761,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
     .split(area);
     let has_ref_ws = app.active_or_cli_workspace().is_some();
     let filter_active = current_workspace_only && has_ref_ws;
-    let badge = if filter_active {
+    let badge = if area.width < 30 {
+        if filter_active { "  [here]" } else { "  [all]" }
+    } else if filter_active {
         "  [this workspace]"
     } else {
         "  [all workspaces]"
@@ -593,12 +772,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
         frame,
         Line::from(vec![
             Span::styled(
-                "Sessions  /",
+                "Sessions",
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(display_single_line(query)),
             Span::styled(
                 badge,
                 Style::default().fg(if filter_active {
@@ -611,8 +789,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
         rows[0],
         theme,
     );
-    let items: Vec<_> = app
-        .matching_sessions_filtered(query, current_workspace_only)
+    let items: Vec<_> = indices
         .iter()
         .map(|&index| {
             let entry = &app.entries[index];
@@ -656,11 +833,14 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             ])
         })
         .collect();
-    if items.is_empty() {
-        let empty_msg = if filter_active {
+    let empty = items.is_empty();
+    if empty {
+        let empty_msg = if !query.is_empty() {
+            "No matching sessions. Edit your search or press Esc."
+        } else if filter_active {
             "No sessions in this workspace. Press Tab to show all workspaces or /new to create one."
         } else {
-            "No matching sessions. /new creates one."
+            "No matching sessions. Esc to return, then /new to create one."
         };
         frame.render_widget(
             Paragraph::new(empty_msg)
@@ -678,11 +858,14 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App, panel: &Panel, area: Rect, 
             &mut state,
         );
     }
+    let hint = match (empty, area.width) {
+        (true, _) => "Tab filter · Esc back",
+        (_, 0..=46) => "↑↓ · Enter · Tab · Esc",
+        (_, 47..=81) => "↑↓ · Enter open · Tab filter · Del delete · Esc",
+        _ => "↑↓ select · Enter open · Tab toggle workspace filter · Ctrl-D/Del delete · Esc back",
+    };
     frame.render_widget(
-        Paragraph::new(
-            "↑↓ select · Enter open · Tab toggle workspace filter · Ctrl-D/Del delete · Esc back",
-        )
-        .style(Style::default().fg(theme.muted)),
+        Paragraph::new(hint).style(Style::default().fg(theme.muted)),
         rows[2],
     );
 }
@@ -693,9 +876,11 @@ mod provider_wizard;
 mod provider_wizard_steps;
 mod repair_rewind;
 mod trust;
+mod web_search;
 
 pub(super) use cards::{approval, clarification, confirm, folder_trust};
 use mcp::mcp_panel;
 use provider_wizard::provider_wizard;
 use repair_rewind::{repair_panel, rewind_panel};
 pub(super) use trust::{workspace_agents_trust, workspace_mcp_trust, workspace_rules_trust};
+use web_search::web_search_panel;

@@ -358,3 +358,237 @@ async fn cr10_provider_saved_respects_folder_trust_and_never_bypasses_wizard() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_and_panels_route_ctrl_v_and_alt_v_clipboard_without_composer_leak() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_with_config(dir.path(), None);
+
+    let clip_text: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let image_called = Arc::new(AtomicBool::new(false));
+    {
+        let clip_text = Arc::clone(&clip_text);
+        app.clipboard_text_reader = Arc::new(move || Ok(clip_text.lock().unwrap().clone()));
+    }
+    {
+        let image_called = Arc::clone(&image_called);
+        app.clipboard_image_reader = Arc::new(move || {
+            image_called.store(true, Ordering::SeqCst);
+            Ok(Some(vec![1, 2, 3]))
+        });
+    }
+
+    // 1. Open `/provider` -> `+ Add model provider` -> Custom (index 7).
+    run_command(&mut app, "provider");
+    app.event(key(KeyCode::Enter));
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down));
+    }
+    app.event(key(KeyCode::Enter));
+
+    // Drain setup jobs so the assertion below only measures Ctrl-V.
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    // Ctrl-V on Protocol field is ignored and never spawns a clipboard job.
+    *clip_text.lock().unwrap() = Some("should-not-paste".into());
+    app.event(ctrl('v'));
+    assert!(app.jobs.is_empty());
+
+    // Move to Endpoint -> Ctrl-V pastes URL; Alt-V on ApiKey pastes secret; empty clipboard shows inline error without calling image reader.
+    app.event(key(KeyCode::Tab)); // Endpoint
+    *clip_text.lock().unwrap() = Some("https://example.test/v1/chat/completions".into());
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.endpoint, "https://example.test/v1/chat/completions");
+    } else {
+        panic!("expected Panel::Provider");
+    }
+
+    app.event(key(KeyCode::Tab)); // ProfileName
+    app.event(key(KeyCode::Tab)); // ApiKey
+    *clip_text.lock().unwrap() = None;
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert!(
+        !image_called.load(Ordering::SeqCst),
+        "panel paste must never fall back to image clipboard extraction"
+    );
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.error, "Clipboard does not contain text.");
+    }
+
+    let alt_v = Event::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT));
+    *clip_text.lock().unwrap() = Some("sk-clipboard-key-123\n".into());
+    app.event(alt_v);
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.api_key, "sk-clipboard-key-123");
+        assert!(w.error.is_empty(), "successful paste should clear error");
+    }
+
+    // 2. Race guard: press Ctrl-V in `/provider` ApiKey, then close `/provider` BEFORE job completes.
+    //    Secret MUST NOT leak into `scratch_editor` or composer!
+    *clip_text.lock().unwrap() = Some("sk-race-never-leak".into());
+    app.event(ctrl('v'));
+    assert!(!app.jobs.is_empty());
+    app.event(key(KeyCode::Esc)); // Configure -> SelectPreset
+    app.event(key(KeyCode::Esc)); // SelectPreset -> ConfiguredProviders
+    app.event(key(KeyCode::Esc)); // Close Panel::Provider
+    assert!(app.panel.is_none());
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    assert_eq!(app.scratch_editor.lines().join("\n"), "");
+
+    // 3. Ctrl-V also routes into `/web_search` and `/mcp` add form and `/sessions` filter.
+    run_command(&mut app, "sessions");
+    *clip_text.lock().unwrap() = Some("demo-filter".into());
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    if let Some(Panel::Sessions { query, .. }) = &app.panel {
+        assert_eq!(query, "demo-filter");
+    } else {
+        panic!("expected Panel::Sessions");
+    }
+    app.event(key(KeyCode::Esc));
+
+    run_command(&mut app, "mcp");
+    app.event(key(KeyCode::Char('a')));
+    *clip_text.lock().unwrap() = Some("local-mcp".into());
+    app.event(ctrl('v'));
+    until(&mut app, |a| a.jobs.is_empty()).await;
+    if let Some(Panel::Mcp(mcp)) = &app.panel {
+        assert_eq!(mcp.add_form.as_ref().unwrap().id, "local-mcp");
+    } else {
+        panic!("expected Panel::Mcp");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_step3_displays_and_step4_prefills_discovered_context_window_and_anthropic_max_tokens()
+ {
+    use tars_config::DiscoveredModel;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let mut app = app_with_config(dir.path(), None);
+
+    // 1. Anthropic preset: Step 3 renders discovered context window (`200k ctx` / `1M ctx`),
+    //    and Step 4 auto-prefills both `context_window` and Anthropic `max_output_tokens` ("8192").
+    app.open_provider_wizard();
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> SelectPreset
+    app.event(key(KeyCode::Down)); // Anthropic (index 1)
+    app.event(key(KeyCode::Enter)); // Step 2
+    app.event(Event::Paste("sk-ant-test".into()));
+
+    if let Some(Panel::Provider(w)) = &mut app.panel {
+        assert_eq!(w.provider, Provider::Anthropic);
+        w.enter_step_3();
+        let generation = w.fetch_generation;
+        app.provider_models_fetched(
+            generation,
+            Ok(vec![
+                DiscoveredModel {
+                    id: "claude-sonnet-4-6".into(),
+                    display_name: Some("Claude Sonnet 4.6".into()),
+                    owned_by: Some("anthropic".into()),
+                    context_window: Some(200_000),
+                },
+                DiscoveredModel {
+                    id: "claude-opus-4-6".into(),
+                    display_name: None,
+                    owned_by: None,
+                    context_window: Some(1_000_000),
+                },
+            ]),
+        );
+    }
+
+    let step3_view = screen(&app);
+    assert!(
+        step3_view.contains("Claude Sonnet 4.6 · anthropic · 200k ctx"),
+        "{step3_view}"
+    );
+    assert!(step3_view.contains("1M ctx"), "{step3_view}");
+
+    // Toggle second model too (`claude-opus-4-6`), then advance to Step 4.
+    app.event(key(KeyCode::Down));
+    app.event(key(KeyCode::Char(' ')));
+    app.event(key(KeyCode::Enter));
+
+    if let Some(Panel::Provider(w)) = &app.panel {
+        assert_eq!(w.step, ProviderWizardStep::ConfigureModels);
+        let sonnet = w.model_limit_drafts.get("claude-sonnet-4-6").unwrap();
+        assert_eq!(sonnet.max_output_tokens, "8192");
+        assert_eq!(sonnet.context_window, "200000");
+        let opus = w.model_limit_drafts.get("claude-opus-4-6").unwrap();
+        assert_eq!(opus.max_output_tokens, "8192");
+        assert_eq!(opus.context_window, "1000000");
+    } else {
+        panic!("expected Step 4 ConfigureModels");
+    }
+
+    // If user manually clears `context_window` on `claude-sonnet-4-6`, backs up to Step 3,
+    // and re-enters Step 4, the explicit user clear is preserved (not overwritten).
+    app.event(key(KeyCode::Tab)); // slot 1: context_window of claude-sonnet-4-6
+    for _ in 0..6 {
+        app.event(key(KeyCode::Backspace));
+    }
+    app.event(key(KeyCode::Esc)); // Step 4 -> Step 3
+    app.event(key(KeyCode::Enter)); // Step 3 -> Step 4
+    if let Some(Panel::Provider(w)) = &app.panel {
+        let sonnet = w.model_limit_drafts.get("claude-sonnet-4-6").unwrap();
+        assert_eq!(sonnet.context_window, "");
+        assert_eq!(sonnet.max_output_tokens, "8192");
+    }
+
+    // Save directly with Enter (succeeds immediately thanks to prefilled 8192!).
+    app.event(key(KeyCode::Enter));
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+
+    let saved_toml = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(
+        saved_toml.contains("max_output_tokens = 8192"),
+        "{saved_toml}"
+    );
+    assert!(
+        saved_toml.contains("context_window = 1000000"),
+        "{saved_toml}"
+    );
+
+    // 2. Switching a Custom provider from Anthropic -> OpenAiChat clears untouched auto-prefilled 8192.
+    app.open_provider_wizard();
+    app.event(key(KeyCode::Down)); // `+ Add model provider` (index 1, after `anthropic`)
+    app.event(key(KeyCode::Enter));
+    for _ in 0..7 {
+        app.event(key(KeyCode::Down)); // Custom
+    }
+    app.event(key(KeyCode::Enter));
+    // Cycle Protocol: OpenAiChat -> OpenAiResponses -> Anthropic
+    app.event(key(KeyCode::Right));
+    app.event(key(KeyCode::Right));
+    if let Some(Panel::Provider(w)) = &mut app.panel {
+        assert_eq!(w.provider, Provider::Anthropic);
+        w.enter_step_4(vec!["demo-model".into()]);
+        assert_eq!(
+            w.model_limit_drafts
+                .get("demo-model")
+                .unwrap()
+                .max_output_tokens,
+            "8192"
+        );
+        w.back_to_step_2();
+        w.cycle_protocol(true); // Anthropic -> OpenAiChat
+        assert_eq!(w.provider, Provider::OpenAiChat);
+        w.enter_step_4(vec!["demo-model".into()]);
+        assert_eq!(
+            w.model_limit_drafts
+                .get("demo-model")
+                .unwrap()
+                .max_output_tokens,
+            ""
+        );
+    }
+}

@@ -441,10 +441,12 @@ impl App {
         let history_entry = prompt.text.clone();
         let shell_prefix = (!entry.pending_shell_context.is_empty())
             .then(|| entry.pending_shell_context.join("\n\n"));
+        // Keep the original references in the queue, local echo and prompt history.
+        let expanded = Self::expand_skill_mentions(&session, prompt.text.clone());
         let submitted_text = match &shell_prefix {
-            Some(prefix) if has_text => format!("{prefix}\n\n{}", prompt.text),
+            Some(prefix) if has_text => format!("{prefix}\n\n{expanded}"),
             Some(prefix) => prefix.clone(),
-            None => prompt.text.clone(),
+            None => expanded,
         };
         let progress = session.subscribe_progress();
         let submit_result = if prompt.images.is_empty() {

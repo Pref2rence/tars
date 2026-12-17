@@ -15,7 +15,13 @@ pub(crate) fn clear_secret(secret: &mut String) {
 }
 
 /// Wrapper ensuring a moved secret string is wiped on drop even on error or panic.
-pub(super) struct SecretBox(pub(super) String);
+pub(crate) struct SecretBox(pub(crate) String);
+
+impl std::fmt::Debug for SecretBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretBox([REDACTED])")
+    }
+}
 
 impl Drop for SecretBox {
     fn drop(&mut self) {

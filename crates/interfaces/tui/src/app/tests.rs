@@ -30,5 +30,6 @@ mod onboarding_doctor_init;
 mod provider;
 mod sessions;
 mod user_shell;
+mod web_search;
 mod workflow;
 mod workspace_rules;

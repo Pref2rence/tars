@@ -196,33 +196,46 @@ impl App {
         });
     }
 
-    pub(in super::super) fn paste_clipboard(&mut self) {
+    pub(in super::super) fn paste_clipboard(
+        &mut self,
+        target: super::super::jobs::ClipboardPasteTarget,
+    ) {
         if !self.capacity() {
             return;
         }
         let key = self.entries.get(self.selected).map(|e| e.key.clone());
         let text_reader = self.clipboard_text_reader.clone();
-        let image_reader = self.clipboard_image_reader.clone();
+        let image_reader = (target == super::super::jobs::ClipboardPasteTarget::Composer)
+            .then(|| self.clipboard_image_reader.clone());
         self.spawn_job(
             key.clone(),
             super::super::jobs::JobKind::ReadClipboardImage,
             async move {
                 let result = super::super::jobs::blocking(move || match text_reader() {
                     Ok(Some(text)) if !text.is_empty() => {
-                        Ok(super::super::jobs::ClipboardPayload::Text(text))
+                        Ok(super::super::jobs::ClipboardPayload::Text(
+                            super::super::provider::SecretBox(text),
+                        ))
                     }
-                    Ok(_) => image_reader()
-                        .map(super::super::jobs::ClipboardPayload::Image)
-                        .map_err(super::super::jobs::ClipboardReadError::Image),
+                    Ok(_) => match image_reader {
+                        Some(reader) => reader()
+                            .map(super::super::jobs::ClipboardPayload::Image)
+                            .map_err(super::super::jobs::ClipboardReadError::Image),
+                        None => Ok(super::super::jobs::ClipboardPayload::Image(None)),
+                    },
                     Err(err) => Err(super::super::jobs::ClipboardReadError::Text(err)),
                 })
                 .await
                 .unwrap_or_else(|e| {
-                    Err(super::super::jobs::ClipboardReadError::Image(format!(
+                    Err(super::super::jobs::ClipboardReadError::Text(format!(
                         "Clipboard read task failed: {e}"
                     )))
                 });
-                Message::ClipboardReady { key, result }
+                Message::ClipboardReady {
+                    key,
+                    target,
+                    result,
+                }
             },
         );
     }

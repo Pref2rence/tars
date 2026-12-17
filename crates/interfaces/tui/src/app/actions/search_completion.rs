@@ -66,10 +66,7 @@ impl App {
             self.at_popup = None;
             return;
         }
-        let Some(ws_root) = self.active_at_completion_workspace() else {
-            self.at_popup = None;
-            return;
-        };
+
         let editor = self.active_editor();
         let cursor = editor.cursor();
         let Some(line) = editor.lines().get(cursor.0) else {
@@ -84,22 +81,60 @@ impl App {
             .find(|(_, c)| c.is_whitespace())
             .map_or(0, |(idx, c)| idx + c.len_utf8());
         let token = &before_cursor[token_start..];
-        let Some(prefix) = token.strip_prefix('@') else {
+        use super::super::state::InlineCandidate;
+        let skills = token.starts_with('$');
+        let Some(prefix) = token.strip_prefix(['@', '$']) else {
             self.at_popup = None;
             return;
         };
         let prev_selected = self
             .at_popup
             .as_ref()
-            .filter(|popup| popup.query == prefix)
+            .filter(|popup| popup.skills == skills && popup.query == prefix)
             .map_or(0, |popup| popup.selected);
-        let candidates = tars_tools::workspace::search_workspace_paths(&ws_root, prefix, 32);
+        let ws_root = self.active_at_completion_workspace();
+        let candidates: Vec<_> = if skills {
+            let mut matches = self.matching_skills(prefix);
+            let disabled = self.disabled_skills();
+            matches.retain(|s| s.name.contains(prefix) && !disabled.contains(&s.name));
+            matches.sort_by_key(|s| (s.name != prefix, !s.name.starts_with(prefix)));
+            if matches.is_empty() {
+                self.at_popup = None;
+                return;
+            }
+            matches
+                .into_iter()
+                .map(|s| InlineCandidate {
+                    name: s.name,
+                    is_dir: false,
+                    description: Some(s.description),
+                })
+                .collect()
+        } else if let Some(root) = &ws_root {
+            tars_tools::workspace::search_workspace_paths(root, prefix, 32)
+                .into_iter()
+                .map(|p| InlineCandidate {
+                    name: p.relative_path,
+                    is_dir: p.is_dir,
+                    description: None,
+                })
+                .collect()
+        } else {
+            self.at_popup = None;
+            return;
+        };
         let selected = if candidates.is_empty() {
             0
         } else {
             prev_selected.min(candidates.len() - 1)
         };
         self.at_popup = Some(super::super::state::AtPopupState {
+            skills,
+            attachment_root: self
+                .entries
+                .get(self.selected)
+                .and_then(|e| e.session.as_ref())
+                .and(ws_root.filter(|_| !skills)),
             query: prefix.to_owned(),
             candidates,
             selected,
@@ -109,7 +144,7 @@ impl App {
         });
     }
 
-    pub(in super::super) fn accept_at_popup_candidate(&mut self) -> bool {
+    pub(in super::super) fn accept_at_popup_candidate(&mut self, attach: bool) -> bool {
         let Some(popup) = self.at_popup.take() else {
             return false;
         };
@@ -120,8 +155,24 @@ impl App {
         else {
             return false;
         };
+        #[cfg(unix)]
+        if attach && popup.image_selected() {
+            let result = self.attach_workspace_image(&popup, &candidate.name);
+            if let Err(error) = result {
+                self.set_active_notice(format!(
+                    "Cannot attach image: {}",
+                    tars_governance::escape_untrusted_text(&error)
+                ));
+                return false;
+            }
+            self.refresh_viewport_height();
+            return true;
+        }
+        #[cfg(not(unix))]
+        let _ = attach;
         let suffix = if candidate.is_dir { "/" } else { " " };
-        let replacement = format!("@{}{suffix}", candidate.relative_path);
+        let marker = if popup.skills { '$' } else { '@' };
+        let replacement = format!("{marker}{}{suffix}", candidate.name);
         let replaced = input::replace_range_in_editor(
             self.active_editor_mut(),
             popup.line_idx,
@@ -138,6 +189,64 @@ impl App {
             }
         }
         replaced
+    }
+
+    #[cfg(unix)]
+    fn attach_workspace_image(
+        &mut self,
+        popup: &super::super::AtPopupState,
+        path: &str,
+    ) -> Result<(), String> {
+        use std::io::Read;
+        use tars_context::media::{
+            MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, prepare_image_from_bytes,
+        };
+        let root = self
+            .active_at_completion_workspace()
+            .filter(|r| Some(r) == popup.attachment_root.as_ref())
+            .ok_or("Workspace changed")?;
+        let entry = self
+            .entries
+            .get_mut(self.selected)
+            .ok_or("No active session")?;
+        if entry.busy.is_some() || entry.viewed_agent_id.is_some() {
+            return Err("Session is busy or read-only".into());
+        }
+        if entry.pending_images.len() >= MAX_IMAGES_PER_MESSAGE {
+            return Err(format!(
+                "Maximum {MAX_IMAGES_PER_MESSAGE} images per message"
+            ));
+        }
+        // Reopen the selected path through the no-follow workspace API, even if
+        // the file has been replaced since completion candidates were collected.
+        let file = tars_tools::workspace::Workspace::open(&root)
+            .and_then(|ws| ws.file(path))
+            .map_err(|_| "File unavailable in this workspace")?;
+        let mut bytes = Vec::new();
+        file.take(MAX_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|v| v.to_str());
+        let image = prepare_image_from_bytes(bytes, name).map_err(|e| e.to_string())?;
+        if !input::replace_range_in_editor(
+            &mut entry.editor,
+            popup.line_idx,
+            popup.token_start,
+            popup.cursor_byte,
+            "",
+        ) {
+            return Err("Draft changed".into());
+        }
+        entry.pending_images.push(image);
+        entry.reset_history_cursor();
+        entry.notice = format!(
+            "Attached {} · /image remove {}",
+            tars_governance::escape_untrusted_text(path),
+            entry.pending_images.len()
+        );
+        Ok(())
     }
 
     pub(in super::super) fn open_find(&mut self, query: Option<&str>) {

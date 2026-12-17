@@ -4,6 +4,13 @@ use crate::input;
 
 use super::panel_keys::{format_status_label, keyboard_shortcuts_lines};
 
+fn args(query: &str) -> &str {
+    query
+        .trim()
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, arg)| arg.trim())
+}
+
 impl App {
     pub(in super::super) fn command(&mut self, index: usize, query: &str) {
         match COMMANDS[index].0 {
@@ -19,27 +26,14 @@ impl App {
                 let arg = clean.strip_prefix("model").unwrap_or("").trim();
                 self.model_command(arg);
             }
-            "sessions" => {
-                self.clear_session_overlays();
-                self.pending_resume_selector = None;
-                self.list();
-                // The picker is ordered, so start on the current session's row.
-                let selected = self
-                    .matching_sessions("")
-                    .iter()
-                    .position(|&index| index == self.selected)
-                    .unwrap_or(0);
-                self.panel = Some(Panel::Sessions {
-                    query: String::new(),
-                    selected,
-                    current_workspace_only: false,
-                });
-            }
+            "sessions" => self.resume_command(args(query)),
+            "settings" => self.open_choices(super::ChoiceMenu::Settings),
             "find" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("find").unwrap_or("").trim();
                 self.open_find((!arg.is_empty()).then_some(arg));
             }
+            "skills" => self.skills_command(args(query)),
             "agents" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("agents").unwrap_or("").trim();
@@ -132,6 +126,11 @@ impl App {
                 let arg = clean.strip_prefix("thinking").unwrap_or("").trim();
                 self.thinking_command(arg);
             }
+            "web_search" => {
+                let clean = query.trim_start_matches('/').trim();
+                let arg = clean.strip_prefix("web_search").unwrap_or("").trim();
+                self.web_search_command(arg);
+            }
             "notify" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("notify").unwrap_or("").trim();
@@ -154,7 +153,15 @@ impl App {
             }
             "compact" => self.compact(),
             "summary" => self.show_summary(),
-            "context" => self.show_context_breakdown(),
+            "context" => match args(query) {
+                "" => self.show_context_breakdown(),
+                "summary" => self.show_summary(),
+                "auto" => self.auto_compact(""),
+                v if v.starts_with("auto ") => self.auto_compact(v[5..].trim()),
+                _ => {
+                    self.set_active_notice("Usage: /context [summary | auto [on | off | PERCENT]]")
+                }
+            },
             "doctor" => self.run_doctor(),
             "trust" => self.show_trust_status(),
             "init" => self.run_init(),
@@ -214,6 +221,7 @@ impl App {
                                 None => "off".into(),
                             }
                         ),
+                        format!("Web search: {}", self.web_search_status_for_entry(entry)),
                         format!("Last activity: {}", entry.execution),
                         format!("Session state: {}", format_status_label(&entry.status)),
                     ]);
@@ -284,7 +292,13 @@ impl App {
             "open" => self.open(),
             "cancel" => self.cancel(),
             "retry" => self.retry(),
-            "export" => self.export(),
+            "export" => match args(query) {
+                "" => self.open_choices(super::ChoiceMenu::Export),
+                "recovery" => self.export(),
+                "md" => self.export_markdown(""),
+                v if v.starts_with("md ") => self.export_markdown(v[3..].trim()),
+                _ => self.set_active_notice("Usage: /export [md [path] | recovery]"),
+            },
             "export-md" => {
                 let clean = query.trim_start_matches('/').trim();
                 let arg = clean.strip_prefix("export-md").unwrap_or("").trim();

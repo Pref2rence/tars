@@ -358,6 +358,16 @@ impl McpPanelState {
         build_detail_lines(&row)
     }
 
+    pub(crate) fn accepts_text_paste(&self) -> bool {
+        self.add_form.as_ref().is_some_and(|form| {
+            !form.saving
+                && !matches!(
+                    form.current_field(),
+                    McpAddField::Transport | McpAddField::Approval
+                )
+        })
+    }
+
     pub(crate) fn paste_single_line(&mut self, text: &str) {
         if let Some(form) = &mut self.add_form
             && !form.saving

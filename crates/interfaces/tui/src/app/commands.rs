@@ -13,7 +13,15 @@ pub(crate) struct ModelChoice {
 
 pub(crate) use crate::transcript::InfoKind;
 
+mod preferences;
+mod skills;
+pub(crate) use preferences::ChoiceMenu;
+
 pub(crate) enum Panel {
+    Choices {
+        menu: ChoiceMenu,
+        selected: usize,
+    },
     Commands {
         query: String,
         selected: usize,
@@ -22,6 +30,10 @@ pub(crate) enum Panel {
         query: String,
         selected: usize,
         current_workspace_only: bool,
+    },
+    Skills {
+        query: String,
+        selected: usize,
     },
     Models {
         query: String,
@@ -35,6 +47,11 @@ pub(crate) enum Panel {
     },
     Repair(Box<super::repair::RepairPanel>),
     Rewind(Box<super::rewind::RewindPanelState>),
+    Effort {
+        choices: Vec<String>,
+        selected: usize,
+        current: String,
+    },
     ModeSelect {
         selected: usize,
     },
@@ -43,6 +60,27 @@ pub(crate) enum Panel {
     },
     Mcp(Box<super::mcp::McpPanelState>),
     Provider(Box<super::provider::ProviderWizardState>),
+    WebSearch(Box<super::web_search::WebSearchPanelState>),
+}
+
+impl Panel {
+    pub(crate) fn picker_input(&self) -> Option<(&'static str, &str, &'static str)> {
+        match self {
+            Self::Choices { menu, .. } => Some((menu.command(), "", "")),
+            Self::Skills { query, .. } => Some(("skills", query, "Search skills…")),
+            Self::Models { query, .. } => Some(("model", query, "Search models…")),
+            Self::Sessions { query, .. } => Some(("sessions", query, "Search sessions…")),
+            Self::Provider(_) => Some(("provider", "", "")),
+            Self::Agents { .. } => Some(("agents", "", "")),
+            Self::Mcp(_) => Some(("mcp", "", "")),
+            Self::WebSearch(_) => Some(("web_search", "", "")),
+            Self::Rewind(_) => Some(("rewind", "", "")),
+            Self::Repair(_) => Some(("repair", "", "")),
+            Self::ModeSelect { .. } => Some(("mode", "", "")),
+            Self::Effort { .. } => Some(("effort", "", "")),
+            _ => None,
+        }
+    }
 }
 
 /// The `/status` line for the probed command sandbox, with its own vocabulary
@@ -68,13 +106,17 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "resume",
         "Resume a saved session by ID/prefix or open session picker",
     ),
-    ("model", "Switch model or profile in the current session"),
+    ("model", "Switch model or configure providers"),
     (
         "provider",
         "Add or update a model provider preset and API key",
     ),
-    ("sessions", "Find and open a saved or active session"),
+    ("sessions", "Browse sessions or resume by ID or prefix"),
     ("find", "Search text in the current conversation (Ctrl-F)"),
+    (
+        "skills",
+        "Manage skills · add/remove <directory> · insert $reference",
+    ),
     ("agents", "List session agents and switch transcript view"),
     (
         "mcp",
@@ -98,6 +140,10 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Toggle expanded streaming reasoning preview: on | off",
     ),
     (
+        "web_search",
+        "Configure search backend or toggle on | off | default",
+    ),
+    (
         "notify",
         "Configure terminal notifications: auto | osc9 | osc777 | bel | off",
     ),
@@ -115,10 +161,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Show or change automatic compaction: on | off | PERCENT",
     ),
     ("summary", "Show the current context summary in full"),
-    (
-        "context",
-        "Show token breakdown across prelude, tools, media and conversation",
-    ),
+    ("context", "Token usage, summary and automatic compaction"),
     (
         "doctor",
         "Check configuration, credentials, storage, sandbox and tools",
@@ -149,7 +192,8 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("open", "Open the current stored session"),
     ("cancel", "Interrupt the current work"),
     ("retry", "Retry the original blocked save"),
-    ("export", "Export current materials for recovery"),
+    ("settings", "Theme, notifications and thinking preview"),
+    ("export", "Export Markdown or recovery materials"),
     (
         "export-md",
         "Export the current conversation to a Markdown file",
@@ -451,12 +495,39 @@ impl App {
         items
     }
 
+    fn default_command_visible(&self, name: &str) -> bool {
+        let entry = self.entries.get(self.selected);
+        match name {
+            "clear" | "resume" | "open" | "provider" | "summary" | "auto_compact" | "export-md"
+            | "theme" | "notify" | "thinking" | "edit" | "help" | "image" | "queue" => false,
+            "cancel" => entry.is_some_and(|e| e.is_turn_running()),
+            "retry" | "discard" => entry.and_then(|e| e.session.as_ref()).is_some_and(|s| {
+                matches!(
+                    s.status().save,
+                    tars_app::application::SaveStatus::SaveBlocked { .. }
+                )
+            }),
+            "repair" => {
+                entry.is_some_and(|e| e.pending_repair_submit.is_some() || e.repair_job.is_some())
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn matching_slash_command_items(&self, query: &str) -> Vec<SlashCommandItem> {
         let clean = query.trim_start_matches('/').trim().to_lowercase();
         let word = clean.split_whitespace().next().unwrap_or("");
         let mut matches: Vec<SlashCommandItem> = self
             .all_slash_command_items()
             .into_iter()
+            .filter(|item| {
+                if matches!(item.kind, SlashCommandKind::Skill { .. }) {
+                    return word.starts_with("skill:");
+                }
+                !clean.is_empty()
+                    || !matches!(item.kind, SlashCommandKind::Builtin(_))
+                    || self.default_command_visible(&item.name)
+            })
             .filter(|item| item.name.contains(&clean) || (!word.is_empty() && item.name == word))
             .collect();
         matches.sort_by_key(|item| item.name != word);

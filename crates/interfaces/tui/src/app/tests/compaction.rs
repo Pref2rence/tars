@@ -52,6 +52,9 @@ async fn auto_compact_command_reports_changes_and_rejects_invalid_arguments() {
     app.host = tars_app::application::SessionHost::new(Some(dir.path().join("store")));
     let server = Server::new().await;
     create(&mut app, &server.endpoint).await;
+    command(&mut app, "context auto off");
+    assert!(!settings(&app).auto_compact);
+    command(&mut app, "context auto on");
     let initial = settings(&app);
     assert!(initial.auto_compact);
     assert_eq!(initial.compact_threshold, 70);

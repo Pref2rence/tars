@@ -86,7 +86,7 @@ pub(super) fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect
         usize::from(layout[0].width),
         theme,
     ));
-    frame.render_widget(Paragraph::new(header), layout[0]);
+    super::render_panel_header(frame, header, layout[0], theme);
 
     if let Some((is_err, text)) = ws_banner {
         let style = if is_err {
@@ -273,7 +273,7 @@ fn mcp_add_form(
         usize::from(layout[0].width),
         theme,
     ));
-    frame.render_widget(Paragraph::new(header), layout[0]);
+    super::render_panel_header(frame, header, layout[0], theme);
 
     let fields = form.fields();
     let max_width = usize::from(layout[1].width);
@@ -318,7 +318,11 @@ fn mcp_add_form(
         "  Note: secrets in env/headers must use ${VAR} templates; saving updates mcp.json only.",
         Style::default().fg(theme.muted),
     ));
-    frame.render_widget(Paragraph::new(field_lines), layout[1]);
+    let top = (form.active_field + 1).saturating_sub(usize::from(layout[1].height));
+    frame.render_widget(
+        Paragraph::new(field_lines).scroll((top as u16, 0)),
+        layout[1],
+    );
 
     if let Some(err) = &form.error {
         frame.render_widget(

@@ -283,11 +283,14 @@ impl App {
 
                 if input::control(key, 'a') {
                     if let Some((source_id, _)) = wizard.focused_model_slot_target() {
-                        let source = wizard
+                        let mut source = wizard
                             .model_limit_drafts
                             .get(&source_id)
                             .cloned()
                             .unwrap_or_default();
+                        source.user_edited_max_tokens = true;
+                        source.user_edited_context_window = true;
+                        source.auto_prefilled_anthropic_max = false;
                         for model_id in &wizard.pending_models {
                             wizard
                                 .model_limit_drafts
@@ -377,9 +380,12 @@ impl App {
                             match slot {
                                 0 => {
                                     draft.max_output_tokens.pop();
+                                    draft.user_edited_max_tokens = true;
+                                    draft.auto_prefilled_anthropic_max = false;
                                 }
                                 1 => {
                                     draft.context_window.pop();
+                                    draft.user_edited_context_window = true;
                                 }
                                 3 => {
                                     draft.default_reasoning_effort = None;
@@ -396,11 +402,14 @@ impl App {
                             match slot {
                                 0 => {
                                     draft.max_output_tokens.push(c);
+                                    draft.user_edited_max_tokens = true;
+                                    draft.auto_prefilled_anthropic_max = false;
                                     wizard.error.clear();
                                     wizard.notice.clear();
                                 }
                                 1 => {
                                     draft.context_window.push(c);
+                                    draft.user_edited_context_window = true;
                                     wizard.error.clear();
                                     wizard.notice.clear();
                                 }

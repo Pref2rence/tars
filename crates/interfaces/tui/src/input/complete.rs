@@ -131,11 +131,15 @@ pub(crate) fn slash_command_takes_args(cmd: &str) -> bool {
     matches!(
         cmd,
         "mode"
+            | "sessions"
+            | "context"
+            | "export"
             | "resume"
             | "model"
             | "copy"
             | "effort"
             | "thinking"
+            | "web_search"
             | "notify"
             | "theme"
             | "find"
@@ -186,6 +190,7 @@ pub(crate) fn complete_slash_arg<'a>(
             complete_effort_arg(arg_prefix, ctx.effort_choices),
         ),
         "thinking" => ("thinking", complete_thinking_arg(arg_prefix)),
+        "web_search" => ("web_search", complete_web_search_arg(arg_prefix)),
         "notify" => ("notify", complete_notify_arg(arg_prefix)),
         "theme" => ("theme", complete_theme_arg(arg_prefix)),
         "mode" => ("mode", complete_mode_arg(arg_prefix)),
@@ -195,6 +200,15 @@ pub(crate) fn complete_slash_arg<'a>(
             "agents",
             complete_agent_arg(arg_prefix, ctx.agent_candidates),
         ),
+        "context" => (
+            "context",
+            complete_fixed_subcommand("Context", "context", &["summary", "auto"], arg_prefix),
+        ),
+        "export" => (
+            "export",
+            complete_fixed_subcommand("Export", "export", &["md", "recovery"], arg_prefix),
+        ),
+        "sessions" => ("sessions", complete_resume_arg(arg_prefix, ctx.resume_ids)),
         "resume" => ("resume", complete_resume_arg(arg_prefix, ctx.resume_ids)),
         _ => return None,
     };
@@ -425,6 +439,11 @@ pub(crate) fn complete_effort_arg(
 pub(crate) fn complete_thinking_arg(arg_prefix: &str) -> ModelArgCompletion {
     const THINKING_CHOICES: [&str; 2] = ["on", "off"];
     complete_fixed_subcommand("Thinking", "thinking", &THINKING_CHOICES, arg_prefix)
+}
+
+pub(crate) fn complete_web_search_arg(arg_prefix: &str) -> ModelArgCompletion {
+    const WEB_SEARCH_CHOICES: [&str; 3] = ["on", "off", "default"];
+    complete_fixed_subcommand("Web search", "web_search", &WEB_SEARCH_CHOICES, arg_prefix)
 }
 
 pub(crate) fn complete_notify_arg(arg_prefix: &str) -> ModelArgCompletion {

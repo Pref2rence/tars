@@ -52,6 +52,9 @@ pub(crate) enum ProviderFieldKind {
 /// Number of configurable slots per model in [`ProviderWizardStep::ConfigureModels`].
 pub(crate) const MODEL_CONFIG_SLOT_COUNT: usize = 4;
 
+/// Default `max_output_tokens` prefilled in Step 4 for Anthropic models when unset.
+pub(crate) const DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS: u32 = 8192;
+
 /// Per-model draft values edited in [`ProviderWizardStep::ConfigureModels`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModelLimitsDraft {
@@ -62,6 +65,9 @@ pub(crate) struct ModelLimitsDraft {
     pub(crate) efforts: [bool; 5],
     /// Optional explicit per-model `default_reasoning_effort` (`None` = `auto`).
     pub(crate) default_reasoning_effort: Option<String>,
+    pub(crate) user_edited_max_tokens: bool,
+    pub(crate) user_edited_context_window: bool,
+    pub(crate) auto_prefilled_anthropic_max: bool,
 }
 
 impl Default for ModelLimitsDraft {
@@ -71,6 +77,9 @@ impl Default for ModelLimitsDraft {
             context_window: String::new(),
             efforts: [true; 5],
             default_reasoning_effort: None,
+            user_edited_max_tokens: false,
+            user_edited_context_window: false,
+            auto_prefilled_anthropic_max: false,
         }
     }
 }
@@ -173,6 +182,7 @@ pub(crate) struct ModelCandidateRow {
     pub(crate) id: String,
     pub(crate) display_name: Option<String>,
     pub(crate) owned_by: Option<String>,
+    pub(crate) context_window: Option<u64>,
     pub(crate) is_custom_entry: bool,
 }
 
@@ -272,14 +282,10 @@ impl ProviderWizardState {
 
     fn seed_limit_drafts_from_profile(&mut self, profile: &tars_config::ModelProfile) {
         for model_id in profile.available_models() {
-            let max_output_tokens = profile
-                .effective_max_output_tokens(&model_id)
-                .map(|v| v.to_string())
-                .unwrap_or_default();
-            let context_window = profile
-                .effective_context_window(&model_id)
-                .map(|v| v.to_string())
-                .unwrap_or_default();
+            let eff_max = profile.effective_max_output_tokens(&model_id);
+            let eff_cw = profile.effective_context_window(&model_id);
+            let max_output_tokens = eff_max.map(|v| v.to_string()).unwrap_or_default();
+            let context_window = eff_cw.map(|v| v.to_string()).unwrap_or_default();
             let efforts = ModelLimitsDraft::efforts_from_profile(
                 &profile.effective_reasoning_efforts(&model_id),
             );
@@ -293,6 +299,9 @@ impl ProviderWizardState {
                     context_window,
                     efforts,
                     default_reasoning_effort,
+                    user_edited_max_tokens: eff_max.is_some(),
+                    user_edited_context_window: eff_cw.is_some(),
+                    auto_prefilled_anthropic_max: false,
                 },
             );
         }
@@ -423,8 +432,29 @@ impl ProviderWizardState {
 
     pub(crate) fn enter_step_4(&mut self, models: Vec<String>) {
         self.pending_models = models;
+        let is_anthropic = self.provider == Provider::Anthropic;
         for model_id in &self.pending_models {
-            self.model_limit_drafts.entry(model_id.clone()).or_default();
+            let discovered_cw = self
+                .fetched_models
+                .iter()
+                .find(|m| m.id == *model_id)
+                .and_then(|m| m.context_window);
+            let draft = self.model_limit_drafts.entry(model_id.clone()).or_default();
+            if draft.context_window.is_empty()
+                && !draft.user_edited_context_window
+                && let Some(cw) = discovered_cw
+            {
+                draft.context_window = cw.to_string();
+            }
+            if is_anthropic {
+                if draft.max_output_tokens.is_empty() && !draft.user_edited_max_tokens {
+                    draft.max_output_tokens = DEFAULT_ANTHROPIC_MAX_OUTPUT_TOKENS.to_string();
+                    draft.auto_prefilled_anthropic_max = true;
+                }
+            } else if draft.auto_prefilled_anthropic_max && !draft.user_edited_max_tokens {
+                draft.max_output_tokens.clear();
+                draft.auto_prefilled_anthropic_max = false;
+            }
         }
         self.model_config_cursor = 0;
         self.effort_cursor = 0;
@@ -553,6 +583,23 @@ impl ProviderWizardState {
         self.provider = next;
     }
 
+    pub(crate) fn accepts_text_paste(&self) -> bool {
+        if self.saving {
+            return false;
+        }
+        match self.step {
+            ProviderWizardStep::ConfiguredProviders | ProviderWizardStep::SelectPreset => false,
+            ProviderWizardStep::Configure => !matches!(
+                self.current_field(),
+                None | Some(ProviderFieldKind::Protocol)
+            ),
+            ProviderWizardStep::SelectModels => true,
+            ProviderWizardStep::ConfigureModels => {
+                matches!(self.focused_model_slot_target(), Some((_, 0 | 1)))
+            }
+        }
+    }
+
     pub(crate) fn paste_single_line(&mut self, text: &str) {
         if self.saving {
             return;
@@ -568,7 +615,7 @@ impl ProviderWizardState {
                     return;
                 };
                 match field {
-                    ProviderFieldKind::Protocol => {}
+                    ProviderFieldKind::Protocol => return,
                     ProviderFieldKind::Endpoint => self.endpoint.push_str(&sanitized),
                     ProviderFieldKind::ProfileName => self.profile_name.push_str(&sanitized),
                     ProviderFieldKind::ApiKey => {
@@ -576,6 +623,7 @@ impl ProviderWizardState {
                         self.ollama_default_hint = false;
                     }
                 }
+                self.error.clear();
             }
             ProviderWizardStep::SelectModels => {
                 self.model_query.push_str(&sanitized);
@@ -586,8 +634,15 @@ impl ProviderWizardState {
                 if let Some((model_id, slot)) = self.focused_model_slot_target() {
                     let draft = self.model_limit_drafts.entry(model_id).or_default();
                     match slot {
-                        0 => draft.max_output_tokens.push_str(&sanitized),
-                        1 => draft.context_window.push_str(&sanitized),
+                        0 => {
+                            draft.max_output_tokens.push_str(&sanitized);
+                            draft.user_edited_max_tokens = true;
+                            draft.auto_prefilled_anthropic_max = false;
+                        }
+                        1 => {
+                            draft.context_window.push_str(&sanitized);
+                            draft.user_edited_context_window = true;
+                        }
                         _ => return,
                     }
                     self.error.clear();
@@ -611,6 +666,12 @@ impl ProviderWizardState {
     }
 
     pub(crate) fn visible_model_candidates(&self) -> Vec<ModelCandidateRow> {
+        let configured_cw = |model_id: &str| {
+            self.model_limit_drafts
+                .get(model_id)
+                .and_then(|d| d.context_window.trim().parse::<u64>().ok())
+                .filter(|&w| w > 0)
+        };
         let mut base: Vec<ModelCandidateRow> =
             Vec::with_capacity(self.fetched_models.len() + self.selected_models.len() + 1);
         let mut seen = HashSet::new();
@@ -620,6 +681,7 @@ impl ProviderWizardState {
                     id: model.id.clone(),
                     display_name: model.display_name.clone(),
                     owned_by: model.owned_by.clone(),
+                    context_window: model.context_window.or_else(|| configured_cw(&model.id)),
                     is_custom_entry: false,
                 });
             }
@@ -630,6 +692,7 @@ impl ProviderWizardState {
                     id: selected.clone(),
                     display_name: None,
                     owned_by: None,
+                    context_window: configured_cw(selected),
                     is_custom_entry: false,
                 });
             }
@@ -642,6 +705,7 @@ impl ProviderWizardState {
                 id: suggested.clone(),
                 display_name: None,
                 owned_by: None,
+                context_window: configured_cw(suggested),
                 is_custom_entry: false,
             });
         }
@@ -669,6 +733,7 @@ impl ProviderWizardState {
                 id: trimmed.to_owned(),
                 display_name: None,
                 owned_by: None,
+                context_window: None,
                 is_custom_entry: true,
             });
         }
@@ -681,4 +746,4 @@ mod keys;
 mod save;
 mod validation;
 
-pub(crate) use validation::{ProviderSavedState, clear_secret};
+pub(crate) use validation::{ProviderSavedState, SecretBox, clear_secret, load_credential_cache};

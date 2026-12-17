@@ -271,7 +271,11 @@ pub(crate) fn layout_heights(app: &App, width: u16, height: u16) -> LayoutHeight
     let max_input = height
         .saturating_sub(header + footer_base + 1 + extra_bars)
         .max(3);
-    let input = (rows + 2).min(max_input);
+    let input = if app.panel.is_some() {
+        3
+    } else {
+        (rows + 2).min(max_input)
+    };
     LayoutHeights {
         header,
         scroll_bar,
