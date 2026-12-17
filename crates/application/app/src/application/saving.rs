@@ -534,7 +534,6 @@ async fn drive_head_root_snapshot(
     {
         coord.settle_parked_outbox_operations(entry);
     }
-    entry.changed();
     ret
 }
 

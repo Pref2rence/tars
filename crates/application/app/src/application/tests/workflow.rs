@@ -526,3 +526,55 @@ async fn wf03_host_fork_refuses_transient_uncommitted_rename_and_gates_concurren
     assert_ne!(forked_id, id);
     close_fut.await.unwrap();
 }
+
+#[tokio::test]
+async fn wait_saved_waits_for_writer_gate_release_before_returning() {
+    let root = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(root.path().into()));
+    normal_fixture(&host);
+    let session = host
+        .create(PreparedCreate::persistent(definition(), Context::new()))
+        .await
+        .unwrap();
+    session.wait_saved().await.unwrap();
+
+    // Hold writer_gate across a completed Saved state: wait_saved must stay pending
+    // until writer_gate drops so a subsequent host.fork never sees writer busy.
+    let writer_guard = session.entry.writer_gate.clone().lock_owned().await;
+    let mut wait_fut = Box::pin(session.wait_saved());
+    assert!(futures_util::poll!(&mut wait_fut).is_pending());
+    drop(writer_guard);
+    assert!(matches!(wait_fut.await, Ok(SaveStatus::Saved { .. })));
+
+    // Same guarantee when SaveBlocked is already recorded while writer_gate is still held.
+    let id = session.target().conversation_id().clone();
+    session.set_writer_fault_hook(Some(Arc::new(|stage| {
+        if stage == CommitStage::Write {
+            FaultAction::Fail(std::io::Error::other("disk full"))
+        } else {
+            FaultAction::Continue
+        }
+    })));
+    let work = session.submit(request("blocked")).unwrap().work;
+    finished(&session, &work).await;
+    session.wait_saved().await.unwrap_err();
+
+    let writer_guard = session.entry.writer_gate.clone().lock_owned().await;
+    let mut blocked_wait = Box::pin(session.wait_saved());
+    assert!(futures_util::poll!(&mut blocked_wait).is_pending());
+    drop(writer_guard);
+    assert!(matches!(
+        blocked_wait.await,
+        Err(ApplicationError::SaveBlocked(_))
+    ));
+    assert!(matches!(
+        host.fork(id, None).await,
+        Err(ApplicationError::SaveBlocked(_))
+    ));
+
+    session.set_writer_fault_hook(None);
+    session.retry_save().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+}

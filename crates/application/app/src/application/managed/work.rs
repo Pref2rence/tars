@@ -466,31 +466,57 @@ impl ManagedSession {
                 fut.enable();
             }
 
-            {
+            enum WaitOutcome {
+                Pending,
+                Ready(Result<SaveStatus, ApplicationError>),
+                AwaitWriterGate,
+            }
+
+            let outcome = {
                 let state = self.entry.lock();
                 if let Some(error) = &state.fault {
-                    return Err(error.clone());
-                }
-                if !state.save_requested && !state.save_in_flight {
+                    WaitOutcome::Ready(Err(error.clone()))
+                } else if !state.save_requested && !state.save_in_flight {
                     if let SaveStatus::SaveBlocked { error, .. } = &state.save {
-                        return Err(ApplicationError::SaveBlocked(error.clone()));
+                        if self.entry.writer_gate.try_lock().is_err() {
+                            WaitOutcome::AwaitWriterGate
+                        } else {
+                            WaitOutcome::Ready(Err(ApplicationError::SaveBlocked(error.clone())))
+                        }
+                    } else {
+                        let shell_finishing =
+                            coord.is_some_and(|c| c.has_shell_delivery_in_flight());
+                        if state.persistence_queue.is_empty()
+                            && !shell_finishing
+                            && self.entry.root_active_work().is_none()
+                            && !self.entry.root_is_saving_work()
+                            && matches!(
+                                state.save,
+                                SaveStatus::Saved { .. } | SaveStatus::NotTracked
+                            )
+                        {
+                            if self.entry.writer_gate.try_lock().is_err() {
+                                WaitOutcome::AwaitWriterGate
+                            } else {
+                                WaitOutcome::Ready(Ok(state.save.clone()))
+                            }
+                        } else if state.lifecycle == Lifecycle::Closed {
+                            WaitOutcome::Ready(Err(ApplicationError::Closed))
+                        } else {
+                            WaitOutcome::Pending
+                        }
                     }
-                    let shell_finishing = coord.is_some_and(|c| c.has_shell_delivery_in_flight());
-                    if state.persistence_queue.is_empty()
-                        && !shell_finishing
-                        && self.entry.root_active_work().is_none()
-                        && !self.entry.root_is_saving_work()
-                        && matches!(
-                            state.save,
-                            SaveStatus::Saved { .. } | SaveStatus::NotTracked
-                        )
-                    {
-                        return Ok(state.save.clone());
-                    }
-                    if state.lifecycle == Lifecycle::Closed {
-                        return Err(ApplicationError::Closed);
-                    }
+                } else {
+                    WaitOutcome::Pending
                 }
+            };
+            match outcome {
+                WaitOutcome::Ready(res) => return res,
+                WaitOutcome::AwaitWriterGate => {
+                    let _ = self.entry.writer_gate.lock().await;
+                    continue;
+                }
+                WaitOutcome::Pending => {}
             }
 
             match coord_changed.as_pin_mut() {

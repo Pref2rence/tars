@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **TUI hardware cursor anchoring for CJK IME input (`2ca0a93`)**: Positioned the native terminal cursor directly on the active caret cell across the main composer, empty placeholder, slash-command query, `/find` bar, and `Ctrl-R` history search bar (removing the reversed-cell software caret) and wrapped long CJK runs with `WordOrGlyph` so IME preedit text and candidate windows anchor accurately.
 - **Repair HTTP test wire ID assertion (`e9296b4`)**: Updated `repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_continue` to match the recorded `provider_call_id` from per-fixture `workspace_http` IDs.
+- **`wait_saved` writer-gate barrier**: Ensured `ManagedSession::wait_saved` waits for `writer_gate` release and deferred root-snapshot `entry.changed()` notifications until after `_writer_guard` drops so immediate `SessionHost::fork` calls never race a finishing background save.
 
 ## [0.3.3] - 2026-12-14
 
