@@ -45,6 +45,7 @@ pub(super) fn canonical_and_raw_flag(flag: &str) -> Option<(&'static str, &'stat
         "--reasoning-effort" => ("--reasoning-effort", "--reasoning-effort"),
         "--effort" => ("--reasoning-effort", "--effort"),
         "--extra-body" => ("--extra-body", "--extra-body"),
+        "--extra-tools" => ("--extra-tools", "--extra-tools"),
         "--render-options" => ("--render-options", "--render-options"),
         "--max-model-attempts" => ("--max-model-attempts", "--max-model-attempts"),
         "--context-window" => ("--context-window", "--context-window"),
@@ -111,19 +112,34 @@ pub(super) struct PreludeCliOptions {
     pub no_agents: bool,
 }
 
+/// Resolve mutually exclusive `--flag` / `--no-flag` boolean options.
+pub(super) fn resolve_toggle_pair(
+    enable: bool,
+    disable: bool,
+    enable_flag: &str,
+    disable_flag: &str,
+) -> Result<Option<bool>, CliError> {
+    match (enable, disable) {
+        (true, true) => Err(CliError::argument(format!(
+            "{enable_flag} and {disable_flag} are mutually exclusive"
+        ))),
+        (true, false) => Ok(Some(true)),
+        (false, true) => Ok(Some(false)),
+        (false, false) => Ok(None),
+    }
+}
+
 /// Resolve mutually exclusive `--code-execution` / `--no-code-execution` boolean flags.
 pub(super) fn resolve_code_execution(
     enable: bool,
     disable: bool,
 ) -> Result<Option<bool>, CliError> {
-    match (enable, disable) {
-        (true, true) => Err(CliError::argument(
-            "--code-execution and --no-code-execution are mutually exclusive",
-        )),
-        (true, false) => Ok(Some(true)),
-        (false, true) => Ok(Some(false)),
-        (false, false) => Ok(None),
-    }
+    resolve_toggle_pair(enable, disable, "--code-execution", "--no-code-execution")
+}
+
+/// Resolve mutually exclusive `--web-search` / `--no-web-search` boolean flags.
+pub(super) fn resolve_web_search(enable: bool, disable: bool) -> Result<Option<bool>, CliError> {
+    resolve_toggle_pair(enable, disable, "--web-search", "--no-web-search")
 }
 
 /// An invocation failure carrying the exit class promised by `--help`.
@@ -225,6 +241,7 @@ pub(super) fn parse_permission_mode_override(
 pub(super) struct ResolvedCliConfig {
     pub config: Config,
     pub model_profiles: BTreeMap<String, ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     pub coordinator: CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -235,12 +252,14 @@ impl ResolvedCliConfig {
     pub(super) fn load(values: &Values<'_>, no_config: bool) -> Result<Self, CliError> {
         let config = load(values, no_config)?;
         let model_profiles = config.model_profiles();
+        let web_search = config.web_search().cloned();
         let coordinator = config.coordinator();
         let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
         let credentials_path = credentials_path_for(&config, no_config);
         Ok(Self {
             config,
             model_profiles,
+            web_search,
             coordinator,
             user_rules_path,
             credentials_path,
@@ -290,9 +309,16 @@ impl ResolvedCliConfig {
         values: &Values<'_>,
         prelude_cli: PreludeCliOptions,
         code_execution_enabled: Option<bool>,
+        web_search: Option<bool>,
         persistent: bool,
     ) -> Result<SessionDefinition, CliError> {
-        let mut def = definition(&self.config, values, prelude_cli, code_execution_enabled)?;
+        let mut def = definition(
+            &self.config,
+            values,
+            prelude_cli,
+            code_execution_enabled,
+            web_search,
+        )?;
         if !persistent && !values.contains_key("--capacity") {
             def.retained_work_capacity = self.coordinator.default_retained_work_capacity(false);
         }
@@ -324,6 +350,7 @@ fn definition(
     values: &Values<'_>,
     prelude_cli: PreludeCliOptions,
     code_execution_enabled: Option<bool>,
+    web_search: Option<bool>,
 ) -> Result<SessionDefinition, CliError> {
     let provider = string(values, "--provider")?
         .map(|value| match value.as_str() {
@@ -505,6 +532,13 @@ fn definition(
                     .map_err(|_| CliError::argument("--extra-body must be a JSON object"))
             })
             .transpose()?,
+        extra_tools: string(values, "--extra-tools")?
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .map_err(|_| CliError::argument("--extra-tools must be a JSON array"))
+            })
+            .transpose()?,
+        web_search,
         render_options: string(values, "--render-options")?
             .map(|value| {
                 serde_json::from_str(&value)
@@ -548,6 +582,9 @@ fn definition_error(
         ConfigError::InvalidTools(_) => values.contains_key("--tools"),
         ConfigError::ConflictingCredential => {
             values.contains_key("--credential") || values.contains_key("--api-key-env")
+        }
+        ConfigError::Definition(tars_kernel::definition::DefinitionError::InvalidExtraTools) => {
+            values.contains_key("--extra-tools")
         }
         ConfigError::Definition(_) | ConfigError::ProviderRequired | ConfigError::ModelRequired => {
             true
@@ -595,19 +632,19 @@ api_key_env = "TARS_TEST_KEY"
         assert_eq!(resolved.coordinator.max_auto_wakeups, 40);
 
         let transient = resolved
-            .build_definition(&values, PreludeCliOptions::default(), None, false)
+            .build_definition(&values, PreludeCliOptions::default(), None, None, false)
             .unwrap();
         assert_eq!(transient.retained_work_capacity, 41);
 
         let persistent = resolved
-            .build_definition(&values, PreludeCliOptions::default(), None, true)
+            .build_definition(&values, PreludeCliOptions::default(), None, None, true)
             .unwrap();
         assert_eq!(persistent.retained_work_capacity, 256);
 
         let cap_os = OsString::from("12");
         values.insert("--capacity", &cap_os);
         let explicit_cap = resolved
-            .build_definition(&values, PreludeCliOptions::default(), None, true)
+            .build_definition(&values, PreludeCliOptions::default(), None, None, true)
             .unwrap();
         assert_eq!(explicit_cap.retained_work_capacity, 12);
     }

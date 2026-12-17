@@ -4,10 +4,20 @@
 use super::gateway::TestGatewayResolver;
 #[cfg(test)]
 use causa::kernel::ModelGateway;
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use tars_kernel::definition::SessionModelOverride;
+use tars_kernel::definition::{ModelProfile, SessionModelOverride, WebSearchConfig};
 use tars_tools::ToolResources;
 use tars_tools::external_tools::ExternalTools;
+
+/// Live host-level configuration read per turn so `[web_search]`, credentials,
+/// and DeepSeek profile changes apply to open sessions without recreating engines.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveWebSearchRuntime {
+    pub(crate) web_search: Option<WebSearchConfig>,
+    pub(crate) model_profiles: BTreeMap<String, ModelProfile>,
+    pub(crate) credentials_path: Option<std::path::PathBuf>,
+}
 
 /// Host resources an assembly uses, plus the store path a command must not read.
 pub(crate) struct SessionResources {
@@ -75,6 +85,15 @@ pub(crate) struct SessionResources {
     pub(crate) background_tasks: Option<Arc<tars_execution::events::BackgroundTaskRegistry>>,
     /// Whether the built-in `ask_user` interactive clarification tool is enabled.
     pub(crate) ask_user_enabled: bool,
+    /// Optional validated client `[web_search]` configuration.
+    pub(crate) web_search_config: Option<WebSearchConfig>,
+    /// Authorized named model profiles (used e.g. for DeepSeek official search credential reuse).
+    pub(crate) model_profiles: BTreeMap<String, ModelProfile>,
+    /// Optional shared live slot overriding static `web_search_config` / `model_profiles` / `credentials_path`.
+    pub(crate) live_web_search: Option<Arc<std::sync::RwLock<LiveWebSearchRuntime>>>,
+    /// Test-only backend override for client `web_search`.
+    #[cfg(test)]
+    pub(crate) web_search_backend: Option<Arc<dyn tars_tools::WebSearchBackend>>,
     /// Test-only command sandbox probe result injected into the real assembly
     /// path. Mirrors `CommandRuntime::bind_with_sandbox`: no production code
     /// can choose a backend or a probe result.
@@ -121,6 +140,11 @@ impl SessionResources {
             background_shells: None,
             background_tasks: None,
             ask_user_enabled: false,
+            web_search_config: None,
+            model_profiles: BTreeMap::new(),
+            live_web_search: None,
+            #[cfg(test)]
+            web_search_backend: None,
             #[cfg(test)]
             gateway_override: None,
             #[cfg(test)]
@@ -336,6 +360,42 @@ impl SessionResources {
         model_override: Option<SessionModelOverride>,
     ) -> Self {
         self.model_override = model_override;
+        self
+    }
+
+    /// Attach validated host-level `[web_search]` settings for client search fallback.
+    pub(crate) fn with_web_search_config(
+        mut self,
+        web_search_config: Option<WebSearchConfig>,
+    ) -> Self {
+        self.web_search_config = web_search_config;
+        self
+    }
+
+    /// Attach authorized model profiles for DeepSeek official preset search credential reuse.
+    pub(crate) fn with_model_profiles(
+        mut self,
+        model_profiles: BTreeMap<String, ModelProfile>,
+    ) -> Self {
+        self.model_profiles = model_profiles;
+        self
+    }
+
+    /// Attach a host-managed live `[web_search]` runtime slot read per turn.
+    pub(crate) fn with_live_web_search(
+        mut self,
+        live_web_search: Arc<std::sync::RwLock<LiveWebSearchRuntime>>,
+    ) -> Self {
+        self.live_web_search = Some(live_web_search);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_web_search_backend(
+        mut self,
+        backend: Arc<dyn tars_tools::WebSearchBackend>,
+    ) -> Self {
+        self.web_search_backend = Some(backend);
         self
     }
 

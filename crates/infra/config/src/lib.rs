@@ -47,9 +47,11 @@ pub use onboarding::{
 pub use paths::{process_home_dir, resolve_user_tars_dir, user_tars_dir};
 pub use providers::{
     PROVIDER_PRESETS, ProfileUpsertInput, ProviderPreset, find_provider_preset,
-    upsert_profile_in_config,
+    upsert_profile_in_config, upsert_web_search_in_config,
 };
-pub use tars_kernel::definition::{ModelLimits, ModelProfile};
+pub use tars_kernel::definition::{
+    ModelLimits, ModelProfile, WebSearchConfig, WebSearchProviderKind,
+};
 pub use tool_source::{ToolSource, ToolSourceError};
 
 #[cfg(test)]

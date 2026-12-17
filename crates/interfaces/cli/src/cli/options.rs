@@ -26,6 +26,9 @@ Options:
   --reasoning-effort, --effort
                       Reasoning effort (off | low | medium | high | xhigh | max | default)
   --extra-body        JSON object of further request fields, sent as written
+  --extra-tools       JSON array of provider-native tool objects, sent as written
+  --web-search        Enable native or client web search (conflicts with --no-web-search)
+  --no-web-search     Disable web search even when enabled in configuration
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)
   --context-window    Model context window in tokens; omitted leaves it unknown and
@@ -65,6 +68,7 @@ pub(super) struct RunOptions {
     /// Resolved once from the loaded configuration and handed to the host.
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -86,6 +90,8 @@ impl RunOptions {
         let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
+        let mut web_search = false;
+        let mut no_web_search = false;
         let mut stdin = false;
         let mut format_builder = OutputFormatBuilder::default();
         let mut no_config = false;
@@ -135,6 +141,18 @@ impl RunOptions {
                     }
                     no_code_execution = true;
                 }
+                "--web-search" => {
+                    if web_search {
+                        return Err(CliError::argument("duplicate option: --web-search"));
+                    }
+                    web_search = true;
+                }
+                "--no-web-search" => {
+                    if no_web_search {
+                        return Err(CliError::argument("duplicate option: --no-web-search"));
+                    }
+                    no_web_search = true;
+                }
                 "--trust-workspace-mcp" => {
                     return Err(CliError::argument(
                         "--trust-workspace-mcp cannot be used with transient tars run; use a persistent session or tars -p --resume",
@@ -178,6 +196,7 @@ impl RunOptions {
                 | "--reasoning-effort"
                 | "--effort"
                 | "--extra-body"
+                | "--extra-tools"
                 | "--render-options"
                 | "--max-model-attempts"
                 | "--context-window"
@@ -208,6 +227,7 @@ impl RunOptions {
         }
         let code_execution_enabled =
             configuration::resolve_code_execution(code_execution, no_code_execution)?;
+        let web_search_enabled = configuration::resolve_web_search(web_search, no_web_search)?;
         let resolved = configuration::ResolvedCliConfig::load(&values, no_config)?;
         let definition = resolved.build_definition(
             &values,
@@ -217,6 +237,7 @@ impl RunOptions {
                 no_agents,
             },
             code_execution_enabled,
+            web_search_enabled,
             false,
         )?;
         let external_tools = resolved.external_tools();
@@ -230,6 +251,7 @@ impl RunOptions {
             definition,
             external_tools,
             model_profiles: resolved.model_profiles,
+            web_search: resolved.web_search,
             coordinator: resolved.coordinator,
             user_rules_path: resolved.user_rules_path,
             credentials_path: resolved.credentials_path,

@@ -56,6 +56,7 @@ pub(super) async fn create(
     definition: SessionDefinition,
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    web_search: Option<tars_kernel::definition::WebSearchConfig>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -92,6 +93,7 @@ pub(super) async fn create(
             connect_mcp_servers: false,
             trust_workspace_mcp,
             coordinator,
+            web_search,
             ..Default::default()
         },
     )
@@ -213,6 +215,7 @@ pub(super) async fn run_saved(
     id: String,
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    web_search: Option<tars_kernel::definition::WebSearchConfig>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -246,6 +249,7 @@ pub(super) async fn run_saved(
         resolved_id.as_str().to_owned(),
         external_tools,
         model_profiles,
+        web_search,
         coordinator,
         user_rules_path,
         credentials_path,
@@ -269,6 +273,7 @@ pub(crate) async fn run_saved_with_format(
     id: String,
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    web_search: Option<tars_kernel::definition::WebSearchConfig>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -290,6 +295,7 @@ pub(crate) async fn run_saved_with_format(
             trust_workspace_mcp,
             ask_user_enabled: connect_approvals,
             coordinator,
+            web_search,
             ..Default::default()
         },
     )
@@ -429,6 +435,7 @@ pub(crate) async fn run_saved_with_format(
     let status = presented.status;
     let kind = presented.kind;
     let text = presented.text;
+    let citations = presented.citations;
     let execution_error = presented.error;
     let mut code = presented.code;
     let model_error = presented.model_failure;
@@ -520,7 +527,7 @@ pub(crate) async fn run_saved_with_format(
         let _ = writeln!(io::stderr().lock(), "TARS: {error}");
     }
     report_detail(detail.as_deref());
-    let json_value = json!({
+    let mut json_value = json!({
         "status":status,"kind":kind,"text":text,"conversation_id":report.work.conversation_id.as_str(),
         "work_id":report.work.turn_id.0,"saved":saved_revision.is_some(),"revision":saved_revision,
         "error":error,"execution_error":execution_error,"save_error":save_error,
@@ -532,7 +539,19 @@ pub(crate) async fn run_saved_with_format(
         "close_outcome":close.as_ref().ok().map(close_value),
         "usage": report.usage.as_ref().map(crate::cli::usage_json::work_usage_value),
     });
-    let rendered = format_terminal_output(output_format, status, &text, &report, json_value);
+    if !citations.is_empty()
+        && let Some(obj) = json_value.as_object_mut()
+    {
+        obj.insert("citations".to_owned(), json!(&citations));
+    }
+    let text_with_citations = crate::cli::execute::append_citations_footer(&text, &citations);
+    let rendered = format_terminal_output(
+        output_format,
+        status,
+        &text_with_citations,
+        &report,
+        json_value,
+    );
     if report.stream_write_failed || output(&rendered) != ExitCode::SUCCESS {
         return (ExitCode::FAILURE, abandoned);
     }

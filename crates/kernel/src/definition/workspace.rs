@@ -86,11 +86,13 @@ pub enum BuiltinTool {
     StopCommand,
     /// Structured interactive clarification prompt (`ask_user`).
     AskUser,
+    /// Client-side public web search (`web_search`).
+    WebSearch,
 }
 
 impl BuiltinTool {
     /// Every built-in tool, in canonical declaration order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Workspace(WorkspaceTool::ListDirectory),
         Self::Workspace(WorkspaceTool::ReadFile),
         Self::Workspace(WorkspaceTool::SearchText),
@@ -104,6 +106,7 @@ impl BuiltinTool {
         Self::ReadCommandOutput,
         Self::StopCommand,
         Self::AskUser,
+        Self::WebSearch,
     ];
 
     /// Stable model-facing tool name.
@@ -116,6 +119,7 @@ impl BuiltinTool {
             Self::ReadCommandOutput => "read_command_output",
             Self::StopCommand => "stop_command",
             Self::AskUser => "ask_user",
+            Self::WebSearch => "web_search",
         }
     }
 
@@ -131,6 +135,7 @@ impl BuiltinTool {
             "read_command_output" => Some(Self::ReadCommandOutput),
             "stop_command" => Some(Self::StopCommand),
             "ask_user" => Some(Self::AskUser),
+            "web_search" => Some(Self::WebSearch),
             _ => None,
         }
     }

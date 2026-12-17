@@ -17,6 +17,8 @@ pub(super) struct ParsedSessionArgs<'a> {
     pub no_agents: bool,
     pub code_execution: bool,
     pub no_code_execution: bool,
+    pub web_search: bool,
+    pub no_web_search: bool,
     pub stdin: bool,
     pub json: bool,
     pub format_builder: OutputFormatBuilder,
@@ -44,6 +46,8 @@ pub(super) fn build_session_command(
         no_agents,
         code_execution,
         no_code_execution,
+        web_search,
+        no_web_search,
         stdin,
         json,
         format_builder,
@@ -93,6 +97,7 @@ pub(super) fn build_session_command(
         "create" => {
             let code_execution_enabled =
                 configuration::resolve_code_execution(code_execution, no_code_execution)?;
+            let web_search_enabled = configuration::resolve_web_search(web_search, no_web_search)?;
             let definition = resolved.build_definition(
                 &values,
                 PreludeCliOptions {
@@ -101,6 +106,7 @@ pub(super) fn build_session_command(
                     no_agents,
                 },
                 code_execution_enabled,
+                web_search_enabled,
                 true,
             )?;
             let external_tools = resolved.external_tools();
@@ -109,6 +115,7 @@ pub(super) fn build_session_command(
                 definition: Box::new(definition),
                 external_tools,
                 model_profiles: resolved.model_profiles,
+                web_search: resolved.web_search,
                 coordinator: resolved.coordinator,
                 user_rules_path: resolved.user_rules_path,
                 credentials_path: resolved.credentials_path,
@@ -134,6 +141,7 @@ pub(super) fn build_session_command(
                 id: id.expect("run ID parsed"),
                 external_tools,
                 model_profiles: resolved.model_profiles,
+                web_search: resolved.web_search,
                 coordinator: resolved.coordinator,
                 user_rules_path: resolved.user_rules_path,
                 credentials_path: resolved.credentials_path,

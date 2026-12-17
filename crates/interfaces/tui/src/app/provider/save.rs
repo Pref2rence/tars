@@ -407,15 +407,17 @@ impl App {
                 self.options.profile = Some(saved.profile_name.clone());
                 self.options.preset = match (
                     self.options.config.preset(Some(&saved.profile_name)),
-                    self.options.code_execution_enabled,
+                    self.options.code_execution_enabled.is_some()
+                        || self.options.web_search_enabled.is_some(),
                 ) {
-                    (Ok(Some(_)), Some(_)) => self
+                    (Ok(Some(_)), true) => self
                         .options
                         .config
                         .definition(
                             Some(&saved.profile_name),
                             tars_config::DefinitionOverrides {
                                 code_execution_enabled: self.options.code_execution_enabled,
+                                web_search: self.options.web_search_enabled,
                                 ..Default::default()
                             },
                         )
@@ -439,6 +441,9 @@ impl App {
                     self.user_rules_path.clone(),
                     self.options.config.model_profiles(),
                 );
+                let _ = self
+                    .host
+                    .update_web_search_config(self.options.config.web_search().cloned());
 
                 if matches!(self.panel, Some(Panel::Provider(_))) {
                     self.panel = None;

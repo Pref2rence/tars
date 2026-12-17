@@ -249,6 +249,22 @@ pub(super) fn build_activity_line(
         ]
     } else if entry.preview.is_active()
         && !entry.preview.ready
+        && let Some(server_call) = entry.preview.active_server_tool()
+    {
+        let label = format_server_tool_status_label(server_call);
+        let elapsed = elapsed_suffix(entry.turn_started_at, now);
+        vec![
+            Span::styled(
+                format!("{spinner} {label}"),
+                Style::default().fg(theme.accent),
+            ),
+            Span::styled(
+                format!("{elapsed}  ·  Esc to interrupt"),
+                Style::default().fg(theme.muted),
+            ),
+        ]
+    } else if entry.preview.is_active()
+        && !entry.preview.ready
         && !entry.preview.tool_calls.is_empty()
     {
         let tool_desc = if entry.preview.tool_calls.len() == 1 {
@@ -430,4 +446,20 @@ pub(super) fn sticky_user_prompt_lines(
         ])
     };
     vec![pad.clone(), content, pad]
+}
+
+fn format_server_tool_status_label(call: &crate::preview::StreamingServerTool) -> String {
+    let base = if call.tool_name.contains("search") {
+        "Searching web"
+    } else if call.tool_name.trim().is_empty() {
+        "Running server tool"
+    } else {
+        call.tool_name.trim()
+    };
+    let detail = call.detail.trim();
+    if detail.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base} ({detail})")
+    }
 }

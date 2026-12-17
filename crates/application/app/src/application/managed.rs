@@ -449,6 +449,56 @@ impl ManagedSession {
         })
     }
 
+    /// Toggle session-level web search (`Some(true)` = on, `Some(false)` = off,
+    /// `None` = revert to profile/default), updating `extra_tools` and saving in place.
+    pub fn set_web_search(
+        &self,
+        enabled: Option<bool>,
+    ) -> Result<ModelSwitchOutcome, ApplicationError> {
+        let base_def = self.definition();
+        let current_effective_def = self
+            .effective_definition()
+            .unwrap_or_else(|| base_def.clone());
+        let active_profile = self.active_profile();
+        let mut target =
+            ModelSwitchTarget::from_definition(active_profile.clone(), &current_effective_def);
+        target.web_search = enabled;
+        if enabled.is_some() {
+            tars_kernel::definition::apply_web_search_to_extra_tools(
+                target.provider,
+                target.endpoint.as_deref(),
+                enabled,
+                &mut target.extra_tools,
+            );
+        } else {
+            let matched_profile = active_profile.as_deref().and_then(|name| {
+                self.entry
+                    .coordinator
+                    .get()
+                    .and_then(|coord| coord.host.model_profiles().get(name).cloned())
+                    .filter(|p| p.provider == target.provider && p.endpoint == target.endpoint)
+            });
+            if let Some(profile) = matched_profile {
+                target.extra_tools = profile.extra_tools.clone();
+                tars_kernel::definition::apply_web_search_to_extra_tools(
+                    profile.provider,
+                    profile.endpoint.as_deref(),
+                    profile.web_search,
+                    &mut target.extra_tools,
+                );
+                target.web_search = profile.web_search;
+            } else if base_def.provider == target.provider && base_def.endpoint == target.endpoint {
+                target.extra_tools = base_def.extra_tools.clone();
+                target.web_search = base_def.web_search;
+            } else {
+                target
+                    .extra_tools
+                    .retain(|tool| !tars_kernel::definition::is_native_web_search_tool(tool));
+            }
+        }
+        self.switch_model(target)
+    }
+
     /// Sorted snapshot of skills currently available in this open session.
     ///
     /// Returns an empty vector after the session closes or if the engine is absent.

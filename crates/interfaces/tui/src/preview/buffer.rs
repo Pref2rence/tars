@@ -19,11 +19,20 @@ pub(crate) struct StreamingToolCall {
     pub arguments: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamingServerTool {
+    pub call_index: usize,
+    pub tool_name: String,
+    pub status: &'static str,
+    pub detail: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Preview {
     pub text: String,
     pub reasoning: String,
     pub tool_calls: Vec<StreamingToolCall>,
+    pub server_tools: Vec<StreamingServerTool>,
     pub invocation: Option<InvocationId>,
     pub ready: bool,
     pub truncated: bool,
@@ -198,6 +207,71 @@ impl Preview {
                 &mut self.truncated,
             );
         }
+    }
+
+    pub fn append_server_tool_delta(
+        &mut self,
+        call_index: usize,
+        tool_name: &str,
+        status: &'static str,
+        detail: Option<&str>,
+        truncated: bool,
+    ) {
+        self.truncated |= truncated;
+        let pos = match self
+            .server_tools
+            .binary_search_by_key(&call_index, |c| c.call_index)
+        {
+            Ok(idx) => idx,
+            Err(idx) => {
+                if self.server_tools.len() >= MAX_STREAMING_TOOL_CALLS {
+                    self.truncated = true;
+                    return;
+                }
+                self.server_tools.insert(
+                    idx,
+                    StreamingServerTool {
+                        call_index,
+                        tool_name: String::new(),
+                        status,
+                        detail: String::new(),
+                    },
+                );
+                idx
+            }
+        };
+        let call = &mut self.server_tools[pos];
+        if call.tool_name.is_empty() && !tool_name.is_empty() {
+            append_escaped_compact(
+                &mut call.tool_name,
+                tool_name,
+                MAX_TOOL_NAME_BYTES,
+                &mut self.truncated,
+            );
+        }
+        call.status = status;
+        if let Some(detail) = detail
+            && !detail.is_empty()
+        {
+            call.detail.clear();
+            append_escaped_compact(
+                &mut call.detail,
+                detail,
+                MAX_TOOL_ARGS_BYTES,
+                &mut self.truncated,
+            );
+        }
+    }
+
+    pub(crate) fn active_server_tool(&self) -> Option<&StreamingServerTool> {
+        self.server_tools
+            .iter()
+            .rev()
+            .find(|call| call.status != "completed")
+    }
+
+    pub(crate) fn has_active_server_tools(&self) -> bool {
+        self.active_server_tool().is_some()
     }
 
     pub(crate) fn is_reasoning_collapsed(&self) -> bool {

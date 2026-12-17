@@ -35,6 +35,13 @@ New sessions prepend a cache-friendly two-region prelude: a static `Role::System
 
 `run_code` (`[code_execution]`) is opt-in and off by default for primary sessions (enabled automatically for read-only `explore` subagents). See [Workspace tools](workspace-tools.md#code-execution) for isolation boundaries.
 
+## Web search
+
+TARS supports two non-overlapping paths for web search:
+
+- **Provider-native search (`extra_tools` / `web_search`)**: Profiles using mixable server-search protocols (`openai-responses`, `anthropic`) can declare raw provider objects under `[[profiles.<name>.extra_tools]]` (for example `{ type = "web_search" }` or `{ type = "web_search_20250305", name = "web_search" }`) or set `web_search = true`. Compaction summary turns automatically clear `extra_tools`.
+- **Client `web_search` tool (`[web_search]`)**: When no native server search tool is active on the current session definition and `[web_search].enabled` is not `false`, TARS exposes a read-only `web_search` client tool backed by DeepSeek Search API (`https://api.deepseek.com/v1/tools/search`). Official DeepSeek preset profiles (`https://api.deepseek.com/...`) automatically reuse their stored credential without extra configuration; custom proxy endpoints never auto-forward keys to `api.deepseek.com` unless explicitly configured under `[web_search]`. Set `--no-web-search` or `web_search = false` to disable both native and client search for a session.
+
 ## Multi-agent limits
 
 Top-level `[agents]` configures subagent discovery (`dirs`, `include_workspace`) as well as host-level coordinator bounds: `max_depth` (`1..=8`, default `1`), `max_concurrent_per_agent` (`1..=64`, default `4`), `max_concurrent_per_session` (`1..=64`, default `4`), `max_auto_wakeups` (`1..=128`, default `16`), `sibling_debounce_ms` (`0..=5000`, default `50`), and `default_timeout_secs` (`1..=86400`, default `600`). Setting `max_concurrent_per_agent` alone raises `max_concurrent_per_session` to at least the same value.

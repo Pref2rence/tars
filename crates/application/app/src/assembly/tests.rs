@@ -29,6 +29,8 @@ fn definition() -> SessionDefinition {
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: None,
@@ -757,4 +759,135 @@ fn shared_sandbox_is_reused_by_command_and_search_runtimes() {
         search_sandbox.get_or_probe().unwrap(),
         &sandbox
     ));
+}
+
+#[tokio::test]
+async fn assembly_exposes_client_web_search_and_forwards_extra_tools() {
+    use causa::kernel::{
+        BlockContent, BlockMeta, ContextBlock, ModelItem, ModelResponse, ModelStopReason, Role,
+        current_tools,
+    };
+    use tars_tools::{WebSearchBackend, WebSearchError, WebSearchSource};
+
+    struct CapturingGateway {
+        seen_tools: std::sync::Mutex<Vec<(Vec<String>, Vec<serde_json::Value>)>>,
+    }
+    #[async_trait]
+    impl ModelGateway for CapturingGateway {
+        async fn invoke(
+            &self,
+            request: &ModelRequest,
+            _control: &CallControl,
+        ) -> Result<ModelOutput, ModelInvokeError> {
+            let fn_names = current_tools(&request.frame.blocks)
+                .into_iter()
+                .map(|t| t.name.clone())
+                .collect();
+            let extra_tools = request.generation.extra_tools.clone();
+            self.seen_tools
+                .lock()
+                .unwrap()
+                .push((fn_names, extra_tools));
+            Ok(ModelOutput::new(
+                ModelResponse {
+                    items: vec![ModelItem::text("ok")],
+                },
+                ModelStopReason::EndTurn,
+            ))
+        }
+    }
+    struct StubSearchBackend;
+    #[async_trait]
+    impl WebSearchBackend for StubSearchBackend {
+        async fn search(
+            &self,
+            _query: &str,
+            _max_results: usize,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> Result<Vec<WebSearchSource>, WebSearchError> {
+            Ok(Vec::new())
+        }
+    }
+
+    // 1. DeepSeek / Chat session without native search binds client `web_search`.
+    let gw_client = Arc::new(CapturingGateway {
+        seen_tools: Default::default(),
+    });
+    let mut def = definition();
+    def.provider = Provider::OpenAiChat;
+    def.max_model_rounds = Some(2);
+    def.max_tool_calls = Some(2);
+    let assembled = assemble(
+        &def,
+        "01900000-0000-7000-8000-000000000010".into(),
+        Context::default(),
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
+            .with_test_gateway(gw_client.clone())
+            .with_test_web_search_backend(Arc::new(StubSearchBackend)),
+        tars_governance::PermissionMode::Ask,
+        None,
+        true,
+    )
+    .unwrap();
+    let handle = assembled.engine.handle();
+    let req = SubmitRequest {
+        request_key: "01900000-0000-7000-8000-000000000011".into(),
+        blocks: vec![ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "hi"),
+            BlockMeta::default(),
+        )],
+    };
+    let receipt = handle.submit(req).unwrap();
+    let _ = handle
+        .wait(&receipt.work, Duration::from_secs(5))
+        .await
+        .unwrap();
+    {
+        let seen = gw_client.seen_tools.lock().unwrap();
+        assert!(seen[0].0.iter().any(|n| n == "web_search"));
+        assert!(seen[0].1.is_empty());
+    }
+
+    // 2. Native search session suppresses client `web_search` and sends `extra_tools`.
+    let gw_native = Arc::new(CapturingGateway {
+        seen_tools: Default::default(),
+    });
+    let mut native_def = definition();
+    native_def.provider = Provider::OpenAiResponses;
+    native_def.max_model_rounds = Some(2);
+    native_def.max_tool_calls = Some(2);
+    native_def.extra_tools = vec![serde_json::json!({ "type": "web_search" })];
+    let assembled_native = assemble(
+        &native_def,
+        "01900000-0000-7000-8000-000000000012".into(),
+        Context::default(),
+        crate::assembly::SessionResources::new(tars_tools::ToolResources::new(16))
+            .with_test_gateway(gw_native.clone())
+            .with_test_web_search_backend(Arc::new(StubSearchBackend)),
+        tars_governance::PermissionMode::Ask,
+        None,
+        true,
+    )
+    .unwrap();
+    let handle2 = assembled_native.engine.handle();
+    let req2 = SubmitRequest {
+        request_key: "01900000-0000-7000-8000-000000000013".into(),
+        blocks: vec![ContextBlock::new(
+            causa::runtime::new_block_id(),
+            BlockContent::text(Role::User, "hi"),
+            BlockMeta::default(),
+        )],
+    };
+    let receipt2 = handle2.submit(req2).unwrap();
+    let _ = handle2
+        .wait(&receipt2.work, Duration::from_secs(5))
+        .await
+        .unwrap();
+    let seen_native = gw_native.seen_tools.lock().unwrap();
+    assert!(!seen_native[0].0.iter().any(|n| n == "web_search"));
+    assert_eq!(
+        seen_native[0].1,
+        vec![serde_json::json!({ "type": "web_search" })]
+    );
 }

@@ -95,6 +95,23 @@ pub(super) fn child_progress_label(
         ProgressUpdate::ModelStarted | ProgressUpdate::Reasoning { .. } => "Thinking".to_owned(),
         ProgressUpdate::Text { .. } => "Generating".to_owned(),
         ProgressUpdate::ModelOutputReady => "Processing".to_owned(),
+        ProgressUpdate::ServerToolDelta {
+            tool_name,
+            status,
+            detail,
+            ..
+        } => {
+            if *status == "completed" {
+                "Processing".to_owned()
+            } else if tool_name.contains("search") {
+                match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(query) => format!("Searching web ({query})"),
+                    None => "Searching web".to_owned(),
+                }
+            } else {
+                format!("Running {}", tool_name.trim())
+            }
+        }
         ProgressUpdate::RoundCompleted(_) | ProgressUpdate::ToolCallDelta { .. } => return None,
         ProgressUpdate::Compaction(_) => "Compacting".to_owned(),
         ProgressUpdate::Tool(call) => match call.phase {

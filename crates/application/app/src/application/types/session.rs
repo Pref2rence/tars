@@ -157,6 +157,10 @@ impl PreparedCreate {
     pub fn conversation_id(&self) -> &ConversationId {
         &self.conversation_id
     }
+    /// Read the prepared session definition.
+    pub fn definition(&self) -> &SessionDefinition {
+        &self.definition
+    }
     /// Read the prepared initial `Context`.
     pub fn context(&self) -> &Context {
         &self.context
@@ -243,6 +247,8 @@ pub struct HostOptions {
     pub credentials_path: Option<std::path::PathBuf>,
     /// Multi-agent coordinator limits and event scheduling configuration.
     pub coordinator: CoordinatorSettings,
+    /// Optional validated client `[web_search]` configuration.
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     /// Authorized named model profiles selectable via `spawn_agent` `model.profile`.
     pub model_profiles: std::collections::BTreeMap<String, ModelProfile>,
     /// Whether `<workspace_root>/.tars/mcp.json` should be trusted and persisted on open.
@@ -261,6 +267,7 @@ impl Default for HostOptions {
             user_rules_path: None,
             credentials_path: None,
             coordinator: CoordinatorSettings::default(),
+            web_search: None,
             model_profiles: std::collections::BTreeMap::new(),
             trust_workspace_mcp: false,
             ask_user_enabled: false,

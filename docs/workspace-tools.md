@@ -1,6 +1,6 @@
 # Workspace tools
 
-TARS provides 7 explicit workspace tools (`list_directory`, `read_file`, `search_text`, `find_files`, `write_file`, `edit_file`, `run_command`) plus 6 built-in companion tools (`recall`, `load_skill`, `run_code`, `read_command_output`, `stop_command`, `ask_user`). Enabling a workspace enables **zero** tools unless explicitly selected by preset, TUI startup defaults, or CLI `--tools`.
+TARS provides 7 explicit workspace tools (`list_directory`, `read_file`, `search_text`, `find_files`, `write_file`, `edit_file`, `run_command`) plus 7 built-in companion tools (`recall`, `load_skill`, `run_code`, `read_command_output`, `stop_command`, `ask_user`, `web_search`). Enabling a workspace enables **zero** tools unless explicitly selected by preset, TUI startup defaults, or CLI `--tools`.
 
 ## Tool categories and path boundaries
 
@@ -53,6 +53,10 @@ When enabled, `run_code` executes stateless ES2020 async scripts in QuickJS-NG (
 ## Interactive clarification
 
 `ask_user` lets the model request `1..=4` structured choices (or custom input) through `ApprovalsHub`. It is enabled in the TUI and TTY CLI without piped stdin, and omitted / fails closed (`NO_CLARIFICATION_ROUTE`) in non-TTY and `tars -p` runs.
+
+## Public web search (`web_search`)
+
+`web_search` is a read-only managed client tool backed by `[web_search]` / DeepSeek Search API (`POST /v1/tools/search`, rejecting HTTP redirects). When a session already activates provider-native server search via `[[profiles.<name>.extra_tools]]` or `web_search = true` on `openai-responses`/`anthropic`, `web_search` is omitted so the model never sees duplicate search mechanisms. Note that `web_search` queries leave the host to public search endpoints outside OS filesystem sandboxing (disable with `--no-web-search` or `[web_search] enabled = false`).
 
 ## Turn checkpoints
 

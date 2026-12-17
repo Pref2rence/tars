@@ -16,9 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use tars_kernel::definition::{
-    CodeExecutionSettings, CoordinatorSettings, DEFAULT_AGENT_CONCURRENCY,
+    CodeExecutionSettings, CoordinatorSettings, CredentialRef, DEFAULT_AGENT_CONCURRENCY,
     DEFAULT_SESSION_AGENT_CONCURRENCY, DynamicCustomSlot, McpServerConfig, ModelProfile,
-    SessionDefinition,
+    SessionDefinition, WebSearchConfig, WebSearchProviderKind,
 };
 
 /// How an application invocation selects shared configuration.
@@ -105,6 +105,44 @@ struct FileConfig {
     skills: Option<FileSkills>,
     agents: Option<FileAgents>,
     code_execution: Option<ProfileCodeExecution>,
+    web_search: Option<FileWebSearch>,
+}
+
+/// The `[web_search]` table of the shared configuration.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileWebSearch {
+    enabled: Option<bool>,
+    provider: Option<WebSearchProviderKind>,
+    #[serde(alias = "base_url")]
+    endpoint: Option<String>,
+    credential: Option<String>,
+    api_key_env: Option<String>,
+    max_results: Option<usize>,
+    timeout_secs: Option<u64>,
+    summary_max_chars: Option<usize>,
+}
+
+impl FileWebSearch {
+    fn resolve(self) -> Result<WebSearchConfig, ConfigError> {
+        let credential = match (self.credential, self.api_key_env) {
+            (Some(_), Some(_)) => return Err(ConfigError::ConflictingCredential),
+            (Some(store), None) => Some(CredentialRef::Store(store)),
+            (None, Some(env)) => Some(CredentialRef::Environment(env)),
+            (None, None) => None,
+        };
+        let cfg = WebSearchConfig {
+            enabled: self.enabled,
+            provider: self.provider.unwrap_or_default(),
+            endpoint: self.endpoint,
+            credential,
+            max_results: self.max_results,
+            timeout_secs: self.timeout_secs,
+            summary_max_chars: self.summary_max_chars,
+        };
+        cfg.validate().map_err(ConfigError::Definition)?;
+        Ok(cfg)
+    }
 }
 
 /// The `[tui]` table of the shared configuration.
@@ -169,6 +207,7 @@ pub struct Config {
     tui_theme: TuiTheme,
     prelude_defaults: ResolvedPreludeDefaults,
     code_execution_defaults: Option<ProfileCodeExecution>,
+    web_search: Option<WebSearchConfig>,
     coordinator: CoordinatorSettings,
     warnings: Vec<String>,
 }
@@ -456,6 +495,7 @@ impl Config {
                 .validate()
                 .map_err(ConfigError::Definition)?;
         }
+        let web_search = raw.web_search.map(FileWebSearch::resolve).transpose()?;
         let mut profiles = raw.profiles;
         for profile in profiles.values_mut() {
             profile.workspace_root = profile
@@ -517,6 +557,7 @@ impl Config {
             tui_theme,
             prelude_defaults,
             code_execution_defaults: raw.code_execution,
+            web_search,
             coordinator,
             warnings: Vec::new(),
         })
@@ -657,5 +698,10 @@ impl Config {
     /// Validated multi-agent coordinator limits from `[agents]`.
     pub fn coordinator(&self) -> CoordinatorSettings {
         self.coordinator
+    }
+
+    /// Validated host-level client `[web_search]` settings, if configured.
+    pub fn web_search(&self) -> Option<&WebSearchConfig> {
+        self.web_search.as_ref()
     }
 }

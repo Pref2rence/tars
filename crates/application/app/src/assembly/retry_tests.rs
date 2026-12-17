@@ -884,6 +884,8 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: Some(2),
         render_options: Default::default(),
         workspace_root: None,
@@ -1023,6 +1025,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
                     output_tokens: 20,
                     reasoning_tokens: None,
                 }),
+                citations: Vec::new(),
             }),
         ]
     );

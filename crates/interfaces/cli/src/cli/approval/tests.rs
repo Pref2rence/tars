@@ -604,6 +604,8 @@ async fn cli_approver_workspace_choice_persists_rules_and_gitignore_end_to_end()
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: Some(workspace.clone()),

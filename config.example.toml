@@ -97,10 +97,25 @@ max_tool_calls = 64
 # max_write_bytes = 524288
 # max_edit_segments = 16
 
+# Client-side web_search backend used when no native extra_tools search is active.
+# DeepSeek official profiles (https://api.deepseek.com/...) reuse their credential automatically.
+# [web_search]
+# enabled = true
+# provider = "deepseek"
+# base_url = "https://api.deepseek.com/v1/tools"
+# credential = "deepseek"
+# max_results = 10
+# timeout_secs = 30
+# summary_max_chars = 800
+
 # Render options for the protocol, checked against Causa's options type for it.
 # For openai-chat, a server that reads only max_tokens needs:
 # [profiles.default.render_options]
 # max_tokens_field = "max_tokens"
-
+#
+# Provider-native non-function tools (such as OpenAI/Anthropic server web search):
+# [[profiles.default.extra_tools]]
+# type = "web_search"
+#
 # Add more [profiles.NAME] sections, selected by --profile NAME.
 # Existing saved sessions keep their original definition when reopened.

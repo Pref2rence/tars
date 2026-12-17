@@ -209,7 +209,7 @@ fn wrap_retry_and_count(
 
 /// Resolve an API key from either an explicit environment variable or the
 /// isolated `0600` `credentials.toml` store without echoing secret values.
-fn read_credential(
+pub(crate) fn read_credential(
     credential: &CredentialRef,
     credentials_path: Option<&std::path::Path>,
 ) -> Result<String, AssemblyError> {

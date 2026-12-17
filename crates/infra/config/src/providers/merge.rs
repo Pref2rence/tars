@@ -5,6 +5,7 @@ use crate::error::ConfigError;
 use crate::paths::toml_string;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use tars_kernel::definition::{CredentialRef, WebSearchConfig};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ActiveSection {
@@ -180,22 +181,197 @@ fn split_lines_preserving_eol(text: &str) -> Vec<LinePiece<'_>> {
     lines
 }
 
+pub(super) fn rendered_web_search_fields(config: &WebSearchConfig) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(enabled) = config.enabled {
+        lines.push(format!("enabled = {enabled}"));
+    }
+    lines.push(format!(
+        "provider = {}",
+        toml_string(config.provider.as_str())
+    ));
+    if let Some(endpoint) = &config.endpoint {
+        lines.push(format!("endpoint = {}", toml_string(endpoint)));
+    }
+    match &config.credential {
+        Some(CredentialRef::Store(name)) => {
+            lines.push(format!("credential = {}", toml_string(name)));
+        }
+        Some(CredentialRef::Environment(env)) => {
+            lines.push(format!("api_key_env = {}", toml_string(env)));
+        }
+        None => {}
+    }
+    if let Some(max_results) = config.max_results {
+        lines.push(format!("max_results = {max_results}"));
+    }
+    if let Some(timeout_secs) = config.timeout_secs {
+        lines.push(format!("timeout_secs = {timeout_secs}"));
+    }
+    if let Some(summary_max_chars) = config.summary_max_chars {
+        lines.push(format!("summary_max_chars = {summary_max_chars}"));
+    }
+    lines
+}
+
+fn validate_existing_toml_syntax(existing: &str) -> Result<(), ConfigError> {
+    toml::from_str::<toml::Table>(existing)
+        .map(|_| ())
+        .map_err(|error: toml::de::Error| {
+            let offset = error
+                .span()
+                .map_or(0, |span| span.start)
+                .min(existing.len());
+            let prefix = &existing[..existing.floor_char_boundary(offset)];
+            ConfigError::Syntax {
+                line: prefix.bytes().filter(|byte| *byte == b'\n').count() + 1,
+                column: prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+            }
+        })
+}
+
+pub(super) fn merge_web_search_config(
+    existing: &str,
+    config: &WebSearchConfig,
+) -> Result<String, ConfigError> {
+    validate_existing_toml_syntax(existing)?;
+
+    let eol = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let lines = split_lines_preserving_eol(existing);
+    let mut lexer = LexerState::default();
+    let mut in_target = false;
+    let mut header_line: Option<usize> = None;
+    let mut first_statement_line: Option<usize> = None;
+    let mut removed_spans: Vec<(usize, usize)> = Vec::new();
+
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].text;
+        if !lexer.at_statement_boundary() {
+            lexer.advance_line(line);
+            i += 1;
+            continue;
+        }
+
+        let trimmed_offset = line.len() - line.trim_start_matches([' ', '\t']).len();
+        let trimmed = &line[trimmed_offset..];
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+
+        if trimmed.starts_with("[[") {
+            let _ = parse_table_header(trimmed, true)?;
+            in_target = false;
+            i += 1;
+            continue;
+        }
+
+        if trimmed.starts_with('[') {
+            let segments = parse_table_header(trimmed, false)?;
+            if segments.len() == 1 && segments[0] == "web_search" {
+                if header_line.is_some() {
+                    return Err(ConfigError::UnsupportedProfileLayout);
+                }
+                header_line = Some(i);
+                in_target = true;
+            } else if segments.first().map(String::as_str) == Some("web_search") {
+                return Err(ConfigError::UnsupportedProfileLayout);
+            } else {
+                in_target = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        let (lhs, after_eq_rel) = parse_assignment_lhs(trimmed)?;
+        let start_line = i;
+        lexer.advance_slice(line, trimmed_offset + after_eq_rel);
+        while !lexer.at_statement_boundary() && i + 1 < lines.len() {
+            i += 1;
+            lexer.advance_line(lines[i].text);
+        }
+        let end_line = i;
+
+        if header_line.is_none() && lhs.first().map(String::as_str) == Some("web_search") {
+            return Err(ConfigError::UnsupportedProfileLayout);
+        }
+        if in_target {
+            if first_statement_line.is_none() {
+                first_statement_line = Some(start_line);
+            }
+            removed_spans.push((start_line, end_line));
+        }
+        i += 1;
+    }
+
+    let rendered = rendered_web_search_fields(config);
+    let mut out = String::with_capacity(existing.len() + 256);
+
+    if let Some(target_header) = header_line {
+        let mut skip = vec![false; lines.len()];
+        for (start, end) in removed_spans {
+            for slot in &mut skip[start..=end] {
+                *slot = true;
+            }
+        }
+        let insert_at = first_statement_line;
+        for (idx, piece) in lines.iter().enumerate() {
+            if insert_at == Some(idx) {
+                for field in &rendered {
+                    out.push_str(field);
+                    out.push_str(eol);
+                }
+            }
+            if !skip[idx] {
+                out.push_str(piece.text);
+                if !piece.eol.is_empty() {
+                    out.push_str(piece.eol);
+                } else if idx == target_header && insert_at.is_none() {
+                    out.push_str(eol);
+                }
+            }
+            if insert_at.is_none() && idx == target_header {
+                for field in &rendered {
+                    out.push_str(field);
+                    out.push_str(eol);
+                }
+            }
+        }
+    } else {
+        out.push_str(existing);
+        if !out.is_empty() {
+            if !out.ends_with('\n') {
+                out.push_str(eol);
+            }
+            if !out.ends_with("\n\n") && !out.ends_with("\r\n\r\n") {
+                out.push_str(eol);
+            }
+        }
+        out.push_str("[web_search]");
+        out.push_str(eol);
+        for field in &rendered {
+            out.push_str(field);
+            out.push_str(eol);
+        }
+    }
+
+    if !out.ends_with('\n') {
+        out.push_str(eol);
+    }
+    Ok(out)
+}
+
 pub(super) fn merge_existing_config(
     existing: &str,
     input: &NormalizedUpsert<'_>,
 ) -> Result<String, ConfigError> {
     // Validate existing TOML syntax first so line/column syntax errors stay accurate.
-    toml::from_str::<toml::Table>(existing).map_err(|error: toml::de::Error| {
-        let offset = error
-            .span()
-            .map_or(0, |span| span.start)
-            .min(existing.len());
-        let prefix = &existing[..existing.floor_char_boundary(offset)];
-        ConfigError::Syntax {
-            line: prefix.bytes().filter(|byte| *byte == b'\n').count() + 1,
-            column: prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1,
-        }
-    })?;
+    validate_existing_toml_syntax(existing)?;
 
     let eol = if existing.contains("\r\n") {
         "\r\n"
@@ -595,6 +771,7 @@ fn is_known_profile_subtable(name: &str) -> bool {
     matches!(
         name,
         "extra_body"
+            | "extra_tools"
             | "render_options"
             | "tool_limits"
             | "write_limits"

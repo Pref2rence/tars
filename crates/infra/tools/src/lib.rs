@@ -25,6 +25,7 @@ pub mod protected;
 pub mod release_download;
 pub mod resources;
 pub mod search;
+pub mod web_search;
 pub mod workspace;
 
 pub use ask_user::AskUserTool;
@@ -46,6 +47,10 @@ pub use lifecycle::{
 pub use resources::ToolMetrics;
 pub use resources::ToolResources;
 pub use search::SearchRuntime;
+pub use web_search::{
+    DeepSeekSearchBackend, WebSearchBackend, WebSearchError, WebSearchSource, WebSearchTool,
+    web_search_tool_definition,
+};
 pub use workspace::{
     AtomicWriteError, EntryKind, FileIdentity, FileVersion, Workspace, WorkspaceError,
     file_identity_from_stat, map_errno,

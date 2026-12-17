@@ -17,6 +17,7 @@ pub(super) struct TransientRunRequest {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -54,6 +55,7 @@ pub(super) fn run(options: RunOptions) -> ExitCode {
             definition: options.definition,
             external_tools: options.external_tools,
             model_profiles: options.model_profiles,
+            web_search: options.web_search,
             coordinator: options.coordinator,
             user_rules_path: options.user_rules_path,
             credentials_path: options.credentials_path,
@@ -127,6 +129,7 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
         .with_user_rules_path(request.user_rules_path)
         .with_credentials_path(request.credentials_path)
         .with_model_profiles(request.model_profiles)
+        .with_web_search_config(request.web_search)
         .with_coordinator_config(request.coordinator)
         .with_ask_user_enabled(connect_approvals);
     let session = match host.create(prepared).await {
@@ -172,6 +175,7 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
     let text = presented.text;
     let mut error = presented.error;
     let mut code = presented.code;
+    let citations = presented.citations;
     let model_error = presented.model_failure;
     let detail = presented.detail;
     let save_wait_abandoned = matches!(
@@ -228,14 +232,26 @@ async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
         .usage
         .as_ref()
         .map(crate::cli::usage_json::work_usage_value);
-    let json_value = serde_json::json!({
+    let mut json_value = serde_json::json!({
         "status": status, "kind": kind, "text": text, "conversation_id": report.work.conversation_id.as_str(),
         "work_id": report.work.turn_id.0, "saved": saved, "error": error,
         "error_kind": model_error.as_ref().map(|failure| failure.kind),
         "error_detail": model_error.as_ref().map(|failure| failure.detail.as_str()),
         "usage": usage,
     });
-    let rendered = format_terminal_output(output_format, status, &text, &report, json_value);
+    if !citations.is_empty()
+        && let Some(obj) = json_value.as_object_mut()
+    {
+        obj.insert("citations".to_owned(), serde_json::json!(&citations));
+    }
+    let text_with_citations = append_citations_footer(&text, &citations);
+    let rendered = format_terminal_output(
+        output_format,
+        status,
+        &text_with_citations,
+        &report,
+        json_value,
+    );
     if let Some(error) = error {
         let _ = writeln!(io::stderr().lock(), "TARS: {error}");
     }
@@ -271,11 +287,20 @@ pub(super) fn format_terminal_output(
             if status != "completed" {
                 String::new()
             } else if report.streamed_text {
-                if report.streamed_ends_with_newline {
+                let mut suffix = if report.streamed_ends_with_newline {
                     String::new()
                 } else {
                     "\n".to_owned()
+                };
+                if let Some(footer) = text.strip_prefix(report_base_text(text))
+                    && !footer.is_empty()
+                {
+                    suffix.push_str(footer.trim_start_matches('\n'));
+                    if !suffix.ends_with('\n') {
+                        suffix.push('\n');
+                    }
                 }
+                suffix
             } else if !text.is_empty() {
                 format!("{text}\n")
             } else {
@@ -292,10 +317,60 @@ pub(super) fn format_terminal_output(
     }
 }
 
+fn report_base_text(text: &str) -> &str {
+    text.rsplit_once("\n\nSources:\n")
+        .map(|(head, _)| head)
+        .unwrap_or(text)
+}
+
+pub(super) fn append_citations_footer(text: &str, citations: &[causa::kernel::Citation]) -> String {
+    if citations.is_empty() {
+        return text.to_owned();
+    }
+    let mut seen_urls = std::collections::HashSet::new();
+    let mut lines = Vec::new();
+    for citation in citations {
+        let Some(url) = citation
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        else {
+            continue;
+        };
+        if text.contains(url) || !seen_urls.insert(url.to_owned()) {
+            continue;
+        }
+        let safe_url = tars_governance::escape_untrusted_text(url);
+        let entry = match citation
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            Some(title) => format!(
+                "- {}: {safe_url}",
+                tars_governance::escape_untrusted_text(title)
+            ),
+            None => format!("- {safe_url}"),
+        };
+        lines.push(entry);
+    }
+    if lines.is_empty() {
+        return text.to_owned();
+    }
+    if text.trim().is_empty() {
+        format!("Sources:\n{}", lines.join("\n"))
+    } else {
+        format!("{}\n\nSources:\n{}", text.trim_end(), lines.join("\n"))
+    }
+}
+
 pub(super) struct CliOutcome {
     pub(super) status: &'static str,
     pub(super) kind: &'static str,
     pub(super) text: String,
+    pub(super) citations: Vec<causa::kernel::Citation>,
     pub(super) error: Option<String>,
     pub(super) detail: Option<String>,
     pub(super) model_failure: Option<ModelFailure>,
@@ -304,9 +379,11 @@ pub(super) struct CliOutcome {
 
 pub(super) fn present_outcome(result: &WorkResult) -> CliOutcome {
     let outcome = WorkOutcome::of(result);
-    let text = match result {
-        WorkResult::Run(TurnResult::Completed { final_output }) => final_output.response.text(),
-        _ => String::new(),
+    let (text, citations) = match result {
+        WorkResult::Run(TurnResult::Completed { final_output }) => {
+            (final_output.response.text(), final_output.citations.clone())
+        }
+        _ => (String::new(), Vec::new()),
     };
     let (status, code) = match outcome.kind {
         "completed" => ("completed", 0),
@@ -323,6 +400,7 @@ pub(super) fn present_outcome(result: &WorkResult) -> CliOutcome {
         status,
         kind: outcome.kind,
         text,
+        citations,
         error,
         detail: outcome.detail,
         model_failure: outcome.model_failure,

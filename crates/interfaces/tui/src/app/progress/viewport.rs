@@ -288,6 +288,7 @@ impl Entry {
             && !self.preview.ready
             && !self.preview.has_body_surface()
             && self.preview.tool_calls.is_empty()
+            && !self.preview.has_active_server_tools()
             && !self.tools.has_active_calls();
         let streaming_verb =
             if self.preview.is_active() && !self.preview.ready && self.preview.has_body_surface() {

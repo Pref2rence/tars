@@ -169,6 +169,16 @@ pub struct SessionDefinition {
     /// before this field existed reads as empty.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// Additional provider-native non-function tools (such as OpenAI `web_search`
+    /// or Anthropic `web_search_20250305`), sent in `GenerationOptions::extra_tools`.
+    /// A record saved before this field existed reads as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_tools: Vec<serde_json::Value>,
+    /// Explicit web-search toggle (`Some(true)` enables native or client search,
+    /// `Some(false)` disables both, `None` leaves profile/provider defaults active).
+    /// A record saved before this field existed reads as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     /// Model context window in tokens. `None` leaves the window unknown: auto
     /// compaction never triggers for this session, while manual compaction
     /// stays available. A value of zero is rejected. A record saved before
@@ -260,6 +270,7 @@ impl SessionDefinition {
             self.temperature,
             self.context_window,
             self.max_model_attempts,
+            &self.extra_tools,
             &self.render_options,
             false,
         )?;
@@ -359,6 +370,8 @@ impl SessionDefinition {
         out.enabled_reasoning_efforts = cfg.enabled_reasoning_efforts.clone();
         out.temperature = cfg.temperature;
         out.extra_body = cfg.extra_body.clone();
+        out.extra_tools = cfg.extra_tools.clone();
+        out.web_search = cfg.web_search;
         out.context_window = cfg.context_window;
         out.prompt_cache = cfg.prompt_cache;
         out.max_model_attempts = cfg.max_model_attempts;
@@ -373,12 +386,18 @@ impl SessionDefinition {
         protocol_render_options_for(self.provider, &self.render_options)
     }
 
+    /// Whether this definition carries a provider-native web search tool in `extra_tools`.
+    pub fn has_native_web_search(&self) -> bool {
+        self.extra_tools.iter().any(is_native_web_search_tool)
+    }
+
     /// Construct protocol-ready generation options without requiring `causa::runtime`.
     pub fn generation_options(&self) -> GenerationOptions {
         let mut generation = GenerationOptions::default();
         generation.max_tokens = self.max_output_tokens;
         generation.temperature = self.temperature.map(Temperature::as_f32);
         generation.extra_body = self.extra_body.clone();
+        generation.extra_tools = self.extra_tools.clone();
         apply_reasoning_effort(
             self.provider,
             self.reasoning_effort.clone(),
@@ -423,6 +442,12 @@ pub struct SessionModelOverride {
     /// Further request fields sent at the top level of every model request.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// Additional provider-native non-function tools sent in `GenerationOptions::extra_tools`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_tools: Vec<serde_json::Value>,
+    /// Explicit web-search toggle (`None` uses default behavior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     /// Model context window in tokens, or `None` when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
@@ -471,6 +496,8 @@ impl SessionModelOverride {
             enabled_reasoning_efforts: def.enabled_reasoning_efforts.clone(),
             temperature: def.temperature,
             extra_body: def.extra_body.clone(),
+            extra_tools: def.extra_tools.clone(),
+            web_search: def.web_search,
             context_window: def.context_window,
             prompt_cache: def.prompt_cache,
             max_model_attempts: def.max_model_attempts,
@@ -494,6 +521,13 @@ impl SessionModelOverride {
             None => profile.model.clone(),
         };
         let default_reasoning_effort = profile.effective_default_reasoning_effort(&model);
+        let mut extra_tools = profile.extra_tools.clone();
+        apply_web_search_to_extra_tools(
+            profile.provider,
+            profile.endpoint.as_deref(),
+            profile.web_search,
+            &mut extra_tools,
+        );
         let cfg = Self {
             profile: Some(profile.name.clone()),
             provider: profile.provider,
@@ -508,6 +542,8 @@ impl SessionModelOverride {
             reasoning_effort: default_reasoning_effort,
             temperature: profile.temperature,
             extra_body: profile.extra_body.clone(),
+            extra_tools,
+            web_search: profile.web_search,
             prompt_cache,
             max_model_attempts: profile.max_model_attempts,
             render_options: profile.render_options.clone(),
@@ -534,6 +570,7 @@ impl SessionModelOverride {
             self.temperature,
             self.context_window,
             self.max_model_attempts,
+            &self.extra_tools,
             &self.render_options,
             true,
         )
@@ -550,6 +587,8 @@ impl SessionModelOverride {
             && self.enabled_reasoning_efforts == base.enabled_reasoning_efforts
             && self.temperature == base.temperature
             && self.extra_body == base.extra_body
+            && self.extra_tools == base.extra_tools
+            && self.web_search == base.web_search
             && self.context_window == base.context_window
             && self.prompt_cache == base.prompt_cache
             && self.max_model_attempts == base.max_model_attempts
@@ -598,8 +637,10 @@ mod validation;
 
 pub use validation::{
     DefinitionError, RenderOptions, STANDARD_REASONING_EFFORTS, apply_reasoning_effort,
-    canonical_reasoning_efforts, canonicalize_known_effort, is_all_standard_efforts, limit_exceeds,
-    min_limit, normalize_reasoning_efforts, valid_credential_name, valid_environment_name,
-    valid_http_endpoint, validate_effort_for_model, validate_reasoning_effort,
+    apply_web_search_to_extra_tools, canonical_reasoning_efforts, canonicalize_known_effort,
+    default_native_web_search_tool, is_all_standard_efforts, is_deepseek_official_endpoint,
+    is_native_web_search_tool, limit_exceeds, min_limit, normalize_reasoning_efforts,
+    valid_credential_name, valid_environment_name, valid_http_endpoint, validate_effort_for_model,
+    validate_extra_tools, validate_reasoning_effort,
 };
 use validation::{protocol_render_options_for, validate_model_fields};

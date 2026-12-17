@@ -11,7 +11,7 @@ mod tests;
 
 pub use presets::{PROVIDER_PRESETS, ProviderPreset, find_provider_preset};
 
-use self::merge::merge_existing_config;
+use self::merge::{merge_existing_config, merge_web_search_config, rendered_web_search_fields};
 use crate::error::ConfigError;
 use crate::file::{Config, ConfigSource};
 use crate::fs_atomic::{ReplaceMode, atomic_write_bytes};
@@ -21,8 +21,9 @@ use std::fmt::Write as _;
 use std::io::{self, Read};
 use std::path::Path;
 use tars_kernel::definition::{
-    DefinitionError, ModelLimits, Provider, is_all_standard_efforts, normalize_reasoning_efforts,
-    valid_credential_name, valid_http_endpoint, validate_effort_for_model,
+    DefinitionError, ModelLimits, Provider, WebSearchConfig, is_all_standard_efforts,
+    normalize_reasoning_efforts, valid_credential_name, valid_http_endpoint,
+    validate_effort_for_model,
 };
 
 const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
@@ -76,10 +77,34 @@ pub fn upsert_profile_in_config(
     config_path: &Path,
     input: &ProfileUpsertInput,
 ) -> Result<Config, ConfigError> {
+    let normalized = validate_upsert_input(input)?;
+    atomic_update_config(config_path, |existing| match existing {
+        None => Ok(render_new_config(&normalized)),
+        Some(text) => merge_existing_config(text, &normalized),
+    })
+}
+
+/// Insert or update top-level `[web_search]` in `config_path`, storing at most
+/// a `credential = "<name>"` or `api_key_env` reference (never plaintext API keys)
+/// and validating the full resulting configuration before atomic write.
+pub fn upsert_web_search_in_config(
+    config_path: &Path,
+    input: &WebSearchConfig,
+) -> Result<Config, ConfigError> {
+    input.validate().map_err(ConfigError::Definition)?;
+    atomic_update_config(config_path, |existing| match existing {
+        None => Ok(render_new_web_search_config(input)),
+        Some(text) => merge_web_search_config(text, input),
+    })
+}
+
+fn atomic_update_config(
+    config_path: &Path,
+    render: impl FnOnce(Option<&str>) -> Result<String, ConfigError>,
+) -> Result<Config, ConfigError> {
     if config_path.as_os_str().is_empty() {
         return Err(ConfigError::EmptyPath);
     }
-    let normalized = validate_upsert_input(input)?;
     let abs_path = std::path::absolute(config_path).map_err(|error| ConfigError::Io {
         path: config_path.to_path_buf(),
         kind: error.kind(),
@@ -98,7 +123,7 @@ pub fn upsert_profile_in_config(
     };
 
     let (rendered, replace_mode) = match lstat_meta {
-        None => (render_new_config(&normalized), ReplaceMode::CreateNew),
+        None => (render(None)?, ReplaceMode::CreateNew),
         Some(meta) => {
             if meta.file_type().is_symlink() {
                 return Err(ConfigError::SymlinkNotAllowed(config_path.to_path_buf()));
@@ -110,8 +135,7 @@ pub fn upsert_profile_in_config(
                 });
             }
             let existing = read_existing_config(&abs_path, config_path, &meta)?;
-            let updated = merge_existing_config(&existing, &normalized)?;
-            (updated, ReplaceMode::Overwrite)
+            (render(Some(&existing))?, ReplaceMode::Overwrite)
         }
     };
 
@@ -146,6 +170,20 @@ pub fn upsert_profile_in_config(
     })?;
 
     Config::load(ConfigSource::File(abs_path))
+}
+
+fn render_new_web_search_config(input: &WebSearchConfig) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "version = 1");
+    let _ = writeln!(out, "store = \"data\"");
+    let _ = writeln!(out, "recovery_dir = \".\"");
+    out.push('\n');
+    let _ = writeln!(out, "[web_search]");
+    for line in rendered_web_search_fields(input) {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
 }
 
 fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<'_>, ConfigError> {

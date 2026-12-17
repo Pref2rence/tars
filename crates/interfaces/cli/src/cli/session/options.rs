@@ -41,6 +41,7 @@ pub(crate) enum SessionCommand {
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
         model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+        web_search: Option<tars_kernel::definition::WebSearchConfig>,
         coordinator: tars_kernel::definition::CoordinatorSettings,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
@@ -57,6 +58,7 @@ pub(crate) enum SessionCommand {
         /// Resolved once from the loaded configuration and handed to the host.
         external_tools: ExternalTools,
         model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+        web_search: Option<tars_kernel::definition::WebSearchConfig>,
         coordinator: tars_kernel::definition::CoordinatorSettings,
         user_rules_path: Option<PathBuf>,
         credentials_path: Option<PathBuf>,
@@ -149,6 +151,8 @@ pub(super) fn is_known_session_option(flag: &str) -> bool {
             | "--no-agents"
             | "--code-execution"
             | "--no-code-execution"
+            | "--web-search"
+            | "--no-web-search"
             | "--stdin"
             | "--apply"
             | "--dry-run"
@@ -170,6 +174,7 @@ pub(super) fn is_known_session_option(flag: &str) -> bool {
             | "--reasoning-effort"
             | "--effort"
             | "--extra-body"
+            | "--extra-tools"
             | "--render-options"
             | "--max-model-attempts"
             | "--profile"
@@ -261,6 +266,8 @@ impl SessionCommand {
         let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
+        let mut web_search = false;
+        let mut no_web_search = false;
         let mut stdin = false;
         let mut json = false;
         let mut format_builder = OutputFormatBuilder::default();
@@ -349,6 +356,18 @@ impl SessionCommand {
                     }
                     no_code_execution = true;
                 }
+                "--web-search" if command == "create" => {
+                    if web_search {
+                        return Err(CliError::argument("duplicate option: --web-search"));
+                    }
+                    web_search = true;
+                }
+                "--no-web-search" if command == "create" => {
+                    if no_web_search {
+                        return Err(CliError::argument("duplicate option: --no-web-search"));
+                    }
+                    no_web_search = true;
+                }
                 "--stdin" if command == "run" => {
                     if stdin {
                         return Err(CliError::argument("duplicate option: --stdin"));
@@ -414,6 +433,7 @@ impl SessionCommand {
                 | "--reasoning-effort"
                 | "--effort"
                 | "--extra-body"
+                | "--extra-tools"
                 | "--render-options"
                 | "--max-model-attempts"
                 | "--profile"
@@ -582,6 +602,8 @@ impl SessionCommand {
             no_agents,
             code_execution,
             no_code_execution,
+            web_search,
+            no_web_search,
             stdin,
             json,
             format_builder,

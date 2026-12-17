@@ -815,7 +815,8 @@ pub(super) fn is_builtin_tool(tool_name: &str) -> bool {
             | BuiltinTool::RunCode
             | BuiltinTool::ReadCommandOutput
             | BuiltinTool::StopCommand
-            | BuiltinTool::AskUser,
+            | BuiltinTool::AskUser
+            | BuiltinTool::WebSearch,
         ) => true,
         None => false,
     }
@@ -856,7 +857,8 @@ pub(super) fn warning_kind(tool_name: &str) -> Option<RepairWarningKind> {
             | BuiltinTool::RunCode
             | BuiltinTool::ReadCommandOutput
             | BuiltinTool::StopCommand
-            | BuiltinTool::AskUser,
+            | BuiltinTool::AskUser
+            | BuiltinTool::WebSearch,
         ) => None,
         None => Some(RepairWarningKind::External),
     }
@@ -893,6 +895,8 @@ mod tests {
             enabled_reasoning_efforts: None,
             temperature: None,
             extra_body: Default::default(),
+            extra_tools: Default::default(),
+            web_search: None,
             max_model_attempts: None,
             render_options: render_options.as_object().cloned().unwrap_or_default(),
             workspace_root: None,

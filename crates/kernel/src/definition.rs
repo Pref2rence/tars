@@ -8,6 +8,7 @@ mod model_profile;
 mod narrowing;
 mod prelude;
 mod types;
+mod web_search;
 mod workspace;
 
 pub use code_execution::CodeExecutionSettings;
@@ -36,10 +37,18 @@ pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
     MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,
     STANDARD_REASONING_EFFORTS, SavedSessionSummary, SessionDefinition, SessionModelOverride,
-    Temperature, apply_reasoning_effort, canonical_reasoning_efforts, canonicalize_known_effort,
-    is_all_standard_efforts, limit_exceeds, min_limit, normalize_reasoning_efforts,
-    valid_credential_name, valid_environment_name, valid_http_endpoint, validate_effort_for_model,
+    Temperature, apply_reasoning_effort, apply_web_search_to_extra_tools,
+    canonical_reasoning_efforts, canonicalize_known_effort, default_native_web_search_tool,
+    is_all_standard_efforts, is_deepseek_official_endpoint, is_native_web_search_tool,
+    limit_exceeds, min_limit, normalize_reasoning_efforts, valid_credential_name,
+    valid_environment_name, valid_http_endpoint, validate_effort_for_model, validate_extra_tools,
     validate_reasoning_effort,
+};
+pub use web_search::{
+    DEEPSEEK_SEARCH_API_ENDPOINT, DEFAULT_WEB_SEARCH_MAX_RESULTS, DEFAULT_WEB_SEARCH_SUMMARY_CHARS,
+    DEFAULT_WEB_SEARCH_TIMEOUT_SECS, MAX_WEB_SEARCH_RESULTS, MAX_WEB_SEARCH_SUMMARY_CHARS,
+    MAX_WEB_SEARCH_TIMEOUT_SECS, MIN_WEB_SEARCH_SUMMARY_CHARS, WebSearchConfig,
+    WebSearchProviderKind, normalize_deepseek_search_endpoint,
 };
 pub use workspace::{BuiltinTool, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
 

@@ -17,6 +17,8 @@ pub struct ProviderPreset {
     pub default_max_output_tokens: Option<u32>,
     /// Whether a remote API key is expected (`false` for local endpoints such as Ollama).
     pub requires_api_key: bool,
+    /// Optional official Search API base associated with this preset's credential/origin.
+    pub search_api_base: Option<&'static str>,
 }
 
 /// Built-in catalog of supported model provider presets.
@@ -29,6 +31,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "gpt-5.4",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: None,
     },
     ProviderPreset {
         id: "anthropic",
@@ -38,6 +41,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "claude-sonnet-4-6",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: None,
     },
     ProviderPreset {
         id: "openrouter",
@@ -47,6 +51,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "anthropic/claude-sonnet-4.6",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: None,
     },
     ProviderPreset {
         id: "deepseek",
@@ -56,6 +61,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "deepseek-chat",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: Some("https://api.deepseek.com/v1/tools"),
     },
     ProviderPreset {
         id: "xai",
@@ -65,6 +71,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "grok-3",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: None,
     },
     ProviderPreset {
         id: "gemini",
@@ -74,6 +81,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "gemini-2.5-pro",
         default_max_output_tokens: None,
         requires_api_key: true,
+        search_api_base: None,
     },
     ProviderPreset {
         id: "ollama",
@@ -83,6 +91,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         suggested_model: "qwen3:8b",
         default_max_output_tokens: None,
         requires_api_key: false,
+        search_api_base: None,
     },
 ];
 

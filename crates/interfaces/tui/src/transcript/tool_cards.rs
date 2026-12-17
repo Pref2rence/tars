@@ -159,6 +159,7 @@ pub(crate) fn friendly_tool_title_and_target(
         "search_text" => "Search",
         "run_command" => "Bash",
         "run_code" => "Code",
+        "web_search" => "Web search",
         "spawn_agent" => "Agent",
         "message_agent" => "Agent msg",
         "read_agent" => "Read agent",
@@ -207,6 +208,15 @@ pub(crate) fn friendly_tool_title_and_target(
         }
         "run_command" => arg_str(args, "command").map(|cmd| truncate_chars(&cmd, 72)),
         "run_code" => arg_str(args, "code").map(|code| truncate_chars(code.trim(), 56)),
+        "web_search" => args
+            .and_then(|v| v.get("queries"))
+            .and_then(|q| q.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str())
+                    .find(|s| !s.trim().is_empty())
+            })
+            .map(|first| truncate_chars(&display_single_line(first), 72)),
         "spawn_agent" => format_agent_target(arg_str(args, "agent"), arg_str(args, "prompt")),
         "message_agent" => format_agent_target(arg_str(args, "agent_id"), arg_str(args, "prompt")),
         "read_agent" | "cancel_agent" => arg_str(args, "operation_id"),

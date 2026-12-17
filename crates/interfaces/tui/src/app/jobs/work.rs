@@ -54,6 +54,15 @@ impl App {
                         .map(|outcome| outcome.summary.clone())
                         .unwrap_or_else(|_| "Observation failed".to_owned());
                     let outcome_msg = outcome.as_ref().ok().and_then(outcome_notice);
+                    let citations_count = match &result {
+                        Ok((work_res, _)) => match work_res.as_ref() {
+                            tars_execution::session::WorkResult::Run(
+                                causa::runtime::TurnResult::Completed { final_output },
+                            ) => final_output.citations.len(),
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
                     if let Err(error) = result {
                         entry.set_turn_error(Some(error.clone()), view_width, &theme);
                         entry.notice = error;
@@ -68,6 +77,16 @@ impl App {
                         entry.set_turn_error(None, view_width, &theme);
                         if entry.notice.starts_with("Cancellation requested") {
                             entry.notice.clear();
+                        }
+                        if citations_count > 0 && entry.notice.is_empty() {
+                            entry.notice = format!(
+                                "Cited {citations_count} web {}",
+                                if citations_count == 1 {
+                                    "source"
+                                } else {
+                                    "sources"
+                                }
+                            );
                         }
                     }
                     if !entry.queued_prompts.is_empty() {

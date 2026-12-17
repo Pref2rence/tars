@@ -49,6 +49,9 @@ Options:
   --reasoning-effort, --effort
                       Thinking effort (`off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`)
   --extra-body        JSON object of further request fields, sent as written
+  --extra-tools       JSON array of provider-native tool objects, sent as written
+  --web-search        Enable native or client web search (conflicts with --no-web-search)
+  --no-web-search     Disable web search even when enabled in configuration
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)
   --context-window    Model context window in tokens; omitted leaves it unknown
@@ -303,6 +306,9 @@ Create options:
   --reasoning-effort, --effort
                       Thinking effort (`off`, `low`, `medium`, `high`, `xhigh`, `max`, `default`)
   --extra-body   JSON object of further request fields, sent as written
+  --extra-tools  JSON array of provider-native tool objects, sent as written
+  --web-search   Enable native or client web search (conflicts with --no-web-search)
+  --no-web-search Disable web search even when enabled in configuration
   --render-options    JSON object of the protocol's render options, e.g. max_tokens_field
   --max-model-attempts  Model calls per round on transient or rate-limit failure (default 1)
   --context-window    Model context window in tokens; omitted leaves it unknown

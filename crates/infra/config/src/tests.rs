@@ -2545,3 +2545,98 @@ default_timeout_secs = 1200
         );
     }
 }
+
+#[test]
+fn extra_tools_web_search_section_and_deepseek_preset_search_base() {
+    use crate::{ConfigError, find_provider_preset};
+    let deepseek = find_provider_preset("deepseek").expect("deepseek preset exists");
+    assert_eq!(
+        deepseek.search_api_base,
+        Some("https://api.deepseek.com/v1/tools")
+    );
+    assert_eq!(
+        find_provider_preset("openai").unwrap().search_api_base,
+        None
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        r#"
+version = 1
+default_profile = "openai"
+
+[web_search]
+provider = "deepseek"
+base_url = "https://search.example.test/v1/tools"
+credential = "deepseek"
+max_results = 8
+timeout_secs = 20
+summary_max_chars = 600
+
+[profiles.openai]
+provider = "openai-responses"
+model = "gpt-5.4"
+api_key_env = "OPENAI_API_KEY"
+
+[[profiles.openai.extra_tools]]
+type = "web_search"
+search_context_size = "medium"
+
+[profiles.claude]
+provider = "anthropic"
+model = "claude-sonnet-4-6"
+max_output_tokens = 2048
+api_key_env = "ANTHROPIC_API_KEY"
+web_search = true
+"#,
+    )
+    .unwrap();
+
+    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    let ws = cfg.web_search().expect("[web_search] loaded");
+    assert_eq!(
+        ws.effective_deepseek_endpoint(),
+        "https://search.example.test/v1/tools/search"
+    );
+    assert_eq!(ws.effective_max_results(), 8);
+    assert_eq!(ws.effective_timeout_secs(), 20);
+    assert_eq!(ws.effective_summary_max_chars(), 600);
+
+    let openai_def = cfg.preset(Some("openai")).unwrap().unwrap();
+    assert!(openai_def.has_native_web_search());
+    assert_eq!(
+        openai_def.extra_tools,
+        vec![serde_json::json!({ "type": "web_search", "search_context_size": "medium" })]
+    );
+
+    let no_search = cfg
+        .definition(
+            Some("openai"),
+            DefinitionOverrides {
+                web_search: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(!no_search.has_native_web_search());
+    assert_eq!(no_search.web_search, Some(false));
+
+    let claude_def = cfg.preset(Some("claude")).unwrap().unwrap();
+    assert_eq!(
+        claude_def.extra_tools,
+        vec![serde_json::json!({ "type": "web_search_20250305", "name": "web_search" })]
+    );
+
+    // Conflicting credential + api_key_env under [web_search] is rejected cleanly.
+    std::fs::write(
+        &cfg_path,
+        "version = 1\n[web_search]\ncredential = \"ds\"\napi_key_env = \"DS_KEY\"\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        Config::load(ConfigSource::File(cfg_path)),
+        Err(ConfigError::ConflictingCredential)
+    ));
+}

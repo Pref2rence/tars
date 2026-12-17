@@ -20,6 +20,7 @@ pub(super) struct HostRuntimeConfig {
     pub credentials_path: Option<PathBuf>,
     pub user_rules_path: Option<PathBuf>,
     pub model_profiles: BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
 }
 
 /// Shared lifecycle owner. Dropping a view or waiter never closes a session.
@@ -32,6 +33,7 @@ pub(super) struct HostInner {
     pub store: Option<SessionStore>,
     pub options: HostOptions,
     pub runtime_config: RwLock<HostRuntimeConfig>,
+    pub live_web_search: Arc<RwLock<crate::assembly::LiveWebSearchRuntime>>,
     pub io: Arc<Semaphore>,
     pub tool_resources: Arc<tars_tools::ToolResources>,
     /// Process-wide external-tool check, when the entry point resolved one.
@@ -94,6 +96,14 @@ impl HostInner {
             .read()
             .expect("runtime config lock")
             .model_profiles
+            .clone()
+    }
+
+    pub(super) fn web_search(&self) -> Option<tars_kernel::definition::WebSearchConfig> {
+        self.runtime_config
+            .read()
+            .expect("runtime config lock")
+            .web_search
             .clone()
     }
 }
@@ -203,6 +213,59 @@ impl SessionHost {
             .coordinator = coordinator;
         self
     }
+    /// Attach validated `[web_search]` client configuration for sessions opened on this host.
+    #[must_use]
+    pub fn with_web_search_config(
+        mut self,
+        web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    ) -> Self {
+        if let Some(cfg) = &web_search {
+            cfg.validate()
+                .expect("web_search config must pass validation");
+        }
+        let inner = Arc::get_mut(&mut self.inner)
+            .expect("web_search config is configured before the host is cloned");
+        inner.options.web_search = web_search.clone();
+        inner
+            .runtime_config
+            .get_mut()
+            .expect("runtime config lock")
+            .web_search = web_search.clone();
+        inner
+            .live_web_search
+            .write()
+            .expect("live web_search lock")
+            .web_search = web_search;
+        self
+    }
+    /// Read the active host-level `[web_search]` backend configuration.
+    pub fn web_search_config(&self) -> Option<tars_kernel::definition::WebSearchConfig> {
+        self.inner.web_search()
+    }
+    /// Validate and update the host-level `[web_search]` backend configuration
+    /// in place so open sessions pick up changes immediately on their next turn.
+    pub fn update_web_search_config(
+        &self,
+        web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    ) -> Result<(), ApplicationError> {
+        if let Some(cfg) = &web_search {
+            cfg.validate()?;
+        }
+        {
+            let mut config = self
+                .inner
+                .runtime_config
+                .write()
+                .expect("runtime config lock");
+            config.web_search = web_search.clone();
+        }
+        self.inner
+            .live_web_search
+            .write()
+            .expect("live web_search lock")
+            .web_search = web_search;
+        Ok(())
+    }
     /// Update the runtime credentials path, user rules path, and child-agent
     /// model profiles in place without replacing the host's open session table.
     pub fn update_runtime_config(
@@ -211,14 +274,23 @@ impl SessionHost {
         user_rules_path: Option<PathBuf>,
         model_profiles: BTreeMap<String, tars_catalog::agents::ModelProfile>,
     ) {
-        let mut config = self
+        {
+            let mut config = self
+                .inner
+                .runtime_config
+                .write()
+                .expect("runtime config lock");
+            config.credentials_path = credentials_path.clone();
+            config.user_rules_path = user_rules_path;
+            config.model_profiles = model_profiles.clone();
+        }
+        let mut live = self
             .inner
-            .runtime_config
+            .live_web_search
             .write()
-            .expect("runtime config lock");
-        config.credentials_path = credentials_path;
-        config.user_rules_path = user_rules_path;
-        config.model_profiles = model_profiles;
+            .expect("live web_search lock");
+        live.credentials_path = credentials_path;
+        live.model_profiles = model_profiles;
     }
     /// Construct with validated count limits; no directory or credential is read yet.
     pub fn with_options(
@@ -239,7 +311,13 @@ impl SessionHost {
             credentials_path: options.credentials_path.clone(),
             user_rules_path: options.user_rules_path.clone(),
             model_profiles: options.model_profiles.clone(),
+            web_search: options.web_search.clone(),
         };
+        let live_web_search = Arc::new(RwLock::new(crate::assembly::LiveWebSearchRuntime {
+            web_search: runtime_config.web_search.clone(),
+            model_profiles: runtime_config.model_profiles.clone(),
+            credentials_path: runtime_config.credentials_path.clone(),
+        }));
         Ok(Self {
             inner: Arc::new(HostInner {
                 id: uuid::Uuid::now_v7(),
@@ -251,6 +329,7 @@ impl SessionHost {
                 shared_sandbox: None,
                 options,
                 runtime_config: RwLock::new(runtime_config),
+                live_web_search,
                 external_hosts: std::sync::atomic::AtomicUsize::new(1),
                 snapshot_clones: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 #[cfg(test)]

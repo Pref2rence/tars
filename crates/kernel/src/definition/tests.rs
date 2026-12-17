@@ -15,6 +15,8 @@ fn definition() -> SessionDefinition {
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: None,
@@ -967,7 +969,7 @@ fn workspace_and_builtin_tool_names_roundtrip_exhaustively() {
         assert_eq!(BuiltinTool::from_name(name), Some(tool));
         assert!(BuiltinTool::is_builtin_name(name));
     }
-    assert_eq!(builtin_names.len(), 13);
+    assert_eq!(builtin_names.len(), 14);
     assert!(!BuiltinTool::is_builtin_name("mcp_fx_echo"));
     assert!(!BuiltinTool::is_builtin_name(""));
 }
@@ -1277,6 +1279,8 @@ fn session_model_override_validate_overlay_and_normalization() {
         reasoning_effort: Some("medium".into()),
         temperature: Some(Temperature::new(0.7).unwrap()),
         extra_body: serde_json::Map::new(),
+        extra_tools: Default::default(),
+        web_search: None,
         context_window: Some(100_000),
         max_model_attempts: Some(3),
         render_options: serde_json::Map::new(),
@@ -1359,4 +1363,91 @@ fn legacy_max_tokens_json_deserializes_and_effort_helpers_validate() {
         validate_effort_for_model("medium", Some(&normalized)),
         Err(DefinitionError::UnsupportedReasoningEffort { .. })
     ));
+}
+
+#[test]
+fn extra_tools_and_web_search_roundtrip_validate_and_apply_protocol_defaults() {
+    use super::{
+        WebSearchConfig, apply_web_search_to_extra_tools, default_native_web_search_tool,
+        is_deepseek_official_endpoint, is_native_web_search_tool,
+        normalize_deepseek_search_endpoint,
+    };
+
+    let mut def = definition();
+    def.extra_tools = vec![serde_json::json!({ "type": "web_search" })];
+    def.web_search = Some(true);
+    def.validate().unwrap();
+    assert!(def.has_native_web_search());
+    assert_eq!(def.generation_options().extra_tools, def.extra_tools);
+
+    let encoded = serde_json::to_value(&def).unwrap();
+    let mut legacy = encoded.clone();
+    legacy.as_object_mut().unwrap().remove("extra_tools");
+    legacy.as_object_mut().unwrap().remove("web_search");
+    let reread: SessionDefinition = serde_json::from_value(legacy).unwrap();
+    assert!(reread.extra_tools.is_empty());
+    assert_eq!(reread.web_search, None);
+    assert!(!reread.has_native_web_search());
+
+    for bad in [
+        serde_json::json!("web_search"),
+        serde_json::json!({}),
+        serde_json::json!({ "type": "   " }),
+    ] {
+        let mut invalid = definition();
+        invalid.extra_tools = vec![bad];
+        assert_eq!(invalid.validate(), Err(DefinitionError::InvalidExtraTools));
+    }
+
+    assert!(is_native_web_search_tool(
+        &serde_json::json!({ "type": "web_search_20250305" })
+    ));
+    assert!(is_deepseek_official_endpoint(Some(
+        "https://api.deepseek.com/v1/chat/completions"
+    )));
+    assert!(!is_deepseek_official_endpoint(Some(
+        "https://proxy.example.com/v1"
+    )));
+    assert_eq!(
+        default_native_web_search_tool(Provider::OpenAiResponses, None),
+        Some(serde_json::json!({ "type": "web_search" }))
+    );
+    assert_eq!(
+        default_native_web_search_tool(Provider::Anthropic, None),
+        Some(serde_json::json!({ "type": "web_search_20250305", "name": "web_search" }))
+    );
+    assert_eq!(
+        default_native_web_search_tool(
+            Provider::OpenAiResponses,
+            Some("https://api.deepseek.com/v1/responses")
+        ),
+        None
+    );
+
+    let mut stripped = vec![
+        serde_json::json!({ "type": "web_search" }),
+        serde_json::json!({ "type": "code_execution" }),
+    ];
+    apply_web_search_to_extra_tools(Provider::OpenAiResponses, None, Some(false), &mut stripped);
+    assert_eq!(
+        stripped,
+        vec![serde_json::json!({ "type": "code_execution" })]
+    );
+
+    assert_eq!(
+        normalize_deepseek_search_endpoint("https://api.deepseek.com/v1/tools/"),
+        "https://api.deepseek.com/v1/tools/search"
+    );
+    assert_eq!(
+        normalize_deepseek_search_endpoint("https://api.deepseek.com/v1/tools/search"),
+        "https://api.deepseek.com/v1/tools/search"
+    );
+    let bad_ws = WebSearchConfig {
+        max_results: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        bad_ws.validate(),
+        Err(DefinitionError::InvalidWebSearchSettings)
+    );
 }

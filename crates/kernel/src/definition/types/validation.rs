@@ -32,6 +32,7 @@ pub(super) fn validate_model_fields(
     temperature: Option<Temperature>,
     context_window: Option<u64>,
     max_model_attempts: Option<u32>,
+    extra_tools: &[serde_json::Value],
     render_options: &serde_json::Map<String, serde_json::Value>,
     reject_model_control: bool,
 ) -> Result<(), DefinitionError> {
@@ -74,6 +75,7 @@ pub(super) fn validate_model_fields(
     if max_model_attempts == Some(0) {
         return Err(DefinitionError::InvalidModelAttempts);
     }
+    validate_extra_tools(extra_tools)?;
     protocol_render_options_for(provider, render_options)?;
     Ok(())
 }
@@ -366,6 +368,90 @@ pub enum DefinitionError {
     /// Profile name is blank or contains control characters.
     #[error("profile name must not be blank or contain control characters")]
     InvalidProfile,
+    /// An `extra_tools` entry is not a JSON object with a non-blank string `type` field.
+    #[error("extra_tools entries must be JSON objects with a non-blank string 'type' field")]
+    InvalidExtraTools,
+    /// Client `[web_search]` settings exceed supported bounds.
+    #[error("web_search settings exceed supported bounds")]
+    InvalidWebSearchSettings,
+}
+
+/// Validate provider-native `extra_tools` declarations.
+///
+/// Each entry must be a JSON object with a non-blank string `"type"` field.
+pub fn validate_extra_tools(extra_tools: &[serde_json::Value]) -> Result<(), DefinitionError> {
+    for entry in extra_tools {
+        let Some(obj) = entry.as_object() else {
+            return Err(DefinitionError::InvalidExtraTools);
+        };
+        let Some(kind) = obj.get("type").and_then(serde_json::Value::as_str) else {
+            return Err(DefinitionError::InvalidExtraTools);
+        };
+        if kind.trim().is_empty() || kind.chars().any(char::is_control) {
+            return Err(DefinitionError::InvalidExtraTools);
+        }
+    }
+    Ok(())
+}
+
+/// Return `true` when `endpoint` targets DeepSeek's official `https://api.deepseek.com` host.
+pub fn is_deepseek_official_endpoint(endpoint: Option<&str>) -> bool {
+    endpoint
+        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+        .is_some_and(|parsed| {
+            parsed.scheme().eq_ignore_ascii_case("https")
+                && parsed
+                    .host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("api.deepseek.com"))
+        })
+}
+
+/// Return `true` if a raw `extra_tools` JSON object declares a provider-native web search tool.
+pub fn is_native_web_search_tool(tool: &serde_json::Value) -> bool {
+    let Some(kind) = tool.get("type").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    kind.starts_with("web_search")
+        || matches!(kind, "deepseek_web_search" | "openrouter:web_search")
+}
+
+/// Return the default protocol-native web search tool declaration when the provider/endpoint
+/// natively supports mixing server search with client tools.
+pub fn default_native_web_search_tool(
+    provider: Provider,
+    endpoint: Option<&str>,
+) -> Option<serde_json::Value> {
+    if is_deepseek_official_endpoint(endpoint) {
+        return None;
+    }
+    match provider {
+        Provider::OpenAiResponses => Some(serde_json::json!({ "type": "web_search" })),
+        Provider::Anthropic => {
+            Some(serde_json::json!({ "type": "web_search_20250305", "name": "web_search" }))
+        }
+        Provider::OpenAiChat => None,
+    }
+}
+
+/// Apply an optional `web_search` boolean toggle onto `extra_tools` without inventing
+/// unsupported non-function tools for Chat or non-mixable DeepSeek endpoints.
+pub fn apply_web_search_to_extra_tools(
+    provider: Provider,
+    endpoint: Option<&str>,
+    web_search: Option<bool>,
+    extra_tools: &mut Vec<serde_json::Value>,
+) {
+    match web_search {
+        Some(false) => extra_tools.retain(|tool| !is_native_web_search_tool(tool)),
+        Some(true) => {
+            if !extra_tools.iter().any(is_native_web_search_tool)
+                && let Some(tool) = default_native_web_search_tool(provider, endpoint)
+            {
+                extra_tools.push(tool);
+            }
+        }
+        None => {}
+    }
 }
 
 fn format_unsupported_effort(effort: &str, allowed: &[String]) -> String {

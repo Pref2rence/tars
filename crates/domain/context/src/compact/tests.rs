@@ -72,6 +72,8 @@ fn definition(context_window: Option<u64>, max_output_tokens: Option<u32>) -> Se
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: None,
@@ -2836,4 +2838,72 @@ fn rf05_media_estimate_uses_1000_tokens_and_cancels_after_upstream_usage() {
     // After reset (e.g. reopen / compaction), fallback estimate retains 1,000 tokens per image.
     tracker.reset();
     assert!(tracker.estimate(context_bytes(&media_ctx)) >= 2 * ESTIMATED_MEDIA_TOKENS);
+}
+
+#[tokio::test]
+async fn compaction_brief_clears_extra_tools_from_summary_request() {
+    let mut generation = causa::kernel::GenerationOptions::default();
+    generation.extra_tools = vec![serde_json::json!({ "type": "web_search" })];
+    generation
+        .extra_body
+        .insert("thinking".into(), serde_json::json!({ "type": "enabled" }));
+
+    let seen = Arc::new(std::sync::Mutex::new(
+        Vec::<causa::kernel::GenerationOptions>::new(),
+    ));
+    #[derive(Clone)]
+    struct CapturingSummaryGateway {
+        seen: Arc<std::sync::Mutex<Vec<causa::kernel::GenerationOptions>>>,
+    }
+    #[async_trait::async_trait]
+    impl ModelGateway for CapturingSummaryGateway {
+        async fn invoke(
+            &self,
+            request: &ModelRequest,
+            _control: &CallControl,
+        ) -> Result<ModelOutput, ModelInvokeError> {
+            self.seen.lock().unwrap().push(request.generation.clone());
+            Ok(ModelOutput::new(
+                ModelResponse {
+                    items: vec![causa::kernel::ModelItem::text("summary")],
+                },
+                ModelStopReason::EndTurn,
+            ))
+        }
+    }
+
+    let gateway = Arc::new(CapturingSummaryGateway { seen: seen.clone() });
+    let mut cfg = definition(Some(10_000), Some(4_096));
+    cfg.extra_tools = generation.extra_tools.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = new_test_compaction_runtime(
+        &cfg,
+        "conv-clear-extra-tools",
+        Some(dir.path()),
+        Vec::new(),
+        Some(true),
+        Some(70),
+        gateway,
+        Arc::new(UsageTracker::default()),
+    )
+    .unwrap();
+    let context = Context::from_blocks(vec![
+        big_block(100),
+        ContextBlock::text(BlockId::new(uuid::Uuid::now_v7()), Role::Assistant, "reply"),
+    ])
+    .unwrap();
+    let control = CallControl::new(CancellationToken::new(), None);
+    let _ = runtime
+        .plan(
+            &context,
+            &causa::kernel::ModelRef::new("fixture"),
+            &generation,
+            HistoryTrigger::Manual,
+            &control,
+        )
+        .await;
+    let captured = seen.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert!(captured[0].extra_tools.is_empty());
+    assert!(!captured[0].extra_body.contains_key("thinking"));
 }

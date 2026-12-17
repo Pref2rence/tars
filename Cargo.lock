@@ -164,9 +164,9 @@ dependencies = [
 
 [[package]]
 name = "causa"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cd35b38e559c5c78e8d4cd3f59d6ad7a6311040ec432ed4b153c2545bf9badc"
+checksum = "afb24413d32356ccb017fc161acc780bc6e3f8cdd0d07126cfd5a38acbab7253"
 dependencies = [
  "causa-extension",
  "causa-kernel",
@@ -177,9 +177,9 @@ dependencies = [
 
 [[package]]
 name = "causa-extension"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e228a38be2ffb4f2a4c9fa38276021ab69c8e336bdb1a274f1374ddbb0a8ee1c"
+checksum = "4f328962916776e1af4e12a80d5344ec2511ae334d5f129f14803ba535eacbf9"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -193,9 +193,9 @@ dependencies = [
 
 [[package]]
 name = "causa-kernel"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25080d566700f60e62f5ee6f15c88555c2ee0dea2ea0e378989696430bc2dc95"
+checksum = "b9af7fc4da18b40fa65458e795c37df20e48f614da954350bd9409ea48cb24c8"
 dependencies = [
  "async-trait",
  "futures-core",
@@ -208,9 +208,9 @@ dependencies = [
 
 [[package]]
 name = "causa-protocol"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d3c32d86d79ba3f4fc1714aaf2e41e925f60bc6ebcf687776bce6c368833e2f"
+checksum = "470754f84df0361f025312ef01ad8b083aa656d5aa60ed3e187fdef63975d5c8"
 dependencies = [
  "causa-kernel",
  "serde",
@@ -219,9 +219,9 @@ dependencies = [
 
 [[package]]
 name = "causa-provider"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e34a329829d85624079094c8b2118e645d30ff1bf763fafb27965aa031b73a5"
+checksum = "69acf19af1939b1156141ed9e1c987aa8d7f0d441e944584d356cab20c8c117b"
 dependencies = [
  "async-trait",
  "causa-kernel",
@@ -236,9 +236,9 @@ dependencies = [
 
 [[package]]
 name = "causa-runtime"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b01c069c1bafb18e5bf38aa8a0251c5137f600850a3155782293db002eccf97"
+checksum = "7fe9311c35c572a48f6cef4f52fabcaf1338f16a67caec7df6efce9bbf60ed6c"
 dependencies = [
  "async-trait",
  "causa-kernel",

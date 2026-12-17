@@ -21,6 +21,7 @@ pub(super) struct StreamEmitter {
     pub(super) stdout_failed: bool,
     reported_rule_calls: HashSet<(InvocationId, BlockId)>,
     reported_tool_phases: HashSet<(InvocationId, BlockId, &'static str, Option<&'static str>)>,
+    reported_server_tool_statuses: HashSet<(InvocationId, usize, &'static str, Option<String>)>,
 }
 
 impl StreamEmitter {
@@ -39,6 +40,7 @@ impl StreamEmitter {
             stdout_failed: false,
             reported_rule_calls: HashSet::new(),
             reported_tool_phases: HashSet::new(),
+            reported_server_tool_statuses: HashSet::new(),
         }
     }
 
@@ -177,6 +179,38 @@ impl StreamEmitter {
                 ProgressUpdate::Compaction(progress) => {
                     report_compaction_progress(progress, err, true);
                 }
+                ProgressUpdate::ServerToolDelta {
+                    call_index,
+                    tool_name,
+                    status,
+                    detail,
+                    ..
+                } => {
+                    if self.reported_server_tool_statuses.insert((
+                        event.invocation_id.clone(),
+                        *call_index,
+                        status,
+                        detail.clone(),
+                    )) {
+                        match detail.as_deref().filter(|s| !s.is_empty()) {
+                            Some(detail_text) => {
+                                let _ = writeln!(
+                                    err,
+                                    "TARS: server tool {}: {status} ({})",
+                                    escape_untrusted_text(tool_name),
+                                    escape_untrusted_text(detail_text),
+                                );
+                            }
+                            None => {
+                                let _ = writeln!(
+                                    err,
+                                    "TARS: server tool {}: {status}",
+                                    escape_untrusted_text(tool_name),
+                                );
+                            }
+                        }
+                    }
+                }
                 ProgressUpdate::Reasoning { .. }
                 | ProgressUpdate::ToolCallDelta { .. }
                 | ProgressUpdate::RoundCompleted(_) => {}
@@ -257,25 +291,49 @@ impl StreamEmitter {
                         }),
                     );
                 }
-                ProgressUpdate::ModelOutputReady => {}
-                ProgressUpdate::RoundCompleted(round) => {
+                ProgressUpdate::ServerToolDelta {
+                    call_index,
+                    provider_call_id,
+                    tool_name,
+                    status,
+                    detail,
+                    truncated,
+                } => {
                     self.write_ndjson(
                         out,
                         serde_json::json!({
-                            "type": "round_usage",
-                            "conversation_id": event.work.conversation_id.as_str(),
-                            "work_id": event.work.turn_id.0,
-                            "invocation_id": {
-                                "turn_id": event.invocation_id.turn_id.0,
-                                "round_id": event.invocation_id.round_id.0,
-                            },
-                            "stop_reason": round.stop_reason,
-                            "raw_stop_reason": round.raw_stop_reason,
-                            "usage": round.usage.as_ref().map(|u| {
-                                crate::cli::usage_json::figures_value(&u.figures())
-                            }),
+                            "type": "server_tool_delta",
+                            "call_index": call_index,
+                            "provider_call_id": provider_call_id,
+                            "tool_name": tool_name,
+                            "status": status,
+                            "detail": detail,
+                            "truncated": truncated,
                         }),
                     );
+                }
+                ProgressUpdate::ModelOutputReady => {}
+                ProgressUpdate::RoundCompleted(round) => {
+                    let mut payload = serde_json::json!({
+                        "type": "round_usage",
+                        "conversation_id": event.work.conversation_id.as_str(),
+                        "work_id": event.work.turn_id.0,
+                        "invocation_id": {
+                            "turn_id": event.invocation_id.turn_id.0,
+                            "round_id": event.invocation_id.round_id.0,
+                        },
+                        "stop_reason": round.stop_reason,
+                        "raw_stop_reason": round.raw_stop_reason,
+                        "usage": round.usage.as_ref().map(|u| {
+                            crate::cli::usage_json::figures_value(&u.figures())
+                        }),
+                    });
+                    if !round.citations.is_empty()
+                        && let Some(obj) = payload.as_object_mut()
+                    {
+                        obj.insert("citations".to_owned(), serde_json::json!(&round.citations));
+                    }
+                    self.write_ndjson(out, payload);
                 }
                 ProgressUpdate::Tool(call) => {
                     report_tool_rule_provenance(call, &mut self.reported_rule_calls, err);

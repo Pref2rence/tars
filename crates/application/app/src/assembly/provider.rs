@@ -64,6 +64,11 @@ pub(crate) fn assemble(
         background_shells,
         background_tasks,
         ask_user_enabled,
+        web_search_config,
+        model_profiles,
+        live_web_search,
+        #[cfg(test)]
+        web_search_backend,
         model_override,
         #[cfg(test)]
         gateway_override,
@@ -198,7 +203,7 @@ pub(crate) fn assemble(
         .is_none()
         .then(|| Arc::new(ProtectedInputs::default()));
     let runtime_model_slot = Arc::new(RuntimeModelSlot::new(
-        credentials_path,
+        credentials_path.clone(),
         usage_hub.clone(),
         usage.clone(),
         media_vault,
@@ -344,6 +349,12 @@ pub(crate) fn assemble(
     let reasoning_effort_slot =
         reasoning_effort_override.unwrap_or_else(|| Arc::new(std::sync::RwLock::new(None)));
     let reasoning_effort_for_work = reasoning_effort_slot.clone();
+    let credentials_path_for_web_search = credentials_path;
+    let web_search_config_for_work = web_search_config;
+    let model_profiles_for_web_search = model_profiles;
+    let live_web_search_for_work = live_web_search;
+    #[cfg(test)]
+    let web_search_backend_for_work = web_search_backend;
     let model_slot_for_work = runtime_model_slot.clone();
     let reminder_runtime = Arc::new(
         tars_context::reminder::ReminderRuntime::from_session_handles(
@@ -390,6 +401,12 @@ pub(crate) fn assemble(
             let approval_origin_for_work = approval_origin_for_work.clone();
             let extra_tools_for_work = extra_tools_for_work.clone();
             let subdir_instructions_for_work = subdir_instructions_processor.clone();
+            let credentials_path_for_work = credentials_path_for_web_search.clone();
+            let web_search_config_for_work = web_search_config_for_work.clone();
+            let model_profiles_for_work = model_profiles_for_web_search.clone();
+            let live_web_search_for_work = live_web_search_for_work.clone();
+            #[cfg(test)]
+            let web_search_backend_for_work = web_search_backend_for_work.clone();
             let mut options = effective_def
                 .run_options()
                 .with_processor_data(causa::kernel::ProcessorData::new(view.clone()));
@@ -486,6 +503,32 @@ pub(crate) fn assemble(
                     permissions_for_work.approvals(),
                     reporter.clone(),
                 )));
+            }
+            let (live_ws_cfg, live_profiles, live_creds_path) = match &live_web_search_for_work {
+                Some(slot) => {
+                    let guard = slot.read().expect("live web_search lock");
+                    (
+                        guard.web_search.clone(),
+                        guard.model_profiles.clone(),
+                        guard.credentials_path.clone(),
+                    )
+                }
+                None => (
+                    web_search_config_for_work,
+                    model_profiles_for_work,
+                    credentials_path_for_work,
+                ),
+            };
+            if let Some(web_search_tool) = super::web_search::bind_web_search_tool(
+                &effective_def,
+                live_ws_cfg.as_ref(),
+                &live_profiles,
+                live_creds_path.as_deref(),
+                &reporter,
+                #[cfg(test)]
+                web_search_backend_for_work.as_ref(),
+            ) {
+                tools.push(web_search_tool);
             }
             let mut before: Vec<Arc<dyn ToolBatchProcessor>> = Vec::new();
             let orchestrator = tars_governance::ToolPolicyProcessor::new(

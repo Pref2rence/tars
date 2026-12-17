@@ -47,6 +47,10 @@ pub struct EffectiveModelConfig {
     pub temperature: Option<Temperature>,
     /// Effective extra top-level JSON request fields.
     pub extra_body: serde_json::Map<String, serde_json::Value>,
+    /// Effective provider-native extra tools.
+    pub extra_tools: Vec<serde_json::Value>,
+    /// Effective explicit web-search toggle.
+    pub web_search: Option<bool>,
     /// Effective model context window in tokens.
     pub context_window: Option<u64>,
     /// Effective attempt count on transient failure.
@@ -184,6 +188,13 @@ pub fn resolve_model_override(
             let final_max_output_tokens =
                 max_output_tokens.or_else(|| profile.effective_max_output_tokens(&final_model));
             let final_context_window = profile.effective_context_window(&final_model);
+            let mut extra_tools = profile.extra_tools.clone();
+            tars_kernel::definition::apply_web_search_to_extra_tools(
+                profile.provider,
+                profile.endpoint.as_deref(),
+                profile.web_search,
+                &mut extra_tools,
+            );
             let child_override = ChildModelOverride {
                 provider: Some(profile.provider),
                 model: Some(final_model),
@@ -194,6 +205,8 @@ pub fn resolve_model_override(
                 enabled_reasoning_efforts: Some(enabled_efforts),
                 temperature: Some(final_temp),
                 extra_body: Some(profile.extra_body.clone()),
+                extra_tools: Some(extra_tools),
+                web_search: Some(profile.web_search),
                 context_window: Some(final_context_window),
                 max_model_attempts: Some(profile.max_model_attempts),
                 render_options: Some(profile.render_options.clone()),
@@ -225,6 +238,8 @@ pub fn resolve_model_override(
                 enabled_reasoning_efforts: None,
                 temperature: temperature.map(Some),
                 extra_body: None,
+                extra_tools: None,
+                web_search: None,
                 context_window: None,
                 max_model_attempts: None,
                 render_options: None,

@@ -448,6 +448,27 @@ impl Entry {
                     self.has_unread_output = true;
                 }
             }
+            ProgressUpdate::ServerToolDelta {
+                call_index,
+                tool_name,
+                status,
+                detail,
+                truncated,
+                ..
+            } => {
+                self.live_episode.started_at.get_or_insert(now);
+                self.preview.finish_reasoning(now);
+                self.preview.append_server_tool_delta(
+                    *call_index,
+                    tool_name,
+                    status,
+                    detail.as_deref(),
+                    *truncated,
+                );
+                if self.scroll.is_some() {
+                    self.has_unread_output = true;
+                }
+            }
             ProgressUpdate::ModelOutputReady => {
                 if let Some((body, elapsed)) = self.preview.take_unrecorded_reasoning_duration(now)
                 {

@@ -17,6 +17,8 @@ fn full_parent_definition(root: &Path) -> SessionDefinition {
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         context_window: Some(64_000),
         auto_compact: true,
         compact_threshold: 70,

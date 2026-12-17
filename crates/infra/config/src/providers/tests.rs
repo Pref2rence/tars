@@ -782,3 +782,71 @@ credential = "other"
     .unwrap_err();
     assert!(matches!(err, ConfigError::AnthropicRequiresMaxOutputTokens));
 }
+
+#[test]
+fn upsert_web_search_in_config_creates_updates_and_preserves_comments_and_profiles() {
+    use super::upsert_web_search_in_config;
+    use tars_kernel::definition::{CredentialRef, WebSearchConfig, WebSearchProviderKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fresh_path = dir.path().join("fresh.toml");
+    let cfg = upsert_web_search_in_config(
+        &fresh_path,
+        &WebSearchConfig {
+            enabled: Some(true),
+            provider: WebSearchProviderKind::Deepseek,
+            endpoint: Some("https://api.deepseek.com/v1/tools".into()),
+            credential: Some(CredentialRef::Store("deepseek".into())),
+            max_results: Some(15),
+            timeout_secs: Some(45),
+            summary_max_chars: Some(1000),
+        },
+    )
+    .unwrap();
+    let loaded = cfg.web_search().unwrap();
+    assert_eq!(loaded.enabled, Some(true));
+    assert_eq!(
+        loaded.effective_deepseek_endpoint(),
+        "https://api.deepseek.com/v1/tools/search"
+    );
+    assert_eq!(
+        loaded.credential,
+        Some(CredentialRef::Store("deepseek".into()))
+    );
+    assert_eq!(loaded.max_results, Some(15));
+    assert_eq!(loaded.timeout_secs, Some(45));
+    assert_eq!(loaded.summary_max_chars, Some(1000));
+
+    let existing_path = dir.path().join("existing.toml");
+    std::fs::write(
+        &existing_path,
+        "# header comment\nversion = 1\ndefault_profile = \"work\"\n\n[web_search]\n# keep web comment\nenabled = false\nbase_url = \"https://old.example/v1/tools\"\napi_key_env = \"OLD_KEY\"\n\n[profiles.work]\nprovider = \"openai-responses\"\nmodel = \"gpt-5.4\"\ncredential = \"work\"\n",
+    )
+    .unwrap();
+    let updated = upsert_web_search_in_config(
+        &existing_path,
+        &WebSearchConfig {
+            enabled: None,
+            provider: WebSearchProviderKind::Deepseek,
+            endpoint: None,
+            credential: Some(CredentialRef::Store("web_search".into())),
+            max_results: None,
+            timeout_secs: None,
+            summary_max_chars: None,
+        },
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&existing_path).unwrap();
+    assert!(text.contains("# header comment"), "{text}");
+    assert!(text.contains("# keep web comment"), "{text}");
+    assert!(text.contains("[profiles.work]"), "{text}");
+    assert!(!text.contains("base_url"), "{text}");
+    assert!(!text.contains("OLD_KEY"), "{text}");
+    assert_eq!(
+        updated.web_search().unwrap().credential,
+        Some(CredentialRef::Store("web_search".into()))
+    );
+    assert_eq!(updated.web_search().unwrap().enabled, None);
+    assert_eq!(updated.web_search().unwrap().endpoint, None);
+    assert_eq!(updated.model_profiles()["work"].model, "gpt-5.4");
+}

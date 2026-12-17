@@ -54,6 +54,7 @@ fn app_with_config(dir: &std::path::Path, workspace: Option<PathBuf>) -> App {
         credentials_path: Some(creds_path),
         workspace,
         code_execution_enabled: None,
+        web_search_enabled: None,
         no_config: false,
         check_folder_trust: false,
         startup_action: StartupAction::Default,

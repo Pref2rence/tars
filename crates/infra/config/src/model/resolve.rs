@@ -13,8 +13,8 @@ use std::{
 use tars_kernel::definition::{
     CodeExecutionSettings, CoordinatorSettings, CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS,
     DefinitionError, DynamicCustomSlot, McpServerConfig, PreludeDefinition, SessionDefinition,
-    StaticCustomSlot, Temperature, WorkspaceTool, is_all_standard_efforts,
-    normalize_reasoning_efforts, validate_effort_for_model,
+    StaticCustomSlot, Temperature, WorkspaceTool, apply_web_search_to_extra_tools,
+    is_all_standard_efforts, normalize_reasoning_efforts, validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -162,12 +162,19 @@ pub(crate) fn resolve(
             .or(per_model_default_effort)
             .or_else(|| profile.and_then(|p| p.reasoning_effort.clone()))
     };
+    let endpoint = options
+        .endpoint
+        .or_else(|| profile.and_then(|p| p.endpoint.clone()));
+    let web_search = options.web_search.or(profile.and_then(|p| p.web_search));
+    let mut extra_tools = options
+        .extra_tools
+        .or_else(|| profile.and_then(|p| p.extra_tools.clone()))
+        .unwrap_or_default();
+    apply_web_search_to_extra_tools(provider, endpoint.as_deref(), web_search, &mut extra_tools);
     let definition = SessionDefinition {
         provider,
         model,
-        endpoint: options
-            .endpoint
-            .or_else(|| profile.and_then(|p| p.endpoint.clone())),
+        endpoint,
         credential: if let Some(store_name) = options.credential {
             CredentialRef::Store(store_name)
         } else if let Some(env_var) = options.api_key_env {
@@ -217,6 +224,8 @@ pub(crate) fn resolve(
             .extra_body
             .or_else(|| profile.and_then(|p| p.extra_body.clone()))
             .unwrap_or_default(),
+        extra_tools,
+        web_search,
         // No default: retry cost is the user's choice, so unset means one call.
         max_model_attempts: options
             .max_model_attempts

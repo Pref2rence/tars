@@ -45,8 +45,9 @@ Output format options:
 Transient model & tool options (cannot be used with -c / --resume):
   --provider, --model, --profile, --credential, --api-key-env, --endpoint,
   --timeout-secs, --max-output-tokens (--max-tokens), --extra-body,
-  --render-options, --max-model-attempts, --context-window, --auto-compact,
-  --prompt-cache, --code-execution, --no-code-execution, --workspace, --tools,
+  --extra-tools, --web-search, --no-web-search, --render-options,
+  --max-model-attempts, --context-window, --auto-compact, --prompt-cache,
+  --code-execution, --no-code-execution, --workspace, --tools,
   --command-network, --mcp, --system, --system-file, --dynamic-context,
   --dynamic-context-file, --skill-dir, --no-skills, --no-agents, --load, --save
 
@@ -212,6 +213,7 @@ pub(super) fn run(command: PrintCommand) -> ExitCode {
                 definition: opts.definition,
                 external_tools: opts.external_tools,
                 model_profiles: opts.model_profiles,
+                web_search: opts.web_search,
                 coordinator: opts.coordinator,
                 user_rules_path: opts.user_rules_path,
                 credentials_path: opts.credentials_path,
@@ -284,6 +286,7 @@ fn run_resume(opts: ResumePrintOptions) -> ExitCode {
             conversation_id.as_str().to_owned(),
             opts.external_tools,
             opts.model_profiles,
+            opts.web_search,
             opts.coordinator,
             opts.user_rules_path,
             opts.credentials_path,

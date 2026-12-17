@@ -98,6 +98,10 @@ pub struct DefinitionOverrides {
     pub temperature: Option<f32>,
     /// Explicit extra request fields; replaces the preset's as a whole.
     pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Explicit provider-native extra tools; replaces the preset's as a whole.
+    pub extra_tools: Option<Vec<serde_json::Value>>,
+    /// Explicit web-search toggle (`Some(true)` / `Some(false)`).
+    pub web_search: Option<bool>,
     /// Explicit total model calls per invocation on transient failure.
     pub max_model_attempts: Option<u32>,
     /// Explicit protocol render options; replaces the preset's as a whole.
@@ -160,6 +164,8 @@ pub(crate) struct Profile {
     reasoning_effort: Option<String>,
     temperature: Option<f32>,
     extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    extra_tools: Option<Vec<serde_json::Value>>,
+    web_search: Option<bool>,
     max_model_attempts: Option<u32>,
     render_options: Option<serde_json::Map<String, serde_json::Value>>,
     pub(crate) workspace_root: Option<PathBuf>,
@@ -283,6 +289,8 @@ impl Profile {
             reasoning_effort: self.reasoning_effort.clone(),
             temperature: self.temperature.and_then(|t| Temperature::new(t).ok()),
             extra_body: self.extra_body.clone().unwrap_or_default(),
+            extra_tools: self.extra_tools.clone().unwrap_or_default(),
+            web_search: self.web_search,
             context_window: self.context_window,
             max_model_attempts: self.max_model_attempts,
             render_options: self.render_options.clone().unwrap_or_default(),

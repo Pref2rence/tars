@@ -47,7 +47,8 @@ tars -p -- --prompt-starting-with-dash
 Key behaviors:
 - When `stdin` is non-TTY and neither `--input` nor `--stdin` is passed, `tars -p` reads `stdin` to EOF, appends it to any positional prompt, and disables interactive stdio approvals and `ask_user` so pipelines never block waiting on `stdin`.
 - `-c`/`--continue` and `--resume <id|prefix|latest>` reuse the persistent `session run` lifecycle and reject create-only flags (`--model`, `--workspace`, etc.) with exit `2`.
-- `tars -p`, `tars run`, and `tars session run` share `--output-format text|json|stream-json`, `--json`, `--stream`, and `--stream-json`.
+- `tars -p`, `tars run`, and `tars session run` share `--output-format text|json|stream-json`, `--json`, `--stream`, and `--stream-json` (emitting `server_tool_delta` and `citations` when returned by native server tools).
+- Transient/session creation supports `--web-search` / `--no-web-search` and `--extra-tools <json-array>` for provider-native tools (`web_search`, `web_search_20250305`).
 
 ## Transient and persistent sessions
 

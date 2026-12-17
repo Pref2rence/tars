@@ -36,6 +36,8 @@ fn definition(provider: Provider, endpoint: &str, root: &std::path::Path) -> Ses
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: Some(root.canonicalize().unwrap()),

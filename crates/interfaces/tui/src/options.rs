@@ -22,6 +22,7 @@ pub(crate) struct Options {
     pub credentials_path: Option<PathBuf>,
     pub workspace: Option<PathBuf>,
     pub code_execution_enabled: Option<bool>,
+    pub web_search_enabled: Option<bool>,
     pub no_config: bool,
     pub check_folder_trust: bool,
     pub startup_action: StartupAction,
@@ -37,6 +38,8 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
     let mut no_config = false;
     let mut code_execution = false;
     let mut no_code_execution = false;
+    let mut web_search = false;
+    let mut no_web_search = false;
     let mut continue_flag: Option<&'static str> = None;
     let mut resume_flag: Option<(&'static str, StartupAction)> = None;
     while let Some(arg) = args.next() {
@@ -47,7 +50,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
                      Usage: tars [--config FILE | --no-config] [--profile NAME]\n            \
                      [--store DIR] [--recovery-dir DIR] [--workspace DIR]\n            \
                      [-c | --continue | -r | --resume [SELECTOR]]\n            \
-                     [--code-execution | --no-code-execution]\n\n\
+                     [--code-execution | --no-code-execution] [--web-search | --no-web-search]\n\n\
                      When configuration is enabled, store defaults to ~/.tars/data (or $TARS_HOME/data)\n\
                      unless overridden via --store or TOML. With --no-config, --store DIR is required.\n\n\
                      Slash commands:\n  \
@@ -81,6 +84,10 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
             "--no-code-execution" if !no_code_execution => no_code_execution = true,
             "--code-execution" => return Err("--code-execution specified twice".into()),
             "--no-code-execution" => return Err("--no-code-execution specified twice".into()),
+            "--web-search" if !web_search => web_search = true,
+            "--no-web-search" if !no_web_search => no_web_search = true,
+            "--web-search" => return Err("--web-search specified twice".into()),
+            "--no-web-search" => return Err("--no-web-search specified twice".into()),
             "-c" | "--continue" => {
                 let flag = if arg == "-c" { "-c" } else { "--continue" };
                 if let Some(prev) = continue_flag {
@@ -157,6 +164,14 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
         (false, true) => Some(false),
         (false, false) => None,
     };
+    let web_search_enabled = match (web_search, no_web_search) {
+        (true, true) => {
+            return Err("--web-search and --no-web-search are mutually exclusive".into());
+        }
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    };
     let source = match (config_path, no_config) {
         (Some(_), true) => return Err("--config and --no-config are mutually exclusive".into()),
         (Some(path), false) => ConfigSource::File(path),
@@ -168,14 +183,15 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
         config
             .preset(profile.as_deref())
             .map_err(|e| e.to_string())?,
-        code_execution_enabled,
+        code_execution_enabled.is_some() || web_search_enabled.is_some(),
     ) {
-        (Some(_), Some(_)) => Some(
+        (Some(_), true) => Some(
             config
                 .definition(
                     profile.as_deref(),
                     tars_config::DefinitionOverrides {
                         code_execution_enabled,
+                        web_search: web_search_enabled,
                         ..Default::default()
                     },
                 )
@@ -208,6 +224,7 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Option<Options
         credentials_path,
         workspace,
         code_execution_enabled,
+        web_search_enabled,
         no_config,
         check_folder_trust: true,
         startup_action,

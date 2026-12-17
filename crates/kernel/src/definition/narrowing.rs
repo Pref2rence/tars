@@ -32,6 +32,10 @@ pub struct ChildModelOverride {
     pub temperature: Option<Option<Temperature>>,
     /// Override extra top-level JSON request fields.
     pub extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Override provider-native extra tools.
+    pub extra_tools: Option<Vec<serde_json::Value>>,
+    /// Override explicit web-search toggle (`Some(None)` clears parent toggle; `None` inherits parent).
+    pub web_search: Option<Option<bool>>,
     /// Override context window (`Some(None)` clears parent setting; `None` inherits parent).
     pub context_window: Option<Option<u64>>,
     /// Override retry attempt count (`Some(None)` clears parent setting; `None` inherits parent).
@@ -230,6 +234,12 @@ pub fn narrow_child_definition(
         }
         if let Some(extra_body) = &model_override.extra_body {
             child.extra_body = extra_body.clone();
+        }
+        if let Some(extra_tools) = &model_override.extra_tools {
+            child.extra_tools = extra_tools.clone();
+        }
+        if let Some(web_search) = model_override.web_search {
+            child.web_search = web_search;
         }
         if let Some(context_window) = model_override.context_window {
             child.context_window = context_window;

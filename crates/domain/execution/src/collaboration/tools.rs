@@ -537,6 +537,7 @@ fn build_narrowing_request(
     if let Some(preset_tools) = &preset.tools {
         let mut ws_tools = Vec::new();
         let mut wants_run_code = false;
+        let mut wants_web_search = false;
         for &tool in preset_tools {
             match tool {
                 BuiltinTool::Workspace(ws) => ws_tools.push(ws),
@@ -576,9 +577,31 @@ fn build_narrowing_request(
                         );
                     }
                 }
+                BuiltinTool::WebSearch => {
+                    if caller_def.web_search == Some(false) {
+                        return Err(
+                            "preset requests web_search, which is disabled on the caller".into(),
+                        );
+                    }
+                    wants_web_search = true;
+                }
             }
         }
         let code_execution = if wants_run_code { None } else { Some(None) };
+        let mut model_override = model_override;
+        if !wants_web_search
+            && (caller_def.web_search != Some(false) || caller_def.has_native_web_search())
+        {
+            let ov = model_override.get_or_insert_with(Default::default);
+            if caller_def.web_search != Some(false) {
+                ov.web_search = Some(Some(false));
+            }
+            if caller_def.has_native_web_search() {
+                ov.extra_tools
+                    .get_or_insert_with(|| caller_def.extra_tools.clone())
+                    .retain(|tool| !tars_kernel::definition::is_native_web_search_tool(tool));
+            }
+        }
         return Ok(ChildNarrowingRequest {
             model_override,
             workspace_root: None,

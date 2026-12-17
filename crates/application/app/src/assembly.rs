@@ -12,6 +12,7 @@ mod resources;
 mod retry;
 mod run_options;
 mod sandbox_warmup;
+mod web_search;
 mod workspace_binding;
 
 pub(crate) use active_tasks::ActiveTasksAdapter;
@@ -23,7 +24,7 @@ pub use gateway::{AssemblyError, CredentialUnavailableReason};
 pub(crate) use media_resolver::MediaVaultResolver;
 pub(crate) use model_slot::RuntimeModelSlot;
 pub(crate) use provider::{AssembledSession, assemble};
-pub(crate) use resources::SessionResources;
+pub(crate) use resources::{LiveWebSearchRuntime, SessionResources};
 pub(crate) use retry::StreamRetryHook;
 pub(crate) use run_options::SessionDefinitionRuntimeExt;
 

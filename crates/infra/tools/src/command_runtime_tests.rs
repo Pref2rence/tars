@@ -294,6 +294,8 @@ fn command_definition_exposes_the_sandbox_and_timeout() {
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: Some(std::env::current_dir().unwrap()),

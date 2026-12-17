@@ -69,6 +69,8 @@ fn definition(context_window: Option<u64>, max_output_tokens: Option<u32>) -> Se
         enabled_reasoning_efforts: None,
         temperature: None,
         extra_body: Default::default(),
+        extra_tools: Default::default(),
+        web_search: None,
         max_model_attempts: None,
         render_options: Default::default(),
         workspace_root: None,

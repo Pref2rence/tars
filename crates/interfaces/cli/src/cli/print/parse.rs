@@ -72,6 +72,7 @@ fn takes_value(flag: &str) -> bool {
             | "--reasoning-effort"
             | "--effort"
             | "--extra-body"
+            | "--extra-tools"
             | "--render-options"
             | "--max-model-attempts"
             | "--context-window"
@@ -99,6 +100,7 @@ pub(in crate::cli) struct TransientPrintOptions {
     pub definition: SessionDefinition,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -116,6 +118,7 @@ pub(in crate::cli) struct ResumePrintOptions {
     pub selector: String,
     pub external_tools: ExternalTools,
     pub model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
+    pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
     pub coordinator: tars_kernel::definition::CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -151,6 +154,8 @@ impl PrintCommand {
         let mut no_agents = false;
         let mut code_execution = false;
         let mut no_code_execution = false;
+        let mut web_search = false;
+        let mut no_web_search = false;
         let mut stdin = false;
         let mut no_config = false;
         let mut trust_workspace_rules = false;
@@ -287,6 +292,20 @@ impl PrintCommand {
                     no_code_execution = true;
                     transient_only_flags.push("--no-code-execution");
                 }
+                "--web-search" => {
+                    if web_search {
+                        return Err(CliError::argument("duplicate option: --web-search"));
+                    }
+                    web_search = true;
+                    transient_only_flags.push("--web-search");
+                }
+                "--no-web-search" => {
+                    if no_web_search {
+                        return Err(CliError::argument("duplicate option: --no-web-search"));
+                    }
+                    no_web_search = true;
+                    transient_only_flags.push("--no-web-search");
+                }
                 "--skill-dir" => {
                     let value = iter
                         .next()
@@ -339,6 +358,7 @@ impl PrintCommand {
                 | "--max-output-tokens"
                 | "--max-tokens"
                 | "--extra-body"
+                | "--extra-tools"
                 | "--render-options"
                 | "--max-model-attempts"
                 | "--context-window"
@@ -440,6 +460,7 @@ impl PrintCommand {
                 selector,
                 external_tools,
                 model_profiles: resolved.model_profiles,
+                web_search: resolved.web_search,
                 coordinator: resolved.coordinator,
                 user_rules_path: resolved.user_rules_path,
                 credentials_path: resolved.credentials_path,
@@ -459,6 +480,7 @@ impl PrintCommand {
 
         let code_execution_enabled =
             configuration::resolve_code_execution(code_execution, no_code_execution)?;
+        let web_search_enabled = configuration::resolve_web_search(web_search, no_web_search)?;
         let definition = resolved.build_definition(
             &values,
             PreludeCliOptions {
@@ -467,6 +489,7 @@ impl PrintCommand {
                 no_agents,
             },
             code_execution_enabled,
+            web_search_enabled,
             false,
         )?;
 
@@ -474,6 +497,7 @@ impl PrintCommand {
             definition,
             external_tools,
             model_profiles: resolved.model_profiles,
+            web_search: resolved.web_search,
             coordinator: resolved.coordinator,
             user_rules_path: resolved.user_rules_path,
             credentials_path: resolved.credentials_path,

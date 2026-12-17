@@ -1,6 +1,6 @@
 use super::types::{ProgressUpdate, RoundTelemetry, WorkProgress, WorkRef};
 use crate::usage::CallUsage;
-use causa::kernel::{InvocationId, ModelStopReason, StreamDelta};
+use causa::kernel::{InvocationId, ModelStopReason, ServerToolStatus, StreamDelta};
 use causa::runtime::{RunEvent, RunObserver};
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -22,9 +22,20 @@ fn stop_reason_name(reason: ModelStopReason) -> &'static str {
         ModelStopReason::EndTurn => "end_turn",
         ModelStopReason::ToolUse => "tool_use",
         ModelStopReason::MaxTokens => "max_tokens",
+        ModelStopReason::PauseTurn => "pause_turn",
         ModelStopReason::Refusal => "refusal",
         ModelStopReason::ContextWindowExceeded => "context_window_exceeded",
         ModelStopReason::Unrecognized => "unrecognized",
+    }
+}
+
+fn server_tool_status_name(status: ServerToolStatus) -> &'static str {
+    match status {
+        ServerToolStatus::Started => "started",
+        ServerToolStatus::InProgress => "in_progress",
+        ServerToolStatus::Searching => "searching",
+        ServerToolStatus::Completed => "completed",
+        _ => "unknown",
     }
 }
 
@@ -123,6 +134,39 @@ pub(super) fn observer(
                     },
                 )
             }
+            RunEvent::ModelDelta {
+                invocation_id,
+                delta:
+                    StreamDelta::ServerToolDelta {
+                        call_index,
+                        provider_call_id,
+                        tool_name,
+                        status,
+                        detail,
+                        ..
+                    },
+                ..
+            } => {
+                let (tool_name, name_truncated) = bound_utf8(tool_name, MAX_TOOL_NAME_BYTES);
+                let (detail, detail_truncated) = match detail {
+                    Some(text) if !text.is_empty() => {
+                        let (bounded, truncated) = bound_utf8(text, MAX_TEXT_BYTES);
+                        (Some(bounded), truncated)
+                    }
+                    _ => (None, false),
+                };
+                (
+                    *invocation_id,
+                    ProgressUpdate::ServerToolDelta {
+                        call_index: *call_index,
+                        provider_call_id: provider_call_id.clone(),
+                        tool_name,
+                        status: server_tool_status_name(*status),
+                        detail,
+                        truncated: name_truncated || detail_truncated,
+                    },
+                )
+            }
             RunEvent::ModelOutput {
                 invocation_id,
                 output,
@@ -144,6 +188,7 @@ pub(super) fn observer(
                         stop_reason: stop_reason_name(output.stop_reason),
                         raw_stop_reason: output.raw_stop_reason.clone(),
                         usage: output.usage.as_ref().map(CallUsage::from_model_usage),
+                        citations: output.citations.clone(),
                     }),
                 );
                 return;

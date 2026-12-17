@@ -340,6 +340,7 @@ fn stream_json_emitter_writes_valid_ndjson_lines() {
                     output_tokens: 45,
                     reasoning_tokens: Some(15),
                 }),
+                citations: Vec::new(),
             }),
         ),
         &mut out_extra,
@@ -372,4 +373,54 @@ fn stream_json_emitter_writes_valid_ndjson_lines() {
     assert_eq!(extra_lines[2]["attempt"], 2);
     assert_eq!(extra_lines[3]["type"], "model_started");
     assert_eq!(extra_lines[3]["attempt"], 2);
+
+    // ServerToolDelta + citations on RoundCompleted emit clean stream-json events.
+    let mut out_server = Vec::new();
+    let mut err_server = Vec::new();
+    emitter.on_progress(
+        &work_progress(
+            2,
+            ProgressUpdate::ServerToolDelta {
+                call_index: 0,
+                provider_call_id: Some("srv_1".into()),
+                tool_name: "web_search".into(),
+                status: "searching",
+                detail: Some("rust 1.100.1".into()),
+                truncated: false,
+            },
+        ),
+        &mut out_server,
+        &mut err_server,
+    );
+    let mut cite = causa::kernel::Citation::default();
+    cite.kind = Some("url_citation".into());
+    cite.url = Some("https://blog.rust-lang.org/".into());
+    cite.title = Some("Rust Blog".into());
+    emitter.on_progress(
+        &work_progress(
+            2,
+            ProgressUpdate::RoundCompleted(tars_execution::session::RoundTelemetry {
+                stop_reason: "end_turn",
+                raw_stop_reason: None,
+                usage: None,
+                citations: vec![cite],
+            }),
+        ),
+        &mut out_server,
+        &mut err_server,
+    );
+    let server_lines: Vec<serde_json::Value> = String::from_utf8(out_server)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(server_lines.len(), 2);
+    assert_eq!(server_lines[0]["type"], "server_tool_delta");
+    assert_eq!(server_lines[0]["status"], "searching");
+    assert_eq!(server_lines[0]["detail"], "rust 1.100.1");
+    assert_eq!(server_lines[1]["type"], "round_usage");
+    assert_eq!(
+        server_lines[1]["citations"][0]["url"],
+        "https://blog.rust-lang.org/"
+    );
 }

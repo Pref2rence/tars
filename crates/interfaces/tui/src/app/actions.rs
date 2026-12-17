@@ -358,6 +358,7 @@ impl App {
                         workspace_root,
                         tools,
                         code_execution_enabled: self.options.code_execution_enabled,
+                        web_search: self.options.web_search_enabled,
                         ..Default::default()
                     },
                 )
@@ -505,6 +506,7 @@ impl App {
                     tools: (!current_effective_def.tools.is_empty())
                         .then(|| current_effective_def.tools.clone()),
                     code_execution_enabled: self.options.code_execution_enabled,
+                    web_search: self.options.web_search_enabled,
                     ..Default::default()
                 },
             ) {
@@ -535,6 +537,7 @@ impl App {
                             tars_config::DefinitionOverrides {
                                 model: explicit_model,
                                 code_execution_enabled: self.options.code_execution_enabled,
+                                web_search: self.options.web_search_enabled,
                                 ..Default::default()
                             },
                         )
@@ -622,6 +625,7 @@ impl App {
                 model: explicit_model.clone(),
                 workspace_root: active_or_cli_ws.clone(),
                 code_execution_enabled: self.options.code_execution_enabled,
+                web_search: self.options.web_search_enabled,
                 ..Default::default()
             },
         ) {
@@ -648,6 +652,7 @@ impl App {
                     workspace_root,
                     tools,
                     code_execution_enabled: self.options.code_execution_enabled,
+                    web_search: self.options.web_search_enabled,
                     ..Default::default()
                 },
             ) {
@@ -677,6 +682,7 @@ impl App {
                         tars_config::DefinitionOverrides {
                             model: explicit_model,
                             code_execution_enabled: self.options.code_execution_enabled,
+                            web_search: self.options.web_search_enabled,
                             ..Default::default()
                         },
                     )

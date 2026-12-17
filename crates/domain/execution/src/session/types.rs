@@ -27,6 +27,8 @@ pub struct RoundTelemetry {
     pub raw_stop_reason: Option<String>,
     /// Token usage reported for this model round, when disclosed.
     pub usage: Option<crate::usage::CallUsage>,
+    /// Read-only citation observations reported for this round.
+    pub citations: Vec<causa::kernel::Citation>,
 }
 
 /// Nonterminal observations for a model preview, independent of work/save state.
@@ -57,6 +59,21 @@ pub enum ProgressUpdate {
         /// At most 16 KiB of the incoming arguments fragment, cut at a UTF-8 boundary.
         arguments_delta: Option<String>,
         /// Either `name_delta` or `arguments_delta` exceeded its observation bound.
+        truncated: bool,
+    },
+    /// Streaming lifecycle observation for a provider-executed server tool call.
+    ServerToolDelta {
+        /// Zero-based server-tool slot within the current model round.
+        call_index: usize,
+        /// Provider call identifier, when disclosed.
+        provider_call_id: Option<String>,
+        /// Server-side tool name, bounded for preview safety.
+        tool_name: String,
+        /// Canonical lifecycle status (`started`, `in_progress`, `searching`, `completed`, `unknown`).
+        status: &'static str,
+        /// Optional provider detail (such as search query), bounded for preview safety.
+        detail: Option<String>,
+        /// Whether `tool_name` or `detail` exceeded its observation bound.
         truncated: bool,
     },
     /// Complete output accepted by Causa, before material conversion/commit.
