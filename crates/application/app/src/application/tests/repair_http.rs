@@ -70,13 +70,18 @@ async fn repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_cont
             session.wait_saved().await.unwrap();
             drop(permits);
             let before = session.read_materials().unwrap();
-            let original_call = before
+            let original_call_block = before
                 .context
                 .blocks()
                 .iter()
                 .find(|block| matches!(block.content(), BlockContent::ToolCall(_)))
-                .unwrap()
-                .id();
+                .unwrap();
+            let original_call = original_call_block.id();
+            let original_provider_call_id = original_call_block
+                .meta()
+                .provider_call_id
+                .clone()
+                .expect("original tool call should record provider_call_id");
             assert_eq!(
                 host.inner
                     .tool_resources
@@ -220,7 +225,10 @@ async fn repair_real_three_protocols_cancel_adopt_or_reopen_remove_save_and_cont
             {
                 let requests = fixture.requests.lock().unwrap();
                 assert!(requests[1].to_string().contains("material_repair"));
-                assert_eq!(requests[1].to_string().contains("provider-call-0"), adopt);
+                assert_eq!(
+                    requests[1].to_string().contains(&original_provider_call_id),
+                    adopt
+                );
                 assert!(
                     requests[3]
                         .to_string()
