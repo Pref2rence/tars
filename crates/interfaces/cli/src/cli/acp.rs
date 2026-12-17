@@ -158,7 +158,7 @@ impl Server {
             .unwrap()
             .get(id)
             .cloned()
-            .ok_or_else(|| invalid("unknown session"))
+            .ok_or_else(|| s::Error::session_not_found(id.clone()).into())
     }
 
     async fn create(&self, req: s::NewSessionRequest) -> Result<s::NewSessionResponse> {

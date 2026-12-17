@@ -180,8 +180,25 @@ fn handshake_scope_modes_and_persistent_prompt() {
     }
     let sid = e.new_session();
     assert_ne!(e.new_session(), sid);
-    e.prompt(9, &json!("unknown"));
-    assert_eq!(e.read()["error"]["code"], -32602);
+    for (method, params) in [
+        (
+            "session/prompt",
+            json!({"sessionId":"unknown","prompt":[{"type":"text","text":"go"}]}),
+        ),
+        (
+            "session/set_mode",
+            json!({"sessionId":"unknown","modeId":"ask"}),
+        ),
+        (
+            "session/set_config_option",
+            json!({"sessionId":"unknown","configId":"mode","value":"ask"}),
+        ),
+    ] {
+        e.send(json!({"id":9,"method":method,"params":params}));
+        let frame = e.read();
+        assert_eq!(frame["error"]["code"], -32002, "{frame}");
+        assert_eq!(frame["error"]["data"]["sessionId"], "unknown");
+    }
     e.send(
         json!({"id":10,"method":"session/set_mode","params":{"sessionId":sid,"modeId":"invalid"}}),
     );
