@@ -76,6 +76,12 @@ pub struct PreludeDefinition {
     /// Whether skills discovery, `<available_skills>`, and `load_skill` are enabled.
     #[serde(default = "default_true")]
     pub skills_enabled: bool,
+    /// Skill names excluded from model discovery and loading in this session.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub disabled_skills: std::collections::BTreeSet<String>,
+    /// Read the retired preference from older saved sessions without writing it back.
+    #[serde(default, rename = "skill_suggestions_off", skip_serializing)]
+    pub legacy_skill_suggestions_off: bool,
     /// Ordered, canonicalized agent preset directories (later entries override earlier ones).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_dirs: Vec<PathBuf>,
@@ -96,6 +102,8 @@ impl Default for PreludeDefinition {
             skill_dirs: Vec::new(),
             include_workspace_skills: true,
             skills_enabled: true,
+            disabled_skills: Default::default(),
+            legacy_skill_suggestions_off: false,
             agent_dirs: Vec::new(),
             include_workspace_agents: true,
             agents_enabled: true,

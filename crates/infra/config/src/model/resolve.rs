@@ -303,7 +303,7 @@ fn resolve_prelude(
             } else if let Some(dirs) = defaults.skill_dirs.as_ref() {
                 dirs.clone()
             } else if let Some(config_dir) = defaults.config_dir.as_deref() {
-                default_config_subdir(config_dir, "skills")
+                default_skill_dirs(config_dir, crate::process_home_dir().as_deref())
             } else {
                 Vec::new()
             }
@@ -360,10 +360,47 @@ fn resolve_prelude(
         skill_dirs,
         include_workspace_skills,
         skills_enabled,
+        disabled_skills: Default::default(),
+        legacy_skill_suggestions_off: false,
         agent_dirs,
         include_workspace_agents,
         agents_enabled,
     })
+}
+
+fn default_skill_dirs(config_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home
+        && home.join(".tars").canonicalize().ok().as_deref() == Some(config_dir)
+    {
+        dirs.extend(default_config_subdir(&home.join(".agents"), "skills"));
+    }
+    for dir in default_config_subdir(config_dir, "skills") {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+#[test]
+fn shared_skills_are_scoped_to_default_home_and_have_lower_priority() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let config = home.join(".tars");
+    let shared = home.join(".agents/skills");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    assert_eq!(
+        default_skill_dirs(&config, Some(&home)),
+        vec![shared.clone()]
+    );
+    std::fs::create_dir_all(config.join("skills")).unwrap();
+    assert_eq!(
+        default_skill_dirs(&config, Some(&home)),
+        vec![shared, config.join("skills")]
+    );
+    assert!(default_skill_dirs(&home.join("isolated"), Some(&home)).is_empty());
 }
 
 fn default_config_subdir(config_dir: &Path, subdir: &str) -> Vec<PathBuf> {

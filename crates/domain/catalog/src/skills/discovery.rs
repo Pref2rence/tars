@@ -179,13 +179,14 @@ fn scan_skills_root(
         } else {
             &mut sink
         };
-        if let Some(entry) = load_skill_from_dir(dir_name, &canon_skill_dir, diag_target) {
+        if let Some(entry) = load_skill_from_dir(root, dir_name, &canon_skill_dir, diag_target) {
             discovery.registry.insert(entry);
         }
     }
 }
 
 fn load_skill_from_dir(
+    root: &Path,
     dir_name: &str,
     canon_skill_dir: &Path,
     diagnostics: &mut Vec<SkillDiagnostic>,
@@ -298,6 +299,7 @@ fn load_skill_from_dir(
     let resources = collect_resources(canon_skill_dir, diagnostics);
 
     Some(SkillEntry {
+        source_root: root.to_owned(),
         name: parsed.meta.name,
         description: parsed.meta.description,
         dir: canon_skill_dir.to_owned(),

@@ -24,6 +24,8 @@ impl SkillResources {
 /// Metadata and canonical location for a validated skill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillEntry {
+    /// Discovery root before resolving symlinks, retained for source attribution.
+    pub source_root: PathBuf,
     /// Canonical skill name matching the parent directory name.
     pub name: String,
     /// Concise description of what the skill does and when to use it.
@@ -76,6 +78,7 @@ pub struct SkillDiagnostic {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillRegistry {
     entries: BTreeMap<String, SkillEntry>,
+    disabled: std::collections::BTreeSet<String>,
 }
 
 impl SkillRegistry {
@@ -84,19 +87,32 @@ impl SkillRegistry {
         Self::default()
     }
 
+    /// Apply the session exclusions after resolving source precedence.
+    pub fn with_disabled(mut self, names: &std::collections::BTreeSet<String>) -> Self {
+        self.disabled.clone_from(names);
+        self
+    }
+
+    /// All winning entries, including disabled skills, for management only.
+    pub fn all(&self) -> impl Iterator<Item = &SkillEntry> {
+        self.entries.values()
+    }
+
     /// Returns `true` when no skills are registered.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.iter().next().is_none()
     }
 
     /// Returns the number of registered skills.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.iter().count()
     }
 
     /// Looks up a skill by exact name.
     pub fn get(&self, name: &str) -> Option<&SkillEntry> {
-        self.entries.get(name)
+        self.entries
+            .get(name)
+            .filter(|_| !self.disabled.contains(name))
     }
 
     /// Inserts or overrides a skill entry by its `name`.
@@ -106,12 +122,12 @@ impl SkillRegistry {
 
     /// Iterates over all registered skills in lexicographical name order.
     pub fn iter(&self) -> impl Iterator<Item = &SkillEntry> {
-        self.entries.values()
+        self.all().filter(|s| !self.disabled.contains(&s.name))
     }
 
     /// Iterates over all registered skill names in lexicographical order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.keys().map(String::as_str)
+        self.iter().map(|s| s.name.as_str())
     }
 }
 

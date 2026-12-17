@@ -567,7 +567,12 @@ pub fn discover_skills_for_prelude(
         .into_iter()
         .map(PreludeDiagnostic::from)
         .collect();
-    (discovery.registry, diagnostics)
+    (
+        discovery
+            .registry
+            .with_disabled(&definition.disabled_skills),
+        diagnostics,
+    )
 }
 
 /// Discover non-workspace agent presets configured in `definition`.

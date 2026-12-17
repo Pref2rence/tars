@@ -227,7 +227,10 @@ fn symlinked_skill_dirs_work_while_escaping_skill_md_and_resource_cycles_are_gua
     symlink(&secret, cyclic_dir.join("references/leak.md")).unwrap();
 
     let discovery = SkillDiscovery::discover(&[skills_root], None, false);
-    assert!(discovery.registry.get("linked-ok").is_some());
+    assert_eq!(
+        discovery.registry.get("linked-ok").unwrap().source_root,
+        temp.path().join("skills")
+    );
     assert!(discovery.registry.get("escape").is_none());
     let cyclic = discovery.registry.get("cyclic").unwrap();
     assert_eq!(cyclic.resources.scripts, vec!["scripts/a.sh"]);
@@ -348,7 +351,7 @@ async fn test_si06_load_skill_reads_external_dir_dedups_reloads_and_lists_availa
     fs::write(external_dir.join("alpha/assets/icon.bin"), [1u8, 2, 3]).unwrap();
 
     let discovery = SkillDiscovery::discover(std::slice::from_ref(&external_dir), None, false);
-    let (tool, _loaded, _reg) = make_load_skill_tool(discovery.registry);
+    let (tool, _loaded, registry) = make_load_skill_tool(discovery.registry);
     let metadata = tool.metadata();
     assert!(metadata.contains::<Arc<dyn tars_kernel::tool::ManagedTool>>());
     assert!(!metadata.contains::<causa::extension::McpToolAnnotations>());
@@ -409,6 +412,19 @@ async fn test_si06_load_skill_reads_external_dir_dedups_reloads_and_lists_availa
     assert_eq!(res_unknown.status, ToolResultStatus::Failed);
     let err = res_unknown.output.content["error"].as_str().unwrap();
     assert!(err.contains("alpha, zeta"), "got: {err}");
+
+    // Exclusions must also block a direct call for a previously loaded name.
+    let original = registry.read().unwrap().clone();
+    *registry.write().unwrap() = original.clone().with_disabled(&["alpha".to_owned()].into());
+    let disabled = tool.execute(&make_call("alpha"), &control, None).await;
+    assert_eq!(disabled.status, ToolResultStatus::Failed);
+    assert!(
+        disabled.output.content["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("available skills: zeta")
+    );
+    *registry.write().unwrap() = original;
 
     // 5. File exceeding 64 KiB cap is rejected at load_skill time
     let oversized = format!(
@@ -592,4 +608,16 @@ fn discover_scans_dot_agents_skills_with_tars_override_and_deduplicates_canonica
         assert_eq!(sym_disc.registry.len(), 1);
         assert_eq!(sym_disc.diagnostics.len(), 1);
     }
+}
+
+#[test]
+fn tracked_digests_follow_replacement_and_context_removal() {
+    let loaded = LoadedSkillsState::new();
+    let id = causa::kernel::BlockId::new(uuid::Uuid::now_v7());
+    loaded.record("review", "first", id);
+    assert_eq!(loaded.digests()["review"], "first");
+    loaded.record("review", "second", id);
+    assert_eq!(loaded.digests()["review"], "second");
+    loaded.sync_from_context(&[]);
+    assert!(loaded.digests().is_empty());
 }

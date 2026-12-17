@@ -146,6 +146,7 @@ impl SessionHost {
                     record.definition.prelude.include_workspace_skills,
                 )
                 .registry
+                .with_disabled(&record.definition.prelude.disabled_skills)
                 .len()
             } else {
                 0

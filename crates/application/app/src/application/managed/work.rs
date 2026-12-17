@@ -210,7 +210,14 @@ impl ManagedSession {
             if let Err(reason) = self.entry.new_mutation(&state) {
                 return Err(ManagedSubmitRejection { reason, request });
             }
-            if self.entry.version(&state) != checked_version {
+            if self.entry.version(&state) != checked_version
+                || discovered.as_ref().is_some_and(|(checked, ..)| {
+                    state.definition.as_ref().is_some_and(|current| {
+                        current.prelude.disabled_skills != checked.prelude.disabled_skills
+                            || current.prelude.skill_dirs != checked.prelude.skill_dirs
+                    })
+                })
+            {
                 continue;
             }
             break (state, handle, discovered);

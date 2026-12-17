@@ -1784,3 +1784,57 @@ impl ModelGateway for HoldTurnGateway {
         })))
     }
 }
+
+#[tokio::test]
+async fn disabled_skill_survives_reopen_and_turn_rediscovery() {
+    let store = tempfile::tempdir().unwrap();
+    let host = SessionHost::new(Some(store.path().into()));
+    let gateway = scripted(SummaryBehavior::Text("summary".into()));
+    host.set_test_gateway(as_gateway(&gateway));
+    let root = store.path().canonicalize().unwrap().join("skills");
+    std::fs::create_dir_all(root.join("alpha")).unwrap();
+    std::fs::write(
+        root.join("alpha/SKILL.md"),
+        "---\nname: alpha\ndescription: Check patches\n---\nInstructions.",
+    )
+    .unwrap();
+    let mut def = compacting_definition(Some(FIXTURE_WINDOW));
+    def.prelude.skill_dirs.clear();
+    let session = host
+        .create(PreparedCreate::prepare_persistent(def, None).unwrap())
+        .await
+        .unwrap();
+    session.wait_saved().await.unwrap();
+    assert!(session.available_skills().is_empty());
+    session.set_skill_source(&root, true).unwrap();
+    session.wait_saved().await.unwrap();
+    assert!(session.set_skill_source(&root, true).is_err());
+    assert_eq!(session.available_skills().len(), 1);
+    session.set_skill_enabled("alpha", false).unwrap();
+    session.wait_saved().await.unwrap();
+    host.close(&session.target(), ClosePolicy::Save)
+        .await
+        .unwrap();
+    let reopened = host
+        .open(session.target().conversation_id().clone())
+        .await
+        .unwrap();
+    assert!(reopened.available_skills().is_empty());
+    assert_eq!(reopened.skill_catalog().len(), 1);
+    let receipt = reopened
+        .submit(SubmitRequest {
+            request_key: "disabled".into(),
+            blocks: short_request(),
+        })
+        .unwrap();
+    finished(&reopened, &receipt.work).await;
+    reopened.wait_saved().await.unwrap();
+    assert!(reopened.available_skills().is_empty());
+    reopened.set_skill_enabled("alpha", true).unwrap();
+    reopened.wait_saved().await.unwrap();
+    assert_eq!(reopened.available_skills().len(), 1);
+    reopened.set_skill_source(&root, false).unwrap();
+    reopened.wait_saved().await.unwrap();
+    assert!(reopened.available_skills().is_empty());
+    assert!(root.join("alpha/SKILL.md").is_file());
+}

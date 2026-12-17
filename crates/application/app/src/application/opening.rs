@@ -331,7 +331,8 @@ pub(super) async fn initialize(
         }
         None => tars_catalog::skills::SkillRegistry::new(),
     };
-    *entry.skill_registry.write().expect("skill registry lock") = initial_skill_registry;
+    *entry.skill_registry.write().expect("skill registry lock") =
+        initial_skill_registry.with_disabled(&definition.prelude.disabled_skills);
     let shared_approvals = Arc::new(ApprovalsHub::new());
     let extra_tools = if definition.prelude.agents_enabled {
         tars_execution::collaboration::collaboration_tools(

@@ -22,7 +22,7 @@ Model API keys live in a private `0600` `credentials.toml` alongside `config.tom
 New sessions prepend a cache-friendly two-region prelude: a static `Role::System` invariant block (plus frozen `system_prompt` / `--system-file`) followed by a dynamic `Role::User` block (`AGENTS.md` / `CLAUDE.md` instructions, `<available_skills>`, `<available_agents>`, `<model_profiles>`, `<env>`), capped at 24 KiB and tightened on small context windows.
 
 - **Cache stability**: Mid-turn or reopened changes to workspace `AGENTS.md`, discovered skills, or permission modes append tail `<system-reminder>` / update blocks rather than mutating the prefix mid-session, folding cleanly back on compaction.
-- **Skills**: `load_skill` loads `agentskills.io` packages on demand from `~/.tars/skills`, `.agents/skills`, and `.tars/skills` (`.tars/skills` overrides `.agents/skills`).
+- **Skills**: `load_skill` loads `agentskills.io` packages on demand from `~/.agents/skills`, `~/.tars/skills`, project `.agents/skills`, and project `.tars/skills` in increasing priority. Shared home skills are included by default only with the normal `~/.tars` config directory. Explicit skill directory lists replace the global defaults. Saved sessions keep their resolved paths.
 - **Custom commands**: TUI merges built-in `/` commands (highest priority) with user commands (`~/.tars/commands/*.md`) and folder-trusted `<workspace_root>/.tars/commands/*.md`, expanding `$ARGUMENTS` / `$1..$9` / `$$` with zero shell execution.
 
 ## Long-session compaction

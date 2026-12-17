@@ -2,6 +2,7 @@ mod agents;
 mod compaction;
 mod governance;
 mod shell;
+mod skills;
 mod work;
 
 use super::coordinator::CoordinatorError;
@@ -497,29 +498,6 @@ impl ManagedSession {
             }
         }
         self.switch_model(target)
-    }
-
-    /// Sorted snapshot of skills currently available in this open session.
-    ///
-    /// Returns an empty vector after the session closes or if the engine is absent.
-    pub fn available_skills(&self) -> Vec<tars_catalog::skills::SkillEntry> {
-        let state = self.entry.lock();
-        if state.lifecycle == Lifecycle::Closed {
-            return Vec::new();
-        }
-        let has_engine = self
-            .entry
-            .with_root_unit(|unit| unit.engine.is_some())
-            .unwrap_or(false);
-        if !has_engine {
-            return Vec::new();
-        }
-        let guard = self
-            .entry
-            .skill_registry
-            .read()
-            .expect("skill registry lock");
-        guard.iter().cloned().collect()
     }
 
     pub(super) fn coordinator(

@@ -1451,3 +1451,13 @@ fn extra_tools_and_web_search_roundtrip_validate_and_apply_protocol_defaults() {
         Err(DefinitionError::InvalidWebSearchSettings)
     );
 }
+
+#[test]
+fn retired_skill_preference_is_readable_but_not_saved() {
+    let prelude: super::PreludeDefinition =
+        serde_json::from_str(r#"{"skill_suggestions_off":true,"disabled_skills":["review"]}"#)
+            .unwrap();
+    let saved = serde_json::to_value(prelude).unwrap();
+    assert!(saved.get("skill_suggestions_off").is_none());
+    assert_eq!(saved["disabled_skills"][0], "review");
+}

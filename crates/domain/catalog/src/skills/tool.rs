@@ -98,6 +98,16 @@ impl LoadedSkillsState {
         *self.entries.write().expect("loaded skills lock") = next;
     }
 
+    /// Snapshot the latest tracked digest for each loaded skill.
+    pub fn digests(&self) -> HashMap<String, String> {
+        self.entries
+            .read()
+            .expect("loaded skills lock")
+            .iter()
+            .map(|(name, record)| (name.clone(), record.sha256.clone()))
+            .collect()
+    }
+
     /// Look up the active [`LoadedSkillRecord`] for `name`, if currently loaded.
     pub fn get(&self, name: &str) -> Option<LoadedSkillRecord> {
         self.entries
