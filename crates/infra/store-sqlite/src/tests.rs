@@ -1594,3 +1594,26 @@ fn import_legacy_v2_4_rejects_symlinked_directories_and_child_files() {
         assert!(!store.db_path().exists(), "{mode}");
     }
 }
+
+#[test]
+fn concurrent_first_writers_share_one_initialized_wal_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tars.db");
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                start.wait();
+                let conn = schema::open_read_write(&path).unwrap();
+                let mode: String = conn
+                    .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(mode, "wal");
+                let version: u32 = conn
+                    .query_row("PRAGMA user_version", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(version, schema::SCHEMA_VERSION);
+            });
+        }
+    });
+}

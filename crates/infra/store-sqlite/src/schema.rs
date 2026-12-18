@@ -9,6 +9,7 @@ use crate::error::StoreError;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
 pub const SCHEMA_VERSION: u32 = 9;
@@ -313,10 +314,28 @@ impl Drop for ImmediateTx<'_> {
 
 /// Apply standard connection PRAGMAs for a read-write SQLite connection.
 fn apply_rw_pragmas(conn: &Connection) -> Result<(), StoreError> {
+    // Concurrent first opens can both hold a read lock while switching to
+    // WAL. SQLite can return BUSY immediately on this lock upgrade. Release
+    // the statement and retry only that pragma within the usual busy budget.
+    let budget = Duration::from_secs(5);
+    let start = Instant::now();
+    let mut delay = Duration::from_millis(1);
+    loop {
+        conn.busy_timeout(budget.saturating_sub(start.elapsed()))?;
+        match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && start.elapsed() < budget =>
+            {
+                std::thread::sleep(delay.min(budget.saturating_sub(start.elapsed())));
+                delay = (delay * 2).min(Duration::from_millis(50));
+            }
+            other => break other?,
+        }
+    }
+    conn.busy_timeout(budget)?;
     conn.execute_batch(
-        "PRAGMA busy_timeout = 5000;
-         PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;",
     )?;
