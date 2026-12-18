@@ -1,4 +1,5 @@
 //! Local ACP agent. Only the protocol transport owns stdin and stdout.
+mod history;
 mod tools;
 mod turn;
 
@@ -31,9 +32,11 @@ const HELP: &str = "Serve an ACP v1 editor over stdio (preview)
 Usage: tars acp [--config FILE | --no-config] [--profile NAME] [--store DIR] [--tools LIST]
   --no-config requires --store. Model options: --provider, --model, --endpoint,
   --credential, --api-key-env, --max-output-tokens, --max-model-attempts, --timeout-secs.
-  Each session uses the editor's absolute cwd, platform tools and ask permissions.
+  New sessions use the editor's absolute cwd, platform tools and ask permissions.
+  Editors can list workspace sessions in the store and reopen saved settings.
   --allow-client-mcp trusts the editor to launch arbitrary local stdio servers
-  outside the sandbox for this process. Disabled by default. No session load.
+  outside the sandbox for this process. Disabled by default.
+  Use --store to isolate editor history.
 ";
 
 pub(super) fn run(args: &[OsString]) -> ExitCode {
@@ -74,6 +77,7 @@ struct Server {
 
 struct Session {
     managed: ManagedSession,
+    clients: Vec<ClientStdio>,
     active: Mutex<Option<CancellationToken>>,
     last_work: Mutex<Option<tars_execution::session::WorkRef>>,
 }
@@ -167,10 +171,14 @@ impl Server {
             .ok_or_else(|| s::Error::session_not_found(id.clone()).into())
     }
 
-    async fn create(&self, req: s::NewSessionRequest) -> Result<s::NewSessionResponse> {
-        if !req.mcp_servers.is_empty() && !self.allow_client_mcp {
+    fn clients(&self, servers: Vec<s::McpServer>) -> Result<Vec<ClientStdio>> {
+        if !servers.is_empty() && !self.allow_client_mcp {
             return Err(invalid("client MCP launch requires --allow-client-mcp"));
         }
+        servers.into_iter().map(client_stdio).collect()
+    }
+
+    async fn create(&self, req: s::NewSessionRequest) -> Result<s::NewSessionResponse> {
         if !req.additional_directories.is_empty() || req.system_prompt.is_some() {
             return Err(invalid(
                 "additional roots and system prompts are unsupported",
@@ -193,15 +201,11 @@ impl Server {
                 eprintln!("TARS: {}", e.message());
                 invalid("check TARS profile and tool settings")
             })?;
-        let clients = req
-            .mcp_servers
-            .into_iter()
-            .map(client_stdio)
-            .collect::<Result<Vec<_>>>()?;
+        let clients = self.clients(req.mcp_servers)?;
         ClientStdio::preflight(&clients, &definition.mcp_servers, &[]).map_err(invalid)?;
         let prepared = PreparedCreate::prepare_persistent(definition, None)
             .map_err(|_| failed("session preparation failed"))?
-            .with_client_mcp(clients);
+            .with_client_mcp(clients.clone());
         let id = prepared.conversation_id().clone();
         let managed = match self.host.create(prepared).await {
             Ok(session) => session,
@@ -220,18 +224,13 @@ impl Server {
             sid.clone(),
             Arc::new(Session {
                 managed,
+                clients,
                 active: Mutex::default(),
                 last_work: Mutex::default(),
             }),
         );
         Ok(s::NewSessionResponse::new(sid)
-            .modes(s::SessionModeState::new(
-                "ask",
-                MODES
-                    .iter()
-                    .map(|&(id, label)| s::SessionMode::new(id, label))
-                    .collect(),
-            ))
+            .modes(history::modes("ask"))
             .config_options(options("ask")))
     }
 
@@ -372,6 +371,10 @@ async fn serve(server: Arc<Server>) -> Result<()> {
     let cancel = server.clone();
     let mode = server.clone();
     let config = server.clone();
+    let load = server.clone();
+    let resume = server.clone();
+    let list = server.clone();
+    let title = server.clone();
     let driver = Agent
         .v1()
         .name("tars")
@@ -384,11 +387,19 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                     s::InitializeResponse::new(agent_client_protocol::schema::ProtocolVersion::V1)
                         .agent_info(s::Implementation::new("tars", env!("CARGO_PKG_VERSION")))
                         .agent_capabilities(
-                            s::AgentCapabilities::new().prompt_capabilities(
-                                s::PromptCapabilities::new()
-                                    .image(true)
-                                    .embedded_context(true),
-                            ),
+                            s::AgentCapabilities::new()
+                                .load_session(true)
+                                .session_capabilities(
+                                    s::SessionCapabilities::new()
+                                        .list(s::SessionListCapabilities::new())
+                                        .resume(s::SessionResumeCapabilities::new())
+                                        .title(s::SessionTitleCapabilities::new()),
+                                )
+                                .prompt_capabilities(
+                                    s::PromptCapabilities::new()
+                                        .image(true)
+                                        .embedded_context(true),
+                                ),
                         ),
                 )
             },
@@ -450,6 +461,88 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                     })
                 }
                 _ => r.respond_with_error(invalid("invalid configuration option")),
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::ListSessionsRequest, r, _| {
+                if !list.initialized.load(Ordering::Acquire) {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+
+                let state = list.clone();
+                list.tasks.spawn(async move {
+                    let _ = r.respond_with_result(state.list(req).await);
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::SetSessionTitleRequest, r, _| {
+                if !title.initialized.load(Ordering::Acquire) {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+
+                let state = title.clone();
+                title.tasks.spawn(async move {
+                    let _ = r.respond_with_result(state.rename(req).await);
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::LoadSessionRequest, r, cx| {
+                if !load.initialized.load(Ordering::Acquire) {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+                if !req.additional_directories.is_empty() || req.system_prompt.is_some() {
+                    return r.respond_with_error(invalid(
+                        "additional roots and system prompts are unsupported",
+                    ));
+                }
+                let state = load.clone();
+                load.tasks.spawn(async move {
+                    let _ = r.respond_with_result(
+                        state
+                            .restore(req.session_id, req.cwd, req.mcp_servers, Some(cx))
+                            .await
+                            .map(|mode| {
+                                s::LoadSessionResponse::new()
+                                    .modes(history::modes(mode))
+                                    .config_options(options(mode))
+                            }),
+                    );
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::ResumeSessionRequest, r, _| {
+                if !resume.initialized.load(Ordering::Acquire) {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+                if !req.additional_directories.is_empty() || req.system_prompt.is_some() {
+                    return r.respond_with_error(invalid(
+                        "additional roots and system prompts are unsupported",
+                    ));
+                }
+                let state = resume.clone();
+                resume.tasks.spawn(async move {
+                    let _ = r.respond_with_result(
+                        state
+                            .restore(req.session_id, req.cwd, req.mcp_servers, None)
+                            .await
+                            .map(|mode| {
+                                s::ResumeSessionResponse::new()
+                                    .modes(history::modes(mode))
+                                    .config_options(options(mode))
+                            }),
+                    );
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

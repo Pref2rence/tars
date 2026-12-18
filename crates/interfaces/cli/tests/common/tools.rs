@@ -219,9 +219,15 @@ impl Fixture {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                 }
+                // Compaction uses a non-streaming JSON completion.
+                let content_type = if body.starts_with('{') {
+                    "application/json"
+                } else {
+                    "text/event-stream"
+                };
                 let _ = write!(
                     socket,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
             }

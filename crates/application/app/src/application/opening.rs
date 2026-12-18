@@ -19,6 +19,7 @@ use workspace_loads::{load_command_rules, load_workspace_agents, load_workspace_
 pub(super) async fn initialize(
     host: &Arc<HostInner>,
     entry: &Arc<Entry>,
+    workspace: Option<super::host::WorkspaceOpen>,
 ) -> Result<(), ApplicationError> {
     let (prepared, persistent) = {
         let state = entry.lock();
@@ -45,6 +46,12 @@ pub(super) async fn initialize(
         entry.lock().writer = Some(writer.clone());
         let writer_for_read = writer.clone();
         let record = saving::io(host, move || writer_for_read.read_latest()).await?;
+        if let Some(request) = &workspace {
+            let saved = record.as_ref().ok_or(ApplicationError::NotFound)?;
+            if saved.definition.workspace_root.as_ref() != Some(&request.root) {
+                return Err(ApplicationError::NotFound);
+            }
+        }
         let (restored_agents, restored_operations, restored_pending_events, checkpoint_prefix_end) =
             if record.is_some() {
                 let now_ms = tars_kernel::time::current_time_ms();
@@ -301,7 +308,10 @@ pub(super) async fn initialize(
         start_mcp(
             &definition,
             trusted_workspace_mcp_servers,
-            prepared.as_ref().map_or(&[], |p| p.client_mcp.as_slice()),
+            match &workspace {
+                Some(request) => &request.clients,
+                None => prepared.as_ref().map_or(&[], |p| p.client_mcp.as_slice()),
+            },
         )
         .await?
     } else {

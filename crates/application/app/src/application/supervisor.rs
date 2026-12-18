@@ -6,8 +6,12 @@ use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-pub(super) async fn supervise(host: Arc<HostInner>, entry: Arc<Entry>) {
-    let initialized = AssertUnwindSafe(opening::initialize(&host, &entry))
+pub(super) async fn supervise(
+    host: Arc<HostInner>,
+    entry: Arc<Entry>,
+    workspace: Option<super::host::WorkspaceOpen>,
+) {
+    let initialized = AssertUnwindSafe(opening::initialize(&host, &entry, workspace))
         .catch_unwind()
         .await;
     match initialized {

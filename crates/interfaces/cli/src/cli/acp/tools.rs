@@ -16,7 +16,7 @@ pub(super) struct Updates {
     replies: JoinSet<()>,
 }
 
-fn kind(name: &str) -> ToolKind {
+pub(super) fn kind(name: &str) -> ToolKind {
     match name {
         "read_file" | "list_directory" | "load_skill" => ToolKind::Read,
         "search_text" | "find_files" | "recall" => ToolKind::Search,

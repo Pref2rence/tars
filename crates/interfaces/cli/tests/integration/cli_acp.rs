@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ const PROVIDER: &str = "openai-chat";
 struct Editor {
     child: Child,
     frames: mpsc::Receiver<String>,
-    temp: tempfile::TempDir,
+    temp: Arc<tempfile::TempDir>,
 }
 
 impl Drop for Editor {
@@ -39,7 +39,21 @@ impl Editor {
         Self::launch(fixture, tools, attempts, &[])
     }
     fn launch(fixture: &Fixture, tools: &str, attempts: &str, flags: &[&str]) -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        Self::in_store(
+            fixture,
+            tools,
+            attempts,
+            flags,
+            Arc::new(tempfile::tempdir().unwrap()),
+        )
+    }
+    fn in_store(
+        fixture: &Fixture,
+        tools: &str,
+        attempts: &str,
+        flags: &[&str],
+        temp: Arc<tempfile::TempDir>,
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tars"))
             .args(["acp", "--no-config", "--store"])
             .arg(temp.path().join("data"))
@@ -82,7 +96,7 @@ impl Editor {
         editor.send(json!({"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}));
         let hello = editor.read();
         assert_eq!(hello["result"]["protocolVersion"], 1, "{hello}");
-        assert_eq!(hello["result"]["agentCapabilities"]["loadSession"], false);
+        assert_eq!(hello["result"]["agentCapabilities"]["loadSession"], true);
         editor
     }
     fn send(&mut self, mut frame: Value) {
@@ -95,6 +109,20 @@ impl Editor {
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("unexpected stdout {line}"));
         assert_eq!(frame["jsonrpc"], "2.0");
         frame
+    }
+    fn load(&mut self, sid: &Value) -> Vec<Value> {
+        self.send(json!({"id":51,"method":"session/load","params":{"sessionId":sid,"cwd":self.temp.path(),"mcpServers":[]}}));
+        let mut updates = Vec::new();
+        loop {
+            let frame = self.read();
+            if frame["id"] == 51 {
+                assert!(frame["result"]["configOptions"].is_array(), "{frame}");
+                return updates;
+            }
+            assert_eq!(frame["method"], "session/update", "{frame}");
+            assert_eq!(&frame["params"]["sessionId"], sid);
+            updates.push(frame["params"]["update"].clone());
+        }
     }
     fn new_session(&mut self) -> Value {
         self.send(json!({"id":2,"method":"session/new","params":{"cwd":self.temp.path(),"mcpServers":[]}}));
@@ -276,6 +304,16 @@ fn approvals_reject_then_allow_and_close_tools() {
         assert!(updates.iter().any(|u| u["status"] == status), "{updates:?}");
         assert_eq!(e.temp.path().join("out.txt").exists(), choice == "once");
     }
+    std::fs::remove_file(e.temp.path().join("out.txt")).unwrap();
+    let updates = e.load(&sid);
+    let statuses: Vec<_> = updates
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "tool_call_update")
+        .map(|u| u["status"].clone())
+        .collect();
+    assert_eq!(statuses, ["failed", "completed"]);
+    assert!(!e.temp.path().join("out.txt").exists());
+    assert_eq!(f.requests.lock().unwrap().len(), 4);
     e.close();
 }
 
@@ -378,6 +416,9 @@ fn image_and_retry_buffer_preserve_one_answer() {
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0]["content"]["text"], "received");
     assert!(f.requests.lock().unwrap()[0].to_string().contains(content));
+    let updates = e.load(&sid);
+    assert_eq!(updates.len(), 3, "{updates:?}");
+    assert!(updates.iter().any(|u| u["content"]["data"] == content));
     e.close();
 }
 
@@ -669,4 +710,138 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
     assert!(!next["tools"].to_string().contains("mcp_local_echo"));
     assert!(!next.to_string().contains(SECRET));
     check_store(e.temp.path());
+    let mut reload = Editor::in_store(&f, "", "1", &["--allow-client-mcp"], e.temp.clone());
+    reload.send(json!({"id":6,"method":"session/load","params":{"sessionId":sid,"cwd":e.temp.path(),"mcpServers":[server]}}));
+    assert_eq!(reload.read()["error"]["code"], -32002);
+    assert!(!marker.exists());
+    reload.send(json!({"id":7,"method":"session/list","params":{}}));
+    assert!(!reload.read().to_string().contains(SECRET));
+    reload.send(json!({"id":8,"method":"session/load","params":{"sessionId":sid,"cwd":dir.path(),"mcpServers":[server]}}));
+    loop {
+        let frame = reload.read();
+        assert!(!frame.to_string().contains(SECRET));
+        if frame["id"] == 8 {
+            assert!(frame["result"].is_object(), "{frame}");
+            break;
+        }
+        assert_eq!(frame["method"], "session/update");
+    }
+    assert!(marker.exists());
+    reload.close();
+    check_store(e.temp.path());
+}
+
+#[test]
+fn saved_history_is_workspace_bound_and_resume_is_silent() {
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::answer_with_text(PROVIDER, "first reply"),
+            tools::answer_with_text(PROVIDER, "second reply"),
+        ],
+    );
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    let cwd = e.temp.path().to_path_buf();
+    e.prompt(3, &sid);
+    e.finish(3, "end_turn");
+    e.send(json!({"id":4,"method":"session/set_title","params":{"sessionId":sid,"title":"Saved title"}}));
+    assert_eq!(e.read()["result"]["title"], "Saved title");
+    e.send(json!({"id":5,"method":"session/set_mode","params":{"sessionId":sid,"modeId":"full-access"}}));
+    e.read();
+    e.read();
+    assert_eq!(e.read()["id"], 5);
+    let other = Fixture::with_responses(PROVIDER, vec![]);
+    let mut second = Editor::in_store(&other, "", "1", &[], e.temp.clone());
+    let params = json!({"sessionId":sid,"cwd":cwd,"mcpServers":[]});
+    second.send(json!({"id":7,"method":"session/load","params":params}));
+    assert!(second.read()["error"].is_object());
+    e.close();
+    second.send(json!({"id":8,"method":"session/list","params":{"cwd":cwd}}));
+    let listing = second.read();
+    assert_eq!(
+        listing["result"]["sessions"][0]["title"], "Saved title",
+        "{listing}"
+    );
+    second.send(json!({"id":9,"method":"session/load","params":{"sessionId":sid,"cwd":cwd.join("data"),"mcpServers":[]}}));
+    assert!(second.read()["error"].is_object());
+    let updates = second.load(&sid);
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert_eq!(updates[0]["sessionUpdate"], "user_message_chunk");
+    assert_eq!(updates[0]["content"]["text"], "go");
+    assert_eq!(updates[1]["content"]["text"], "first reply");
+    second.close();
+    let mut third = Editor::in_store(&other, "", "1", &[], second.temp.clone());
+    third.send(json!({"id":10,"method":"session/resume","params":params}));
+    let resumed = third.read();
+    assert_eq!(
+        resumed["result"]["modes"]["currentModeId"], "ask",
+        "{resumed}"
+    );
+    third.prompt(11, &sid);
+    third.finish(11, "end_turn");
+    assert!(
+        f.requests.lock().unwrap()[1]
+            .to_string()
+            .contains("first reply")
+    );
+    assert!(other.requests.lock().unwrap().is_empty());
+    third.close();
+}
+
+#[test]
+fn load_expands_two_compactions_and_fails_before_partial_replay() {
+    let answer = |text: &str| tools::answer_with_text(PROVIDER, text);
+    let summary = |text: &str| {
+        json!({"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":"stop"}]}).to_string()
+    };
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            answer("reply A"),
+            summary("summary A"),
+            answer("reply B"),
+            summary("summary B"),
+        ],
+    );
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    let cwd = e.temp.clone();
+    let mut expected = Vec::new();
+    for letter in ["A", "B"] {
+        let text = letter.repeat(12000);
+        expected.extend([text.clone(), format!("reply {letter}")]);
+        e.send(json!({"id":3,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"text","text":text}]}}));
+        e.finish(3, "end_turn");
+        e.close();
+        let compact = Command::new(env!("CARGO_BIN_EXE_tars"))
+            .args([
+                "session",
+                "compact",
+                sid.as_str().unwrap(),
+                "--no-config",
+                "--store",
+            ])
+            .arg(cwd.path().join("data"))
+            .env("TARS_HOME", cwd.path())
+            .env("TEST_ACP_KEY", "test-only")
+            .output()
+            .unwrap();
+        assert!(compact.status.success(), "{compact:?}");
+        e = Editor::in_store(&f, "", "1", &[], cwd.clone());
+        let updates = e.load(&sid);
+        assert_eq!(updates.len(), expected.len());
+        for (u, want) in updates.iter().zip(&expected) {
+            assert_eq!(u["content"]["text"], *want);
+        }
+    }
+    e.close();
+    let db = rusqlite::Connection::open(cwd.path().join("data/tars.db")).unwrap();
+    assert!(db.execute("UPDATE history_records SET document_json='{}' WHERE seq=(SELECT MAX(seq) FROM history_records)",[]).unwrap()>0);
+    drop(db);
+    let mut e = Editor::in_store(&f, "", "1", &[], cwd.clone());
+    e.send(json!({"id":4,"method":"session/load","params":{"sessionId":sid,"cwd":cwd.path(),"mcpServers":[]}}));
+    let first = e.read();
+    assert!(first["error"].is_object(), "{first}");
+    e.close();
 }

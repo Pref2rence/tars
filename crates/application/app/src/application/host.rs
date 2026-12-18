@@ -355,7 +355,7 @@ impl SessionHost {
         if prepared.persistent && self.inner.store.is_none() {
             return Err(ApplicationError::StoreUnavailable);
         }
-        let entry = self.register(prepared.conversation_id.clone(), Some(prepared))?;
+        let entry = self.register(prepared.conversation_id.clone(), Some(prepared), None)?;
         self.wait_ready(entry).await
     }
     /// Route the real assembly path through a scripted gateway during tests.
@@ -408,13 +408,26 @@ impl SessionHost {
 
     /// Join an existing opening or load a saved record without replaying old work.
     pub async fn open(&self, id: ConversationId) -> Result<ManagedSession, ApplicationError> {
-        let entry = self.register(id, None)?;
+        let entry = self.register(id, None, None)?;
         self.wait_ready(entry).await
     }
+    /// Open a saved session exclusively. Check its workspace under the writer
+    /// lock before recovery or starting any workspace or client programs.
+    pub async fn open_in_workspace(
+        &self,
+        id: ConversationId,
+        root: PathBuf,
+        clients: Vec<tars_extensions::mcp::ClientStdio>,
+    ) -> Result<ManagedSession, ApplicationError> {
+        let entry = self.register(id, None, Some(WorkspaceOpen { root, clients }))?;
+        self.wait_ready(entry).await
+    }
+
     fn register(
         &self,
         id: ConversationId,
         prepared: Option<PreparedCreate>,
+        workspace: Option<WorkspaceOpen>,
     ) -> Result<Arc<Entry>, ApplicationError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| tars_execution::session::SessionError::RuntimeUnavailable)?;
@@ -424,6 +437,9 @@ impl SessionHost {
             .lock()
             .expect("directory has no callbacks");
         if let Some(entry) = entries.get(&id) {
+            if workspace.is_some() {
+                return Err(ApplicationError::SessionLocked(id.as_str().to_owned()));
+            }
             if let Some(candidate) = prepared {
                 let mut state = entry.lock();
                 let matching = state.prepared.as_ref().is_some_and(|original| {
@@ -471,7 +487,7 @@ impl SessionHost {
         let host = self.inner.clone();
         let task_entry = entry.clone();
         runtime.spawn(async move {
-            supervisor::supervise(host, task_entry).await;
+            supervisor::supervise(host, task_entry, workspace).await;
         });
         Ok(entry)
     }
@@ -692,4 +708,9 @@ pub(super) fn map_workflow_store_error(err: tars_store_sqlite::StoreError) -> Ap
         tars_store_sqlite::StoreError::InvalidTitle(msg) => ApplicationError::InvalidTitle(msg),
         other => ApplicationError::Store(Arc::new(other)),
     }
+}
+
+pub(super) struct WorkspaceOpen {
+    pub root: PathBuf,
+    pub clients: Vec<tars_extensions::mcp::ClientStdio>,
 }
