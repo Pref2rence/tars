@@ -1,5 +1,5 @@
 use super::{
-    ClientStdio, ClosePolicy, ManagedSession, Result, Server, Session, Settings, failed, invalid, s,
+    ClientMcp, ClosePolicy, ManagedSession, Result, Server, Session, Settings, failed, invalid, s,
 };
 use std::sync::Arc;
 use tars_app::application::ApplicationError;
@@ -9,7 +9,7 @@ impl Session {
     pub(super) fn new(
         managed: ManagedSession,
         settings: Settings,
-        clients: Vec<ClientStdio>,
+        clients: Vec<ClientMcp>,
     ) -> Self {
         Self {
             managed,

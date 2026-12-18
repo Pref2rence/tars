@@ -417,7 +417,7 @@ impl SessionHost {
         &self,
         id: ConversationId,
         root: PathBuf,
-        clients: Vec<tars_extensions::mcp::ClientStdio>,
+        clients: Vec<tars_extensions::mcp::ClientMcp>,
     ) -> Result<ManagedSession, ApplicationError> {
         let entry = self.register(id, None, Some(WorkspaceOpen { root, clients }))?;
         self.wait_ready(entry).await
@@ -712,5 +712,5 @@ pub(super) fn map_workflow_store_error(err: tars_store_sqlite::StoreError) -> Ap
 
 pub(super) struct WorkspaceOpen {
     pub root: PathBuf,
-    pub clients: Vec<tars_extensions::mcp::ClientStdio>,
+    pub clients: Vec<tars_extensions::mcp::ClientMcp>,
 }

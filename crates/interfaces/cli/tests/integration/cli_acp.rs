@@ -123,6 +123,12 @@ impl Editor {
         let hello = editor.read();
         assert_eq!(hello["result"]["protocolVersion"], 1, "{hello}");
         assert_eq!(hello["result"]["agentCapabilities"]["loadSession"], true);
+        let mcp = &hello["result"]["agentCapabilities"]["mcpCapabilities"];
+        assert_eq!(
+            mcp["http"] == true,
+            flags.contains(&"--allow-client-http-mcp")
+        );
+        assert_ne!(mcp["sse"], true);
         editor
     }
     fn send(&mut self, mut frame: Value) {
@@ -653,6 +659,24 @@ fn concurrent_creation_and_prompts_keep_updates_scoped() {
     e.close();
 }
 
+fn check_store(dir: &std::path::Path, secret: &str) {
+    use std::fs;
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            check_store(&path, secret)
+        } else {
+            let bytes = fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(secret.len()).any(|s| s == secret.as_bytes()),
+                "{path:?}"
+            );
+        }
+    }
+}
+
+mod http_mcp;
+
 #[cfg(unix)]
 #[test]
 fn client_mcp_requires_explicit_permission_and_stays_session_local() {
@@ -727,21 +751,7 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
     assert!(!requests[2].to_string().contains("mcp_local_echo"));
     assert!(requests.iter().all(|r| !r.to_string().contains(SECRET)));
     drop(requests);
-    fn check_store(dir: &std::path::Path) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                check_store(&path)
-            } else {
-                let bytes = fs::read(&path).unwrap();
-                assert!(
-                    !bytes.windows(SECRET.len()).any(|s| s == SECRET.as_bytes()),
-                    "{path:?}"
-                );
-            }
-        }
-    }
-    check_store(e.temp.path());
+    check_store(e.temp.path(), SECRET);
     e.close();
     fs::remove_file(&marker).unwrap();
     let resumed = Command::new(env!("CARGO_BIN_EXE_tars"))
@@ -763,7 +773,7 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
     let next = f.requests.lock().unwrap()[3].clone();
     assert!(!next["tools"].to_string().contains("mcp_local_echo"));
     assert!(!next.to_string().contains(SECRET));
-    check_store(e.temp.path());
+    check_store(e.temp.path(), SECRET);
     let mut reload = Editor::in_store(&f, "", "1", &["--allow-client-mcp"], e.temp.clone());
     reload.send(json!({"id":6,"method":"session/load","params":{"sessionId":sid,"cwd":e.temp.path(),"mcpServers":[server]}}));
     assert_eq!(reload.read()["error"]["code"], -32002);
@@ -782,7 +792,7 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
     }
     assert!(marker.exists());
     reload.close();
-    check_store(e.temp.path());
+    check_store(e.temp.path(), SECRET);
 }
 
 #[test]

@@ -24,7 +24,7 @@ use std::{
 use tars_app::application::{
     ClosePolicy, HostOptions, ManagedSession, PreparedCreate, SessionHost,
 };
-use tars_extensions::mcp::ClientStdio;
+use tars_extensions::mcp::ClientMcp;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Connection = ConnectionTo<Client>;
@@ -38,6 +38,7 @@ Usage: tars acp [--config FILE | --no-config] [--profile NAME] [--store DIR] [--
   Editors can list workspace sessions in the store and reopen saved settings.
   --allow-client-mcp trusts the editor to launch arbitrary local stdio servers
   outside the sandbox for this process. Disabled by default.
+  --allow-client-http-mcp separately permits editor-selected HTTP endpoints.
   Use --store to isolate editor history.
 ";
 
@@ -72,6 +73,7 @@ struct Server {
     store: std::path::PathBuf,
     host: OnceLock<(SessionHost, context::Capabilities)>,
     allow_client_mcp: bool,
+    allow_client_http_mcp: bool,
     sessions: Mutex<HashMap<s::SessionId, Arc<Session>>>,
     tasks: TaskTracker,
     shutdown: CancellationToken,
@@ -80,7 +82,7 @@ struct Server {
 struct Session {
     managed: ManagedSession,
     settings: Settings,
-    clients: Vec<ClientStdio>,
+    clients: Vec<ClientMcp>,
     active: Mutex<Option<CancellationToken>>,
     closing: CancellationToken,
     idle: tokio::sync::Notify,
@@ -101,11 +103,13 @@ impl Server {
         let mut seen = HashMap::new();
         let mut args = args.iter();
         let mut allow_client_mcp = false;
+        let mut allow_client_http_mcp = false;
         let mut disabled = false;
         while let Some(arg) = args.next() {
             let key = arg.to_str().ok_or("option must be UTF-8")?;
             match key {
                 "--allow-client-mcp" if !allow_client_mcp => allow_client_mcp = true,
+                "--allow-client-http-mcp" if !allow_client_http_mcp => allow_client_http_mcp = true,
                 "--no-config" if !disabled => disabled = true,
                 "--config"
                 | "--store"
@@ -150,6 +154,7 @@ impl Server {
             config,
             flags,
             allow_client_mcp,
+            allow_client_http_mcp,
             sessions: Mutex::default(),
             tasks: TaskTracker::new(),
             shutdown: CancellationToken::new(),
@@ -196,11 +201,49 @@ impl Server {
             .ok_or_else(|| s::Error::session_not_found(id.clone()).into())
     }
 
-    fn clients(&self, servers: Vec<s::McpServer>) -> Result<Vec<ClientStdio>> {
-        if !servers.is_empty() && !self.allow_client_mcp {
-            return Err(invalid("client MCP launch requires --allow-client-mcp"));
-        }
-        servers.into_iter().map(client_stdio).collect()
+    fn clients(&self, servers: Vec<s::McpServer>) -> Result<Vec<ClientMcp>> {
+        servers
+            .into_iter()
+            .map(|server| match server {
+                s::McpServer::Stdio(server) => {
+                    if !self.allow_client_mcp {
+                        return Err(invalid("client MCP launch requires --allow-client-mcp"));
+                    }
+                    let mut env = std::collections::BTreeMap::new();
+                    for var in server.env {
+                        if env.insert(var.name, var.value).is_some() {
+                            return Err(invalid("duplicate MCP environment variable"));
+                        }
+                    }
+                    Ok(ClientMcp::Stdio {
+                        id: server.name,
+                        command: server.command,
+                        args: server.args,
+                        env,
+                    })
+                }
+                s::McpServer::Http(server) => {
+                    if !self.allow_client_http_mcp {
+                        return Err(invalid("client HTTP MCP requires --allow-client-http-mcp"));
+                    }
+                    let mut headers = std::collections::BTreeMap::new();
+                    for header in server.headers {
+                        if headers
+                            .insert(header.name.to_ascii_lowercase(), header.value)
+                            .is_some()
+                        {
+                            return Err(invalid("duplicate MCP HTTP header"));
+                        }
+                    }
+                    Ok(ClientMcp::Http {
+                        id: server.name,
+                        url: server.url,
+                        headers,
+                    })
+                }
+                _ => Err(invalid("unsupported MCP transport")),
+            })
+            .collect()
     }
 
     async fn create(&self, req: s::NewSessionRequest) -> Result<s::NewSessionResponse> {
@@ -227,7 +270,7 @@ impl Server {
                 invalid("check TARS profile and tool settings")
             })?;
         let clients = self.clients(req.mcp_servers)?;
-        ClientStdio::preflight(&clients, &definition.mcp_servers, &[]).map_err(invalid)?;
+        ClientMcp::preflight(&clients, &definition.mcp_servers, &[]).map_err(invalid)?;
         let prepared = PreparedCreate::prepare_persistent(definition, None)
             .map_err(|_| failed("session preparation failed"))?
             .with_client_mcp(clients.clone());
@@ -297,24 +340,6 @@ impl Server {
     }
 }
 
-fn client_stdio(server: s::McpServer) -> Result<ClientStdio> {
-    let s::McpServer::Stdio(server) = server else {
-        return Err(invalid("only stdio MCP servers are supported"));
-    };
-    let mut env = std::collections::BTreeMap::new();
-    for var in server.env {
-        if env.insert(var.name, var.value).is_some() {
-            return Err(invalid("duplicate MCP environment variable"));
-        }
-    }
-    Ok(ClientStdio {
-        id: server.name,
-        command: server.command,
-        args: server.args,
-        env,
-    })
-}
-
 async fn serve(server: Arc<Server>) -> Result<()> {
     let init = server.clone();
     let new = server.clone();
@@ -342,6 +367,9 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                         .agent_capabilities(
                             s::AgentCapabilities::new()
                                 .load_session(true)
+                                .mcp_capabilities(
+                                    s::McpCapabilities::new().http(init.allow_client_http_mcp),
+                                )
                                 .session_capabilities(
                                     s::SessionCapabilities::new()
                                         .list(s::SessionListCapabilities::new())

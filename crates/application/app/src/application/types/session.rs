@@ -35,12 +35,12 @@ pub struct PreparedCreate {
     pub(in crate::application) persistent: bool,
     pub(in crate::application) prelude_diagnostics: Vec<PreludeDiagnostic>,
     pub(in crate::application) skill_registry: Option<tars_catalog::skills::SkillRegistry>,
-    pub(in crate::application) client_mcp: Vec<tars_extensions::mcp::ClientStdio>,
+    pub(in crate::application) client_mcp: Vec<tars_extensions::mcp::ClientMcp>,
     pub(in crate::application) media_blobs: Vec<(String, Vec<u8>)>,
 }
 impl PreparedCreate {
-    /// Attach explicitly authorized stdio servers for this opening only.
-    pub fn with_client_mcp(mut self, clients: Vec<tars_extensions::mcp::ClientStdio>) -> Self {
+    /// Attach explicitly authorized client servers for this opening only.
+    pub fn with_client_mcp(mut self, clients: Vec<tars_extensions::mcp::ClientMcp>) -> Self {
         self.client_mcp = clients;
         self
     }

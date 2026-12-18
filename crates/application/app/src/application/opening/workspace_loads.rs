@@ -462,7 +462,7 @@ pub(super) async fn load_workspace_mcp(
 pub(super) async fn start_mcp(
     definition: &tars_kernel::definition::SessionDefinition,
     trusted_workspace_servers: Vec<tars_kernel::definition::McpServerConfig>,
-    clients: &[tars_extensions::mcp::ClientStdio],
+    clients: &[tars_extensions::mcp::ClientMcp],
 ) -> Result<Option<Arc<tars_extensions::mcp::McpRuntime>>, ApplicationError> {
     let runtime = tars_extensions::mcp::McpRuntime::start_with_clients(
         definition,

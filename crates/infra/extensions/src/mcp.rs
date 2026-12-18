@@ -10,7 +10,7 @@
 //! authority. TARS's workspace boundary does not constrain them.
 
 mod client;
-pub use client::ClientStdio;
+pub use client::ClientMcp;
 mod permissions;
 mod runtime;
 mod scope;

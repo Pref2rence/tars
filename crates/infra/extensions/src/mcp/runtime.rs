@@ -183,9 +183,9 @@ impl McpRuntime {
     pub async fn start_with_clients(
         definition: &SessionDefinition,
         workspace: &[McpServerConfig],
-        clients: &[super::ClientStdio],
+        clients: &[super::ClientMcp],
     ) -> Result<Arc<Self>, McpStartError> {
-        super::ClientStdio::preflight(clients, &definition.mcp_servers, workspace).map_err(
+        super::ClientMcp::preflight(clients, &definition.mcp_servers, workspace).map_err(
             |reason| McpStartError {
                 server_id: "client".into(),
                 reason: reason.into(),
@@ -208,7 +208,7 @@ impl McpRuntime {
                 Err(reason) => {
                     runtime.close().await;
                     return Err(McpStartError {
-                        server_id: client.id.clone(),
+                        server_id: config.id.clone(),
                         reason,
                     });
                 }
@@ -777,11 +777,11 @@ async fn shutdown_sources(sources: Vec<Arc<McpServerSource>>) {
 #[cfg(test)]
 mod client_tests {
     use super::*;
-    use crate::mcp::ClientStdio;
+    use crate::mcp::ClientMcp;
 
     #[tokio::test]
     async fn workspace_refresh_preserves_client_slots_and_rejects_collisions() {
-        let client = ClientStdio {
+        let client = ClientMcp::Stdio {
             id: "editor".to_owned(),
             command: std::env::current_exe().unwrap(),
             args: vec!["private-argument".into()],
@@ -791,8 +791,8 @@ mod client_tests {
         let config = client.policy();
         let one = std::slice::from_ref(&config);
         let clients = std::slice::from_ref(&client);
-        assert!(ClientStdio::preflight(clients, one, &[]).is_err());
-        assert!(ClientStdio::preflight(clients, &[], one).is_err());
+        assert!(ClientMcp::preflight(clients, one, &[]).is_err());
+        assert!(ClientMcp::preflight(clients, &[], one).is_err());
         let runtime = McpRuntime::empty();
         runtime.servers.write().unwrap().push(ServerSlot {
             config: config.clone(),

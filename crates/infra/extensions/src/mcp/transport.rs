@@ -99,35 +99,57 @@ pub(crate) async fn connect_server(
 }
 
 pub(super) async fn connect_client(
-    client: &super::ClientStdio,
+    client: &super::ClientMcp,
     config: &McpServerConfig,
     workspace_root: Option<&Path>,
     permission_table: Arc<McpPermissionTable>,
 ) -> Result<McpServerSource, String> {
-    // The policy contains no arguments or environment templates.
-    let mut command = stdio_command(&client.command, config, workspace_root, &mut Vec::new())?;
-    command.args(&client.args).envs(&client.env);
-    let (reader, writer) = std::io::pipe().map_err(|_| "cannot capture client MCP stderr")?;
-    let secrets = client
-        .env
-        .values()
-        .map(|v| ("[redacted]".to_owned(), v.clone()))
-        .collect();
-    tokio::time::timeout(
-        Duration::from_secs(config.startup_timeout_sec),
-        connect_stdio(
-            config,
-            command,
-            writer,
-            StderrCapture::start(reader),
-            secrets,
-            true,
-            permission_table,
-        ),
-    )
-    .await
-    .map_err(|_| "client MCP startup timed out")?
-    .map_err(|_| "client MCP startup failed".to_owned())
+    let connect = async {
+        let mut secrets = Vec::new();
+        let mut protect = |value: &str| secrets.push(("[redacted]".to_owned(), value.to_owned()));
+        match client {
+            super::ClientMcp::Stdio {
+                command: program,
+                args,
+                env,
+                ..
+            } => {
+                // The policy contains no arguments or environment templates.
+                let mut command = stdio_command(program, config, workspace_root, &mut Vec::new())?;
+                command.args(args).envs(env);
+                let (reader, writer) =
+                    std::io::pipe().map_err(|_| "cannot capture client MCP stderr")?;
+                for value in env.values() {
+                    protect(value);
+                }
+                connect_stdio(
+                    config,
+                    command,
+                    writer,
+                    StderrCapture::start(reader),
+                    secrets,
+                    true,
+                    permission_table,
+                )
+                .await
+            }
+            super::ClientMcp::Http { url, headers, .. } => {
+                for (name, value) in headers {
+                    protect(value);
+                    if name == "authorization"
+                        && let Some((_, token)) = value.split_once(' ')
+                    {
+                        protect(token.trim());
+                    }
+                }
+                open_http(config, url, headers, secrets, true, permission_table).await
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(config.startup_timeout_sec), connect)
+        .await
+        .map_err(|_| "client MCP startup timed out")?
+        .map_err(|_| "client MCP startup failed".to_owned())
 }
 
 async fn connect_stdio(
@@ -187,6 +209,25 @@ async fn connect_http(
         let val = expand_template_recording(val_template, substitutions)?;
         headers.push((name.as_str(), val));
     }
+    open_http(
+        config,
+        &url,
+        headers,
+        substitutions.clone(),
+        false,
+        permission_table,
+    )
+    .await
+}
+
+async fn open_http(
+    config: &McpServerConfig,
+    url: &str,
+    headers: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    substitutions: Vec<(String, String)>,
+    client: bool,
+    permission_table: Arc<McpPermissionTable>,
+) -> Result<McpServerSource, String> {
     let inner = McpToolSource::connect_http_with_headers(&config.id, url, headers)
         .await
         .map_err(|error| error.to_string())?;
@@ -194,8 +235,8 @@ async fn connect_http(
         config.clone(),
         inner,
         None,
-        substitutions.clone(),
-        false,
+        substitutions,
+        client,
         permission_table,
     );
     if let Err(err) = source.refresh().await {

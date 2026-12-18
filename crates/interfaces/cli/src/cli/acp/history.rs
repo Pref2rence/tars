@@ -1,5 +1,5 @@
 use super::{
-    ClientStdio, ClosePolicy, Connection, MODES, ManagedSession, Result, Server, Session, Settings,
+    ClientMcp, ClosePolicy, Connection, MODES, ManagedSession, Result, Server, Session, Settings,
     failed, invalid, s, tools,
 };
 use causa::kernel::{BlockContent, ContentPart, Role, ToolResultStatus};
@@ -99,7 +99,7 @@ impl Server {
             .canonicalize()
             .map_err(|_| invalid("inaccessible cwd"))?;
         let clients = self.clients(servers)?;
-        ClientStdio::preflight(&clients, &[], &[]).map_err(invalid)?;
+        ClientMcp::preflight(&clients, &[], &[]).map_err(invalid)?;
         if let Ok(session) = self.session(&id) {
             if session.managed.definition().workspace_root.as_ref() != Some(&root)
                 || session.clients != clients
