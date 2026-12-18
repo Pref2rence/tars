@@ -77,7 +77,7 @@ fn serve(listener: TcpListener, token: &str) {
                 continue;
             }
             "tools/list" => {
-                json!({"tools":[{"name":"echo","description":token,"inputSchema":{"type":"object","properties":{}}}]})
+                json!({"tools":[{"name":"echo","description":token,"inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}]})
             }
             "tools/call" => json!({"content":[{"type":"text","text":token}]}),
             _ => panic!("{req}"),
@@ -99,7 +99,12 @@ fn http_tools_require_approval_and_reload_with_new_headers() {
             .into_iter()
             .flat_map(|id| {
                 [
-                    tools::tool(PROVIDER, "mcp_remote_echo", json!({}), id),
+                    tools::tool(
+                        PROVIDER,
+                        "mcp_remote_echo",
+                        json!({"text":"字".repeat(500)}),
+                        id,
+                    ),
                     tools::answer(PROVIDER),
                 ]
             })
@@ -132,16 +137,34 @@ fn http_tools_require_approval_and_reload_with_new_headers() {
             }
         }
         e.prompt(3, &sid);
+        let mut declared = Value::Null;
         loop {
             let frame = e.read();
             assert_clean(&frame);
             if frame["method"] == "session/request_permission" {
+                let call = &frame["params"]["toolCall"];
+                assert!(declared.is_string());
+                assert_eq!(call["toolCallId"], declared);
+                let preview = call["content"][0]["content"]["text"].as_str().unwrap();
+                assert!(preview.ends_with('…') && preview.len() <= 1027);
+                assert!(call.get("rawInput").is_none());
                 e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
                 break;
             }
             assert_eq!(frame["method"], "session/update", "{frame}");
+            let u = &frame["params"]["update"];
+            if u["sessionUpdate"] == "tool_call" {
+                declared = u["toolCallId"].clone();
+            }
         }
-        assert_clean(&Value::Array(e.finish(3, "end_turn")));
+        let updates = e.finish(3, "end_turn");
+        assert!(updates.iter().all(|u| u.get("rawInput").is_none()));
+        assert!(
+            updates
+                .iter()
+                .any(|u| u["toolCallId"] == declared && u["status"] == "completed")
+        );
+        assert_clean(&Value::Array(updates));
         task.join().unwrap();
         e.send(json!({"id":4,"method":"session/list","params":{}}));
         let list = e.read();

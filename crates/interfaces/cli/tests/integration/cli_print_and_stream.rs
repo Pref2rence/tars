@@ -602,36 +602,6 @@ fn ce04_stream_json_ndjson_format_conflicts_and_json_backward_compat() {
     );
 }
 
-fn chat_tool_calls_sse(calls: &[(&str, &str, String)]) -> String {
-    let mut sse = String::new();
-    for (idx, (call_id, name, arguments)) in calls.iter().enumerate() {
-        sse.push_str(&format!(
-            "data: {}\n\n",
-            json!({
-                "id": "chat_tc",
-                "choices": [{
-                    "index": 0,
-                    "delta": {
-                        "tool_calls": [{
-                            "index": idx,
-                            "id": call_id,
-                            "type": "function",
-                            "function": { "name": name, "arguments": arguments }
-                        }]
-                    },
-                    "finish_reason": null
-                }]
-            })
-        ));
-    }
-    sse.push_str(&format!(
-        "data: {}\n\n",
-        json!({"id":"chat_tc","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
-    ));
-    sse.push_str("data: [DONE]\n\n");
-    sse
-}
-
 #[test]
 fn print_config_agents_max_concurrent_per_agent_allows_six_parallel_subagents() {
     let dir = tempfile::tempdir().unwrap();
@@ -674,7 +644,7 @@ api_key_env = "TARS_TEST_KEY"
             )
         })
         .collect();
-    let first_turn = chat_tool_calls_sse(&calls);
+    let first_turn = tools::chat_tool_calls_sse(&calls);
 
     let srv_handle = std::thread::spawn(move || {
         // 1 initial spawn turn + 1 dispatched reply + 6 child turns + 1 wakeup turn.

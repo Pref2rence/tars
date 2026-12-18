@@ -181,6 +181,19 @@ impl Editor {
                     assert!(declared.is_string());
                     assert_eq!(frame["params"]["toolCall"]["toolCallId"], declared);
                     assert_eq!(frame["params"]["toolCall"]["kind"], "edit");
+                    assert!(matches!(
+                        frame["params"]["toolCall"]["title"].as_str(),
+                        Some("Create out.txt" | "Update out.txt")
+                    ));
+                    assert_eq!(
+                        frame["params"]["options"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|o| o["kind"].as_str().unwrap())
+                            .collect::<Vec<_>>(),
+                        ["allow_once", "reject_once"]
+                    );
                     assert!(
                         frame["params"]["toolCall"]["locations"][0]["path"]
                             .as_str()
@@ -328,6 +341,7 @@ fn approvals_reject_then_allow_and_close_tools() {
     );
     let mut e = Editor::start(&f);
     let sid = e.new_session();
+    let mut live_ids = Vec::new();
     for (id, choice, status) in [(6, "deny", "failed"), (7, "once", "completed")] {
         e.prompt(id, &sid);
         let rpc = e.permission();
@@ -341,6 +355,7 @@ fn approvals_reject_then_allow_and_close_tools() {
         assert_eq!(result["rawInput"]["path"], "out.txt");
         let terminal = updates.iter().find(|u| u["status"] == status).unwrap();
         assert_eq!(result["toolCallId"], terminal["toolCallId"]);
+        live_ids.push(terminal["toolCallId"].clone());
         if choice == "once" {
             assert_eq!(result["rawOutput"]["action"], "created");
             let diff = &result["content"][1];
@@ -369,6 +384,14 @@ fn approvals_reject_then_allow_and_close_tools() {
         .map(|u| u["status"].clone())
         .collect();
     assert_eq!(statuses, ["failed", "completed"]);
+    assert_eq!(
+        live_ids,
+        updates
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "tool_call")
+            .map(|u| u["toolCallId"].clone())
+            .collect::<Vec<_>>()
+    );
     assert!(!e.temp.path().join("out.txt").exists());
     assert_eq!(f.requests.lock().unwrap().len(), 4);
     e.close();
@@ -613,7 +636,12 @@ fn cancel_running_sandbox_command_and_continue_session() {
         std::thread::sleep(Duration::from_millis(10));
     }
     e.send(json!({"method":"session/cancel","params":{"sessionId":sid}}));
-    e.finish(3, "cancelled");
+    let updates = e.finish(3, "cancelled");
+    assert_eq!(
+        updates.iter().filter(|u| u["status"] == "failed").count(),
+        1,
+        "{updates:?}"
+    );
     for (id, choice) in [(4, "keep"), (5, "repair")] {
         e.prompt(id, &sid);
         let call = e.read();
@@ -695,6 +723,9 @@ fn check_store(dir: &std::path::Path, secret: &str) {
 
 mod http_mcp;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod tool_cards;
+
 #[cfg(unix)]
 #[test]
 fn client_mcp_requires_explicit_permission_and_stays_session_local() {
@@ -743,6 +774,11 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
         let frame = e.read();
         assert!(!frame.to_string().contains(SECRET));
         if frame["method"] == "session/request_permission" {
+            let call = &frame["params"]["toolCall"];
+            assert_eq!(call["kind"], "other");
+            assert_eq!(call["title"], "MCP local/echo");
+            assert_eq!(call["content"][0]["content"]["text"], "{}");
+            assert_eq!(call["rawInput"], json!({}));
             assert!(!dir.path().join("called").exists());
             e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
             break;

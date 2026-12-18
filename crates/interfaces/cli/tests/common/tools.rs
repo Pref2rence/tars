@@ -140,6 +140,18 @@ impl Fixture {
 
     #[allow(dead_code)]
     pub fn with_responses_and_pause(provider: &str, responses: Vec<String>, paused: bool) -> Self {
+        let mut responses = responses.into_iter();
+        Self::with_responder(provider, responses.len(), paused, move |_| {
+            responses.next().unwrap()
+        })
+    }
+
+    pub fn with_responder(
+        provider: &str,
+        total: usize,
+        paused: bool,
+        mut respond: impl FnMut(&Value) -> String + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let path = match provider {
@@ -154,10 +166,10 @@ impl Fixture {
         let gate = release.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let total = responses.len();
+
         let task = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(15);
-            for (round, body) in responses.into_iter().enumerate() {
+            for round in 0..total {
                 let mut socket = loop {
                     if stopped.load(Ordering::SeqCst) || Instant::now() > deadline {
                         return;
@@ -207,10 +219,9 @@ impl Fixture {
                     }
                     bytes.extend_from_slice(&chunk[..count]);
                 }
-                captured
-                    .lock()
-                    .unwrap()
-                    .push(serde_json::from_slice(&bytes[start..start + length]).unwrap());
+                let request = serde_json::from_slice(&bytes[start..start + length]).unwrap();
+                let body = respond(&request);
+                captured.lock().unwrap().push(request);
                 if paused && round == total.saturating_sub(1) {
                     while !gate.load(Ordering::SeqCst) {
                         if stopped.load(Ordering::SeqCst) || Instant::now() > deadline {
@@ -289,4 +300,34 @@ pub fn accept_post(listener: &TcpListener) -> std::io::Result<TcpStream> {
             return Ok(socket);
         }
     }
+}
+
+pub fn chat_tool_calls_sse(calls: &[(&str, &str, String)]) -> String {
+    let mut sse = String::new();
+    for (idx, (call_id, name, arguments)) in calls.iter().enumerate() {
+        sse.push_str(&format!(
+            "data: {}\n\n",
+            json!({
+                "id": "chat_tc",
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": idx,
+                            "id": call_id,
+                            "type": "function",
+                            "function": { "name": name, "arguments": arguments }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            })
+        ));
+    }
+    sse.push_str(&format!(
+        "data: {}\n\n",
+        json!({"id":"chat_tc","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})
+    ));
+    sse.push_str("data: [DONE]\n\n");
+    sse
 }

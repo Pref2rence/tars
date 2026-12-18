@@ -3,7 +3,10 @@ mod results;
 use super::{Connection, Result, s};
 use causa::kernel::{BlockId, ToolResultStatus};
 use s::{ToolCallStatus as Status, ToolKind};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use tars_execution::session::{ToolPhase, ToolProgress, WorkRef};
 use tars_governance::approval::{ApprovalDecision, ApprovalRequest, ApprovalSubject, command_body};
 use tars_governance::escape_untrusted_text;
@@ -14,6 +17,7 @@ pub(super) struct Updates {
     cx: Connection,
     id: s::SessionId,
     calls: HashMap<(String, BlockId), (s::ToolCallId, Status)>,
+    blocks: HashSet<BlockId>,
     previews: HashMap<s::ToolCallId, String>,
     // A permission reply can never outlive the prompt that requested it.
     replies: JoinSet<()>,
@@ -21,10 +25,10 @@ pub(super) struct Updates {
 
 pub(super) fn kind(name: &str) -> ToolKind {
     match name {
-        "read_file" | "list_directory" | "load_skill" => ToolKind::Read,
+        "read_file" | "list_directory" | "load_skill" | "read_command_output" => ToolKind::Read,
         "search_text" | "find_files" | "recall" => ToolKind::Search,
         "write_file" | "edit_file" => ToolKind::Edit,
-        "run_command" | "run_code" => ToolKind::Execute,
+        "run_command" | "run_code" | "stop_command" => ToolKind::Execute,
         "web_search" => ToolKind::Fetch,
         _ => ToolKind::Other,
     }
@@ -36,6 +40,7 @@ impl Updates {
             cx,
             id,
             calls: HashMap::new(),
+            blocks: HashSet::new(),
             previews: HashMap::new(),
             replies: JoinSet::new(),
         }
@@ -52,7 +57,12 @@ impl Updates {
         if let Some((id, _)) = self.calls.get(&key) {
             return Ok(id.clone());
         }
-        let id = s::ToolCallId::new(format!("{}:{}", key.0, block.0));
+        // Match replay IDs, qualifying only a collision across concurrent works.
+        let id = s::ToolCallId::new(if self.blocks.insert(block) {
+            block.0.to_string()
+        } else {
+            format!("{}:{}", key.0, block.0)
+        });
         self.send(s::SessionUpdate::ToolCall(
             s::ToolCall::new(id.clone(), name)
                 .name(name.to_owned())
@@ -154,31 +164,35 @@ impl Updates {
                 target,
                 ..
             } => {
-                fields=fields.raw_input(serde_json::json!({
-                    "command":command,"workdir":workdir,"timeout_secs":timeout_secs,
-                    "outside_sandbox":matches!(target,tars_governance::approval::CommandTarget::Outside{..})
+                let outside = matches!(
+                    target,
+                    tars_governance::approval::CommandTarget::Outside { .. }
+                );
+                fields = fields.raw_input(serde_json::json!({
+                    "command": command, "workdir": workdir, "timeout_secs": timeout_secs,
+                    "outside_sandbox": outside
                 }));
                 if !suggested_prefixes.is_empty() {
-                    let prefixes = serde_json::to_string(suggested_prefixes).unwrap_or_default();
+                    let prefixes = escape_untrusted_text(
+                        &serde_json::to_string(suggested_prefixes).unwrap_or_default(),
+                    );
+                    let scope = if outside { " outside sandbox" } else { "" };
                     choices.push((
                         "session",
-                        format!("Allow prefixes for this session: {prefixes}"),
+                        format!("Allow prefixes{scope} for this session: {prefixes}"),
                         AllowAlways,
                         ApprovalDecision::AllowForSession,
                     ));
                     if *can_save_workspace_rule {
                         choices.push((
                             "workspace",
-                            format!("Save prefixes in .tars/permissions.toml: {prefixes}"),
+                            format!("Save prefixes{scope} in .tars/permissions.toml: {prefixes}"),
                             AllowAlways,
                             ApprovalDecision::AllowInWorkspace,
                         ));
                     }
                 }
-                let label = if matches!(
-                    target,
-                    tars_governance::approval::CommandTarget::Outside { .. }
-                ) {
+                let label = if outside {
                     "Run outside sandbox"
                 } else {
                     "Run"
@@ -194,7 +208,13 @@ impl Updates {
                 server,
                 tool,
                 arguments,
-            } => (format!("MCP {server}/{tool}"), arguments.clone()),
+            } => {
+                // The MCP approval formatter appends an ellipsis to clipped JSON.
+                if let Ok(input @ serde_json::Value::Object(_)) = serde_json::from_str(arguments) {
+                    fields = fields.raw_input(input);
+                }
+                (format!("MCP {server}/{tool}"), arguments.clone())
+            }
         };
         choices.push((
             "deny",
