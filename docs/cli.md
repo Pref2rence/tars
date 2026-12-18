@@ -36,7 +36,8 @@ The client owns stdin. Stdout carries newline-delimited JSON-RPC only. Diagnosti
 - A trusted editor can list workspace sessions in the selected store, including sessions from other TARS interfaces. Use a dedicated `--store DIR` to isolate them. `session/list` optionally filters by absolute `cwd` and returns a single page. `session/set_title` renames a saved or open session.
 - Reopen with the saved `sessionId`, matching absolute `cwd` and fresh `mcpServers`. TARS keeps the saved model, tools and permission policy. A live upgrade to full access from ask expires on reopen. Another writer must release its lock first. For an already open session the MCP configuration must match.
 - `session/load` replays user and assistant messages, images and tool statuses before replying. It expands compacted history and fails if required records cannot be read. It omits internal instructions, sealed reasoning and raw tool outputs. `session/resume` sends no history. Neither executes previous tool calls.
-- This preview rejects additional workspace roots and custom system prompts. Interactive clarification forms are unavailable. After disconnecting, inspect a saved conversation using `tars session show <session-id>` or resume it using `tars -r <session-id>` with the same store.
+- To enable `ask_user`, advertise `{"elicitation":{"form":{}}}` in `clientCapabilities` during initialization. TARS sends one `elicitation/create` form per call. Declining, dismissing or sending invalid answers cancels the clarification. Use `session/cancel` to stop the turn. TARS saves answers and sends them to the model. Never enter secrets.
+- This preview rejects additional workspace roots and custom system prompts. After disconnecting, inspect a saved conversation using `tars session show <session-id>` or resume it using `tars -r <session-id>` with the same store.
 
 ## Credentials (`tars auth`)
 

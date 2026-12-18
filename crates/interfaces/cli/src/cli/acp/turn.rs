@@ -164,6 +164,7 @@ pub(super) async fn run(
     let session = &state.managed;
     let (text, images) = input(req.prompt)?;
     let mut approvals = session.connect_approvals();
+    let mut clarifications = session.connect_clarifications();
     let mut progress = session.subscribe_progress();
     let mut events = session.subscribe_events();
     let mut events_open = true;
@@ -233,6 +234,14 @@ pub(super) async fn run(
                 if stopping {
                     let _ = request.reply.send(tars_governance::ApprovalDecision::Deny { reason: None });
                 } else if stream.updates.approve(request, root, token.clone()).is_err() {
+                    token.cancel();
+                    disconnected = true;
+                }
+            }
+            Some(request) = clarifications.recv() => {
+                if stopping {
+                    let _ = request.reply.send(tars_governance::ClarificationDecision::Cancelled {reason:None});
+                } else if stream.updates.clarify(request, token.clone()).is_err() {
                     token.cancel();
                     disconnected = true;
                 }

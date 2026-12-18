@@ -235,6 +235,31 @@ impl Updates {
         Ok(())
     }
 
+    pub fn clarify(
+        &mut self,
+        request: tars_governance::ClarificationRequest,
+        token: CancellationToken,
+    ) -> Result<()> {
+        let id = self.declare(&request.work, request.call_block_id, "ask_user")?;
+        let form = super::elicitation::form(&request, self.id.clone(), id);
+        let pending = self.cx.send_request(form);
+        while self.replies.try_join_next().is_some() {}
+        self.replies.spawn(async move {
+            let answers = tokio::select! {
+                biased;
+                _ = token.cancelled() => None,
+                result = pending.block_task() => result.ok().and_then(|r| super::elicitation::answers(&request.questions, r.action)),
+            };
+            use tars_governance::ClarificationDecision;
+            let decision = match answers {
+                Some(answers) if !token.is_cancelled() => ClarificationDecision::Answered { answers },
+                _ => ClarificationDecision::Cancelled { reason: None },
+            };
+            let _ = request.reply.send(decision);
+        });
+        Ok(())
+    }
+
     /// Repair only on rejected admission, before the new prompt has been appended.
     /// The approval covers this immutable plan, never a replay of a tool.
     pub async fn repair(

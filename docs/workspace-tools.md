@@ -52,7 +52,9 @@ When enabled, `run_code` executes stateless ES2020 async scripts in QuickJS-NG (
 
 ## Interactive clarification
 
-`ask_user` lets the model request `1..=4` structured choices (or custom input) through `ApprovalsHub`. It is enabled in the TUI and TTY CLI without piped stdin, and omitted / fails closed (`NO_CLARIFICATION_ROUTE`) in non-TTY and `tars -p` runs.
+`ask_user` lets the model request `1..=4` structured choices (or custom input) through `ApprovalsHub`. It is enabled in the TUI, in the interactive CLI without piped stdin and in [ACP sessions](cli.md) when the client advertises `elicitation.form`. Other non-interactive runs omit the tool or fail closed (`NO_CLARIFICATION_ROUTE`).
+
+An ACP form uses `q1` through `q4` for the choices and an optional `qN_custom` text field where allowed. Every question needs an answer. For single choice, send one label or a custom answer. For multiple choice, send an array of distinct labels, custom text or both. TARS rejects the whole form if any answer is invalid.
 
 ## Public web search (`web_search`)
 

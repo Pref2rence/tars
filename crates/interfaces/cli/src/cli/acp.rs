@@ -1,4 +1,5 @@
 //! Local ACP agent. Only the protocol transport owns stdin and stdout.
+mod elicitation;
 mod history;
 mod tools;
 mod turn;
@@ -12,10 +13,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     process::ExitCode,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tars_app::application::{
@@ -67,9 +65,9 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
 struct Server {
     config: ResolvedCliConfig,
     flags: HashMap<&'static str, OsString>,
-    host: SessionHost,
+    store: std::path::PathBuf,
+    host: OnceLock<SessionHost>,
     allow_client_mcp: bool,
-    initialized: AtomicBool,
     sessions: Mutex<HashMap<s::SessionId, Arc<Session>>>,
     tasks: TaskTracker,
     shutdown: CancellationToken,
@@ -127,19 +125,7 @@ impl Server {
             }
         }
         let config = ResolvedCliConfig::load(&values, disabled)?;
-        let host = SessionHost::with_options(
-            Some(config.store_dir(&values, true)?),
-            HostOptions {
-                coordinator: config.coordinator,
-                web_search: config.web_search.clone(),
-                model_profiles: config.model_profiles.clone(),
-                credentials_path: config.credentials_path.clone(),
-                user_rules_path: config.user_rules_path.clone(),
-                ..Default::default()
-            },
-        )
-        .map_err(|_| CliError::configuration("invalid session host configuration"))?
-        .with_external_tools(config.external_tools());
+        let store = config.store_dir(&values, true)?;
         let mut flags: HashMap<_, _> = values.into_iter().map(|(k, v)| (k, v.clone())).collect();
         flags.entry("--tools").or_insert_with(|| {
             tars_config::default_tools_for_current_platform()
@@ -151,15 +137,41 @@ impl Server {
         });
         flags.insert("--permission-mode", "ask".into());
         Ok(Self {
-            host,
+            store,
+            host: OnceLock::new(),
             config,
             flags,
             allow_client_mcp,
-            initialized: AtomicBool::new(false),
             sessions: Mutex::default(),
             tasks: TaskTracker::new(),
             shutdown: CancellationToken::new(),
         })
+    }
+
+    fn initialize(&self, capabilities: s::ClientCapabilities) -> Result<()> {
+        let ask_user_enabled = capabilities
+            .elicitation
+            .is_some_and(|cap| cap.supports_form());
+        let config = &self.config;
+        let host = SessionHost::with_options(
+            Some(self.store.clone()),
+            HostOptions {
+                ask_user_enabled,
+                coordinator: config.coordinator,
+                web_search: config.web_search.clone(),
+                model_profiles: config.model_profiles.clone(),
+                credentials_path: config.credentials_path.clone(),
+                user_rules_path: config.user_rules_path.clone(),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| failed("invalid session host configuration"))?
+        .with_external_tools(config.external_tools());
+        self.host.set(host).map_err(|_| Error::invalid_request())
+    }
+
+    fn host(&self) -> Result<&SessionHost> {
+        self.host.get().ok_or_else(Error::invalid_request)
     }
 
     fn session(&self, id: &s::SessionId) -> Result<Arc<Session>> {
@@ -207,12 +219,12 @@ impl Server {
             .map_err(|_| failed("session preparation failed"))?
             .with_client_mcp(clients.clone());
         let id = prepared.conversation_id().clone();
-        let managed = match self.host.create(prepared).await {
+        let managed = match self.host()?.create(prepared).await {
             Ok(session) => session,
             Err(_) => {
-                if let Some(state) = self.host.lookup(&id) {
+                if let Some(state) = self.host()?.lookup(&id) {
                     let _ = self
-                        .host
+                        .host()?
                         .close(&state.target, ClosePolicy::DiscardLocal)
                         .await;
                 }
@@ -313,7 +325,7 @@ impl Server {
                 result = Err(failed("session save failed"));
             }
             if self
-                .host
+                .host()?
                 .close(&session.managed.target(), ClosePolicy::Save)
                 .await
                 .is_err()
@@ -379,9 +391,9 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         .v1()
         .name("tars")
         .on_receive_request(
-            async move |_: s::InitializeRequest, r, _| {
-                if init.initialized.swap(true, Ordering::AcqRel) {
-                    return r.respond_with_error(Error::invalid_request());
+            async move |req: s::InitializeRequest, r, _| {
+                if let Err(error) = init.initialize(req.client_capabilities) {
+                    return r.respond_with_error(error);
                 }
                 r.respond(
                     s::InitializeResponse::new(agent_client_protocol::schema::ProtocolVersion::V1)
@@ -407,7 +419,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::NewSessionRequest, r, _| {
-                if !new.initialized.load(Ordering::Acquire) {
+                if new.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
                 let state = new.clone();
@@ -466,7 +478,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::ListSessionsRequest, r, _| {
-                if !list.initialized.load(Ordering::Acquire) {
+                if list.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
 
@@ -480,7 +492,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::SetSessionTitleRequest, r, _| {
-                if !title.initialized.load(Ordering::Acquire) {
+                if title.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
 
@@ -494,7 +506,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::LoadSessionRequest, r, cx| {
-                if !load.initialized.load(Ordering::Acquire) {
+                if load.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
                 if !req.additional_directories.is_empty() || req.system_prompt.is_some() {
@@ -521,7 +533,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::ResumeSessionRequest, r, _| {
-                if !resume.initialized.load(Ordering::Acquire) {
+                if resume.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
                 if !req.additional_directories.is_empty() || req.system_prompt.is_some() {

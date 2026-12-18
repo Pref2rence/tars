@@ -54,6 +54,26 @@ impl Editor {
         flags: &[&str],
         temp: Arc<tempfile::TempDir>,
     ) -> Self {
+        Self::connect(fixture, tools, attempts, flags, temp, json!({}))
+    }
+    fn with_elicitation(fixture: &Fixture, elicitation: Value) -> Self {
+        Self::connect(
+            fixture,
+            "",
+            "1",
+            &[],
+            Arc::new(tempfile::tempdir().unwrap()),
+            json!({"elicitation":elicitation}),
+        )
+    }
+    fn connect(
+        fixture: &Fixture,
+        tools: &str,
+        attempts: &str,
+        flags: &[&str],
+        temp: Arc<tempfile::TempDir>,
+        capabilities: Value,
+    ) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tars"))
             .args(["acp", "--no-config", "--store"])
             .arg(temp.path().join("data"))
@@ -93,7 +113,7 @@ impl Editor {
             frames,
             temp,
         };
-        editor.send(json!({"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}));
+        editor.send(json!({"id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":capabilities}}));
         let hello = editor.read();
         assert_eq!(hello["result"]["protocolVersion"], 1, "{hello}");
         assert_eq!(hello["result"]["agentCapabilities"]["loadSession"], true);
@@ -844,4 +864,174 @@ fn load_expands_two_compactions_and_fails_before_partial_replay() {
     let first = e.read();
     assert!(first["error"].is_object(), "{first}");
     e.close();
+}
+
+fn ask() -> String {
+    tools::tool(
+        PROVIDER,
+        "ask_user",
+        json!({"questions":[
+            {"id":"q2_custom","question":"Pick a color","allow_custom":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue"}]},
+            {"id":"tags","question":"Pick tags","multi_select":true,"options":[{"label":"A"},{"label":"B"}]},
+            {"id":"destination","question":"Where?","options":[{"label":"Here"},{"label":"There"}]}
+        ]}),
+        "ask_1",
+    )
+}
+
+fn ask_form(e: &mut Editor, sid: &Value) -> Value {
+    e.prompt(21, sid);
+    let mut declared = Value::Null;
+    loop {
+        let frame = e.read();
+        assert_eq!(frame["params"]["sessionId"], *sid, "{frame}");
+        match frame["method"].as_str() {
+            Some("session/update") => {
+                let u = &frame["params"]["update"];
+                if u["sessionUpdate"] == "tool_call" {
+                    assert_eq!(u["name"], "ask_user");
+                    assert!(declared.is_null());
+                    declared = u["toolCallId"].clone();
+                }
+            }
+            Some("elicitation/create") => {
+                assert!(declared.is_string());
+                assert_eq!(frame["params"]["toolCallId"], declared);
+                return frame;
+            }
+            _ => panic!("{frame}"),
+        }
+    }
+}
+
+#[test]
+fn elicitation_round_trip_preserves_question_and_selection_identity() {
+    let f = Fixture::with_responses(PROVIDER, vec![ask(), tools::answer(PROVIDER)]);
+    let mut e = Editor::with_elicitation(&f, json!({"form":{}}));
+    let sid = e.new_session();
+    let form = ask_form(&mut e, &sid);
+    let params = &form["params"];
+    assert_eq!(params["mode"], "form");
+    let schema = &params["requestedSchema"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["required"], json!(["q1"]));
+    let fields = &schema["properties"];
+    assert_eq!(fields["q1"]["enum"], json!(["Red", "Blue"]));
+    assert!(
+        fields["q1"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Warm")
+    );
+    assert_eq!(fields["q2"]["items"]["enum"], json!(["A", "B"]));
+    assert_eq!(fields["q2_custom"]["type"], "string");
+    e.send(json!({"id":form["id"],"result":{"action":"accept","content":{"q1":"Blue","q2":["B","A"],"q2_custom":"C","q3_custom":"Elsewhere"}}}));
+    let updates = e.finish(21, "end_turn");
+    assert!(
+        updates.iter().any(|u| u["status"] == "completed"),
+        "{updates:?}"
+    );
+    e.close();
+    let requests = f.requests.lock().unwrap();
+    let result = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    let content: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        content["answers"],
+        json!([
+            {"question_id":"q2_custom","question_index":0,"selected_indices":[1],"selected_labels":["Blue"]},
+            {"question_id":"tags","question_index":1,"selected_indices":[1,0],"selected_labels":["B","A"],"custom_text":"C"},
+            {"question_id":"destination","question_index":2,"selected_indices":[],"selected_labels":[],"custom_text":"Elsewhere"}
+        ]),
+        "{content}"
+    );
+}
+
+#[test]
+fn ask_user_requires_explicit_form_capability() {
+    for cap in [
+        json!(null),
+        json!({}),
+        json!({"url":{},"form":null}),
+        json!({"form":false}),
+    ] {
+        let f = Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER)]);
+        let mut e = Editor::with_elicitation(&f, cap);
+        let sid = e.new_session();
+        e.prompt(3, &sid);
+        e.finish(3, "end_turn");
+        assert!(
+            !f.requests.lock().unwrap()[0]["tools"]
+                .to_string()
+                .contains("ask_user")
+        );
+        e.close();
+    }
+}
+
+#[test]
+fn declined_or_invalid_form_cancels_the_whole_clarification() {
+    for response in [
+        json!({"action":"decline"}),
+        json!({"action":"cancel"}),
+        json!({"action":"accept"}),
+        json!({"action":"accept","content":{"q1":"Bad","q2":["A"],"q3":"Here"}}),
+        json!({"action":"accept","content":{"q1":"Red","q2":["A","A"],"q3":"Here"}}),
+        json!({"action":"accept","content":{"q1":"Red","q2":"A","q3":"Here"}}),
+        json!({"action":"accept","content":{"q1":"Red","q2":["A"],"q3":"Here","q3_custom":"Extra"}}),
+        json!({"action":"accept","content":{"q1":"Red","q2":[],"q3":"Here"}}),
+        json!({"action":"accept","content":{"q1":"Red","q2":["A"],"q3":"Here","extra":true}}),
+    ] {
+        let f = Fixture::with_responses(PROVIDER, vec![ask(), tools::answer(PROVIDER)]);
+        let mut e = Editor::with_elicitation(&f, json!({"form":{}}));
+        let sid = e.new_session();
+        let form = ask_form(&mut e, &sid);
+        e.send(json!({"id":form["id"],"result":response}));
+        let updates = e.finish(21, "end_turn");
+        assert!(
+            updates.iter().any(|u| u["status"] == "failed"),
+            "{updates:?}"
+        );
+        let messages = f.requests.lock().unwrap()[1]["messages"].clone();
+        let tool = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap();
+        assert!(tool.to_string().contains("cancelled"), "{tool}");
+        assert!(!tool.to_string().contains("selected_labels"));
+        e.close();
+    }
+}
+
+#[test]
+fn pending_form_does_not_block_cancellation_or_shutdown() {
+    for disconnect in [false, true] {
+        let f = Fixture::with_responses(PROVIDER, vec![ask(), tools::answer(PROVIDER)]);
+        let mut e = Editor::with_elicitation(&f, json!({"form":{}}));
+        let sid = e.new_session();
+        let form = ask_form(&mut e, &sid);
+        if !disconnect {
+            e.send(json!({"method":"session/cancel","params":{"sessionId":sid}}));
+            e.finish(21, "cancelled");
+            e.send(json!({"id":form["id"],"result":{"action":"accept","content":{"q1":"Red","q2":["A"],"q3_custom":"LATE_ANSWER"}}}));
+            e.prompt(22, &sid);
+            e.finish(22, "end_turn");
+            assert!(
+                !f.requests.lock().unwrap()[1]
+                    .to_string()
+                    .contains("LATE_ANSWER")
+            );
+        }
+        e.close();
+        assert_eq!(
+            f.requests.lock().unwrap().len(),
+            if disconnect { 1 } else { 2 }
+        );
+    }
 }

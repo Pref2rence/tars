@@ -38,7 +38,7 @@ impl Server {
             None => None,
         };
         let mut rows = self
-            .host
+            .host()?
             .list()
             .await
             .map_err(|_| failed("cannot list sessions"))?;
@@ -72,7 +72,7 @@ impl Server {
     ) -> Result<s::SetSessionTitleResponse> {
         check_id(&req.session_id)?;
         let title = self
-            .host
+            .host()?
             .rename(req.session_id.0.as_ref().into(), Some(req.title))
             .await
             .map_err(|err| match err {
@@ -112,7 +112,7 @@ impl Server {
             return result;
         }
         let managed = self
-            .host
+            .host()?
             .open_in_workspace(id.0.as_ref().into(), root, clients.clone())
             .await
             .map_err(|e| match e {
@@ -121,7 +121,7 @@ impl Server {
             })?;
         let result = project(&managed, &id, replay).await;
         if result.is_err() {
-            self.host
+            self.host()?
                 .close(&managed.target(), ClosePolicy::Save)
                 .await
                 .map_err(|_| failed("session close failed"))?;
