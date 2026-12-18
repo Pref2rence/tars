@@ -331,9 +331,11 @@ fn parse_and_validate_questions(arguments: &Value) -> Result<Vec<ClarificationQu
                     "question '{raw_id}' option label must be non-empty and at most {MAX_OPTION_LABEL_CHARS} characters"
                 ));
             }
-            if !seen_labels.insert(trimmed_label.to_owned()) {
+            // Replies identify options by their displayed labels.
+            let label = escape_untrusted_text(trimmed_label);
+            if !seen_labels.insert(label.clone()) {
                 return Err(format!(
-                    "question '{raw_id}' has duplicate option label '{trimmed_label}'"
+                    "question '{raw_id}' has duplicate option label '{label}'"
                 ));
             }
             let description = match opt.description.as_deref() {
@@ -348,10 +350,7 @@ fn parse_and_validate_questions(arguments: &Value) -> Result<Vec<ClarificationQu
                 }
                 None => None,
             };
-            options.push(ClarificationOption {
-                label: escape_untrusted_text(trimmed_label),
-                description,
-            });
+            options.push(ClarificationOption { label, description });
         }
 
         questions.push(ClarificationQuestion {
@@ -540,6 +539,12 @@ mod tests {
                 "questions": [{
                     "question": "Blank label?",
                     "options": [{ "label": "   " }, { "label": "Valid" }]
+                }]
+            }),
+            json!({
+                "questions": [{
+                    "question": "Labels collide after escaping?",
+                    "options": [{ "label": "x\ry" }, { "label": "x\\ry" }]
                 }]
             }),
             json!({
