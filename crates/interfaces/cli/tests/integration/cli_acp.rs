@@ -328,10 +328,35 @@ fn approvals_reject_then_allow_and_close_tools() {
         e.send(json!({"id":rpc,"result":{"outcome":{"outcome":"selected","optionId":choice}}}));
         let updates = e.finish(id, "end_turn");
         assert!(updates.iter().any(|u| u["status"] == status), "{updates:?}");
+        let result = updates
+            .iter()
+            .find(|u| u.get("rawOutput").is_some())
+            .unwrap_or_else(|| panic!("{updates:?}"));
+        assert_eq!(result["rawInput"]["path"], "out.txt");
+        let terminal = updates.iter().find(|u| u["status"] == status).unwrap();
+        assert_eq!(result["toolCallId"], terminal["toolCallId"]);
+        if choice == "once" {
+            assert_eq!(result["rawOutput"]["action"], "created");
+            let diff = &result["content"][1];
+            assert_eq!(diff["type"], "diff");
+            assert_eq!(diff["newText"], "accepted");
+            assert!(diff["oldText"].is_null());
+            assert_eq!(
+                diff["path"],
+                json!(e.temp.path().canonicalize().unwrap().join("out.txt"))
+            );
+        } else {
+            assert_eq!(result["content"].as_array().unwrap().len(), 1);
+        }
         assert_eq!(e.temp.path().join("out.txt").exists(), choice == "once");
     }
     std::fs::remove_file(e.temp.path().join("out.txt")).unwrap();
     let updates = e.load(&sid);
+    assert!(
+        updates
+            .iter()
+            .all(|u| u.get("rawOutput").is_none() && u.get("rawInput").is_none())
+    );
     let statuses: Vec<_> = updates
         .iter()
         .filter(|u| u["sessionUpdate"] == "tool_call_update")
@@ -683,6 +708,7 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
         assert_eq!(frame["method"], "session/update", "{frame}");
     }
     let updates = e.finish(4, "end_turn");
+    assert!(!format!("{updates:?}").contains(SECRET));
     assert!(dir.path().join("called").exists());
     assert!(
         updates.iter().any(|u| u["status"] == "completed"),
@@ -1418,4 +1444,85 @@ fn closing_during_approval_cancels_before_releasing_the_lock() {
     assert!(!e.load(&sid).is_empty());
     e.close();
     assert!(!e.temp.path().join("out.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn overwrites_keep_unified_diff_and_omit_abbreviated_inputs() {
+    let replacement = "replacement".repeat(42);
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::tool(PROVIDER, "read_file", json!({"path":"out.txt"}), "read"),
+            tools::tool(
+                PROVIDER,
+                "write_file",
+                json!({"path":"out.txt","content":replacement}),
+                "overwrite",
+            ),
+            tools::answer(PROVIDER),
+        ],
+    );
+    let mut e = Editor::start(&f);
+    std::fs::write(e.temp.path().join("out.txt"), "before\n").unwrap();
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let rpc = e.permission();
+    e.send(json!({"id":rpc,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
+    let updates = e.finish(3, "end_turn");
+    let read = updates
+        .iter()
+        .find(|u| u["rawInput"]["path"] == "out.txt")
+        .unwrap_or_else(|| panic!("{updates:?}"));
+    assert!(read["rawOutput"].to_string().contains("before"));
+    let write = updates
+        .iter()
+        .find(|u| u["rawOutput"]["action"] == "updated")
+        .unwrap();
+    assert!(write.get("rawInput").is_none());
+    let diff = &write["content"][1];
+    assert_eq!(diff["type"], "content");
+    let text = diff["content"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("-before") && text.contains("+replacement"),
+        "{text}"
+    );
+    e.close();
+}
+
+#[test]
+fn large_read_keeps_status_without_sending_a_partial_raw_result() {
+    let f = Fixture::with_responses(
+        PROVIDER,
+        vec![
+            tools::tool(PROVIDER, "read_file", json!({"path":"large.txt"}), "large"),
+            tools::answer(PROVIDER),
+        ],
+    );
+    let mut e = Editor::configured(&f, "read_file", "1");
+    std::fs::write(
+        e.temp.path().join("large.txt"),
+        "long-read-marker\n".repeat(1600),
+    )
+    .unwrap();
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let updates = e.finish(3, "end_turn");
+    let card = updates
+        .iter()
+        .find(|u| u["rawInput"]["path"] == "large.txt")
+        .unwrap_or_else(|| panic!("{updates:?}"));
+    assert!(card.get("rawOutput").is_none());
+    assert!(
+        card["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("shortened")
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|u| u["toolCallId"] == card["toolCallId"] && u["status"] == "completed")
+    );
+    e.close();
 }

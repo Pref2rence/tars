@@ -297,6 +297,7 @@ pub(super) async fn run(
             Err(_) => break,
         }
     }
+    let mut root_calls = std::collections::HashMap::new();
     for work in std::iter::once(&receipt.work).chain(
         outcome
             .as_ref()
@@ -306,9 +307,13 @@ pub(super) async fn run(
     ) {
         if let Ok(obs) = session.observe(work) {
             for call in &obs.tools.calls {
-                stream.updates.progress(work, call)?
+                stream.updates.progress(work, call)?;
+                root_calls.insert(call.call_block_id, (work, call.clone()));
             }
         }
+    }
+    if !token.is_cancelled() && saved.is_ok() {
+        stream.updates.results(session, root, &root_calls)?;
     }
     stream.updates.finish()?;
     stream

@@ -1,3 +1,5 @@
+mod results;
+
 use super::{Connection, Result, s};
 use causa::kernel::{BlockId, ToolResultStatus};
 use s::{ToolCallStatus as Status, ToolKind};
@@ -12,6 +14,7 @@ pub(super) struct Updates {
     cx: Connection,
     id: s::SessionId,
     calls: HashMap<(String, BlockId), (s::ToolCallId, Status)>,
+    previews: HashMap<s::ToolCallId, String>,
     // A permission reply can never outlive the prompt that requested it.
     replies: JoinSet<()>,
 }
@@ -33,6 +36,7 @@ impl Updates {
             cx,
             id,
             calls: HashMap::new(),
+            previews: HashMap::new(),
             replies: JoinSet::new(),
         }
     }
@@ -129,6 +133,9 @@ impl Updates {
         let (title, body) = match &request.subject {
             ApprovalSubject::FileWrite { path, action, diff } => {
                 fields = fields.locations(vec![s::ToolCallLocation::new(root.join(path))]);
+                if diff.len() <= results::MAX_BYTES && self.previews.len() < 16 {
+                    self.previews.insert(id.clone(), diff.clone());
+                }
                 let verb = match action {
                     tars_kernel::policy::WriteAction::Created => "Create",
                     tars_kernel::policy::WriteAction::Updated => "Update",
