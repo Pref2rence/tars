@@ -1,6 +1,7 @@
 //! Local ACP agent. Only the protocol transport owns stdin and stdout.
 mod elicitation;
 mod history;
+mod settings;
 mod tools;
 mod turn;
 
@@ -9,6 +10,7 @@ use agent_client_protocol::{
     Agent, Client, Error, Result, Stdio,
     v1::{ConnectionTo, schema as s},
 };
+use settings::{MODES, Settings};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -20,7 +22,6 @@ use tars_app::application::{
     ClosePolicy, HostOptions, ManagedSession, PreparedCreate, SessionHost,
 };
 use tars_extensions::mcp::ClientStdio;
-use tars_governance::PermissionMode;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Connection = ConnectionTo<Client>;
@@ -75,6 +76,7 @@ struct Server {
 
 struct Session {
     managed: ManagedSession,
+    settings: Settings,
     clients: Vec<ClientStdio>,
     active: Mutex<Option<CancellationToken>>,
     last_work: Mutex<Option<tars_execution::session::WorkRef>>,
@@ -232,10 +234,13 @@ impl Server {
             }
         };
         let sid = s::SessionId::new(id.as_str());
+        let settings = Settings::new(&self.config, &managed);
+        let options = settings.options(&managed, "ask");
         self.sessions.lock().unwrap().insert(
             sid.clone(),
             Arc::new(Session {
                 managed,
+                settings,
                 clients,
                 active: Mutex::default(),
                 last_work: Mutex::default(),
@@ -243,7 +248,7 @@ impl Server {
         );
         Ok(s::NewSessionResponse::new(sid)
             .modes(history::modes("ask"))
-            .config_options(options("ask")))
+            .config_options(options))
     }
 
     fn reserve(&self, id: &s::SessionId) -> Result<(Arc<Session>, CancellationToken)> {
@@ -257,59 +262,6 @@ impl Server {
             *active = Some(token.clone());
         }
         Ok((session, token))
-    }
-
-    fn mode(
-        &self,
-        id: s::SessionId,
-        value: &str,
-        cx: Connection,
-        respond: impl FnOnce(Result<Vec<s::SessionConfigOption>>) -> Result<()> + Send + 'static,
-    ) -> Result<()> {
-        let Ok(mode) = value.parse::<PermissionMode>() else {
-            return respond(Err(invalid("invalid permission mode")));
-        };
-        if value != mode.as_str() {
-            return respond(Err(invalid("invalid permission mode")));
-        }
-        let (session, _) = match self.reserve(&id) {
-            Ok(v) => v,
-            Err(e) => return respond(Err(e)),
-        };
-        self.tasks.spawn(async move {
-            let result = Self::change_mode(&session, id, mode, cx).await;
-            let mut active = session.active.lock().unwrap();
-            *active = None;
-            let _ = respond(result);
-        });
-        Ok(())
-    }
-
-    async fn change_mode(
-        session: &Session,
-        id: s::SessionId,
-        mode: PermissionMode,
-        cx: Connection,
-    ) -> Result<Vec<s::SessionConfigOption>> {
-        session
-            .managed
-            .set_permission_mode(mode)
-            .map_err(|_| failed("cannot change mode"))?;
-        session
-            .managed
-            .wait_saved()
-            .await
-            .map_err(|_| failed("mode save failed"))?;
-        let options = options(mode.as_str());
-        cx.send_notification(s::SessionNotification::new(
-            id.clone(),
-            s::SessionUpdate::CurrentModeUpdate(s::CurrentModeUpdate::new(mode.as_str())),
-        ))?;
-        cx.send_notification(s::SessionNotification::new(
-            id,
-            s::SessionUpdate::ConfigOptionUpdate(s::ConfigOptionUpdate::new(options.clone())),
-        ))?;
-        Ok(options)
     }
 
     async fn close(&self) -> Result<()> {
@@ -353,27 +305,6 @@ fn client_stdio(server: s::McpServer) -> Result<ClientStdio> {
         args: server.args,
         env,
     })
-}
-
-const MODES: [(&str, &str); 4] = [
-    ("read-only", "Read only"),
-    ("ask", "Ask"),
-    ("workspace-access", "Workspace access"),
-    ("full-access", "Full access (no approvals)"),
-];
-fn options(current: &'static str) -> Vec<s::SessionConfigOption> {
-    let choices = MODES
-        .iter()
-        .map(|&(id, label)| s::SessionConfigSelectOption::new(id, label))
-        .collect::<Vec<_>>();
-    vec![
-        s::SessionConfigOption::new(
-            "mode",
-            "Permissions",
-            s::SessionConfigKind::Select(s::SessionConfigSelect::new(current, choices)),
-        )
-        .category(s::SessionConfigOptionCategory::Mode),
-    ]
 }
 
 async fn serve(server: Arc<Server>) -> Result<()> {
@@ -459,7 +390,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::SetSessionModeRequest, r, cx| {
-                mode.mode(req.session_id, &req.mode_id.0, cx, move |result| {
+                mode.configure(req.session_id, "mode", &req.mode_id.0, cx, move |result| {
                     r.respond_with_result(result.map(|_| s::SetSessionModeResponse::new()))
                 })
             },
@@ -467,11 +398,15 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: s::SetSessionConfigOptionRequest, r, cx| match req.value {
-                s::SessionConfigOptionValue::ValueId { value } if &*req.config_id.0 == "mode" => {
-                    config.mode(req.session_id, &value.0, cx, move |result| {
+                s::SessionConfigOptionValue::ValueId { value } => config.configure(
+                    req.session_id,
+                    &req.config_id.0,
+                    &value.0,
+                    cx,
+                    move |result| {
                         r.respond_with_result(result.map(s::SetSessionConfigOptionResponse::new))
-                    })
-                }
+                    },
+                ),
                 _ => r.respond_with_error(invalid("invalid configuration option")),
             },
             agent_client_protocol::on_receive_request!(),
@@ -520,10 +455,10 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                         state
                             .restore(req.session_id, req.cwd, req.mcp_servers, Some(cx))
                             .await
-                            .map(|mode| {
+                            .map(|(mode, options)| {
                                 s::LoadSessionResponse::new()
                                     .modes(history::modes(mode))
-                                    .config_options(options(mode))
+                                    .config_options(options)
                             }),
                     );
                 });
@@ -547,10 +482,10 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                         state
                             .restore(req.session_id, req.cwd, req.mcp_servers, None)
                             .await
-                            .map(|mode| {
+                            .map(|(mode, options)| {
                                 s::ResumeSessionResponse::new()
                                     .modes(history::modes(mode))
-                                    .config_options(options(mode))
+                                    .config_options(options)
                             }),
                     );
                 });

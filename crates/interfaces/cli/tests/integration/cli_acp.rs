@@ -74,8 +74,14 @@ impl Editor {
         temp: Arc<tempfile::TempDir>,
         capabilities: Value,
     ) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_tars"))
-            .args(["acp", "--no-config", "--store"])
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tars"));
+        command.arg("acp");
+        if !flags.contains(&"--config") {
+            command.arg("--no-config");
+        }
+        let mut child = command
+            .arg("--store")
+            .env_remove("TARS_ACP_NONEXISTENT")
             .arg(temp.path().join("data"))
             .args([
                 "--tools",
@@ -377,6 +383,8 @@ fn model_cancellation_is_scoped_and_session_accepts_mode_changes() {
         std::thread::sleep(Duration::from_millis(5));
     }
     e.send(json!({"method":"session/cancel","params":{"sessionId":b}}));
+    e.send(json!({"id":50,"method":"session/set_config_option","params":{"sessionId":a,"configId":"thought_level","value":"high"}}));
+    assert_eq!(e.read()["error"]["code"], -32602);
     e.prompt(5, &a);
     assert_eq!(e.read()["error"]["code"], -32602);
     e.send(json!({"method":"session/cancel","params":{"sessionId":a}}));
@@ -1034,4 +1042,113 @@ fn pending_form_does_not_block_cancellation_or_shutdown() {
             if disconnect { 1 } else { 2 }
         );
     }
+}
+
+#[test]
+fn model_choices_refresh_effort_and_survive_profile_drift() {
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER)]);
+    let temp = Arc::new(tempfile::tempdir().unwrap());
+    let path = temp.path().join("profiles.toml");
+    let config = format!(
+        r#"version = 1
+default_profile = "local"
+[profiles.local]
+provider = "openai-chat"
+model = "test"
+models = ["alternate"]
+endpoint = "{}"
+api_key_env = "TEST_ACP_KEY"
+[profiles.local.model_limits.alternate]
+reasoning_efforts = ["low","high"]
+default_reasoning_effort = "low"
+[profiles.unavailable]
+provider = "openai-chat"
+model = "missing"
+api_key_env = "TARS_ACP_NONEXISTENT"
+"#,
+        f.endpoint
+    );
+    std::fs::write(&path, &config).unwrap();
+    let mut e = Editor::in_store(
+        &f,
+        "",
+        "1",
+        &["--config", path.to_str().unwrap()],
+        temp.clone(),
+    );
+    e.send(json!({"id":2,"method":"session/new","params":{"cwd":temp.path(),"mcpServers":[]}}));
+    let initial = e.read();
+    let sid = &initial["result"]["sessionId"];
+    let options = &initial["result"]["configOptions"];
+    assert_eq!(options[1]["category"], "model", "{initial}");
+    assert_eq!(options[1]["currentValue"], "original");
+    assert!(!initial.to_string().contains("TEST_ACP_KEY"));
+    assert!(!initial.to_string().contains(&f.endpoint));
+    let choice = |label: &str| {
+        options[1]["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["name"] == label)
+            .unwrap()["value"]
+            .clone()
+    };
+    let set = |e: &mut Editor, key: &str, value: Value| {
+        e.send(json!({"id":3,"method":"session/set_config_option","params":{"sessionId":sid,"configId":key,"value":value}}));
+        let frame = e.read();
+        if frame["error"].is_object() {
+            return frame;
+        }
+        let update = &frame["params"]["update"];
+        assert_eq!(update["sessionUpdate"], "config_option_update", "{frame}");
+        let response = e.read();
+        assert_eq!(response["result"]["configOptions"], update["configOptions"]);
+        response["result"]["configOptions"].clone()
+    };
+    let alt = choice("local / alternate");
+    let switched = set(&mut e, "model", alt.clone());
+    assert_eq!(switched[1]["currentValue"], alt, "{switched}");
+    assert_eq!(switched[2]["category"], "thought_level");
+    assert_eq!(switched[2]["currentValue"], "low");
+    assert_eq!(switched[2]["options"].as_array().unwrap().len(), 4);
+    for (key, value, code) in [
+        ("model", json!("arbitrary"), -32602),
+        ("thought_level", json!("max"), -32602),
+        ("model", choice("unavailable / missing"), -32603),
+    ] {
+        let err = set(&mut e, key, value);
+        assert_eq!(err["error"]["code"], code, "{err}");
+        assert!(!err.to_string().contains("TARS_ACP_NONEXISTENT"));
+    }
+    let high = set(&mut e, "thought_level", json!("high"));
+    assert_eq!(high[1]["currentValue"], alt);
+    assert_eq!(high[2]["currentValue"], "high");
+    e.close();
+    std::fs::write(&path, config.replace("alternate", "replacement")).unwrap();
+    let mut e = Editor::in_store(
+        &f,
+        "",
+        "1",
+        &["--config", path.to_str().unwrap()],
+        temp.clone(),
+    );
+    e.send(json!({"id":4,"method":"session/resume","params":{"sessionId":sid,"cwd":temp.path(),"mcpServers":[]}}));
+    let resumed = e.read();
+    let options = &resumed["result"]["configOptions"];
+    assert_eq!(options[1]["currentValue"], "saved", "{resumed}");
+    assert_eq!(options[2]["currentValue"], "high");
+    assert_eq!(set(&mut e, "model", alt)["error"]["code"], -32602);
+    e.prompt(5, sid);
+    e.finish(5, "end_turn");
+    let body = f.requests.lock().unwrap()[0].clone();
+    assert_eq!(body["model"], "alternate");
+    assert_eq!(body["reasoning_effort"], "high", "{body}");
+    assert_eq!(
+        set(&mut e, "thought_level", json!("default"))[2]["currentValue"],
+        "low"
+    );
+    let reset = set(&mut e, "model", json!("original"));
+    assert_eq!(reset[1]["currentValue"], "original");
+    assert_eq!(reset[2]["currentValue"], "default");
+    e.close();
 }

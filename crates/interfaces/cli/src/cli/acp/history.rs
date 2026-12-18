@@ -1,6 +1,6 @@
 use super::{
-    ClientStdio, ClosePolicy, Connection, MODES, ManagedSession, Result, Server, Session, failed,
-    invalid, s, tools,
+    ClientStdio, ClosePolicy, Connection, MODES, ManagedSession, Result, Server, Session, Settings,
+    failed, invalid, s, tools,
 };
 use causa::kernel::{BlockContent, ContentPart, Role, ToolResultStatus};
 use std::{path::PathBuf, sync::Arc};
@@ -90,7 +90,7 @@ impl Server {
         cwd: PathBuf,
         servers: Vec<s::McpServer>,
         replay: Option<Connection>,
-    ) -> Result<&'static str> {
+    ) -> Result<(&'static str, Vec<s::SessionConfigOption>)> {
         check_id(&id)?;
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(invalid("cwd must be an absolute directory"));
@@ -107,7 +107,7 @@ impl Server {
                 return Err(invalid("active session workspace or MCP servers differ"));
             }
             let (session, _) = self.reserve(&id)?;
-            let result = project(&session.managed, &id, replay).await;
+            let result = project(&session.settings, &session.managed, &id, replay).await;
             *session.active.lock().unwrap() = None;
             return result;
         }
@@ -119,7 +119,8 @@ impl Server {
                 ApplicationError::NotFound => s::Error::session_not_found(id.clone()).into(),
                 _ => failed("cannot open saved session"),
             })?;
-        let result = project(&managed, &id, replay).await;
+        let settings = Settings::new(&self.config, &managed);
+        let result = project(&settings, &managed, &id, replay).await;
         if result.is_err() {
             self.host()?
                 .close(&managed.target(), ClosePolicy::Save)
@@ -130,6 +131,7 @@ impl Server {
                 id,
                 Arc::new(Session {
                     managed,
+                    settings,
                     clients,
                     active: Default::default(),
                     last_work: Default::default(),
@@ -141,10 +143,11 @@ impl Server {
 }
 
 async fn project(
+    settings: &Settings,
     managed: &ManagedSession,
     id: &s::SessionId,
     replay: Option<Connection>,
-) -> Result<&'static str> {
+) -> Result<(&'static str, Vec<s::SessionConfigOption>)> {
     let mode = managed
         .permission_mode()
         .ok_or_else(|| failed("permission mode unavailable"))?
@@ -159,7 +162,7 @@ async fn project(
             cx.send_notification(s::SessionNotification::new(id.clone(), update))?;
         }
     }
-    Ok(mode.as_str())
+    Ok((mode.as_str(), settings.options(managed, mode.as_str())))
 }
 
 fn history(session: &ManagedSession) -> Result<Vec<s::SessionUpdate>> {
