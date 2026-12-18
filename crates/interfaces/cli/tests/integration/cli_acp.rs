@@ -550,14 +550,32 @@ fn command_permission_displays_scope_before_execution() {
 
 #[test]
 fn model_length_limit_is_not_a_successful_end_turn() {
-    let reply = tools::answer_with_text(PROVIDER, "partial").replace("\"stop\"", "\"length\"");
-    let f = Fixture::with_responses(PROVIDER, vec![reply]);
-    let mut e = Editor::start(&f);
-    let sid = e.new_session();
-    e.prompt(3, &sid);
-    let updates = e.finish(3, "max_tokens");
-    assert_eq!(updates[0]["content"]["text"], "partial");
-    e.close();
+    let text = "界".repeat(7000);
+    let reply = tools::answer_with_text(PROVIDER, &text).replace("\"stop\"", "\"length\"");
+    for attempts in ["1", "2"] {
+        let f = Fixture::with_responses(PROVIDER, vec![reply.clone()]);
+        let mut e = Editor::configured(&f, "", attempts);
+        let sid = e.new_session();
+        e.prompt(3, &sid);
+        let updates = e.finish(3, "max_tokens");
+        let received: String = updates
+            .iter()
+            .map(|u| u["content"]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(received.len(), text.len());
+        assert_eq!(received, text);
+        assert!(
+            updates
+                .iter()
+                .all(|u| u["messageId"] == updates[0]["messageId"])
+        );
+        assert!(
+            !e.load(&sid)
+                .iter()
+                .any(|u| u["sessionUpdate"] == "agent_message_chunk")
+        );
+        e.close();
+    }
 }
 
 #[test]
@@ -1533,6 +1551,96 @@ fn large_read_keeps_status_without_sending_a_partial_raw_result() {
         updates
             .iter()
             .any(|u| u["toolCallId"] == card["toolCallId"] && u["status"] == "completed")
+    );
+    e.close();
+}
+
+#[test]
+fn streamed_thoughts_and_answers_have_stable_distinct_ids() {
+    let mut body = String::new();
+    for delta in [
+        json!({"reasoning_content":"one"}),
+        json!({"reasoning_content":"two"}),
+        json!({"content":"three"}),
+        json!({"content":"four"}),
+    ] {
+        let frame =
+            json!({"id":"chat1","choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    body.push_str(&tools::answer_with_text(PROVIDER, "five"));
+    let f = Fixture::with_responses(PROVIDER, vec![body]);
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let updates = e.finish(3, "end_turn");
+    let check = |kind: &str, expected: &str| {
+        let chunks: Vec<_> = updates
+            .iter()
+            .filter(|u| u["sessionUpdate"] == kind)
+            .collect();
+        assert!(chunks.len() >= 2, "{updates:?}");
+        let id = chunks[0]["messageId"].as_str().unwrap();
+        assert!(!id.is_empty());
+        assert!(chunks.iter().all(|c| c["messageId"] == id));
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|c| c["content"]["text"].as_str().unwrap())
+                .collect::<String>(),
+            expected
+        );
+        id.to_owned()
+    };
+    assert_ne!(
+        check("agent_thought_chunk", "onetwo"),
+        check("agent_message_chunk", "threefourfive")
+    );
+    e.close();
+}
+
+#[test]
+fn refusal_and_round_limit_return_specific_stop_reasons() {
+    let refusal =
+        tools::answer_with_text(PROVIDER, "filtered").replace("\"stop\"", "\"content_filter\"");
+    let read = tools::tool(
+        PROVIDER,
+        "read_file",
+        json!({"path":"sample.txt","start_line":1,"max_lines":1}),
+        "read1",
+    );
+    let f = Fixture::with_responses(PROVIDER, vec![refusal, read]);
+    let temp = Arc::new(tempfile::tempdir().unwrap());
+    let path = temp.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"version = 1
+default_profile = "local"
+[profiles.local]
+provider = "openai-chat"
+model = "test"
+api_key_env = "TEST_ACP_KEY"
+max_model_rounds = 1
+"#,
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("sample.txt"), "sample").unwrap();
+    let mut e = Editor::in_store(
+        &f,
+        "read_file",
+        "1",
+        &["--config", path.to_str().unwrap()],
+        temp,
+    );
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    e.finish(3, "refusal");
+    let sid = e.new_session();
+    e.prompt(4, &sid);
+    let updates = e.finish(4, "max_turn_requests");
+    assert!(
+        updates.iter().any(|u| u["status"] == "completed"),
+        "{updates:?}"
     );
     e.close();
 }

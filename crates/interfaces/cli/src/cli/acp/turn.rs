@@ -2,6 +2,7 @@ use super::{
     CancellationToken, Connection, ManagedSession, Result, failed, invalid, s, tools::Updates,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use causa::runtime::{TurnInterruption, TurnResult};
 use std::{sync::Arc, time::Duration};
 use tars_app::application::{ApplicationError, RepairError, text_input};
 use tars_context::media::{
@@ -81,6 +82,16 @@ impl Stream {
         } else {
             s::SessionUpdate::AgentMessageChunk(chunk)
         })
+    }
+
+    fn finish_text(&mut self, text: &str) -> Result<()> {
+        let suffix = text
+            .strip_prefix(&self.emitted)
+            .ok_or_else(|| failed("stream disagrees with final output"))?;
+        if !suffix.is_empty() {
+            self.chunk(false, suffix)?;
+        }
+        Ok(())
     }
 
     fn agent_event(&mut self, event: &SessionEvent) -> Result<()> {
@@ -332,17 +343,21 @@ pub(super) async fn run(
     let final_output = crate::cli::execute::present_outcome(&result);
     let reason = match final_output.kind {
         "completed" => {
-            let suffix = final_output
-                .text
-                .strip_prefix(&stream.emitted)
-                .ok_or_else(|| failed("stream disagrees with final output"))?;
-            if !suffix.is_empty() {
-                stream.chunk(false, suffix)?
-            }
+            stream.finish_text(&final_output.text)?;
             s::StopReason::EndTurn
         }
         "cancelled" => s::StopReason::Cancelled,
-        "max_tokens" => s::StopReason::MaxTokens,
+        "max_tokens" => {
+            // The provider's partial answer is live output only. Causa keeps
+            // it on the interruption and does not commit it to history.
+            if let WorkResult::Run(TurnResult::Interrupted {
+                cause: TurnInterruption::ModelMaxTokens { output, .. },
+            }) = result.as_ref()
+            {
+                stream.finish_text(&output.response.text())?;
+            }
+            s::StopReason::MaxTokens
+        }
         "max_model_rounds" | "max_tool_calls" => s::StopReason::MaxTurnRequests,
         "refused" => s::StopReason::Refusal,
         kind => {
