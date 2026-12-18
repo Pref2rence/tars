@@ -108,7 +108,7 @@ impl Server {
             }
             let (session, _) = self.reserve(&id)?;
             let result = project(&session.settings, &session.managed, &id, replay).await;
-            *session.active.lock().unwrap() = None;
+            session.release(|| Ok(()));
             return result;
         }
         let managed = self
@@ -127,16 +127,10 @@ impl Server {
                 .await
                 .map_err(|_| failed("session close failed"))?;
         } else {
-            self.sessions.lock().unwrap().insert(
-                id,
-                Arc::new(Session {
-                    managed,
-                    settings,
-                    clients,
-                    active: Default::default(),
-                    last_work: Default::default(),
-                }),
-            );
+            self.sessions
+                .lock()
+                .unwrap()
+                .insert(id, Arc::new(Session::new(managed, settings, clients)));
         }
         result
     }

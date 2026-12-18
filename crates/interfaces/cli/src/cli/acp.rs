@@ -3,6 +3,7 @@ mod commands;
 mod context;
 mod elicitation;
 mod history;
+mod lifecycle;
 mod settings;
 mod tools;
 mod turn;
@@ -81,6 +82,9 @@ struct Session {
     settings: Settings,
     clients: Vec<ClientStdio>,
     active: Mutex<Option<CancellationToken>>,
+    closing: CancellationToken,
+    idle: tokio::sync::Notify,
+    close_gate: tokio::sync::Mutex<()>,
     last_work: Mutex<Option<tars_execution::session::WorkRef>>,
 }
 
@@ -245,13 +249,7 @@ impl Server {
         let options = settings.options(&managed, "ask");
         self.sessions.lock().unwrap().insert(
             sid.clone(),
-            Arc::new(Session {
-                managed,
-                settings,
-                clients,
-                active: Mutex::default(),
-                last_work: Mutex::default(),
-            }),
+            Arc::new(Session::new(managed, settings, clients)),
         );
         Ok(s::NewSessionResponse::new(sid)
             .modes(history::modes("ask"))
@@ -263,6 +261,9 @@ impl Server {
         let token = self.shutdown.child_token();
         {
             let mut active = session.active.lock().unwrap();
+            if session.closing.is_cancelled() {
+                return Err(s::Error::session_not_found(id.clone()).into());
+            }
             if active.is_some() {
                 return Err(invalid("session busy"));
             }
@@ -325,6 +326,8 @@ async fn serve(server: Arc<Server>) -> Result<()> {
     let resume = server.clone();
     let list = server.clone();
     let title = server.clone();
+    let close = server.clone();
+    let delete = server.clone();
     let driver = Agent
         .v1()
         .name("tars")
@@ -342,6 +345,8 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                                 .session_capabilities(
                                     s::SessionCapabilities::new()
                                         .list(s::SessionListCapabilities::new())
+                                        .close(s::SessionCloseCapabilities::new())
+                                        .delete(s::SessionDeleteCapabilities::new())
                                         .resume(s::SessionResumeCapabilities::new())
                                         .title(s::SessionTitleCapabilities::new()),
                                 )
@@ -383,9 +388,7 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                 let state = prompt.clone();
                 prompt.tasks.spawn(async move {
                     let result = turn::run(&state, &session, req, cx, token).await;
-                    let mut active = session.active.lock().unwrap();
-                    *active = None;
-                    let _ = r.respond_with_result(result);
+                    session.release(|| r.respond_with_result(result));
                 });
                 Ok(())
             },
@@ -422,6 +425,37 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                     },
                 ),
                 _ => r.respond_with_error(invalid("invalid configuration option")),
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::CloseSessionRequest, r, _| {
+                if close.host.get().is_none() {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+                let Ok(session) = close.session(&req.session_id) else {
+                    return r.respond(s::CloseSessionResponse::new());
+                };
+                session.begin_close();
+                let state = close.clone();
+                close.tasks.spawn(async move {
+                    let _ =
+                        r.respond_with_result(state.close_session(req.session_id, session).await);
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: s::DeleteSessionRequest, r, _| {
+                if delete.host.get().is_none() {
+                    return r.respond_with_error(Error::invalid_request());
+                }
+                let state = delete.clone();
+                delete.tasks.spawn(async move {
+                    let _ = r.respond_with_result(state.delete_session(req.session_id).await);
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

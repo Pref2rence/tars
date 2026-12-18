@@ -54,6 +54,11 @@ impl Server {
                 item
             })
             .collect();
+        // Discovery runs off-thread. Do not publish stale commands after close.
+        let _active = session.active.lock().unwrap();
+        if session.closing.is_cancelled() {
+            return;
+        }
         let _ = updates.send(s::SessionUpdate::AvailableCommandsUpdate(
             s::AvailableCommandsUpdate::new(commands),
         ));

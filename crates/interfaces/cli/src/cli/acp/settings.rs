@@ -158,9 +158,7 @@ impl Server {
         let (key, value) = (key.to_owned(), value.to_owned());
         self.tasks.spawn(async move {
             let result = session.change(id, &key, &value, cx).await;
-            let mut active = session.active.lock().unwrap();
-            *active = None;
-            let _ = respond(result);
+            session.release(|| respond(result));
         });
         Ok(())
     }

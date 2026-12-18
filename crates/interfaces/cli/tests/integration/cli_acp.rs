@@ -1351,3 +1351,71 @@ fn automatic_compaction_is_live_and_capability_gated() {
         e.close();
     }
 }
+
+#[test]
+fn close_releases_writer_and_delete_requires_an_inactive_session() {
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER)]);
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    let other = e.new_session();
+    e.prompt(3, &sid);
+    e.finish(3, "end_turn");
+    let request = |editor: &mut Editor, method: &str, id: &Value| {
+        editor.send(json!({"id":4,"method":method,"params":{"sessionId":id}}));
+        editor.read()
+    };
+    assert!(request(&mut e, "session/delete", &sid)["error"].is_object());
+    for id in [&sid, &sid, &json!("unknown")] {
+        assert_eq!(request(&mut e, "session/close", id)["result"], json!({}));
+    }
+    e.prompt(5, &sid);
+    assert_eq!(e.read()["error"]["code"], -32002);
+    let mut second = Editor::in_store(&f, "", "1", &[], e.temp.clone());
+    assert_eq!(second.load(&sid).len(), 2);
+    assert!(request(&mut e, "session/delete", &sid)["error"].is_object());
+    assert_eq!(
+        request(&mut second, "session/close", &sid)["result"],
+        json!({})
+    );
+    for id in [&sid, &sid, &json!("unknown")] {
+        let reply = request(&mut e, "session/delete", id);
+        assert_eq!(reply["result"], json!({}), "{reply}");
+    }
+    e.send(json!({"id":6,"method":"session/list","params":{}}));
+    let list = e.read();
+    assert_eq!(list["result"]["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["result"]["sessions"][0]["sessionId"], other);
+    e.send(json!({"id":7,"method":"session/load","params":{"sessionId":sid,"cwd":e.temp.path(),"mcpServers":[]}}));
+    assert_eq!(e.read()["error"]["code"], -32002);
+    second.close();
+    e.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_during_approval_cancels_before_releasing_the_lock() {
+    let f = Fixture::with_responses(PROVIDER, vec![write()]);
+    let mut e = Editor::start(&f);
+    let sid = e.new_session();
+    e.prompt(3, &sid);
+    let rpc = e.permission();
+    for id in [4, 5] {
+        e.send(json!({"id":id,"method":"session/close","params":{"sessionId":sid}}));
+    }
+    e.finish(3, "cancelled");
+    let mut replies = vec![];
+    while replies.len() < 2 {
+        let frame = e.read();
+        if frame["method"] == "$/cancel_request" {
+            continue;
+        }
+        assert_eq!(frame["result"], json!({}), "{frame}");
+        replies.push(frame["id"].as_i64().unwrap());
+    }
+    replies.sort();
+    assert_eq!(replies, [4, 5]);
+    e.send(json!({"id":rpc,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
+    assert!(!e.load(&sid).is_empty());
+    e.close();
+    assert!(!e.temp.path().join("out.txt").exists());
+}
