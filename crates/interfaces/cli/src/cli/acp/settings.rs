@@ -224,6 +224,11 @@ impl Session {
                 s::SessionUpdate::CurrentModeUpdate(s::CurrentModeUpdate::new(mode)),
             ))?;
         }
+        if key == "model"
+            && let Some(usage) = super::context::usage(session)
+        {
+            cx.send_notification(s::SessionNotification::new(id.clone(), usage))?;
+        }
         cx.send_notification(s::SessionNotification::new(
             id,
             s::SessionUpdate::ConfigOptionUpdate(s::ConfigOptionUpdate::new(options.clone())),

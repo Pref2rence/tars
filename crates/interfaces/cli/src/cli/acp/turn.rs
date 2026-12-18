@@ -56,6 +56,7 @@ fn input(blocks: Vec<s::ContentBlock>) -> Result<(String, Vec<PreparedImage>)> {
 
 struct Stream {
     updates: Updates,
+    context: super::context::Progress,
     buffer_retries: bool,
     pending: Vec<(bool, String)>,
     message: String,
@@ -123,6 +124,7 @@ impl Stream {
                     self.chunk(thought, &delta)?
                 }
             }
+            ProgressUpdate::Compaction(event) => self.context.report(&self.updates, event)?,
             ProgressUpdate::Tool(call) => self.updates.progress(&event.work, call)?,
             _ => {}
         }
@@ -156,19 +158,28 @@ async fn settle(session: &ManagedSession, work: &WorkRef) -> Result<(WorkRef, Ar
 }
 
 pub(super) async fn run(
+    server: &super::Server,
     state: &super::Session,
-    req: s::PromptRequest,
+    mut req: s::PromptRequest,
     cx: Connection,
     token: CancellationToken,
 ) -> Result<s::PromptResponse> {
+    let (_, caps) = server
+        .host
+        .get()
+        .ok_or_else(|| failed("missing session host"))?;
+    let context = super::context::Progress::new(*caps);
     let session = &state.managed;
+    server.expand(session, &mut req.prompt).await?;
     let (text, images) = input(req.prompt)?;
     let mut approvals = session.connect_approvals();
     let mut clarifications = session.connect_clarifications();
     let mut progress = session.subscribe_progress();
     let mut events = session.subscribe_events();
     let mut events_open = true;
-    let definition = session.definition();
+    let definition = session
+        .effective_definition()
+        .ok_or_else(|| failed("missing model"))?;
     let root = definition
         .workspace_root
         .as_deref()
@@ -210,6 +221,7 @@ pub(super) async fn run(
     *state.last_work.lock().unwrap() = Some(receipt.work.clone());
     let mut stream = Stream {
         updates,
+        context,
         buffer_retries: definition.max_model_attempts.unwrap_or(1) > 1,
         pending: Vec::new(),
         message: receipt.work.turn_id.0.clone(),
@@ -299,6 +311,14 @@ pub(super) async fn run(
         }
     }
     stream.updates.finish()?;
+    stream
+        .context
+        .finish(&stream.updates, token.is_cancelled())?;
+    if saved.is_err() {
+        stream
+            .context
+            .warn(&stream.updates, "Session changes could not be saved")?;
+    }
     if token.is_cancelled() {
         return Ok(cancelled());
     }
@@ -320,10 +340,18 @@ pub(super) async fn run(
         "max_tokens" => s::StopReason::MaxTokens,
         "max_model_rounds" | "max_tool_calls" => s::StopReason::MaxTurnRequests,
         "refused" => s::StopReason::Refusal,
-        kind => return Err(failed(kind)),
+        kind => {
+            stream
+                .context
+                .warn(&stream.updates, &format!("Turn stopped: {kind}"))?;
+            return Err(failed(kind));
+        }
     };
     if stream.incomplete && reason != s::StopReason::Cancelled {
         return Err(failed("incomplete progress stream"));
+    }
+    if let Some(usage) = super::context::usage(session) {
+        stream.updates.send(usage)?;
     }
     Ok(s::PromptResponse::new(reason))
 }

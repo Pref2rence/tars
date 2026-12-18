@@ -1,4 +1,6 @@
 //! Local ACP agent. Only the protocol transport owns stdin and stdout.
+mod commands;
+mod context;
 mod elicitation;
 mod history;
 mod settings;
@@ -67,7 +69,7 @@ struct Server {
     config: ResolvedCliConfig,
     flags: HashMap<&'static str, OsString>,
     store: std::path::PathBuf,
-    host: OnceLock<SessionHost>,
+    host: OnceLock<(SessionHost, context::Capabilities)>,
     allow_client_mcp: bool,
     sessions: Mutex<HashMap<s::SessionId, Arc<Session>>>,
     tasks: TaskTracker,
@@ -169,11 +171,16 @@ impl Server {
         )
         .map_err(|_| failed("invalid session host configuration"))?
         .with_external_tools(config.external_tools());
-        self.host.set(host).map_err(|_| Error::invalid_request())
+        self.host
+            .set((host, context::Capabilities::from(capabilities.session)))
+            .map_err(|_| Error::invalid_request())
     }
 
     fn host(&self) -> Result<&SessionHost> {
-        self.host.get().ok_or_else(Error::invalid_request)
+        self.host
+            .get()
+            .map(|(host, _)| host)
+            .ok_or_else(Error::invalid_request)
     }
 
     fn session(&self, id: &s::SessionId) -> Result<Arc<Session>> {
@@ -349,13 +356,19 @@ async fn serve(server: Arc<Server>) -> Result<()> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: s::NewSessionRequest, r, _| {
+            async move |req: s::NewSessionRequest, r, cx| {
                 if new.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
                 let state = new.clone();
                 new.tasks.spawn(async move {
-                    let _ = r.respond_with_result(state.create(req).await);
+                    let result = state.create(req).await;
+                    let id = result.as_ref().ok().map(|r| r.session_id.clone());
+                    if r.respond_with_result(result).is_ok()
+                        && let Some(id) = id
+                    {
+                        state.ready(id, cx).await;
+                    }
                 });
                 Ok(())
             },
@@ -367,8 +380,9 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                     Ok(v) => v,
                     Err(e) => return r.respond_with_error(e),
                 };
+                let state = prompt.clone();
                 prompt.tasks.spawn(async move {
-                    let result = turn::run(&session, req, cx, token).await;
+                    let result = turn::run(&state, &session, req, cx, token).await;
                     let mut active = session.active.lock().unwrap();
                     *active = None;
                     let _ = r.respond_with_result(result);
@@ -451,23 +465,26 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                 }
                 let state = load.clone();
                 load.tasks.spawn(async move {
-                    let _ = r.respond_with_result(
-                        state
-                            .restore(req.session_id, req.cwd, req.mcp_servers, Some(cx))
-                            .await
-                            .map(|(mode, options)| {
-                                s::LoadSessionResponse::new()
-                                    .modes(history::modes(mode))
-                                    .config_options(options)
-                            }),
-                    );
+                    let id = req.session_id.clone();
+                    let result = state
+                        .restore(req.session_id, req.cwd, req.mcp_servers, Some(cx.clone()))
+                        .await
+                        .map(|(mode, options)| {
+                            s::LoadSessionResponse::new()
+                                .modes(history::modes(mode))
+                                .config_options(options)
+                        });
+                    let ready = result.is_ok();
+                    if r.respond_with_result(result).is_ok() && ready {
+                        state.ready(id, cx).await;
+                    }
                 });
                 Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |req: s::ResumeSessionRequest, r, _| {
+            async move |req: s::ResumeSessionRequest, r, cx| {
                 if resume.host.get().is_none() {
                     return r.respond_with_error(Error::invalid_request());
                 }
@@ -478,16 +495,19 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                 }
                 let state = resume.clone();
                 resume.tasks.spawn(async move {
-                    let _ = r.respond_with_result(
-                        state
-                            .restore(req.session_id, req.cwd, req.mcp_servers, None)
-                            .await
-                            .map(|(mode, options)| {
-                                s::ResumeSessionResponse::new()
-                                    .modes(history::modes(mode))
-                                    .config_options(options)
-                            }),
-                    );
+                    let id = req.session_id.clone();
+                    let result = state
+                        .restore(req.session_id, req.cwd, req.mcp_servers, None)
+                        .await
+                        .map(|(mode, options)| {
+                            s::ResumeSessionResponse::new()
+                                .modes(history::modes(mode))
+                                .config_options(options)
+                        });
+                    let ready = result.is_ok();
+                    if r.respond_with_result(result).is_ok() && ready {
+                        state.ready(id, cx).await;
+                    }
                 });
                 Ok(())
             },

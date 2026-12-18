@@ -1152,3 +1152,202 @@ api_key_env = "TARS_ACP_NONEXISTENT"
     assert_eq!(reset[2]["currentValue"], "default");
     e.close();
 }
+
+fn context_editor(f: &Fixture, temp: Arc<tempfile::TempDir>, caps: Value) -> Editor {
+    let path = temp.path().join("config.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"version = 1
+default_profile = "local"
+[profiles.local]
+provider = "openai-chat"
+model = "test"
+endpoint = "{}"
+api_key_env = "TEST_ACP_KEY"
+context_window = 32000
+auto_compact = true
+compact_threshold = 70
+models = ["wide"]
+[profiles.local.model_limits.wide]
+context_window = 64000
+"#,
+            f.endpoint
+        ),
+    )
+    .unwrap();
+    Editor::connect(
+        f,
+        "",
+        "1",
+        &["--config", path.to_str().unwrap()],
+        temp,
+        caps,
+    )
+}
+
+fn live_update(e: &Editor, sid: &Value, kind: &str) -> Value {
+    let frame = e.read();
+    assert_eq!(&frame["params"]["sessionId"], sid, "{frame}");
+    let update = &frame["params"]["update"];
+    assert_eq!(update["sessionUpdate"], kind, "{frame}");
+    update.clone()
+}
+
+#[test]
+fn custom_commands_respect_trust_and_expand_only_explicit_text() {
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER); 4]);
+    let temp = Arc::new(tempfile::tempdir().unwrap());
+    for (name, body) in [
+        (
+            "commands",
+            "---\ndescription: Inspect input\nargument-hint: target\n---\nUser template $1 / $ARGUMENTS",
+        ),
+        (".tars/commands", "Workspace template $1"),
+    ] {
+        let dir = temp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("inspect.md"), body).unwrap();
+    }
+    let mut e = context_editor(&f, temp.clone(), json!({}));
+    let sid = e.new_session();
+    assert_eq!(live_update(&e, &sid, "usage_update")["size"], 32000);
+    let announced = live_update(&e, &sid, "available_commands_update");
+    assert_eq!(
+        announced["availableCommands"],
+        json!([{"name":"inspect","description":"Inspect input","input":{"hint":"target"}}])
+    );
+    let run = |e: &mut Editor, id: i32, prompt: Value| {
+        e.send(
+            json!({"id":id,"method":"session/prompt","params":{"sessionId":sid,"prompt":prompt}}),
+        );
+        let updates = e.finish(id, "end_turn");
+        assert!(updates.last().unwrap()["used"].as_u64().unwrap() > 0);
+        let requests = f.requests.lock().unwrap();
+        requests.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+    };
+    let actual = run(
+        &mut e,
+        3,
+        json!([{"type":"text","text":"/inspect 'one two' 3"},{"type":"resource_link","uri":"file:///a","name":"file"}]),
+    );
+    assert!(
+        actual.contains("User template one two / 'one two' 3") && actual.contains("file:///a"),
+        "{actual}"
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let host = tars_app::application::SessionHost::new(Some(temp.path().join("data")));
+    runtime
+        .block_on(host.trust_workspace_folder(temp.path()))
+        .unwrap();
+    let actual = run(&mut e, 4, json!([{"type":"text","text":"/inspect value"}]));
+    assert!(actual.contains("Workspace template value"), "{actual}");
+    let actual = run(
+        &mut e,
+        5,
+        json!([{"type":"resource_link","uri":"file:///a","name":"/inspect"}]),
+    );
+    assert!(
+        actual.contains("/inspect") && !actual.contains("template"),
+        "{actual}"
+    );
+    assert!(
+        runtime
+            .block_on(host.revoke_workspace_folder_trust(temp.path()))
+            .unwrap()
+    );
+    let actual = run(&mut e, 6, json!([{"type":"text","text":"/inspect again"}]));
+    assert!(actual.contains("User template again"), "{actual}");
+    std::fs::write(temp.path().join("commands/inspect.md"), "$1").unwrap();
+    e.send(json!({"id":7,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"text","text":"/inspect"}]}}));
+    assert_eq!(e.read()["error"]["code"], -32602);
+    e.close();
+    let mut e = context_editor(&f, temp, json!({}));
+    let replay = e.load(&sid);
+    assert!(
+        replay[0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("User template")
+    );
+    live_update(&e, &sid, "usage_update");
+    live_update(&e, &sid, "available_commands_update");
+    e.send(json!({"id":8,"method":"session/set_config_option","params":{"sessionId":sid,"configId":"model","value":"5:local:wide"}}));
+    assert_eq!(live_update(&e, &sid, "usage_update")["size"], 64000);
+    live_update(&e, &sid, "config_option_update");
+    assert_eq!(e.read()["id"], 8);
+    e.close();
+}
+
+#[test]
+fn automatic_compaction_is_live_and_capability_gated() {
+    for (caps, success, expected) in [
+        (json!({"session":{"compaction":{}}}), true, "completed"),
+        (json!({"session":{"compaction":{}}}), false, "failed"),
+        (json!({"session":{"notices":{}}}), false, "notice"),
+        (json!({}), false, "silent"),
+    ] {
+        let summary = if success { "private summary" } else { " " };
+        let usage = json!({"prompt_tokens":26000,"completion_tokens":10,"total_tokens":26010});
+        let summary_response = json!({
+            "id":"summary","object":"chat.completion",
+            "choices":[{"index":0,"message":{"role":"assistant","content":summary},"finish_reason":"stop"}]
+        });
+        let f = Fixture::with_responses(
+            PROVIDER,
+            vec![
+                tools::with_chat_usage(tools::answer(PROVIDER), usage),
+                summary_response.to_string(),
+                tools::answer(PROVIDER),
+            ],
+        );
+        let mut e = context_editor(&f, Arc::new(tempfile::tempdir().unwrap()), caps);
+        let sid = e.new_session();
+        live_update(&e, &sid, "usage_update");
+        e.send(json!({"id":3,"method":"session/prompt","params":{"sessionId":sid,"prompt":[{"type":"text","text":"x".repeat(12000)}]}}));
+        let first = e.finish(3, "end_turn");
+        assert!(
+            first.last().unwrap()["used"].as_u64().unwrap() >= 26000,
+            "{first:?}"
+        );
+        e.prompt(4, &sid);
+        let updates = e.finish(4, "end_turn");
+        assert_eq!(f.requests.lock().unwrap().len(), 3, "{updates:?}");
+        assert!(!format!("{updates:?}").contains("private summary"));
+        let events: Vec<_> = updates
+            .iter()
+            .filter(|u| {
+                matches!(
+                    u["sessionUpdate"].as_str(),
+                    Some("compaction_update" | "notice")
+                )
+            })
+            .collect();
+        match expected {
+            "silent" => assert!(events.is_empty()),
+            "notice" => {
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0]["sessionUpdate"], "notice");
+            }
+            _ => {
+                assert_eq!(events.len(), 2, "{updates:?}");
+                assert_eq!(events[0]["status"], "in_progress");
+                assert_eq!(events[1]["status"], expected);
+                assert_eq!(events[0]["compactionId"], events[1]["compactionId"]);
+            }
+        }
+        assert_eq!(updates.last().unwrap()["size"], 32000);
+        let replay = e.load(&sid);
+        assert!(replay.iter().all(|u| matches!(
+            u["sessionUpdate"].as_str(),
+            Some("agent_message_chunk" | "user_message_chunk")
+        )));
+        live_update(&e, &sid, "usage_update");
+        e.close();
+    }
+}
