@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-20
+
+### Added
+
+- **Editor integration via `tars acp` preview (`30762a6`, `5e544de`, `7871163`)**: Added the `tars acp` subcommand (using `agent-client-protocol = "5.9"`) serving persistent Agent Client Protocol v1 editor sessions over newline-delimited JSON-RPC on stdio, including shell completion entries, multi-session hosting per connection, streaming text/reasoning/tool status updates, permission approval via `session/request_permission`, `session/set_mode`, workspace session listing (`session/list`), renaming (`session/set_title`), reopening (`session/load` with history replay and `session/resume` without replay), graceful cancel-and-save on `session/close` and stdin EOF (bounded to 15 seconds), and permanent deletion of inactive workspace sessions (`session/delete`).
+- **Session-local editor MCP servers (`3f406b5`, `af6aed1`)**: Added opt-in flags `--allow-client-mcp` (unsandboxed local stdio MCP servers with absolute executable paths) and `--allow-client-http-mcp` (Streamable HTTP MCP endpoints without URL credentials/queries/fragments, rejecting SSE and duplicate/transport-managed headers), keeping literal args, env vars, and headers out of saved session definitions and masking echoed values of at least 4 bytes.
+- **ACP `ask_user` elicitation, model switching, context usage, & slash commands (`c0f9a56`, `14de9f7`, `e594a61`)**: Routed `ask_user` through negotiated `elicitation/create` forms when the client advertises `elicitation.form`; added idle `model` and `thought_level` configuration selectors via `session/set_config_option` persisted on the session definition; reported `usage_update` token estimates, live compaction status (`session.compaction`), and notices (`session.notices`); and exposed custom Markdown slash commands from user/trusted workspace command directories (`$1`–`$9` and `$ARGUMENTS` expansion).
+- **ACP tool cards, file diffs, runtime snapshots, & background activity (`fd788db`, `47f81d5`, `7362080`)**: Emitted bounded committed tool results (omitting shortened/spilled/>16 KiB `rawOutput` and matching `rawInput` only when complete) and native diffs (new files up to 16 KiB and existing files from approval previews) after turns settle and save; added negotiated read-only `_tars/session/runtime` snapshots (`tars.dev/sessionRuntime = 1`, capped at 128 entries) and `_tars/session/activity` background task count notifications (`tars.dev/sessionActivity = 1`, sampled every 500 ms).
+
+### Changed
+
+- **TUI episode folding & minute-scale elapsed durations (`20bfd57`)**: Folded rail-free `Edit`/`Write` calls (succeeded and rejected, excluding failed/cancelled/timed-out/unknown outcomes and calls with permission rule summaries or inline diffs) into one summary line per episode with deduplicated succeeded file counts (`◆ Edited N file(s), M rejected` / `✗ Edit  M files · rejected`), merged non-`Edit`/`Write` foldable activity across interleaved edits into one `◆ Explored ...` line in both live and persisted transcripts (`TranscriptSegment::EditSummary`), and formatted elapsed durations ≥ 60s as `Xm Ys` / `Xh Ym` in `Worked for ...` dividers and the activity bar.
+
+### Fixed
+
+- **MCP preview & spawn fingerprint consistency (`b018f4d`)**: Preserved MCP approval previews and spawn fingerprints consistently across JSON feature sets.
+- **SQLite concurrent WAL initialization retry (`ec6081f`)**: Retried busy WAL initialization in `tars-store-sqlite` during concurrent first opens.
+- **`ask_user` display-label collision rejection (`57dd1f3`)**: Rejected `ask_user` option labels that collide after display escaping.
+- **ACP session-not-found, `max_tokens` suffix, & tool ID/approval clarity (`5f9438f`, `db78f00`, `5f186c3`)**: Returned the ACP session-not-found error with the requested session ID, delivered the missing trailing text suffix on `max_tokens` stops (omitted from saved history), aligned live tool block IDs with history replay (including turn ID disambiguation on concurrent reuse), and clarified approval scope wording.
+
 ## [0.3.4] - 2026-12-17
 
 ### Added
