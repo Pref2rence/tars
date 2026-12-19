@@ -4,6 +4,7 @@ mod context;
 mod elicitation;
 mod history;
 mod lifecycle;
+mod runtime;
 mod settings;
 mod tools;
 mod turn;
@@ -162,6 +163,12 @@ impl Server {
     }
 
     fn initialize(&self, capabilities: s::ClientCapabilities) -> Result<()> {
+        let mut caps = context::Capabilities::from(capabilities.session);
+        caps.runtime = capabilities
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(runtime::KEY))
+            .is_some_and(|v| v == 1);
         let ask_user_enabled = capabilities
             .elicitation
             .is_some_and(|cap| cap.supports_form());
@@ -181,7 +188,7 @@ impl Server {
         .map_err(|_| failed("invalid session host configuration"))?
         .with_external_tools(config.external_tools());
         self.host
-            .set((host, context::Capabilities::from(capabilities.session)))
+            .set((host, caps))
             .map_err(|_| Error::invalid_request())
     }
 
@@ -342,6 +349,7 @@ impl Server {
 
 async fn serve(server: Arc<Server>) -> Result<()> {
     let init = server.clone();
+    let runtime = server.clone();
     let new = server.clone();
     let prompt = server.clone();
     let cancel = server.clone();
@@ -366,6 +374,12 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                         .agent_info(s::Implementation::new("tars", env!("CARGO_PKG_VERSION")))
                         .agent_capabilities(
                             s::AgentCapabilities::new()
+                                .meta(init.host.get().filter(|(_, caps)| caps.runtime).map(|_| {
+                                    s::Meta::from_iter([(
+                                        runtime::KEY.to_owned(),
+                                        serde_json::json!(1),
+                                    )])
+                                }))
                                 .load_session(true)
                                 .mcp_capabilities(
                                     s::McpCapabilities::new().http(init.allow_client_http_mcp),
@@ -385,6 +399,23 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                                 ),
                         ),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: runtime::Request, r, _| {
+                if !runtime.host.get().is_some_and(|(_, caps)| caps.runtime) {
+                    return r.respond_with_error(Error::method_not_found());
+                }
+                let (session, _) = match runtime.reserve(&req.0) {
+                    Ok(v) => v,
+                    Err(e) => return r.respond_with_error(e),
+                };
+                runtime.tasks.spawn(async move {
+                    let value = runtime::snapshot(&req.0, &session.managed);
+                    session.release(|| r.respond(value));
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )

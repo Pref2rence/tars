@@ -1680,3 +1680,41 @@ max_model_rounds = 1
     );
     e.close();
 }
+
+#[test]
+fn runtime_snapshot_requires_negotiation_and_open_session() {
+    let f = Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER)]);
+    for version in [0, 1, 2] {
+        let mut e = Editor::connect(
+            &f,
+            "",
+            "1",
+            &[],
+            Arc::new(tempfile::tempdir().unwrap()),
+            json!({"_meta":{"tars.dev/sessionRuntime":version}}),
+        );
+        let sid = e.new_session();
+        for id in [json!("unknown"), sid.clone()] {
+            e.send(json!({"id":81,"method":"_tars/session/runtime","params":{"sessionId":id}}));
+            let frame = loop {
+                let msg = e.read();
+                if msg["id"] == 81 {
+                    break msg;
+                }
+                assert_eq!(msg["method"], "session/update");
+            };
+            if version != 1 {
+                assert_eq!(frame["error"]["code"], -32601);
+            } else if id != sid {
+                assert!(frame["error"].is_object());
+            } else {
+                let result = &frame["result"];
+                assert_eq!(result["sessionId"], sid);
+                assert_eq!(result["backgroundTasks"], 0);
+                assert_eq!(result["mcp"], json!([]));
+                assert!(result["context"]["conversation"].is_number(), "{frame}");
+                assert!(!frame.to_string().contains(e.temp.path().to_str().unwrap()));
+            }
+        }
+    }
+}
