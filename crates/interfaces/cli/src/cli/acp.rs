@@ -169,6 +169,11 @@ impl Server {
             .as_ref()
             .and_then(|m| m.get(runtime::KEY))
             .is_some_and(|v| v == 1);
+        caps.activity = capabilities
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(runtime::ACTIVITY))
+            .is_some_and(|v| v == 1);
         let ask_user_enabled = capabilities
             .elicitation
             .is_some_and(|cap| cap.supports_form());
@@ -374,12 +379,11 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                         .agent_info(s::Implementation::new("tars", env!("CARGO_PKG_VERSION")))
                         .agent_capabilities(
                             s::AgentCapabilities::new()
-                                .meta(init.host.get().filter(|(_, caps)| caps.runtime).map(|_| {
-                                    s::Meta::from_iter([(
-                                        runtime::KEY.to_owned(),
-                                        serde_json::json!(1),
-                                    )])
-                                }))
+                                .meta(
+                                    init.host
+                                        .get()
+                                        .and_then(|(_, caps)| runtime::metadata(*caps)),
+                                )
                                 .load_session(true)
                                 .mcp_capabilities(
                                     s::McpCapabilities::new().http(init.allow_client_http_mcp),
@@ -446,7 +450,13 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                 };
                 let state = prompt.clone();
                 prompt.tasks.spawn(async move {
-                    let result = turn::run(&state, &session, req, cx, token).await;
+                    let id = req.session_id.clone();
+                    let run = turn::run(&state, &session, req, cx.clone(), token);
+                    let result = if state.host.get().is_some_and(|(_, caps)| caps.activity) {
+                        runtime::report(&id, &session.managed, cx, run).await
+                    } else {
+                        run.await
+                    };
                     session.release(|| r.respond_with_result(result));
                 });
                 Ok(())

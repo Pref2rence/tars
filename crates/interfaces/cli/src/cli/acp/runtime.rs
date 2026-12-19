@@ -63,3 +63,45 @@ pub(super) fn snapshot(id: &s::SessionId, session: &ManagedSession) -> Value {
         "backgroundTasks":session.active_background_tasks(), "context":context
     })
 }
+
+pub(super) const ACTIVITY: &str = "tars.dev/sessionActivity";
+
+pub(super) fn metadata(caps: super::context::Capabilities) -> Option<s::Meta> {
+    let mut meta = s::Meta::new();
+    for (key, enabled) in [(KEY, caps.runtime), (ACTIVITY, caps.activity)] {
+        if enabled {
+            meta.insert(key.to_owned(), json!(1));
+        }
+    }
+    (!meta.is_empty()).then_some(meta)
+}
+
+/// Sample only while the prompt is alive. Never cancel the turn on a
+/// diagnostics transport error or leave a detached sampler behind.
+pub(super) async fn report<T>(
+    id: &s::SessionId,
+    session: &ManagedSession,
+    cx: super::Connection,
+    run: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(run);
+    let mut last = None;
+    loop {
+        let count = session.active_background_tasks();
+        if last != Some(count) {
+            let sent = UntypedMessage::new(
+                "_tars/session/activity",
+                json!({"sessionId":id,"backgroundTasks":count}),
+            )
+            .and_then(|msg| cx.send_notification(msg));
+            if sent.is_err() {
+                return run.await;
+            }
+            last = Some(count);
+        }
+        tokio::select! {
+            result = &mut run => return result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+        }
+    }
+}

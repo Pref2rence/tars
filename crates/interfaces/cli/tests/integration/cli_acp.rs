@@ -1718,3 +1718,36 @@ fn runtime_snapshot_requires_negotiation_and_open_session() {
         }
     }
 }
+
+#[test]
+fn activity_is_scoped_to_negotiated_prompts() {
+    for version in [1, 2] {
+        let f = Fixture::with_responses(PROVIDER, vec![tools::answer_with_text(PROVIDER, "ok")]);
+        let mut e = Editor::connect(
+            &f,
+            "",
+            "1",
+            &[],
+            Arc::new(tempfile::tempdir().unwrap()),
+            json!({"_meta":{"tars.dev/sessionActivity":version}}),
+        );
+        let sid = e.new_session();
+        e.prompt(88, &sid);
+        let mut count = 0;
+        loop {
+            let frame = e.read();
+            if frame["id"] == 88 {
+                assert_eq!(frame["result"]["stopReason"], "end_turn");
+                break;
+            }
+            if frame["method"] == "_tars/session/activity" {
+                assert_eq!(
+                    frame["params"],
+                    json!({"sessionId":sid,"backgroundTasks":0})
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, usize::from(version == 1));
+    }
+}

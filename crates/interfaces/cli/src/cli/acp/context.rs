@@ -15,6 +15,7 @@ pub(super) fn usage(session: &ManagedSession) -> Option<Update> {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Capabilities {
     pub(super) runtime: bool,
+    pub(super) activity: bool,
     compaction: bool,
     notices: bool,
 }
@@ -23,6 +24,7 @@ impl From<Option<s::ClientSessionCapabilities>> for Capabilities {
     fn from(value: Option<s::ClientSessionCapabilities>) -> Self {
         value.map_or_else(Self::default, |c| Self {
             runtime: false,
+            activity: false,
             compaction: c.compaction.is_some(),
             notices: c.notices.is_some(),
         })
