@@ -1,4 +1,5 @@
 //! Local ACP agent. Only the protocol transport owns stdin and stdout.
+mod agents;
 mod commands;
 mod context;
 mod elicitation;
@@ -173,6 +174,11 @@ impl Server {
             .meta
             .as_ref()
             .and_then(|m| m.get(runtime::ACTIVITY))
+            .is_some_and(|v| v == 1);
+        caps.agents = capabilities
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(agents::KEY))
             .is_some_and(|v| v == 1);
         let ask_user_enabled = capabilities
             .elicitation
@@ -355,6 +361,7 @@ impl Server {
 async fn serve(server: Arc<Server>) -> Result<()> {
     let init = server.clone();
     let runtime = server.clone();
+    let agent_cancel = server.clone();
     let new = server.clone();
     let prompt = server.clone();
     let cancel = server.clone();
@@ -418,6 +425,37 @@ async fn serve(server: Arc<Server>) -> Result<()> {
                 runtime.tasks.spawn(async move {
                     let value = runtime::snapshot(&req.0, &session.managed);
                     session.release(|| r.respond(value));
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: agents::CancelRequest, r, _| {
+                if !agent_cancel.host.get().is_some_and(|(_, caps)| caps.agents) {
+                    return r.respond_with_error(Error::method_not_found());
+                }
+                let session = match agent_cancel.session(&req.session_id) {
+                    Ok(v) => v,
+                    Err(e) => return r.respond_with_error(e),
+                };
+                if session.closing.is_cancelled() {
+                    return r
+                        .respond_with_error(s::Error::session_not_found(req.session_id).into());
+                }
+                agent_cancel.tasks.spawn(async move {
+                    let result = session
+                        .managed
+                        .cancel_agent_operation(&req.operation_id)
+                        .await
+                        .map(|cancelled| serde_json::json!({ "cancelled": cancelled }))
+                        .map_err(|err| match err {
+                            tars_app::application::ApplicationError::UnknownOperation(_) => {
+                                invalid("unknown child operation")
+                            }
+                            _ => failed("failed to cancel child operation"),
+                        });
+                    let _ = r.respond_with_result(result);
                 });
                 Ok(())
             },

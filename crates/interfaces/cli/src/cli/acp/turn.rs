@@ -58,6 +58,7 @@ fn input(blocks: Vec<s::ContentBlock>) -> Result<(String, Vec<PreparedImage>)> {
 struct Stream {
     updates: Updates,
     context: super::context::Progress,
+    agents: Option<(Connection, s::SessionId)>,
     buffer_retries: bool,
     pending: Vec<(bool, String)>,
     message: String,
@@ -94,7 +95,10 @@ impl Stream {
         Ok(())
     }
 
-    fn agent_event(&mut self, event: &SessionEvent) -> Result<()> {
+    fn agent_event(&mut self, session: &ManagedSession, event: &SessionEvent) -> Result<()> {
+        if let Some((cx, session_id)) = &self.agents {
+            super::agents::report_event(session_id, session, cx, event);
+        }
         if let SessionEvent::AgentProgress { progress, .. } = event
             && let ProgressUpdate::Tool(call) = &progress.update
         {
@@ -200,6 +204,7 @@ pub(super) async fn run(
     if token.is_cancelled() {
         return Ok(cancelled());
     }
+    let agents = caps.agents.then(|| (cx.clone(), req.session_id.clone()));
     let updates = Updates::new(cx, req.session_id);
     let submit = || {
         if images.is_empty() {
@@ -233,6 +238,7 @@ pub(super) async fn run(
     let mut stream = Stream {
         updates,
         context,
+        agents,
         buffer_retries: definition.max_model_attempts.unwrap_or(1) > 1,
         pending: Vec::new(),
         message: receipt.work.turn_id.0.clone(),
@@ -278,7 +284,7 @@ pub(super) async fn run(
                 Err(RecvError::Closed) => break Err(failed("progress stream closed")),
             },
             event = events.recv(), if events_open => match event {
-                Ok(event) => if !disconnected && stream.agent_event(&event).is_err() {
+                Ok(event) => if !disconnected && stream.agent_event(session, &event).is_err() {
                     token.cancel();
                     disconnected = true;
                 },
@@ -303,7 +309,7 @@ pub(super) async fn run(
     }
     loop {
         match events.try_recv() {
-            Ok(event) => stream.agent_event(&event)?,
+            Ok(event) => stream.agent_event(session, &event)?,
             Err(TryRecvError::Lagged(_)) => stream.incomplete = true,
             Err(_) => break,
         }

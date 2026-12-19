@@ -1751,3 +1751,84 @@ fn activity_is_scoped_to_negotiated_prompts() {
         assert_eq!(count, usize::from(version == 1));
     }
 }
+
+#[test]
+fn agents_notifications_and_cancel_are_negotiated() {
+    for version in [1, 2] {
+        let responses = if version == 1 {
+            vec![
+                tools::tool(
+                    PROVIDER,
+                    "spawn_agent",
+                    json!({"agent":"explore","prompt":"Check the workspace"}),
+                    "call-spawn",
+                ),
+                tools::answer_with_text(PROVIDER, "delegation finished"),
+                tools::answer_with_text(PROVIDER, "child done"),
+                tools::answer_with_text(PROVIDER, "final summary"),
+            ]
+        } else {
+            vec![tools::answer_with_text(PROVIDER, "ok")]
+        };
+        let f = Fixture::with_responses(PROVIDER, responses);
+        let mut e = Editor::connect(
+            &f,
+            "",
+            "1",
+            &[],
+            Arc::new(tempfile::tempdir().unwrap()),
+            json!({"_meta":{"tars.dev/sessionAgents":version}}),
+        );
+        let sid = e.new_session();
+        e.send(json!({
+            "jsonrpc":"2.0",
+            "id":90,
+            "method":"_tars/session/agent/cancel",
+            "params":{"sessionId":sid,"operationId":"missing-op"}
+        }));
+        let reply = loop {
+            let frame = e.read();
+            if frame["id"] == 90 {
+                break frame;
+            }
+        };
+        if version == 1 {
+            assert_eq!(reply["error"]["code"], -32602, "reply={reply}");
+        } else {
+            assert_eq!(reply["error"]["code"], -32601, "reply={reply}");
+        }
+        e.prompt(91, &sid);
+        let mut events = Vec::new();
+        loop {
+            let frame = e.read();
+            if frame["id"] == 91 {
+                assert_eq!(frame["result"]["stopReason"], "end_turn", "frame={frame}");
+                break;
+            }
+            if frame["method"] == "_tars/session/agent" {
+                events.push(frame["params"].clone());
+            }
+        }
+        if version == 1 {
+            assert!(
+                events
+                    .iter()
+                    .any(|p| p["status"] == "registered" && p["name"] == "explore"),
+                "expected child registration event, got {events:?}"
+            );
+            assert!(
+                events.iter().any(|p| {
+                    p["sessionId"] == sid
+                        && p["operationId"].is_string()
+                        && matches!(
+                            p["status"].as_str(),
+                            Some("creating" | "running" | "completed")
+                        )
+                }),
+                "expected child operation lifecycle event, got {events:?}"
+            );
+        } else {
+            assert!(events.is_empty(), "unexpected agent events: {events:?}");
+        }
+    }
+}

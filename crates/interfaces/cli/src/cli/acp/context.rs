@@ -16,6 +16,7 @@ pub(super) fn usage(session: &ManagedSession) -> Option<Update> {
 pub(super) struct Capabilities {
     pub(super) runtime: bool,
     pub(super) activity: bool,
+    pub(super) agents: bool,
     compaction: bool,
     notices: bool,
 }
@@ -25,6 +26,7 @@ impl From<Option<s::ClientSessionCapabilities>> for Capabilities {
         value.map_or_else(Self::default, |c| Self {
             runtime: false,
             activity: false,
+            agents: false,
             compaction: c.compaction.is_some(),
             notices: c.notices.is_some(),
         })

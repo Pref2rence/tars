@@ -68,7 +68,11 @@ pub(super) const ACTIVITY: &str = "tars.dev/sessionActivity";
 
 pub(super) fn metadata(caps: super::context::Capabilities) -> Option<s::Meta> {
     let mut meta = s::Meta::new();
-    for (key, enabled) in [(KEY, caps.runtime), (ACTIVITY, caps.activity)] {
+    for (key, enabled) in [
+        (KEY, caps.runtime),
+        (ACTIVITY, caps.activity),
+        (super::agents::KEY, caps.agents),
+    ] {
         if enabled {
             meta.insert(key.to_owned(), json!(1));
         }
