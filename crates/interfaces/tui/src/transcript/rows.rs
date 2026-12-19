@@ -315,6 +315,9 @@ fn wrap_segments(
                 Some(TranscriptSegment::Activity(a)) if a.indented
             ) || matches!(
                 segments.get(idx + 1),
+                Some(TranscriptSegment::EditSummary { indented: true, .. })
+            ) || matches!(
+                segments.get(idx + 1),
                 Some(TranscriptSegment::ToolCard(c)) if c.indented
             );
             let (header_rows, body_rows) = wrap_thinking(
@@ -352,6 +355,7 @@ fn wrap_segments(
             Some(
                 TranscriptSegment::ToolCard(_)
                     | TranscriptSegment::Activity(_)
+                    | TranscriptSegment::EditSummary { .. }
                     | TranscriptSegment::EpisodeWorked { .. }
             )
         );
@@ -389,6 +393,21 @@ fn wrap_segments(
                     current_turn_reply = false;
                 }
                 wrap_activity(activity, max_width, theme, &mut out);
+                if !next_is_episode_tail {
+                    push_blank_separator(&mut out);
+                }
+            }
+            TranscriptSegment::EditSummary {
+                ok_files,
+                rejected,
+                indented,
+            } => {
+                if !user_turns.is_empty() {
+                    current_turn_reply = false;
+                }
+                super::wrap_edit_summary_line(
+                    *ok_files, *rejected, *indented, max_width, theme, &mut out,
+                );
                 if !next_is_episode_tail {
                     push_blank_separator(&mut out);
                 }

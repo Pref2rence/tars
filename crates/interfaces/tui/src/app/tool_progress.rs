@@ -201,23 +201,38 @@ impl ToolView {
         now: Instant,
         theme: &Theme,
     ) -> Vec<Line<'static>> {
+        enum EditOutcome {
+            Ok,
+            Rejected,
+        }
         enum Item<'a> {
             Committed {
                 card: &'a crate::transcript::ToolCardData,
                 foldable: bool,
+                edit_outcome: Option<EditOutcome>,
             },
             Live {
                 idx: usize,
                 title: String,
                 foldable: bool,
+                edit_outcome: Option<EditOutcome>,
             },
         }
         impl Item<'_> {
+            fn edit_outcome(&self) -> Option<&EditOutcome> {
+                match self {
+                    Self::Committed { edit_outcome, .. } | Self::Live { edit_outcome, .. } => {
+                        edit_outcome.as_ref()
+                    }
+                }
+            }
+
             fn foldable_title(&self) -> Option<&str> {
                 match self {
                     Self::Committed {
                         card,
                         foldable: true,
+                        ..
                     } => Some(card.title.as_str()),
                     Self::Live {
                         title,
@@ -253,9 +268,27 @@ impl ToolView {
 
         let mut items: Vec<Item<'_>> = Vec::with_capacity(committed_tail.len() + self.calls.len());
         for card in committed_tail {
+            let is_edit = matches!(card.title.as_str(), "Edit" | "Write");
+            let edit_outcome = if is_edit && card.rail_lines.is_empty() {
+                if card.tone == crate::transcript::ToolCardTone::Ok {
+                    Some(EditOutcome::Ok)
+                } else if card.tone == crate::transcript::ToolCardTone::Err
+                    && card.summary.as_deref() == Some("rejected")
+                {
+                    Some(EditOutcome::Rejected)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let foldable =
                 card.tone == crate::transcript::ToolCardTone::Ok && card.rail_lines.is_empty();
-            items.push(Item::Committed { card, foldable });
+            items.push(Item::Committed {
+                card,
+                foldable,
+                edit_outcome,
+            });
         }
         for idx in 0..self.calls.len() {
             let call = &self.calls[idx];
@@ -270,43 +303,126 @@ impl ToolView {
             {
                 continue;
             }
+            let title = self.friendly_title_at(idx);
+            let is_edit = matches!(title.as_str(), "Edit" | "Write");
+            let no_rule = call
+                .permission_decision
+                .as_ref()
+                .and_then(|decision| decision.rule_summary())
+                .is_none();
+            let edit_outcome = if is_edit
+                && matches!(call.phase, ToolPhase::Returned | ToolPhase::Committed)
+                && !call.operation_not_started
+                && no_rule
+            {
+                match call.status {
+                    Some(ToolResultStatus::Succeeded) => Some(EditOutcome::Ok),
+                    Some(ToolResultStatus::Rejected) => Some(EditOutcome::Rejected),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             items.push(Item::Live {
                 idx,
-                title: self.friendly_title_at(idx),
+                title,
                 foldable: self.is_foldable_success(idx),
+                edit_outcome,
             });
         }
+
+        let mut edit_ok_files = std::collections::HashSet::new();
+        let mut edit_ok_calls = 0usize;
+        let mut edit_rejected = 0usize;
+        let mut first_edit_idx: Option<usize> = None;
+        for (pos, item) in items.iter().enumerate() {
+            if let Some(outcome) = item.edit_outcome() {
+                first_edit_idx.get_or_insert(pos);
+                match outcome {
+                    EditOutcome::Ok => {
+                        edit_ok_calls += 1;
+                        let target = match item {
+                            Item::Committed { card, .. } => card.target.clone(),
+                            Item::Live { idx, .. } => {
+                                let call = &self.calls[*idx];
+                                let parsed_args = serde_json::from_str::<serde_json::Value>(
+                                    &call.arguments_summary,
+                                )
+                                .ok();
+                                crate::transcript::friendly_tool_title_and_target(
+                                    &call.tool_name,
+                                    parsed_args.as_ref(),
+                                    Some(&call.arguments_summary),
+                                    None,
+                                )
+                                .1
+                            }
+                        };
+                        let key = target
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("<edit:{pos}>"));
+                        edit_ok_files.insert(key);
+                    }
+                    EditOutcome::Rejected => edit_rejected += 1,
+                }
+            }
+        }
+        let fold_edits = edit_ok_calls + edit_rejected >= 2;
+        let edit_ok_file_count = edit_ok_files.len();
+        let edit_summary_width = if max_width == usize::MAX {
+            usize::MAX / 2
+        } else {
+            max_width.max(1)
+        };
+
+        let non_edit_titles: Vec<&str> = items
+            .iter()
+            .filter(|item| item.edit_outcome().is_none())
+            .filter_map(Item::foldable_title)
+            .collect();
+        let first_activity_idx = items
+            .iter()
+            .position(|item| item.edit_outcome().is_none() && item.foldable_title().is_some());
+        let fold_activity = non_edit_titles.len() >= 2;
 
         let wrap_width = max_width.max(1);
         let mut cursor = 0;
         while cursor < items.len() {
-            if items[cursor].foldable_title().is_some() {
-                let mut end = cursor + 1;
-                while end < items.len() && items[end].foldable_title().is_some() {
-                    end += 1;
-                }
-                if end - cursor >= 2 {
-                    let parts = crate::transcript::fold_activity_parts(
-                        items[cursor..end].iter().filter_map(Item::foldable_title),
+            if fold_edits && items[cursor].edit_outcome().is_some() {
+                if Some(cursor) == first_edit_idx {
+                    crate::transcript::wrap_edit_summary_line(
+                        edit_ok_file_count,
+                        edit_rejected,
+                        indented,
+                        edit_summary_width,
+                        theme,
+                        &mut lines,
                     );
-                    if max_width == usize::MAX {
-                        let mut dummy = Vec::new();
-                        crate::transcript::wrap_activity_parts(
-                            &parts,
-                            indented,
-                            usize::MAX / 2,
-                            theme,
-                            &mut dummy,
-                        );
-                        lines.extend(dummy);
-                    } else {
-                        crate::transcript::wrap_activity_parts(
-                            &parts, indented, wrap_width, theme, &mut lines,
-                        );
-                    }
-                    cursor = end;
-                    continue;
                 }
+                cursor += 1;
+                continue;
+            }
+            if fold_activity
+                && items[cursor].edit_outcome().is_none()
+                && items[cursor].foldable_title().is_some()
+            {
+                if Some(cursor) == first_activity_idx {
+                    let parts =
+                        crate::transcript::fold_activity_parts(non_edit_titles.iter().copied());
+                    crate::transcript::wrap_activity_parts(
+                        &parts,
+                        indented,
+                        if max_width == usize::MAX {
+                            usize::MAX / 2
+                        } else {
+                            wrap_width
+                        },
+                        theme,
+                        &mut lines,
+                    );
+                }
+                cursor += 1;
+                continue;
             }
             match &items[cursor] {
                 Item::Committed { card, .. } => {
@@ -479,5 +595,186 @@ fn terminal_status_glyph(
         ) => (theme::TOOL_ERR_GLYPH, theme.err),
         Some(ToolResultStatus::UnknownOutcome) => (theme::TOOL_WARN_GLYPH, theme.warn),
         _ => (theme::TOOL_DONE_GLYPH, theme.ok),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn progress(
+        name: &str,
+        args: &str,
+        status: ToolResultStatus,
+        phase: ToolPhase,
+    ) -> ToolProgress {
+        ToolProgress {
+            invocation_id: causa::kernel::InvocationId {
+                turn_id: causa::kernel::TurnId::new("t1"),
+                round_id: causa::kernel::RoundId(1),
+            },
+            call_block_id: causa::runtime::new_block_id(),
+            tool_name: name.to_owned(),
+            arguments_summary: args.to_owned(),
+            phase,
+            status: Some(status),
+            permission_decision: None,
+            operation_not_started: false,
+        }
+    }
+
+    #[test]
+    fn folds_interleaved_edit_and_write_calls_with_rejected_count() {
+        let mut view = ToolView::default();
+        let now = Instant::now();
+        let calls = [
+            progress(
+                "edit_file",
+                r#"{"path":"src/input.rs"}"#,
+                ToolResultStatus::Rejected,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/state.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "read_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "read_file",
+                r#"{"path":"src/b.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/input.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "read_file",
+                r#"{"path":"src/c.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "run_command",
+                r#"{"command":"cargo test"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/surface.rs"}"#,
+                ToolResultStatus::Rejected,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/state.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "write_file",
+                r#"{"path":"src/new.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+        ];
+        for call in &calls {
+            view.apply(call, now);
+        }
+
+        let lines = view.lines();
+        assert_eq!(
+            lines,
+            vec![
+                "◆ Edited 3 files, 2 rejected",
+                "◆ Explored 3 files, 1 command",
+            ],
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn elapsed_duration_formats_minutes_and_hours() {
+        use crate::transcript::format_elapsed;
+        assert_eq!(format_elapsed(Duration::from_millis(57_400)), "57.4s");
+        assert_eq!(format_elapsed(Duration::from_secs(76)), "1m 16s");
+        assert_eq!(format_elapsed(Duration::from_secs(175)), "2m 55s");
+        assert_eq!(format_elapsed(Duration::from_secs(3720)), "1h 2m");
+    }
+
+    #[test]
+    fn keeps_single_edit_visible_and_folds_all_rejected_edits() {
+        let mut single = ToolView::default();
+        let now = Instant::now();
+        single.apply(
+            &progress(
+                "edit_file",
+                r#"{"path":"src/only.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            now,
+        );
+        let single_lines = single.lines();
+        assert_eq!(single_lines.len(), 1, "{single_lines:?}");
+        assert!(single_lines[0].contains("src/only.rs"), "{single_lines:?}");
+
+        let mut rejected = ToolView::default();
+        for _ in 0..2 {
+            rejected.apply(
+                &progress(
+                    "edit_file",
+                    r#"{"path":"src/deny.rs"}"#,
+                    ToolResultStatus::Rejected,
+                    ToolPhase::Returned,
+                ),
+                now,
+            );
+        }
+        assert_eq!(rejected.lines(), vec!["✗ Edit  2 files · rejected"]);
+    }
+
+    #[test]
+    fn does_not_fold_failed_edit_into_summary() {
+        let mut view = ToolView::default();
+        let now = Instant::now();
+        for call in [
+            progress(
+                "edit_file",
+                r#"{"path":"src/a.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/broken.rs"}"#,
+                ToolResultStatus::Failed,
+                ToolPhase::Returned,
+            ),
+            progress(
+                "edit_file",
+                r#"{"path":"src/b.rs"}"#,
+                ToolResultStatus::Succeeded,
+                ToolPhase::Returned,
+            ),
+        ] {
+            view.apply(&call, now);
+        }
+        let lines = view.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "◆ Edited 2 files");
+        assert!(lines[1].contains("src/broken.rs"), "{lines:?}");
+        assert!(lines[1].contains("failed"), "{lines:?}");
     }
 }

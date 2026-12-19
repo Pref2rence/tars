@@ -117,6 +117,12 @@ pub(crate) enum TranscriptSegment {
     AssistantHeader,
     /// Folded sentence for a batch of successful tool calls.
     Activity(ToolActivity),
+    /// Folded summary for rail-free `Edit`/`Write` calls in an episode.
+    EditSummary {
+        ok_files: usize,
+        rejected: usize,
+        indented: bool,
+    },
     RoleHeader(String),
     MutedNotice(String),
     MarkdownBody(String),
@@ -428,15 +434,6 @@ pub(crate) fn fold_activity_parts<'a>(
         .collect()
 }
 
-impl ToolActivity {
-    pub(super) fn from_cards(cards: &[ToolCardData], indented: bool) -> Self {
-        Self {
-            parts: fold_activity_parts(cards.iter().map(|card| card.title.as_str())),
-            indented,
-        }
-    }
-}
-
 /// Borrowed view of an unspoken trailing working episode in [`Transcript`].
 #[derive(Clone, Copy)]
 pub(crate) struct OpenEpisodeTail<'a> {
@@ -508,8 +505,8 @@ pub(crate) use detail::{
     ToolDetailBuilder, detail_rows, format_tool_output_json, has_non_empty_diff,
 };
 pub(crate) use episodes::{
-    estimate_thinking_tokens, format_thinking_header_label, format_worked_divider_line,
-    wrap_activity_parts, wrap_tool_card,
+    estimate_thinking_tokens, format_elapsed, format_thinking_header_label,
+    format_worked_divider_line, wrap_activity_parts, wrap_edit_summary_line, wrap_tool_card,
 };
 pub(crate) use materials::is_prelude_notice_text;
 pub(crate) use rows::{

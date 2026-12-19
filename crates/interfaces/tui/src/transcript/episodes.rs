@@ -11,12 +11,23 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) fn format_elapsed(elapsed: std::time::Duration) -> String {
+    let total_secs = elapsed.as_secs();
+    if total_secs < 60 {
+        format!("{:.1}s", elapsed.as_secs_f64())
+    } else if total_secs < 3600 {
+        format!("{}m {}s", total_secs / 60, total_secs % 60)
+    } else {
+        format!("{}h {}m", total_secs / 3600, (total_secs % 3600) / 60)
+    }
+}
+
 pub(crate) fn format_worked_divider_line(
     elapsed: std::time::Duration,
     theme: &crate::theme::Theme,
 ) -> Line<'static> {
     Line::styled(
-        format!("─ Worked for {:.1}s ─", elapsed.as_secs_f64()),
+        format!("─ Worked for {} ─", format_elapsed(elapsed)),
         Style::default().fg(theme.muted),
     )
 }
@@ -354,33 +365,103 @@ pub(super) fn merge_episode_thinkings(
     Some(thinkings[0].clone())
 }
 
-/// Fold each contiguous batch of successful, rail-free tool cards into one
-/// activity sentence. Failures, warnings, unpaired calls, and cards with inline
-/// diffs/media stay as cards so problems and diffs remain visible.
+/// Fold rail-free `Edit`/`Write` cards (succeeded and rejected) into one
+/// deduplicated `EditSummary` and fold all other successful rail-free tool cards
+/// into one `Activity` sentence per episode. Failures, warnings, unpaired calls,
+/// and cards with inline diffs/media stay as cards so problems and diffs remain visible.
 fn push_folded_tools(cards: &[ToolCardData], indented: bool, out: &mut Vec<TranscriptSegment>) {
-    let mut index = 0;
-    while index < cards.len() {
-        if cards[index].tone == ToolCardTone::Ok && cards[index].rail_lines.is_empty() {
-            let mut end = index + 1;
-            while end < cards.len()
-                && cards[end].tone == ToolCardTone::Ok
-                && cards[end].rail_lines.is_empty()
-            {
-                end += 1;
+    enum EditOutcome {
+        Ok,
+        Rejected,
+    }
+    let edit_outcomes: Vec<Option<EditOutcome>> = cards
+        .iter()
+        .map(|card| {
+            let is_edit = matches!(card.title.as_str(), "Edit" | "Write");
+            if is_edit && card.rail_lines.is_empty() {
+                if card.tone == ToolCardTone::Ok {
+                    Some(EditOutcome::Ok)
+                } else if card.tone == ToolCardTone::Err
+                    && card.summary.as_deref() == Some("rejected")
+                {
+                    Some(EditOutcome::Rejected)
+                } else {
+                    None
+                }
+            } else {
+                None
             }
-            if end - index >= 2 {
-                out.push(TranscriptSegment::Activity(ToolActivity::from_cards(
-                    &cards[index..end],
-                    indented,
-                )));
-                index = end;
-                continue;
+        })
+        .collect();
+
+    let mut edit_ok_files = std::collections::HashSet::new();
+    let mut edit_ok_calls = 0usize;
+    let mut edit_rejected = 0usize;
+    let mut first_edit_idx: Option<usize> = None;
+    for (idx, outcome) in edit_outcomes.iter().enumerate() {
+        if let Some(outcome) = outcome {
+            first_edit_idx.get_or_insert(idx);
+            match outcome {
+                EditOutcome::Ok => {
+                    edit_ok_calls += 1;
+                    let key = cards[idx]
+                        .target
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("<edit:{idx}>"));
+                    edit_ok_files.insert(key);
+                }
+                EditOutcome::Rejected => edit_rejected += 1,
             }
         }
-        let mut card = cards[index].clone();
-        card.indented = indented;
-        out.push(TranscriptSegment::ToolCard(card));
-        index += 1;
+    }
+    let fold_edits = edit_ok_calls + edit_rejected >= 2;
+    let edit_ok_file_count = edit_ok_files.len();
+
+    let non_edit_foldable: Vec<bool> = cards
+        .iter()
+        .enumerate()
+        .map(|(idx, card)| {
+            edit_outcomes[idx].is_none()
+                && card.tone == ToolCardTone::Ok
+                && card.rail_lines.is_empty()
+        })
+        .collect();
+    let foldable_cards: Vec<&ToolCardData> = cards
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| non_edit_foldable[*idx])
+        .map(|(_, card)| card)
+        .collect();
+    let first_activity_idx = non_edit_foldable.iter().position(|flag| *flag);
+    let fold_activity = foldable_cards.len() >= 2;
+
+    for (idx, card) in cards.iter().enumerate() {
+        if fold_edits && edit_outcomes[idx].is_some() {
+            if Some(idx) == first_edit_idx {
+                out.push(TranscriptSegment::EditSummary {
+                    ok_files: edit_ok_file_count,
+                    rejected: edit_rejected,
+                    indented,
+                });
+            }
+            continue;
+        }
+        if fold_activity && non_edit_foldable[idx] {
+            if Some(idx) == first_activity_idx {
+                out.push(TranscriptSegment::Activity(ToolActivity {
+                    parts: super::fold_activity_parts(
+                        foldable_cards.iter().map(|c| c.title.as_str()),
+                    ),
+                    indented,
+                }));
+            }
+            continue;
+        }
+        let mut owned = card.clone();
+        owned.indented = indented;
+        out.push(TranscriptSegment::ToolCard(owned));
     }
 }
 
@@ -422,6 +503,71 @@ pub(crate) fn wrap_activity_parts(
         ));
         spans.push(Span::raw(" "));
         spans.push(Span::styled(part.noun, Style::default().fg(theme.muted)));
+    }
+    let continuation = if indented {
+        [Span::styled("    ", Style::default())]
+    } else {
+        [Span::styled("  ", Style::default())]
+    };
+    out.extend(crate::markdown::wrap_styled_line(
+        Line::from(spans),
+        max_width.max(1),
+        &continuation,
+    ));
+}
+
+pub(crate) fn wrap_edit_summary_line(
+    ok_count: usize,
+    rejected_count: usize,
+    indented: bool,
+    max_width: usize,
+    theme: &crate::theme::Theme,
+    out: &mut Vec<Line<'static>>,
+) {
+    let total = ok_count + rejected_count;
+    if total == 0 {
+        return;
+    }
+    let mut spans = Vec::new();
+    if indented {
+        spans.push(Span::raw("  "));
+    }
+    if ok_count > 0 {
+        let noun = if ok_count == 1 { "file" } else { "files" };
+        spans.push(Span::styled("◆ ", Style::default().fg(theme.accent)));
+        spans.push(Span::styled("Edited", Style::default().fg(theme.primary)));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            ok_count.to_string(),
+            Style::default().fg(theme.primary),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(noun, Style::default().fg(theme.muted)));
+        if rejected_count > 0 {
+            spans.push(Span::styled(", ", Style::default().fg(theme.muted)));
+            spans.push(Span::styled(
+                format!("{rejected_count} rejected"),
+                Style::default().fg(theme.err),
+            ));
+        }
+    } else {
+        let noun = if rejected_count == 1 { "file" } else { "files" };
+        spans.push(Span::styled(
+            format!("{} ", crate::theme::TOOL_ERR_GLYPH),
+            Style::default().fg(theme.err),
+        ));
+        spans.push(Span::styled(
+            "Edit",
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            rejected_count.to_string(),
+            Style::default().fg(theme.primary),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(noun, Style::default().fg(theme.muted)));
+        spans.push(Span::styled(" · rejected", Style::default().fg(theme.err)));
     }
     let continuation = if indented {
         [Span::styled("    ", Style::default())]

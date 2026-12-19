@@ -158,7 +158,12 @@ pub(super) fn build_header_lines(
 
 fn elapsed_suffix(started_at: Option<std::time::Instant>, now: std::time::Instant) -> String {
     started_at
-        .map(|t0| format!(" · {:.1}s", now.saturating_duration_since(t0).as_secs_f64()))
+        .map(|t0| {
+            format!(
+                " · {}",
+                crate::transcript::format_elapsed(now.saturating_duration_since(t0))
+            )
+        })
         .unwrap_or_default()
 }
 
