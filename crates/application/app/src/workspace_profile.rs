@@ -13,6 +13,14 @@
 //! `workspace_config` (or, for workspace-defined profiles, `workspace_agents`) is
 //! untrusted or modified.
 
+mod trust;
+
+pub use trust::{
+    ArtifactDigestStatus, WorkspaceAgentsSummary, WorkspaceArtifactKind, WorkspaceConfigSummary,
+    WorkspaceTrustError, WorkspaceTrustSummary, confirm_workspace_artifact_trust,
+    inspect_workspace_trust_summary, pre_trust_workspace_artifacts,
+};
+
 use std::path::{Path, PathBuf};
 use tars_catalog::agents::{AgentDiscovery, AgentPreset, AgentPresetSource, scan_workspace_agents};
 use tars_config::workspace_config::{
