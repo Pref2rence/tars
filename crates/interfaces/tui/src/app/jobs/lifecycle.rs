@@ -258,6 +258,10 @@ impl App {
                                     &report.workspace_mcp,
                                     session.pending_workspace_mcp_trust().as_ref(),
                                 );
+                            entry.workspace_config_trust =
+                                super::super::state::WorkspaceConfigTrustPrompt::from_report(
+                                    &report.workspace_config,
+                                );
                             let mcp_status = session.mcp_status();
                             entry.mcp_servers = mcp_status.clone();
                             let mcp_clean = mcp_status
@@ -357,6 +361,23 @@ impl App {
                             entry.notice = format!("Failed to trust workspace MCP: {error}");
                         }
                     }
+                }
+            }
+            Message::WorkspaceConfigTrusted(key, result) => {
+                if let Some(entry) = self.entry_mut(&key) {
+                    if entry.busy == Some("trusting workspace config") {
+                        entry.clear_busy();
+                    }
+                    entry.notice = match result {
+                        Ok(true) => {
+                            "Trusted workspace .tars/workspace.toml (applies to new sessions)"
+                                .into()
+                        }
+                        Ok(false) => "Workspace .tars/workspace.toml already trusted".into(),
+                        Err(error) => {
+                            format!("Failed to trust workspace config: {error}")
+                        }
+                    };
                 }
             }
             _ => {}

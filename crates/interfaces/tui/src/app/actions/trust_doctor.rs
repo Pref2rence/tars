@@ -142,70 +142,100 @@ impl App {
             .entries
             .get(self.selected)
             .and_then(|entry| entry.session.as_ref());
-        let (workspace_root, rules_line, agents_line, mcp_line) = if let Some(session) =
-            active_session
-        {
-            let def = session
-                .effective_definition()
-                .unwrap_or_else(|| session.definition());
-            let report = session.open_report();
-            let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
-                let escaped = tars_governance::escape_untrusted_text(&path.display().to_string());
-                let status = if session.workspace_rules_trusted() {
-                    "Trusted (or not present)".to_owned()
-                } else {
-                    format!(
-                        "Not trusted ({} allow rule(s) pending)",
-                        report.workspace_rules.allow_rules.len()
-                    )
-                };
-                format!(".tars/permissions.toml ({escaped}): {status}")
-            });
-            let agents_line = report.workspace_agents.agents_dir.as_ref().map(|dir| {
-                let escaped_dir =
-                    tars_governance::escape_untrusted_text(&dir.display().to_string());
-                let status = if report.workspace_agents.trusted {
-                    "Trusted (or not present)".to_owned()
-                } else {
-                    let names: Vec<String> = report
-                        .workspace_agents
-                        .untrusted_agents
-                        .iter()
-                        .map(|n| tars_governance::escape_untrusted_text(n))
-                        .collect();
-                    format!(
-                        "Not trusted ({} pending: {})",
-                        names.len(),
-                        names.join(", ")
-                    )
-                };
-                format!(".tars/agents/*.md ({escaped_dir}): {status}")
-            });
-            let mcp_line = report.workspace_mcp.file_path.as_ref().map(|path| {
-                let escaped = tars_governance::escape_untrusted_text(&path.display().to_string());
-                let status = if let Some(reason) = &report.workspace_mcp.malformed_reason {
-                    format!(
-                        "Not trusted (malformed: {})",
-                        tars_governance::escape_untrusted_text(reason)
-                    )
-                } else if session.workspace_mcp_trusted() {
-                    "Trusted (or not present)".to_owned()
-                } else {
-                    let pending_count = session
-                        .pending_workspace_mcp_trust()
-                        .map_or(0, |p| p.servers.len());
-                    format!("Not trusted ({pending_count} server(s) pending)")
-                };
-                format!(".tars/mcp.json ({escaped}): {status}")
-            });
-            (def.workspace_root, rules_line, agents_line, mcp_line)
-        } else {
-            let ws = self
-                .active_or_cli_workspace()
-                .or_else(|| self.startup_workspace_root())
-                .or_else(|| std::env::current_dir().ok());
-            (ws, None, None, None)
-        };
+        let (workspace_root, rules_line, agents_line, mcp_line, config_line) =
+            if let Some(session) = active_session {
+                let def = session
+                    .effective_definition()
+                    .unwrap_or_else(|| session.definition());
+                let report = session.open_report();
+                let rules_line = report.workspace_rules.file_path.as_ref().map(|path| {
+                    let escaped =
+                        tars_governance::escape_untrusted_text(&path.display().to_string());
+                    let status = if session.workspace_rules_trusted() {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        format!(
+                            "Not trusted ({} allow rule(s) pending)",
+                            report.workspace_rules.allow_rules.len()
+                        )
+                    };
+                    format!(".tars/permissions.toml ({escaped}): {status}")
+                });
+                let agents_line = report.workspace_agents.agents_dir.as_ref().map(|dir| {
+                    let escaped_dir =
+                        tars_governance::escape_untrusted_text(&dir.display().to_string());
+                    let status = if report.workspace_agents.trusted {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        let names: Vec<String> = report
+                            .workspace_agents
+                            .untrusted_agents
+                            .iter()
+                            .map(|n| tars_governance::escape_untrusted_text(n))
+                            .collect();
+                        format!(
+                            "Not trusted ({} pending: {})",
+                            names.len(),
+                            names.join(", ")
+                        )
+                    };
+                    format!(".tars/agents/*.md ({escaped_dir}): {status}")
+                });
+                let mcp_line = report.workspace_mcp.file_path.as_ref().map(|path| {
+                    let escaped =
+                        tars_governance::escape_untrusted_text(&path.display().to_string());
+                    let status = if let Some(reason) = &report.workspace_mcp.malformed_reason {
+                        format!(
+                            "Not trusted (malformed: {})",
+                            tars_governance::escape_untrusted_text(reason)
+                        )
+                    } else if session.workspace_mcp_trusted() {
+                        "Trusted (or not present)".to_owned()
+                    } else {
+                        let pending_count = session
+                            .pending_workspace_mcp_trust()
+                            .map_or(0, |p| p.servers.len());
+                        format!("Not trusted ({pending_count} server(s) pending)")
+                    };
+                    format!(".tars/mcp.json ({escaped}): {status}")
+                });
+                let config_line = report.workspace_config.file_path.as_ref().map(|path| {
+                    let escaped =
+                        tars_governance::escape_untrusted_text(&path.display().to_string());
+                    let status = if let Some(reason) = &report.workspace_config.error_reason {
+                        format!(
+                            "Invalid ({})",
+                            tars_governance::escape_untrusted_text(reason)
+                        )
+                    } else if report.workspace_config.schema_v9_unavailable {
+                        "Unavailable (SQLite schema v9)".to_owned()
+                    } else if session.workspace_config_trusted() {
+                        if report.workspace_config.requires_workspace_agents_trust
+                            && !report.workspace_agents.trusted
+                        {
+                            "Trusted (waiting for .tars/agents/ trust)".to_owned()
+                        } else {
+                            "Trusted (or not present)".to_owned()
+                        }
+                    } else {
+                        "Not trusted".to_owned()
+                    };
+                    format!(".tars/workspace.toml ({escaped}): {status}")
+                });
+                (
+                    def.workspace_root,
+                    rules_line,
+                    agents_line,
+                    mcp_line,
+                    config_line,
+                )
+            } else {
+                let ws = self
+                    .active_or_cli_workspace()
+                    .or_else(|| self.startup_workspace_root())
+                    .or_else(|| std::env::current_dir().ok());
+                (ws, None, None, None, None)
+            };
 
         let Some(workspace) = workspace_root else {
             self.panel = Some(super::super::commands::Panel::Info {
@@ -258,6 +288,9 @@ impl App {
                 }
                 if let Some(mcp) = mcp_line {
                     lines.push(mcp);
+                }
+                if let Some(cfg) = config_line {
+                    lines.push(cfg);
                 }
                 lines.push(String::new());
                 lines.push("Run 'tars trust revoke' to revoke folder trust".into());
@@ -444,6 +477,34 @@ impl App {
                     .await
                     .map(|merged| (merged, session.mcp_status()));
                 Message::WorkspaceMcpTrusted(key, result)
+            },
+        );
+        self.update_workspace_trust_guard();
+    }
+    pub(in super::super) fn trust_workspace_config(&mut self) {
+        if !self.capacity() {
+            return;
+        }
+        let now = self.clock.now();
+        let Some(entry) = self.entries.get_mut(self.selected) else {
+            return;
+        };
+        if entry.busy.is_some() {
+            entry.notice = "Wait for the current session operation".into();
+            return;
+        }
+        let Some(session) = entry.session.clone() else {
+            return;
+        };
+        entry.workspace_config_trust = None;
+        entry.set_busy("trusting workspace config", now);
+        let key = entry.key.clone();
+        self.spawn_job(
+            Some(key.clone()),
+            super::super::jobs::JobKind::TrustWorkspaceConfig,
+            async move {
+                let result = session.trust_workspace_config().await;
+                Message::WorkspaceConfigTrusted(key, result)
             },
         );
         self.update_workspace_trust_guard();

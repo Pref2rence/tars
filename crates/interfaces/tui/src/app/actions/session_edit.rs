@@ -172,6 +172,7 @@ impl App {
         if entry.workspace_rules_trust.is_some()
             || entry.workspace_agents_trust.is_some()
             || entry.workspace_mcp_trust.is_some()
+            || entry.workspace_config_trust.is_some()
             || entry.has_pending_prompt()
         {
             return;

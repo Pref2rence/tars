@@ -34,8 +34,8 @@ pub(crate) use shell_card::{
 };
 use trust_prompts::{VisibleWorkspaceTrust, VisibleWorkspaceTrustKind};
 pub(crate) use trust_prompts::{
-    WorkspaceAgentsTrustPrompt, WorkspaceMcpTrustPrompt, WorkspaceRulesTrustPrompt,
-    WorkspaceTrustLine, WorkspaceTrustLineKind,
+    WorkspaceAgentsTrustPrompt, WorkspaceConfigTrustPrompt, WorkspaceMcpTrustPrompt,
+    WorkspaceRulesTrustPrompt, WorkspaceTrustLine, WorkspaceTrustLineKind,
 };
 
 pub(crate) enum Confirmation {
@@ -559,6 +559,7 @@ impl App {
             entry.workspace_rules_trust.is_some()
                 || entry.workspace_agents_trust.is_some()
                 || entry.workspace_mcp_trust.is_some()
+                || entry.workspace_config_trust.is_some()
                 || entry.has_pending_prompt()
         });
         let approval_visible = pending

@@ -24,6 +24,7 @@ impl App {
         if entry.workspace_rules_trust.is_some()
             || entry.workspace_agents_trust.is_some()
             || entry.workspace_mcp_trust.is_some()
+            || entry.workspace_config_trust.is_some()
         {
             return None;
         }
@@ -128,6 +129,11 @@ impl App {
             Some(VisibleWorkspaceTrust {
                 key: entry.key.clone(),
                 kind: VisibleWorkspaceTrustKind::Mcp,
+            })
+        } else if entry.workspace_config_trust.is_some() {
+            Some(VisibleWorkspaceTrust {
+                key: entry.key.clone(),
+                kind: VisibleWorkspaceTrustKind::Config,
             })
         } else {
             None

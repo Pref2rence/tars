@@ -118,6 +118,7 @@ pub(crate) fn draw_motion(frame: &mut Frame<'_>, app: &App, progress: f32) {
         entry.workspace_rules_trust.is_some()
             || entry.workspace_agents_trust.is_some()
             || entry.workspace_mcp_trust.is_some()
+            || entry.workspace_config_trust.is_some()
             || entry.has_pending_prompt()
     });
     let approval_visible =
@@ -509,6 +510,8 @@ pub(crate) fn draw_motion(frame: &mut Frame<'_>, app: &App, progress: f32) {
             super::panels::workspace_agents_trust(frame, app, entry, regions[7], &theme);
         } else if entry.workspace_mcp_trust.is_some() {
             super::panels::workspace_mcp_trust(frame, app, entry, regions[7], &theme);
+        } else if entry.workspace_config_trust.is_some() {
+            super::panels::workspace_config_trust(frame, app, entry, regions[7], &theme);
         } else if let Some(front_kind) = entry.front_prompt_kind() {
             match front_kind {
                 crate::app::PromptKind::Approval => {

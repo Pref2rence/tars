@@ -89,11 +89,20 @@ pub(in super::super) fn workspace_agents_trust(
         return;
     };
     let compact = area.width.saturating_sub(2) < 48;
+    let card_title = if prompt.has_replace_all {
+        " REPLACE ALL · Workspace Agents "
+    } else {
+        " Workspace Agents "
+    };
     let mut header_lines = vec![
         Line::styled(
             "Trust workspace agent presets?",
             Style::default()
-                .fg(theme.accent)
+                .fg(if prompt.has_replace_all {
+                    theme.err
+                } else {
+                    theme.accent
+                })
                 .add_modifier(Modifier::BOLD),
         ),
         Line::styled(
@@ -104,6 +113,17 @@ pub(in super::super) fn workspace_agents_trust(
             Style::default().fg(theme.muted),
         ),
     ];
+    if prompt.has_replace_all {
+        let warning = if compact {
+            "WARNING: [REPLACE ALL SYSTEM PROMPT]"
+        } else {
+            "WARNING: [REPLACE ALL SYSTEM PROMPT] replaces BASE_HOST_CONTRACT on entry agents (Rust sandbox/governance unchanged)."
+        };
+        header_lines.push(Line::styled(
+            warning,
+            Style::default().fg(theme.err).add_modifier(Modifier::BOLD),
+        ));
+    }
     if !compact {
         header_lines.push(Line::from(
             "Pending workspace presets from .tars/agents/*.md (currently excluded):",
@@ -113,9 +133,76 @@ pub(in super::super) fn workspace_agents_trust(
         frame,
         app,
         area,
-        " Workspace Agents ",
-        false,
+        card_title,
+        prompt.has_replace_all,
         true,
+        header_lines,
+        &prompt.body_lines,
+        prompt.scroll,
+        theme,
+    );
+}
+
+pub(in super::super) fn workspace_config_trust(
+    frame: &mut Frame<'_>,
+    app: &App,
+    entry: &crate::app::Entry,
+    area: Rect,
+    theme: &Theme,
+) {
+    frame.render_widget(Clear, area);
+    let Some(prompt) = entry.workspace_config_trust.as_ref() else {
+        return;
+    };
+    let compact = area.width.saturating_sub(2) < 48;
+    let is_invalid = prompt.error_reason.is_some();
+    let card_title = if is_invalid {
+        " INVALID · Workspace Config "
+    } else {
+        " Workspace Config "
+    };
+    let title_line = if is_invalid {
+        "Invalid workspace .tars/workspace.toml"
+    } else {
+        "Trust workspace config (.tars/workspace.toml)?"
+    };
+    let mut header_lines = vec![
+        Line::styled(
+            title_line,
+            Style::default()
+                .fg(if is_invalid { theme.err } else { theme.accent })
+                .add_modifier(Modifier::BOLD),
+        ),
+        Line::styled(
+            format!(
+                "File: {}",
+                tars_governance::escape_untrusted_text(&prompt.file_path.display().to_string())
+            ),
+            Style::default().fg(theme.muted),
+        ),
+    ];
+    if is_invalid {
+        let warning = if compact {
+            "WARNING: invalid .tars/workspace.toml"
+        } else {
+            "WARNING: invalid or unsafe .tars/workspace.toml; ignored and cannot be trusted."
+        };
+        header_lines.push(Line::styled(
+            warning,
+            Style::default().fg(theme.err).add_modifier(Modifier::BOLD),
+        ));
+    } else if !compact {
+        header_lines.push(Line::from(
+            "Pending workspace defaults from .tars/workspace.toml (inactive until trusted):",
+        ));
+    }
+    render_workspace_trust_prompt(
+        frame,
+        app,
+        area,
+        card_title,
+        is_invalid,
+        !is_invalid,
         header_lines,
         &prompt.body_lines,
         prompt.scroll,

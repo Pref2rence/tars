@@ -18,7 +18,8 @@ use super::shell_card::{
     ChildAgentLiveState, LiveEpisode, QueuedPrompt, ScrollAnchor, UserShellCard,
 };
 use super::trust_prompts::{
-    WorkspaceAgentsTrustPrompt, WorkspaceMcpTrustPrompt, WorkspaceRulesTrustPrompt,
+    WorkspaceAgentsTrustPrompt, WorkspaceConfigTrustPrompt, WorkspaceMcpTrustPrompt,
+    WorkspaceRulesTrustPrompt,
 };
 
 pub(crate) struct Entry {
@@ -106,6 +107,7 @@ pub(crate) struct Entry {
     pub(crate) workspace_rules_trust: Option<WorkspaceRulesTrustPrompt>,
     pub(crate) workspace_agents_trust: Option<WorkspaceAgentsTrustPrompt>,
     pub(crate) workspace_mcp_trust: Option<WorkspaceMcpTrustPrompt>,
+    pub(crate) workspace_config_trust: Option<WorkspaceConfigTrustPrompt>,
     pub(crate) mcp_servers: Vec<tars_extensions::mcp::McpServerStatus>,
     pub(in super::super) session_events_rx:
         Option<tokio::sync::broadcast::Receiver<Arc<tars_execution::events::SessionEvent>>>,
@@ -199,6 +201,7 @@ impl Entry {
             workspace_rules_trust: None,
             workspace_agents_trust: None,
             workspace_mcp_trust: None,
+            workspace_config_trust: None,
             mcp_servers: Vec::new(),
             session_events_rx: None,
             active_bg_count: 0,

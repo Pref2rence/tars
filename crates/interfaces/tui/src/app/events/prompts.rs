@@ -125,6 +125,8 @@ impl App {
                 Some(TrustPromptKind::Agents)
             } else if entry.workspace_mcp_trust.is_some() {
                 Some(TrustPromptKind::Mcp)
+            } else if entry.workspace_config_trust.is_some() {
+                Some(TrustPromptKind::Config)
             } else {
                 None
             }
@@ -240,6 +242,7 @@ impl App {
                 TrustPromptKind::Rules => self.trust_workspace_rules(),
                 TrustPromptKind::Agents => self.trust_workspace_agents(),
                 TrustPromptKind::Mcp => self.trust_workspace_mcp(),
+                TrustPromptKind::Config => self.trust_workspace_config(),
             },
             KeyCode::Char('n' | 'N') if no_ctrl_alt => self.decline_workspace_trust(kind),
             KeyCode::Esc => self.decline_workspace_trust(kind),
@@ -270,6 +273,12 @@ impl App {
                     entry.workspace_mcp_trust = None;
                     entry.notice =
                         "Declined workspace .tars/mcp.json; workspace MCP servers were not started"
+                            .into();
+                }
+                TrustPromptKind::Config => {
+                    entry.workspace_config_trust = None;
+                    entry.notice =
+                        "Declined workspace .tars/workspace.toml; workspace selector defaults remain inactive"
                             .into();
                 }
             }
@@ -506,6 +515,12 @@ fn scroll_workspace_trust(entry: &mut Entry, kind: TrustPromptKind, code: KeyCod
         }
         TrustPromptKind::Mcp => {
             let Some(prompt) = entry.workspace_mcp_trust.as_mut() else {
+                return;
+            };
+            (prompt.body_lines.len(), &mut prompt.scroll)
+        }
+        TrustPromptKind::Config => {
+            let Some(prompt) = entry.workspace_config_trust.as_mut() else {
                 return;
             };
             (prompt.body_lines.len(), &mut prompt.scroll)

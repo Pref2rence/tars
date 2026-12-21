@@ -93,6 +93,7 @@ impl WorkspaceRulesTrustPrompt {
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceAgentsTrustPrompt {
     pub(crate) agents_dir: std::path::PathBuf,
+    pub(crate) has_replace_all: bool,
     pub(crate) body_lines: Vec<WorkspaceTrustLine>,
     pub(crate) scroll: usize,
 }
@@ -108,13 +109,68 @@ impl WorkspaceAgentsTrustPrompt {
             .agents_dir
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from(".tars/agents"));
-        let mut body_lines = Vec::with_capacity(report.untrusted_agents.len());
-        for name in &report.untrusted_agents {
-            let escaped = tars_governance::escape_untrusted_text(name);
-            body_lines.push(WorkspaceTrustLine {
-                kind: WorkspaceTrustLineKind::Rule,
-                text: format!("  agent: {escaped}"),
-            });
+        let mut has_replace_all = false;
+        let mut body_lines = Vec::with_capacity(report.untrusted_agents.len() * 2);
+        if !report.untrusted_agent_details.is_empty() {
+            for detail in &report.untrusted_agent_details {
+                let escaped = tars_governance::escape_untrusted_text(&detail.name);
+                let is_replace =
+                    detail.system_prompt_mode == tars_catalog::agents::SystemPromptMode::ReplaceAll;
+                if is_replace {
+                    has_replace_all = true;
+                }
+                body_lines.push(WorkspaceTrustLine {
+                    kind: if is_replace {
+                        WorkspaceTrustLineKind::RuleOutsideSandbox
+                    } else {
+                        WorkspaceTrustLineKind::Rule
+                    },
+                    text: if is_replace {
+                        format!("  agent: {escaped}  [REPLACE ALL SYSTEM PROMPT]")
+                    } else {
+                        format!("  agent: {escaped}")
+                    },
+                });
+                let mut meta_parts = Vec::new();
+                if is_replace {
+                    meta_parts.push("system_prompt_mode=replace_all".to_owned());
+                }
+                if let Some(tools) = &detail.tools {
+                    let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
+                    meta_parts.push(format!("tools=[{}]", names.join(", ")));
+                }
+                if let Some(mcp) = &detail.mcp {
+                    let ids: Vec<String> = mcp
+                        .iter()
+                        .map(|id| tars_governance::escape_untrusted_text(id))
+                        .collect();
+                    meta_parts.push(format!("mcp=[{}]", ids.join(", ")));
+                }
+                if let Some(mp) = &detail.model_profile {
+                    meta_parts.push(format!(
+                        "model.profile={}",
+                        tars_governance::escape_untrusted_text(mp)
+                    ));
+                }
+                if !meta_parts.is_empty() {
+                    body_lines.push(WorkspaceTrustLine {
+                        kind: if is_replace {
+                            WorkspaceTrustLineKind::Heading
+                        } else {
+                            WorkspaceTrustLineKind::Plain
+                        },
+                        text: format!("    {}", meta_parts.join(" · ")),
+                    });
+                }
+            }
+        } else {
+            for name in &report.untrusted_agents {
+                let escaped = tars_governance::escape_untrusted_text(name);
+                body_lines.push(WorkspaceTrustLine {
+                    kind: WorkspaceTrustLineKind::Rule,
+                    text: format!("  agent: {escaped}"),
+                });
+            }
         }
         if !report.diagnostics.is_empty() {
             body_lines.push(WorkspaceTrustLine {
@@ -136,6 +192,104 @@ impl WorkspaceAgentsTrustPrompt {
         }
         Some(Self {
             agents_dir,
+            has_replace_all,
+            body_lines,
+            scroll: 0,
+        })
+    }
+}
+
+/// Untrusted, modified, or invalid workspace `.tars/workspace.toml` trust prompt shown on open.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkspaceConfigTrustPrompt {
+    pub(crate) file_path: std::path::PathBuf,
+    pub(crate) error_reason: Option<String>,
+    pub(crate) body_lines: Vec<WorkspaceTrustLine>,
+    pub(crate) scroll: usize,
+}
+
+impl WorkspaceConfigTrustPrompt {
+    pub(crate) fn from_report(
+        report: &tars_app::application::WorkspaceConfigReport,
+    ) -> Option<Self> {
+        if report.trusted {
+            return None;
+        }
+        if !report.can_trust && report.error_reason.is_none() {
+            return None;
+        }
+        let file_path = report
+            .file_path
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from(".tars/workspace.toml"));
+        let mut body_lines = Vec::new();
+        if let Some(reason) = &report.error_reason {
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::RuleOutsideSandbox,
+                text: format!(
+                    "  error: {}",
+                    tars_governance::escape_untrusted_text(reason)
+                ),
+            });
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Plain,
+                text: "  Fix .tars/workspace.toml and reopen, or press n / Esc.".into(),
+            });
+        } else {
+            if let Some(profile) = &report.default_profile {
+                let escaped = tars_governance::escape_untrusted_text(profile);
+                body_lines.push(WorkspaceTrustLine {
+                    kind: WorkspaceTrustLineKind::Rule,
+                    text: format!("  default_profile: {escaped}"),
+                });
+                if report.requires_workspace_agents_trust {
+                    body_lines.push(WorkspaceTrustLine {
+                        kind: WorkspaceTrustLineKind::Heading,
+                        text: "  Note: targets .tars/agents/; also requires trusting workspace agents.".into(),
+                    });
+                }
+            } else {
+                body_lines.push(WorkspaceTrustLine {
+                    kind: WorkspaceTrustLineKind::Plain,
+                    text: "  (bounded workspace defaults only; no default_profile override)".into(),
+                });
+            }
+            if report.schema_v9_unavailable {
+                body_lines.push(WorkspaceTrustLine {
+                    kind: WorkspaceTrustLineKind::Heading,
+                    text: "  Note: SQLite store is schema v9; trusting upgrades it to v10.".into(),
+                });
+            }
+        }
+        if let Some(diff) = &report.diff {
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Plain,
+                text: String::new(),
+            });
+            body_lines.push(WorkspaceTrustLine {
+                kind: WorkspaceTrustLineKind::Heading,
+                text: "Changes since last trusted version:".into(),
+            });
+            for line in diff.lines() {
+                let escaped = tars_governance::escape_untrusted_text(line);
+                let kind = if escaped.starts_with('+') && !escaped.starts_with("+++") {
+                    WorkspaceTrustLineKind::DiffAdd
+                } else if escaped.starts_with('-') && !escaped.starts_with("---") {
+                    WorkspaceTrustLineKind::DiffRemove
+                } else if escaped.starts_with("@@") {
+                    WorkspaceTrustLineKind::DiffHunk
+                } else {
+                    WorkspaceTrustLineKind::Plain
+                };
+                body_lines.push(WorkspaceTrustLine {
+                    kind,
+                    text: escaped,
+                });
+            }
+        }
+        Some(Self {
+            file_path,
+            error_reason: report.error_reason.clone(),
             body_lines,
             scroll: 0,
         })
@@ -275,6 +429,7 @@ pub(in super::super) enum VisibleWorkspaceTrustKind {
     Rules,
     Agents,
     Mcp,
+    Config,
 }
 
 #[derive(Clone, PartialEq, Eq)]

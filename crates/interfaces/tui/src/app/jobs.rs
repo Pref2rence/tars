@@ -131,6 +131,7 @@ pub(super) enum Message {
     Opened(Key, Result<ManagedSession, ApplicationError>),
     WorkspaceRulesTrusted(Key, Result<usize, ApplicationError>),
     WorkspaceAgentsTrusted(Key, Result<usize, ApplicationError>),
+    WorkspaceConfigTrusted(Key, Result<bool, ApplicationError>),
     WorkspaceMcpTrusted(
         Key,
         Result<
@@ -289,6 +290,7 @@ pub(super) enum JobKind {
     Open,
     TrustWorkspaceRules,
     TrustWorkspaceAgents,
+    TrustWorkspaceConfig,
     TrustWorkspaceMcp,
     Work,
     Close,
@@ -523,6 +525,7 @@ impl App {
             | Message::Opened(_, _)
             | Message::WorkspaceRulesTrusted(_, _)
             | Message::WorkspaceAgentsTrusted(_, _)
+            | Message::WorkspaceConfigTrusted(_, _)
             | Message::WorkspaceMcpTrusted(_, _)) => self.complete_lifecycle(m),
             m @ (Message::Finished(_, _, _)
             | Message::Materials(_, _)

@@ -355,6 +355,10 @@ impl App {
                             clear_busy(entry, "trusting workspace MCP");
                             entry.notice = message.clone();
                         }
+                        JobKind::TrustWorkspaceConfig => {
+                            clear_busy(entry, "trusting workspace config");
+                            entry.notice = message.clone();
+                        }
                         JobKind::Close => {
                             clear_busy(entry, "closing");
                             panicked_close = true;

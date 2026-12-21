@@ -34,6 +34,7 @@ impl App {
         entry.workspace_rules_trust = None;
         entry.workspace_agents_trust = None;
         entry.workspace_mcp_trust = None;
+        entry.workspace_config_trust = None;
         entry.mcp_servers.clear();
         let host = self.host.clone();
         let key = entry.key.clone();

@@ -36,6 +36,7 @@ pub(crate) fn has_inline_confirm(app: &App) -> bool {
             e.workspace_rules_trust.is_some()
                 || e.workspace_agents_trust.is_some()
                 || e.workspace_mcp_trust.is_some()
+                || e.workspace_config_trust.is_some()
                 || e.has_pending_prompt()
         })
 }
@@ -122,12 +123,22 @@ fn inline_confirm_card_height(app: &App, height: u16, avail: u16, width: u16) ->
         let b = prompt.body_lines.len().max(1) as u16;
         (h, b, 0u16, 1u16)
     } else if let Some(prompt) = &entry.workspace_agents_trust {
-        let h = if inner_width >= 48 { 3u16 } else { 2u16 };
+        let mut h = 2u16;
+        if prompt.has_replace_all || inner_width >= 48 {
+            h += 1;
+        }
         let b = prompt.body_lines.len().max(1) as u16;
         (h, b, 0u16, 1u16)
     } else if let Some(prompt) = &entry.workspace_mcp_trust {
         let mut h = 2u16;
         if prompt.malformed_reason.is_some() || inner_width >= 48 {
+            h += 1;
+        }
+        let b = prompt.body_lines.len().max(1) as u16;
+        (h, b, 0u16, 1u16)
+    } else if let Some(prompt) = &entry.workspace_config_trust {
+        let mut h = 2u16;
+        if prompt.error_reason.is_some() || inner_width >= 48 {
             h += 1;
         }
         let b = prompt.body_lines.len().max(1) as u16;

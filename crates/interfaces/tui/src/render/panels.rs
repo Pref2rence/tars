@@ -882,5 +882,7 @@ pub(super) use cards::{approval, clarification, confirm, folder_trust};
 use mcp::mcp_panel;
 use provider_wizard::provider_wizard;
 use repair_rewind::{repair_panel, rewind_panel};
-pub(super) use trust::{workspace_agents_trust, workspace_mcp_trust, workspace_rules_trust};
+pub(super) use trust::{
+    workspace_agents_trust, workspace_config_trust, workspace_mcp_trust, workspace_rules_trust,
+};
 use web_search::web_search_panel;

@@ -477,6 +477,7 @@ impl App {
                     && entry.workspace_rules_trust.is_none()
                     && entry.workspace_agents_trust.is_none()
                     && entry.workspace_mcp_trust.is_none()
+                    && entry.workspace_config_trust.is_none()
                     && entry.repair_job.is_none();
                 (entry.session.clone(), ok)
             };

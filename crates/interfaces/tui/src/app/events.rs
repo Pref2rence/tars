@@ -173,6 +173,8 @@ impl App {
                 Some(TrustPromptKind::Agents)
             } else if entry.workspace_mcp_trust.is_some() {
                 Some(TrustPromptKind::Mcp)
+            } else if entry.workspace_config_trust.is_some() {
+                Some(TrustPromptKind::Config)
             } else {
                 None
             }
@@ -562,6 +564,7 @@ impl App {
             if entry.workspace_rules_trust.is_some()
                 || entry.workspace_agents_trust.is_some()
                 || entry.workspace_mcp_trust.is_some()
+                || entry.workspace_config_trust.is_some()
             {
                 return None;
             }

@@ -6,6 +6,7 @@ pub(super) enum TrustPromptKind {
     Rules,
     Agents,
     Mcp,
+    Config,
 }
 
 impl App {
