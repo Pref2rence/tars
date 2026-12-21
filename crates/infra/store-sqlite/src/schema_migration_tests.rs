@@ -84,6 +84,10 @@ const MIGRATION_STEPS: &[(u32, &str)] = &[
         8,
         "CREATE TABLE model_reasoning_preferences (model TEXT PRIMARY KEY, reasoning_effort TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);",
     ),
+    (
+        9,
+        "CREATE TABLE workspace_repair_preferences (workspace_hash TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, auto_repair_side_effects INTEGER NOT NULL CHECK (auto_repair_side_effects IN (0, 1)), updated_at_ms INTEGER NOT NULL);",
+    ),
 ];
 
 fn seed_unmigrated_db(db_path: &std::path::Path, target_version: u32) -> rusqlite::Connection {
@@ -432,6 +436,7 @@ fn unmigrated_v1_through_v8_open_read_only_returns_defaults_without_mutation() {
         );
         assert_eq!(store.read_model_reasoning_effort("gpt-5.4").unwrap(), None);
         assert!(!store.is_workspace_auto_repair_enabled(&workspace).unwrap());
+        assert_eq!(store.read_workspace_config_trust(&workspace).unwrap(), None);
 
         let ro = schema::open_read_only(store.db_path()).unwrap().unwrap();
         assert_eq!(schema::read_user_version(&ro).unwrap(), version);
@@ -444,4 +449,44 @@ fn unmigrated_v1_through_v8_open_read_only_returns_defaults_without_mutation() {
             .unwrap();
         assert_eq!(tables_after, tables_before, "v{version} mutated schema");
     }
+}
+
+#[test]
+fn migrate_v9_to_v10_preserves_workspace_trust_and_widens_kind_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let canon_ws = fs::canonicalize(&ws).unwrap();
+    let store = SessionStore::new(dir.path().join("store-v9"));
+
+    {
+        let conn = seed_unmigrated_db(store.db_path(), 9);
+        let ws_hash = crate::trust::sha256_hex(canon_ws.as_os_str().as_encoded_bytes());
+        let content = "version = 1\n";
+        let content_sha = crate::trust::sha256_hex(content.as_bytes());
+        conn.execute(
+            "INSERT INTO workspace_trust (workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms)
+             VALUES (?1, 'permissions_toml', ?2, ?3, ?4, 123)",
+            params![ws_hash, canon_ws.to_str().unwrap(), content_sha, content],
+        )
+        .unwrap();
+    }
+
+    // Read-only calls never migrate v9 -> v10.
+    assert_eq!(store.read_schema_version().unwrap(), Some(9));
+    assert_eq!(store.read_workspace_config_trust(&ws).unwrap(), None);
+    assert_eq!(store.read_schema_version().unwrap(), Some(9));
+
+    // Write migrates cleanly to v10, preserves existing rows, and accepts workspace_config.
+    let ws_cfg = "schema_version = 1\n";
+    store.write_workspace_config_trust(&ws, ws_cfg).unwrap();
+    assert_eq!(store.read_schema_version().unwrap(), Some(10));
+    assert_eq!(
+        store.read_workspace_rules_trust(&ws).unwrap().as_deref(),
+        Some("version = 1\n")
+    );
+    assert_eq!(
+        store.read_workspace_config_trust(&ws).unwrap().as_deref(),
+        Some(ws_cfg)
+    );
 }

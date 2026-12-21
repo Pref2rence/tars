@@ -120,7 +120,10 @@ fn operation_replace_rebuilds_legacy_v9_totals_once() {
             .unwrap(),
         1
     );
-    assert_eq!(schema::read_user_version(&conn).unwrap(), 9);
+    assert_eq!(
+        schema::read_user_version(&conn).unwrap(),
+        schema::SCHEMA_VERSION
+    );
 }
 
 #[test]

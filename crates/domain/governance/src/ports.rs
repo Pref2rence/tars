@@ -9,6 +9,8 @@ pub const TRUST_KIND_PERMISSIONS_TOML: &str = "permissions_toml";
 pub const TRUST_KIND_WORKSPACE_AGENTS: &str = "workspace_agents";
 /// Artifact trust key for `<workspace_root>/.tars/mcp.json`.
 pub const TRUST_KIND_WORKSPACE_MCP: &str = "workspace_mcp";
+/// Artifact trust key for `<workspace_root>/.tars/workspace.toml`.
+pub const TRUST_KIND_WORKSPACE_CONFIG: &str = "workspace_config";
 
 /// Generic failure returned by governance persistence port adapters.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

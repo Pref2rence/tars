@@ -47,7 +47,8 @@ pub use crate::record::{
     WirePromptAnchor, WireSessionUsage, validate_session_title,
 };
 pub use crate::trust::{
-    TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP, sha256_hex,
+    TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_CONFIG,
+    TRUST_KIND_WORKSPACE_MCP, sha256_hex,
 };
 pub use crate::types::{
     AdmitOperationOutcome, AdmitOperationRequest, AgentMaterialUpdate, MAX_PROMPT_HISTORY_BYTES,

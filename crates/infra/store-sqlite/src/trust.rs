@@ -10,13 +10,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use tars_governance::ports::{FolderTrustStore, GovernancePortError, WorkspaceArtifactTrustStore};
 pub use tars_governance::ports::{
-    TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP,
+    TRUST_KIND_PERMISSIONS_TOML, TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_CONFIG,
+    TRUST_KIND_WORKSPACE_MCP,
 };
 use tars_kernel::policy::MAX_RULES_FILE_BYTES;
 use tars_kernel::time::current_time_ms;
 
 /// Maximum size of a `.tars/mcp.json` trust snapshot (1 MiB).
 const MAX_WORKSPACE_MCP_TRUST_BYTES: usize = 1024 * 1024;
+/// Maximum size of a `.tars/workspace.toml` trust snapshot (64 KiB).
+const MAX_WORKSPACE_CONFIG_TRUST_BYTES: usize = 64 * 1024;
 
 impl FolderTrustStore for SessionStore {
     fn is_folder_trusted(&self, workspace_root: &Path) -> Result<bool, GovernancePortError> {
@@ -62,13 +65,25 @@ impl WorkspaceArtifactTrustStore for SessionStore {
 }
 
 impl SessionStore {
-    /// Read a trusted workspace snapshot (`permissions_toml`, `workspace_agents`, or
-    /// `workspace_mcp`), if present.
+    /// Return the current `PRAGMA user_version` of `<store_root>/tars.db` without
+    /// creating or migrating the database.
     ///
-    /// Does not create `<store_root>/tars.db` when absent. Returns `Ok(None)`
-    /// when no trust record exists, when the stored canonical `workspace_root`
-    /// does not match the current canonical workspace path, or when the stored
-    /// SHA-256 digest does not match the stored content.
+    /// Returns `Ok(None)` when `<store_root>/tars.db` does not exist.
+    pub fn read_schema_version(&self) -> Result<Option<u32>, StoreError> {
+        let Some(conn) = schema::open_read_only(self.db_path())? else {
+            return Ok(None);
+        };
+        schema::read_user_version(&conn).map(Some)
+    }
+
+    /// Read a trusted workspace snapshot (`permissions_toml`, `workspace_agents`,
+    /// `workspace_mcp`, or `workspace_config`), if present.
+    ///
+    /// Does not create `<store_root>/tars.db` when absent and never migrates an
+    /// older database. For `workspace_config`, unmigrated schema `< 10` returns
+    /// `Ok(None)`. Returns `Ok(None)` when no trust record exists, when the stored
+    /// canonical `workspace_root` does not match the current canonical workspace
+    /// path, or when the stored SHA-256 digest does not match the stored content.
     pub fn read_workspace_trust(
         &self,
         workspace_root: &Path,
@@ -79,6 +94,9 @@ impl SessionStore {
         let Some(conn) = schema::open_read_only(self.db_path())? else {
             return Ok(None);
         };
+        if kind == TRUST_KIND_WORKSPACE_CONFIG && schema::read_user_version(&conn)? < 10 {
+            return Ok(None);
+        }
         let hash_hex = sha256_hex(canonical.as_os_str().as_encoded_bytes());
         let row: Option<(String, String, String)> = conn
             .query_row(
@@ -203,6 +221,25 @@ impl SessionStore {
         raw_text: &str,
     ) -> Result<(), StoreError> {
         self.write_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_MCP, raw_text)
+    }
+
+    /// Read the trusted `.tars/workspace.toml` snapshot for `workspace_root`, if present.
+    ///
+    /// Never creates or migrates `<store_root>/tars.db`; returns `Ok(None)` on schema `< 10`.
+    pub fn read_workspace_config_trust(
+        &self,
+        workspace_root: &Path,
+    ) -> Result<Option<String>, StoreError> {
+        self.read_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_CONFIG)
+    }
+
+    /// Atomically persist the trusted `.tars/workspace.toml` snapshot for `workspace_root`.
+    pub fn write_workspace_config_trust(
+        &self,
+        workspace_root: &Path,
+        raw_text: &str,
+    ) -> Result<(), StoreError> {
+        self.write_workspace_trust(workspace_root, TRUST_KIND_WORKSPACE_CONFIG, raw_text)
     }
 
     /// Return whether `workspace_root` is currently recorded in `trusted_workspaces`.
@@ -469,15 +506,17 @@ pub(crate) fn resolve_workspace_path_for_revoke(
 fn max_bytes_for_kind(kind: &str) -> usize {
     match kind {
         TRUST_KIND_WORKSPACE_MCP => MAX_WORKSPACE_MCP_TRUST_BYTES,
+        TRUST_KIND_WORKSPACE_CONFIG => MAX_WORKSPACE_CONFIG_TRUST_BYTES,
         _ => MAX_RULES_FILE_BYTES,
     }
 }
 
 fn validate_kind(kind: &str) -> Result<(), StoreError> {
     match kind {
-        TRUST_KIND_PERMISSIONS_TOML | TRUST_KIND_WORKSPACE_AGENTS | TRUST_KIND_WORKSPACE_MCP => {
-            Ok(())
-        }
+        TRUST_KIND_PERMISSIONS_TOML
+        | TRUST_KIND_WORKSPACE_AGENTS
+        | TRUST_KIND_WORKSPACE_MCP
+        | TRUST_KIND_WORKSPACE_CONFIG => Ok(()),
         other => Err(StoreError::InvalidDatabase(format!(
             "unsupported workspace_trust kind: {other}"
         ))),

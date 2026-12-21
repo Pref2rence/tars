@@ -206,7 +206,10 @@ fn operation_cache_rebuilds_and_never_acknowledges_an_invalid_delta() {
     assert_eq!(pending(), 0);
     writer.reconcile_on_reopen(4000).unwrap();
     assert_eq!(writer.operation_totals().unwrap(), totals(3, 7));
-    assert_eq!(schema::read_user_version(&conn).unwrap(), 9);
+    assert_eq!(
+        schema::read_user_version(&conn).unwrap(),
+        schema::SCHEMA_VERSION
+    );
 }
 
 #[test]

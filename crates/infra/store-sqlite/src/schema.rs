@@ -1,4 +1,4 @@
-//! SQLite v9 schema definition, PRAGMA setup, and connection helpers.
+//! SQLite v10 schema definition, PRAGMA setup, and connection helpers.
 
 pub(crate) mod archive_index;
 pub(crate) mod idle_agents;
@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Supported `PRAGMA user_version` of `<store_root>/tars.db`.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 const MODEL_PREFERENCES_DDL: &str = "
 CREATE TABLE IF NOT EXISTS model_reasoning_preferences (
@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS artifacts (
 
 CREATE TABLE IF NOT EXISTS workspace_trust (
     workspace_hash TEXT NOT NULL,
-    kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+    kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp', 'workspace_config')),
     workspace_root TEXT NOT NULL,
     content_sha256 TEXT NOT NULL,
     content        TEXT NOT NULL,
@@ -450,6 +450,9 @@ pub fn open_read_write(db_path: &Path) -> Result<Connection, StoreError> {
             if current < 9 {
                 conn.execute_batch(WORKSPACE_REPAIR_PREFERENCES_DDL)?;
             }
+            if current < 10 {
+                migrate_workspace_trust_v10(&conn)?;
+            }
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
         } else {
@@ -469,7 +472,7 @@ fn migrate_workspace_trust_v6(conn: &Connection) -> Result<(), StoreError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS workspace_trust (
                 workspace_hash TEXT NOT NULL,
-                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp', 'workspace_config')),
                 workspace_root TEXT NOT NULL,
                 content_sha256 TEXT NOT NULL,
                 content        TEXT NOT NULL,
@@ -482,7 +485,49 @@ fn migrate_workspace_trust_v6(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "CREATE TABLE workspace_trust_new (
             workspace_hash TEXT NOT NULL,
-            kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp')),
+            kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp', 'workspace_config')),
+            workspace_root TEXT NOT NULL,
+            content_sha256 TEXT NOT NULL,
+            content        TEXT NOT NULL,
+            trusted_at_ms  INTEGER NOT NULL,
+            PRIMARY KEY (workspace_hash, kind)
+        );
+        INSERT INTO workspace_trust_new (
+            workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+        )
+        SELECT
+            workspace_hash, kind, workspace_root, content_sha256, content, trusted_at_ms
+        FROM workspace_trust;
+        DROP TABLE workspace_trust;
+        ALTER TABLE workspace_trust_new RENAME TO workspace_trust;",
+    )?;
+    Ok(())
+}
+
+fn migrate_workspace_trust_v10(conn: &Connection) -> Result<(), StoreError> {
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'workspace_trust'",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workspace_trust (
+                workspace_hash TEXT NOT NULL,
+                kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp', 'workspace_config')),
+                workspace_root TEXT NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                content        TEXT NOT NULL,
+                trusted_at_ms  INTEGER NOT NULL,
+                PRIMARY KEY (workspace_hash, kind)
+            );",
+        )?;
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE workspace_trust_new (
+            workspace_hash TEXT NOT NULL,
+            kind           TEXT NOT NULL CHECK (kind IN ('permissions_toml', 'workspace_agents', 'workspace_mcp', 'workspace_config')),
             workspace_root TEXT NOT NULL,
             content_sha256 TEXT NOT NULL,
             content        TEXT NOT NULL,

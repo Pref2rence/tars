@@ -21,8 +21,9 @@ pub use approval::{
 pub use orchestrator::{ToolPolicyProcessor, wait_for_control_stop};
 pub use ports::{
     CommandRulesRepository, FolderTrustStore, GovernancePortError, TRUST_KIND_PERMISSIONS_TOML,
-    TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_MCP, WorkspaceAppendError,
-    WorkspaceAppendOutcome, WorkspaceArtifactTrustStore, WorkspaceRulesAppender,
+    TRUST_KIND_WORKSPACE_AGENTS, TRUST_KIND_WORKSPACE_CONFIG, TRUST_KIND_WORKSPACE_MCP,
+    WorkspaceAppendError, WorkspaceAppendOutcome, WorkspaceArtifactTrustStore,
+    WorkspaceRulesAppender,
 };
 pub use rules::{
     CommandRule, CommandRuleSet, EvaluatedPermission, FORBIDDEN_SINGLE_WORD_ALLOW, RuleDecision,
