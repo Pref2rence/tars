@@ -20,6 +20,16 @@ pub(super) fn section_index(sec: DynamicSection) -> usize {
 }
 
 pub(super) fn build_static_blocks(definition: &PreludeDefinition) -> Vec<ContextBlock> {
+    if definition.system_prompt_mode == tars_kernel::definition::SystemPromptMode::ReplaceAll
+        && let Some(custom) = &definition.static_custom
+        && !custom.is_empty()
+    {
+        return vec![make_block(
+            Role::System,
+            PRELUDE_STATIC_CUSTOM_SOURCE,
+            custom.0.clone(),
+        )];
+    }
     let mut blocks = vec![make_block(
         Role::System,
         PRELUDE_BASE_SOURCE,

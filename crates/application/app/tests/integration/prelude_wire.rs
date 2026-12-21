@@ -76,6 +76,7 @@ fn prelude_definition(
         prompt_cache: true,
         prelude: PreludeDefinition {
             static_custom: static_custom.map(StaticCustomSlot::new),
+            system_prompt_mode: tars_kernel::definition::SystemPromptMode::Append,
             dynamic_custom: Some(DynamicCustomSlot::File(dyn_file.to_path_buf())),
             config_dir: Some(cfg_dir.to_path_buf()),
             skill_dirs: Vec::new(),

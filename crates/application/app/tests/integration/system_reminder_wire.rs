@@ -62,6 +62,7 @@ fn reminder_definition(
         prompt_cache: true,
         prelude: PreludeDefinition {
             static_custom: None,
+            system_prompt_mode: tars_kernel::definition::SystemPromptMode::Append,
             dynamic_custom: None,
             config_dir: Some(cfg_dir.to_path_buf()),
             skill_dirs: Vec::new(),

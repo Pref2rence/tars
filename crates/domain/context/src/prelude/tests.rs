@@ -755,3 +755,41 @@ fn extract_discovered_instruction_dirs_validates_reconstructs_and_caps() {
         update.blocks
     );
 }
+
+#[test]
+fn static_blocks_respect_system_prompt_mode_append_and_replace_all() {
+    use super::sections::{build_static_blocks, extract_text};
+    use tars_kernel::definition::SystemPromptMode;
+
+    let append_def = PreludeDefinition {
+        static_custom: Some(StaticCustomSlot::new("Custom host role")),
+        system_prompt_mode: SystemPromptMode::Append,
+        ..Default::default()
+    };
+    let append_blocks = build_static_blocks(&append_def);
+    assert_eq!(append_blocks.len(), 2);
+    assert_eq!(
+        append_blocks[0].meta().source.as_deref(),
+        Some(PRELUDE_BASE_SOURCE)
+    );
+    assert_eq!(
+        append_blocks[1].meta().source.as_deref(),
+        Some(PRELUDE_STATIC_CUSTOM_SOURCE)
+    );
+
+    let replace_def = PreludeDefinition {
+        static_custom: Some(StaticCustomSlot::new("Replacement prompt")),
+        system_prompt_mode: SystemPromptMode::ReplaceAll,
+        ..Default::default()
+    };
+    let replace_blocks = build_static_blocks(&replace_def);
+    assert_eq!(replace_blocks.len(), 1);
+    assert_eq!(
+        replace_blocks[0].meta().source.as_deref(),
+        Some(PRELUDE_STATIC_CUSTOM_SOURCE)
+    );
+    assert_eq!(
+        extract_text(&replace_blocks[0]).as_deref(),
+        Some("Replacement prompt")
+    );
+}

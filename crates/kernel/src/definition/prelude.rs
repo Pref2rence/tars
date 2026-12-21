@@ -8,6 +8,32 @@ fn default_true() -> bool {
     true
 }
 
+/// How an entry agent's static custom prompt combines with `BASE_HOST_CONTRACT`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemPromptMode {
+    /// Keep `BASE_HOST_CONTRACT` and append `static_custom` after it (default).
+    #[default]
+    Append,
+    /// Replace `BASE_HOST_CONTRACT` with `static_custom` for the entry agent only.
+    ReplaceAll,
+}
+
+impl SystemPromptMode {
+    /// Returns `true` when this mode is the default [`Self::Append`].
+    pub const fn is_append(&self) -> bool {
+        matches!(self, Self::Append)
+    }
+
+    /// Stable lowercase string representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Append => "append",
+            Self::ReplaceAll => "replace_all",
+        }
+    }
+}
+
 /// Static custom prompt appended to the `Role::System` prelude region after `base`.
 ///
 /// Frozen at session creation and never re-read or mutated across the session lifetime.
@@ -58,9 +84,13 @@ pub enum DynamicCustomSlot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PreludeDefinition {
-    /// Optional static custom text appended after `tars:prelude:base`.
+    /// Optional static custom text appended after `tars:prelude:base` (or replacing it when
+    /// `system_prompt_mode` is [`SystemPromptMode::ReplaceAll`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub static_custom: Option<StaticCustomSlot>,
+    /// How `static_custom` combines with `BASE_HOST_CONTRACT` for the entry agent.
+    #[serde(default, skip_serializing_if = "SystemPromptMode::is_append")]
+    pub system_prompt_mode: SystemPromptMode,
     /// Optional dynamic custom context (inline text or frozen file path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_custom: Option<DynamicCustomSlot>,
@@ -97,6 +127,7 @@ impl Default for PreludeDefinition {
     fn default() -> Self {
         Self {
             static_custom: None,
+            system_prompt_mode: SystemPromptMode::Append,
             dynamic_custom: None,
             config_dir: None,
             skill_dirs: Vec::new(),

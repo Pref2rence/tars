@@ -907,6 +907,7 @@ fn prelude_definition_roundtrips_and_rejects_relative_or_empty_paths() {
     let mut candidate = definition();
     candidate.prelude = PreludeDefinition {
         static_custom: Some(StaticCustomSlot::new("frozen system")),
+        system_prompt_mode: super::SystemPromptMode::Append,
         dynamic_custom: Some(DynamicCustomSlot::File(std::env::temp_dir().join("dyn.md"))),
         config_dir: Some(std::env::temp_dir()),
         skill_dirs: vec![std::env::temp_dir().join("skills")],

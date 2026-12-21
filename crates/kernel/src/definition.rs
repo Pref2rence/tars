@@ -32,7 +32,7 @@ pub use narrowing::{
     ChildModelOverride, ChildNarrowingRequest, NarrowingError, check_permission_mode_narrowing,
     narrow_child_definition, permission_mode_rank,
 };
-pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot};
+pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot, SystemPromptMode};
 pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
     MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,

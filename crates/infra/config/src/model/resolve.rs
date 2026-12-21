@@ -355,6 +355,7 @@ fn resolve_prelude(
 
     Ok(PreludeDefinition {
         static_custom,
+        system_prompt_mode: tars_kernel::definition::SystemPromptMode::Append,
         dynamic_custom,
         config_dir: defaults.config_dir.clone(),
         skill_dirs,
