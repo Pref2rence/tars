@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-21
+
+### Added
+
+- Top-level `session_id_header` config option (on `causa 0.4.1`) to send the active session/agent ID header on model and compaction requests across all protocols.
+- Workspace config (`.tars/workspace.toml`) and Agent Profile extensions (`system_prompt_mode`, `mcp`) with dual trust gate across CLI, TUI, and ACP.
+- Negotiated ACP child-agent lifecycle events and cancellation RPC.
+
 ## [0.3.5] - 2026-12-20
 
 ### Added

@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "tars-app"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "tars-catalog"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "causa",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "tars-cli"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "tars-config"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "reqwest 0.12.28",
  "rustix",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "tars-context"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "tars-execution"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "causa",
@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "tars-extensions"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "causa",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "tars-governance"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "causa",
@@ -2938,7 +2938,7 @@ dependencies = [
 
 [[package]]
 name = "tars-kernel"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "causa",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "tars-sandbox"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "rustix",
  "tempfile",
@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "tars-store-sqlite"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "causa",
  "rusqlite",
@@ -2982,7 +2982,7 @@ dependencies = [
 
 [[package]]
 name = "tars-tools"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "tars-tui"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "base64 0.22.1",
  "causa",
