@@ -1,6 +1,6 @@
 use super::super::types::{AgentDiagnosticKind, AgentModelConfig};
 use std::collections::HashSet;
-use tars_kernel::definition::{BuiltinTool, Temperature};
+use tars_kernel::definition::{BuiltinTool, Temperature, valid_server_id};
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_DESCRIPTION_CHARS: usize = 1024;
@@ -81,6 +81,86 @@ pub(super) fn parse_tools_value(
             ));
         }
         out.push(tool);
+    }
+    Ok((out, idx))
+}
+
+pub(super) fn parse_mcp_value(
+    raw_rest: &str,
+    lines: &[&str],
+    mut idx: usize,
+) -> Result<(Vec<String>, usize), (AgentDiagnosticKind, String)> {
+    let trimmed = strip_inline_comment(raw_rest.trim());
+    let raw_items: Vec<String> = if trimmed.starts_with('[') {
+        if !trimmed.ends_with(']') {
+            return Err((
+                AgentDiagnosticKind::InvalidMcp,
+                "unterminated inline mcp list; expected closing ']'".into(),
+            ));
+        }
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        if inner.is_empty() {
+            Vec::new()
+        } else {
+            let mut items = Vec::new();
+            for part in inner.split(',') {
+                let item = parse_inline_scalar(part.trim())
+                    .map_err(|msg| (AgentDiagnosticKind::InvalidMcp, msg.to_owned()))?;
+                items.push(item);
+            }
+            items
+        }
+    } else if trimmed.is_empty() {
+        let mut items = Vec::new();
+        while idx < lines.len() {
+            let next = lines[idx];
+            let next_trimmed = next.trim();
+            if next_trimmed.is_empty() || next_trimmed.starts_with('#') {
+                idx += 1;
+                continue;
+            }
+            if !next.starts_with(' ') && !next.starts_with('\t') && !next.starts_with('-') {
+                break;
+            }
+            let item_rest = next_trimmed
+                .strip_prefix("- ")
+                .or_else(|| (next_trimmed == "-").then_some(""))
+                .ok_or_else(|| {
+                    (
+                        AgentDiagnosticKind::InvalidMcp,
+                        format!("expected '- <server_id>' list item at line {}", idx + 2),
+                    )
+                })?;
+            let item_clean = strip_inline_comment(item_rest.trim());
+            let item = parse_inline_scalar(item_clean)
+                .map_err(|msg| (AgentDiagnosticKind::InvalidMcp, msg.to_owned()))?;
+            items.push(item);
+            idx += 1;
+        }
+        items
+    } else {
+        return Err((
+            AgentDiagnosticKind::InvalidMcp,
+            "frontmatter 'mcp' must be a YAML list of MCP server IDs".into(),
+        ));
+    };
+
+    let mut seen = HashSet::with_capacity(raw_items.len());
+    let mut out = Vec::with_capacity(raw_items.len());
+    for raw in raw_items {
+        if !valid_server_id(&raw) {
+            return Err((
+                AgentDiagnosticKind::InvalidMcp,
+                format!("invalid MCP server id '{raw}' in frontmatter 'mcp'"),
+            ));
+        }
+        if !seen.insert(raw.clone()) {
+            return Err((
+                AgentDiagnosticKind::InvalidMcp,
+                format!("duplicate MCP server id '{raw}' in frontmatter 'mcp'"),
+            ));
+        }
+        out.push(raw);
     }
     Ok((out, idx))
 }

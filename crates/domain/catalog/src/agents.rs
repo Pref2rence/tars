@@ -14,7 +14,9 @@ pub use model::{
     EffectiveModelConfig, ModelConfigInput, ModelLimits, ModelProfile, ModelResolutionError,
     resolve_model_override,
 };
+pub use tars_kernel::definition::SystemPromptMode;
 pub use types::{
     AgentDiagnostic, AgentDiagnosticKind, AgentDiscovery, AgentModelConfig, AgentPreset,
-    AgentPresetSource, AgentRegistry, WorkspaceAgentsReport, WorkspaceAgentsSnapshot,
+    AgentPresetSource, AgentRegistry, WorkspaceAgentTrustDetail, WorkspaceAgentsReport,
+    WorkspaceAgentsSnapshot,
 };

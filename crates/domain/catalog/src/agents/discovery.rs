@@ -374,6 +374,11 @@ fn scan_agent_dir_with_manifest(
             description: parsed.meta.description,
             source,
             tools: parsed.meta.tools,
+            mcp: parsed.meta.mcp,
+            system_prompt_mode: parsed
+                .meta
+                .system_prompt_mode
+                .unwrap_or(tars_kernel::definition::SystemPromptMode::Append),
             model: parsed.meta.model,
             max_model_rounds: parsed.meta.max_model_rounds,
             timeout_secs: parsed.meta.timeout_secs,

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use tars_kernel::definition::{BuiltinTool, Temperature};
+use tars_kernel::definition::{BuiltinTool, SystemPromptMode, Temperature};
 use tars_kernel::ids::AgentInteraction;
 
 /// Origin layer of a discovered [`AgentPreset`].
@@ -54,6 +54,13 @@ pub struct AgentPreset {
     /// `prelude.skills_enabled` during spawn narrowing), and `recall` follows session
     /// persistence/compaction settings on assembled agents rather than per-preset toggles.
     pub tools: Option<Vec<BuiltinTool>>,
+    /// Optional list of MCP server IDs referenced from user/trusted-workspace MCP definitions.
+    ///
+    /// Never defines endpoints, commands, or env directly; when used via `spawn_agent`,
+    /// child MCP access is strictly narrowed against the parent's servers.
+    pub mcp: Option<Vec<String>>,
+    /// How `role_prompt` combines with `BASE_HOST_CONTRACT` when selected as entry agent profile.
+    pub system_prompt_mode: SystemPromptMode,
     /// Optional model/generation defaults from frontmatter.
     pub model: Option<AgentModelConfig>,
     /// Optional per-operation model round ceiling.
@@ -150,6 +157,10 @@ pub enum AgentDiagnosticKind {
     InvalidDescription,
     /// Invalid or duplicate entry in `tools`.
     InvalidTools,
+    /// Invalid or duplicate entry in `mcp`.
+    InvalidMcp,
+    /// Invalid `system_prompt_mode` value (expected `append` or `replace_all`).
+    InvalidSystemPromptMode,
     /// Invalid nested `model` configuration.
     InvalidModel,
     /// Invalid `max_model_rounds`, `timeout_secs`, or `default_interaction` value.
@@ -191,6 +202,21 @@ pub struct WorkspaceAgentsSnapshot {
     pub diagnostics: Vec<AgentDiagnostic>,
 }
 
+/// Security-relevant summary of an untrusted workspace agent preset for trust cards.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceAgentTrustDetail {
+    /// Preset name.
+    pub name: String,
+    /// Prompt mode (`append` or `replace_all`).
+    pub system_prompt_mode: SystemPromptMode,
+    /// Optional explicit tool allowlist.
+    pub tools: Option<Vec<BuiltinTool>>,
+    /// Optional referenced MCP server IDs.
+    pub mcp: Option<Vec<String>>,
+    /// Optional referenced global model profile name (`model.profile`).
+    pub model_profile: Option<String>,
+}
+
 /// Workspace-level agent preset trust status observed when opening or creating a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceAgentsReport {
@@ -198,6 +224,8 @@ pub struct WorkspaceAgentsReport {
     pub agents_dir: Option<PathBuf>,
     /// Untrusted workspace preset names currently excluded until the user trusts them.
     pub untrusted_agents: Vec<String>,
+    /// Security-relevant details for each untrusted workspace preset.
+    pub untrusted_agent_details: Vec<WorkspaceAgentTrustDetail>,
     /// Whether workspace agents are currently trusted (also `true` when absent/empty).
     pub trusted: bool,
     /// Whether this session has a Store that can persist workspace agent trust.
@@ -211,6 +239,7 @@ impl Default for WorkspaceAgentsReport {
         Self {
             agents_dir: None,
             untrusted_agents: Vec::new(),
+            untrusted_agent_details: Vec::new(),
             trusted: true,
             can_trust: false,
             diagnostics: Vec::new(),

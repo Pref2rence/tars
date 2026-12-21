@@ -1,5 +1,5 @@
 use super::types::{AgentDiagnosticKind, AgentModelConfig};
-use tars_kernel::definition::BuiltinTool;
+use tars_kernel::definition::{BuiltinTool, SystemPromptMode};
 use tars_kernel::ids::AgentInteraction;
 
 const MAX_TIMEOUT_SECS: u64 = 86_400;
@@ -13,6 +13,10 @@ pub struct AgentFrontmatter {
     pub description: String,
     /// Optional explicit built-in tool allowlist.
     pub tools: Option<Vec<BuiltinTool>>,
+    /// Optional list of MCP server IDs referenced from user/trusted-workspace MCP definitions.
+    pub mcp: Option<Vec<String>>,
+    /// Optional prompt mode (`append` or `replace_all`).
+    pub system_prompt_mode: Option<SystemPromptMode>,
     /// Optional nested `model` overrides.
     pub model: Option<AgentModelConfig>,
     /// Optional positive model round ceiling.
@@ -89,6 +93,8 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
     let mut name: Option<String> = None;
     let mut description: Option<String> = None;
     let mut tools: Option<Vec<BuiltinTool>> = None;
+    let mut mcp: Option<Vec<String>> = None;
+    let mut system_prompt_mode: Option<SystemPromptMode> = None;
     let mut model: Option<AgentModelConfig> = None;
     let mut max_model_rounds: Option<u32> = None;
     let mut timeout_secs: Option<u64> = None;
@@ -178,6 +184,47 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
                 }
                 let (parsed_tools, next_idx) = parse_tools_value(raw_rest, &lines, idx)?;
                 tools = Some(parsed_tools);
+                idx = next_idx;
+            }
+            "mcp" => {
+                if mcp.is_some() {
+                    return Err((
+                        AgentDiagnosticKind::InvalidFrontmatter,
+                        "duplicate frontmatter key 'mcp'".into(),
+                    ));
+                }
+                let (parsed_mcp, next_idx) = parse_mcp_value(raw_rest, &lines, idx)?;
+                mcp = Some(parsed_mcp);
+                idx = next_idx;
+            }
+            "system_prompt_mode" => {
+                if system_prompt_mode.is_some() {
+                    return Err((
+                        AgentDiagnosticKind::InvalidFrontmatter,
+                        "duplicate frontmatter key 'system_prompt_mode'".into(),
+                    ));
+                }
+                let (raw_val, next_idx) = parse_scalar_value(raw_rest, &lines, idx, false, 1)?
+                    .ok_or_else(|| {
+                        (
+                            AgentDiagnosticKind::InvalidSystemPromptMode,
+                            "frontmatter 'system_prompt_mode' must be 'append' or 'replace_all'"
+                                .into(),
+                        )
+                    })?;
+                let mode = match raw_val.trim() {
+                    "append" => SystemPromptMode::Append,
+                    "replace_all" => SystemPromptMode::ReplaceAll,
+                    other => {
+                        return Err((
+                            AgentDiagnosticKind::InvalidSystemPromptMode,
+                            format!(
+                                "invalid 'system_prompt_mode' {other:?}; expected 'append' or 'replace_all'"
+                            ),
+                        ));
+                    }
+                };
+                system_prompt_mode = Some(mode);
                 idx = next_idx;
             }
             "model" => {
@@ -297,6 +344,8 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
         name,
         description,
         tools,
+        mcp,
+        system_prompt_mode,
         model,
         max_model_rounds,
         timeout_secs,
@@ -307,5 +356,6 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
 mod values;
 
 use values::{
-    parse_model_value, parse_scalar_value, parse_tools_value, validate_description, validate_name,
+    parse_mcp_value, parse_model_value, parse_scalar_value, parse_tools_value,
+    validate_description, validate_name,
 };

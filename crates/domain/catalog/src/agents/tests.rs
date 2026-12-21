@@ -625,3 +625,76 @@ fn model_profile_available_models_places_primary_first_preserves_order_and_dedup
         vec!["gpt-5.4", "gpt-5.4-mini", "gpt-4.1"]
     );
 }
+
+#[test]
+fn parses_and_validates_optional_system_prompt_mode_and_mcp_frontmatter() {
+    use super::frontmatter::parse_agent_document;
+    use super::types::AgentDiagnosticKind;
+    use tars_kernel::definition::SystemPromptMode;
+
+    let valid = "\
+---
+name: specialist
+description: Unified profile with mcp and replace_all
+system_prompt_mode: replace_all
+mcp: [docs, github]
+---
+Custom system prompt.
+";
+    let parsed = parse_agent_document(valid).expect("valid document");
+    assert_eq!(
+        parsed.meta.system_prompt_mode,
+        Some(SystemPromptMode::ReplaceAll)
+    );
+    assert_eq!(
+        parsed.meta.mcp,
+        Some(vec!["docs".to_owned(), "github".to_owned()])
+    );
+
+    let legacy = "\
+---
+name: legacy
+description: Existing preset without new fields
+---
+Role body.
+";
+    let parsed_legacy = parse_agent_document(legacy).expect("legacy doc stays valid");
+    assert_eq!(parsed_legacy.meta.system_prompt_mode, None);
+    assert_eq!(parsed_legacy.meta.mcp, None);
+
+    let bad_mode = "\
+---
+name: bad
+description: Bad mode
+system_prompt_mode: overwrite
+---
+";
+    assert_eq!(
+        parse_agent_document(bad_mode).unwrap_err().0,
+        AgentDiagnosticKind::InvalidSystemPromptMode
+    );
+
+    let dup_mcp = "\
+---
+name: bad-mcp
+description: Duplicate mcp
+mcp: [docs, docs]
+---
+";
+    assert_eq!(
+        parse_agent_document(dup_mcp).unwrap_err().0,
+        AgentDiagnosticKind::InvalidMcp
+    );
+
+    let bad_mcp_id = "\
+---
+name: bad-mcp-id
+description: Invalid mcp id
+mcp: [\"bad id!\"]
+---
+";
+    assert_eq!(
+        parse_agent_document(bad_mcp_id).unwrap_err().0,
+        AgentDiagnosticKind::InvalidMcp
+    );
+}

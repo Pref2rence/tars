@@ -1,5 +1,5 @@
 use super::types::{AgentModelConfig, AgentPreset, AgentPresetSource};
-use tars_kernel::definition::{BuiltinTool, WorkspaceTool};
+use tars_kernel::definition::{BuiltinTool, SystemPromptMode, WorkspaceTool};
 use tars_kernel::ids::AgentInteraction;
 
 const EXPLORE_ROLE_PROMPT: &str = "\
@@ -27,6 +27,8 @@ pub(super) fn builtin_presets() -> Vec<AgentPreset> {
                 BuiltinTool::Recall,
                 BuiltinTool::RunCode,
             ]),
+            mcp: None,
+            system_prompt_mode: SystemPromptMode::Append,
             model: None,
             max_model_rounds: None,
             timeout_secs: None,
@@ -41,6 +43,8 @@ pub(super) fn builtin_presets() -> Vec<AgentPreset> {
                 .to_owned(),
             source: AgentPresetSource::Builtin,
             tools: None,
+            mcp: None,
+            system_prompt_mode: SystemPromptMode::Append,
             model: None,
             max_model_rounds: None,
             timeout_secs: None,
