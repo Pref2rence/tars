@@ -267,6 +267,10 @@ impl ResolvedCliConfig {
         })
     }
 
+    pub(super) fn no_config(&self) -> bool {
+        self.no_config
+    }
+
     pub(super) fn external_tools(&self) -> ExternalTools {
         ExternalTools::deferred(&self.config)
     }

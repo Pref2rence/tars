@@ -17,6 +17,7 @@ pub(super) struct Capabilities {
     pub(super) runtime: bool,
     pub(super) activity: bool,
     pub(super) agents: bool,
+    pub(super) workspace_trust: bool,
     compaction: bool,
     notices: bool,
 }
@@ -27,6 +28,7 @@ impl From<Option<s::ClientSessionCapabilities>> for Capabilities {
             runtime: false,
             activity: false,
             agents: false,
+            workspace_trust: false,
             compaction: c.compaction.is_some(),
             notices: c.notices.is_some(),
         })

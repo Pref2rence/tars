@@ -9,6 +9,7 @@ mod runtime;
 mod settings;
 mod tools;
 mod turn;
+mod workspace;
 
 use super::configuration::{self, CliError, ResolvedCliConfig};
 use agent_client_protocol::{
@@ -36,7 +37,9 @@ const HELP: &str = "Serve an ACP v1 editor over stdio (preview)
 Usage: tars acp [--config FILE | --no-config] [--profile NAME] [--store DIR] [--tools LIST]
   --no-config requires --store. Model options: --provider, --model, --endpoint,
   --credential, --api-key-env, --max-output-tokens, --max-model-attempts, --timeout-secs.
-  New sessions use the editor's absolute cwd, platform tools and ask permissions.
+  New sessions resolve <cwd>/.tars/workspace.toml and default_profile per cwd using
+  content-pinned workspace_trust (inactive until trusted), platform tools and ask permissions.
+  --trust-workspace-config / --trust-workspace-agents explicitly trust on new session (off by default).
   Editors can list workspace sessions in the store and reopen saved settings.
   --allow-client-mcp trusts the editor to launch arbitrary local stdio servers
   outside the sandbox for this process. Disabled by default.
@@ -76,6 +79,9 @@ struct Server {
     host: OnceLock<(SessionHost, context::Capabilities)>,
     allow_client_mcp: bool,
     allow_client_http_mcp: bool,
+    trust_workspace_config: bool,
+    trust_workspace_agents: bool,
+    default_tools: OsString,
     sessions: Mutex<HashMap<s::SessionId, Arc<Session>>>,
     tasks: TaskTracker,
     shutdown: CancellationToken,
@@ -106,12 +112,20 @@ impl Server {
         let mut args = args.iter();
         let mut allow_client_mcp = false;
         let mut allow_client_http_mcp = false;
+        let mut trust_workspace_config = false;
+        let mut trust_workspace_agents = false;
         let mut disabled = false;
         while let Some(arg) = args.next() {
             let key = arg.to_str().ok_or("option must be UTF-8")?;
             match key {
                 "--allow-client-mcp" if !allow_client_mcp => allow_client_mcp = true,
                 "--allow-client-http-mcp" if !allow_client_http_mcp => allow_client_http_mcp = true,
+                "--trust-workspace-config" if !trust_workspace_config => {
+                    trust_workspace_config = true
+                }
+                "--trust-workspace-agents" if !trust_workspace_agents => {
+                    trust_workspace_agents = true
+                }
                 "--no-config" if !disabled => disabled = true,
                 "--config"
                 | "--store"
@@ -141,14 +155,12 @@ impl Server {
         let config = ResolvedCliConfig::load(&values, disabled)?;
         let store = config.store_dir(&values, true)?;
         let mut flags: HashMap<_, _> = values.into_iter().map(|(k, v)| (k, v.clone())).collect();
-        flags.entry("--tools").or_insert_with(|| {
-            tars_config::default_tools_for_current_platform()
-                .into_iter()
-                .map(|t| t.name())
-                .collect::<Vec<_>>()
-                .join(",")
-                .into()
-        });
+        let default_tools = tars_config::default_tools_for_current_platform()
+            .into_iter()
+            .map(|t| t.name())
+            .collect::<Vec<_>>()
+            .join(",")
+            .into();
         flags.insert("--permission-mode", "ask".into());
         Ok(Self {
             store,
@@ -157,6 +169,9 @@ impl Server {
             flags,
             allow_client_mcp,
             allow_client_http_mcp,
+            trust_workspace_config,
+            trust_workspace_agents,
+            default_tools,
             sessions: Mutex::default(),
             tasks: TaskTracker::new(),
             shutdown: CancellationToken::new(),
@@ -180,6 +195,11 @@ impl Server {
             .as_ref()
             .and_then(|m| m.get(agents::KEY))
             .is_some_and(|v| v == 1);
+        caps.workspace_trust = capabilities
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(workspace::KEY))
+            .is_some_and(|v| v == 1);
         let ask_user_enabled = capabilities
             .elicitation
             .is_some_and(|cap| cap.supports_form());
@@ -193,6 +213,7 @@ impl Server {
                 model_profiles: config.model_profiles.clone(),
                 credentials_path: config.credentials_path.clone(),
                 user_rules_path: config.user_rules_path.clone(),
+                trust_workspace_config: self.trust_workspace_config,
                 ..Default::default()
             },
         )
@@ -273,19 +294,87 @@ impl Server {
         if !req.cwd.is_absolute() || !req.cwd.is_dir() {
             return Err(invalid("cwd must be an absolute directory"));
         }
-        let cwd = req
+        let cwd_path = req
             .cwd
             .canonicalize()
-            .map_err(|_| invalid("inaccessible cwd"))?
-            .into_os_string();
+            .map_err(|_| invalid("inaccessible cwd"))?;
+        if self.trust_workspace_config || self.trust_workspace_agents {
+            tars_app::workspace_profile::pre_trust_workspace_artifacts(
+                &self.store,
+                &cwd_path,
+                self.trust_workspace_config,
+                self.trust_workspace_agents,
+            )
+            .map_err(|err| invalid(&err.to_string()))?;
+        }
+        let ws_agent_dirs = self
+            .config
+            .config
+            .prelude_agent_dirs()
+            .map_or(&[][..], |dirs| dirs);
+        let include_ws_agents = self
+            .config
+            .config
+            .prelude_include_workspace_agents()
+            .unwrap_or(true);
+        let ws_resolution = tars_app::workspace_profile::resolve_workspace_profile(
+            &tars_app::workspace_profile::WorkspaceProfileInput {
+                workspace_root: Some(&cwd_path),
+                store_dir: Some(&self.store),
+                config_dir: self.config.config.config_dir(),
+                agent_dirs: ws_agent_dirs,
+                config_disabled: self.config.no_config(),
+                explicit_cli_profile: self.flags.contains_key("--profile"),
+                explicit_cli_system: false,
+                include_workspace_agents: include_ws_agents,
+            },
+        );
+        if ws_resolution.config_trust
+            == Some(tars_app::workspace_profile::ArtifactTrustState::Trusted)
+            && let Some(profile_name) = ws_resolution
+                .workspace_config
+                .as_ref()
+                .and_then(|c| c.default_profile.as_deref())
+            && ws_resolution.active_agent_profile.is_none()
+            && !ws_resolution
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("both workspace_config and workspace_agents must be trusted"))
+        {
+            let msg = format!(
+                "workspace default_profile '{profile_name}' not found in built-in, user, or trusted workspace Agent Profiles"
+            );
+            eprintln!("TARS: {msg}");
+            return Err(invalid(&msg));
+        }
+        for diag in &ws_resolution.diagnostics {
+            eprintln!("TARS: {diag}");
+        }
+        let cwd = cwd_path.into_os_string();
         let mut values: configuration::Values = self.flags.iter().map(|(k, v)| (*k, v)).collect();
         values.insert("--workspace", &cwd);
+        // Only fall back to platform default tools when neither --tools nor an active
+        // trusted workspace Agent Profile explicitly specified a tools list.
+        if !values.contains_key("--tools")
+            && ws_resolution
+                .active_agent_profile
+                .as_ref()
+                .and_then(|p| p.tools.as_ref())
+                .is_none()
+        {
+            values.insert("--tools", &self.default_tools);
+        }
         let definition = self
             .config
             .build_definition(&values, Default::default(), None, None, true)
             .map_err(|e| {
-                eprintln!("TARS: {}", e.message());
-                invalid("check TARS profile and tool settings")
+                let msg = e.message().to_owned();
+                eprintln!("TARS: {msg}");
+                if msg.to_ascii_lowercase().contains("profile") {
+                    invalid(&msg)
+                } else {
+                    invalid("check TARS profile and tool settings")
+                }
             })?;
         let clients = self.clients(req.mcp_servers)?;
         ClientMcp::preflight(&clients, &definition.mcp_servers, &[]).map_err(invalid)?;
@@ -361,6 +450,7 @@ impl Server {
 async fn serve(server: Arc<Server>) -> Result<()> {
     let init = server.clone();
     let runtime = server.clone();
+    let workspace_trust = server.clone();
     let agent_cancel = server.clone();
     let new = server.clone();
     let prompt = server.clone();
@@ -415,16 +505,42 @@ async fn serve(server: Arc<Server>) -> Result<()> {
         )
         .on_receive_request(
             async move |req: runtime::Request, r, _| {
-                if !runtime.host.get().is_some_and(|(_, caps)| caps.runtime) {
+                let Some((_, caps)) = runtime.host.get() else {
+                    return r.respond_with_error(Error::invalid_request());
+                };
+                if !caps.runtime {
                     return r.respond_with_error(Error::method_not_found());
                 }
+                let trust_store = caps.workspace_trust.then(|| runtime.store.clone());
                 let (session, _) = match runtime.reserve(&req.0) {
                     Ok(v) => v,
                     Err(e) => return r.respond_with_error(e),
                 };
                 runtime.tasks.spawn(async move {
-                    let value = runtime::snapshot(&req.0, &session.managed);
+                    let value = runtime::snapshot(&req.0, &session.managed, trust_store.as_deref());
                     session.release(|| r.respond(value));
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: workspace::TrustRequest, r, _| {
+                if !workspace_trust
+                    .host
+                    .get()
+                    .is_some_and(|(_, caps)| caps.workspace_trust)
+                {
+                    return r.respond_with_error(Error::method_not_found());
+                }
+                let (session, _) = match workspace_trust.reserve(&req.session_id) {
+                    Ok(v) => v,
+                    Err(e) => return r.respond_with_error(e),
+                };
+                let store_dir = workspace_trust.store.clone();
+                workspace_trust.tasks.spawn(async move {
+                    let result = workspace::confirm(&store_dir, &session.managed, &req);
+                    session.release(|| r.respond_with_result(result));
                 });
                 Ok(())
             },

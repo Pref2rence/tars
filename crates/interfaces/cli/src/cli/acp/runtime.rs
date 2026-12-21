@@ -35,7 +35,11 @@ impl JsonRpcMessage for Request {
     }
 }
 
-pub(super) fn snapshot(id: &s::SessionId, session: &ManagedSession) -> Value {
+pub(super) fn snapshot(
+    id: &s::SessionId,
+    session: &ManagedSession,
+    workspace_trust: Option<&std::path::Path>,
+) -> Value {
     let mut loaded: Vec<_> = session.loaded_skill_digests().into_keys().collect();
     loaded.sort_unstable();
     let servers = session.mcp_status();
@@ -56,12 +60,16 @@ pub(super) fn snapshot(id: &s::SessionId, session: &ManagedSession) -> Value {
             "tools":c.tool_tokens, "media":c.media_tokens, "autoCompact":c.auto_compact
         })
     });
-    json!({
+    let mut body = json!({
         "sessionId":id, "availableSkills":session.available_skills().len(),
         "loadedSkills":loaded.iter().take(128).collect::<Vec<_>>(),
         "mcp":mcp, "truncated":loaded.len()>128 || servers.len()>128,
         "backgroundTasks":session.active_background_tasks(), "context":context
-    })
+    });
+    if let Some(store_dir) = workspace_trust {
+        body["workspace"] = super::workspace::snapshot_field(store_dir, session);
+    }
+    body
 }
 
 pub(super) const ACTIVITY: &str = "tars.dev/sessionActivity";
@@ -72,6 +80,7 @@ pub(super) fn metadata(caps: super::context::Capabilities) -> Option<s::Meta> {
         (KEY, caps.runtime),
         (ACTIVITY, caps.activity),
         (super::agents::KEY, caps.agents),
+        (super::workspace::KEY, caps.workspace_trust),
     ] {
         if enabled {
             meta.insert(key.to_owned(), json!(1));
