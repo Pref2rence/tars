@@ -20,6 +20,7 @@ pub mod paths;
 mod providers;
 pub mod rules_file;
 pub mod tool_source;
+pub mod workspace_config;
 
 pub use credentials::{
     CredentialsError, CredentialsFileStatus, CredentialsStore, MAX_CREDENTIALS_FILE_BYTES,
