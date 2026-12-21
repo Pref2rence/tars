@@ -11,6 +11,7 @@ mod runtime;
 mod storage;
 mod types;
 mod workspace;
+mod workspace_tars;
 
 #[cfg(test)]
 #[path = "doctor_tests.rs"]

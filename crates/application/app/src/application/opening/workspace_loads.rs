@@ -260,6 +260,7 @@ pub(super) async fn load_workspace_agents(
             report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir),
                 untrusted_agents: Vec::new(),
+                untrusted_agent_details: Vec::new(),
                 trusted: true,
                 can_trust,
                 diagnostics: snapshot.diagnostics,
@@ -277,6 +278,7 @@ pub(super) async fn load_workspace_agents(
             report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir),
                 untrusted_agents: Vec::new(),
+                untrusted_agent_details: Vec::new(),
                 trusted: true,
                 can_trust,
                 diagnostics: snapshot.diagnostics,
@@ -288,10 +290,24 @@ pub(super) async fn load_workspace_agents(
         let mut untrusted_agents: Vec<String> =
             snapshot.presets.iter().map(|p| p.name.clone()).collect();
         untrusted_agents.sort();
+        let mut untrusted_agent_details: Vec<tars_catalog::agents::WorkspaceAgentTrustDetail> =
+            snapshot
+                .presets
+                .iter()
+                .map(|p| tars_catalog::agents::WorkspaceAgentTrustDetail {
+                    name: p.name.clone(),
+                    system_prompt_mode: p.system_prompt_mode,
+                    tools: p.tools.clone(),
+                    mcp: p.mcp.clone(),
+                    model_profile: p.model.as_ref().and_then(|m| m.profile.clone()),
+                })
+                .collect();
+        untrusted_agent_details.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(LoadedWorkspaceAgents {
             report: tars_catalog::agents::WorkspaceAgentsReport {
                 agents_dir: Some(snapshot.agents_dir.clone()),
                 untrusted_agents,
+                untrusted_agent_details,
                 trusted: false,
                 can_trust,
                 diagnostics: snapshot.diagnostics.clone(),
@@ -453,6 +469,140 @@ pub(super) async fn load_workspace_mcp(
                         })
                     }
                 }
+            }
+        },
+    )
+    .await
+}
+
+pub(super) struct LoadedWorkspaceConfigOutcome {
+    pub(super) report: WorkspaceConfigReport,
+    pub(super) snapshot: Option<tars_config::workspace_config::LoadedWorkspaceConfig>,
+}
+
+pub(super) async fn load_workspace_config(
+    host: &Arc<HostInner>,
+    definition: &tars_kernel::definition::SessionDefinition,
+    workspace_agents_trusted: bool,
+    workspace_agent_names: Vec<String>,
+) -> Result<LoadedWorkspaceConfigOutcome, ApplicationError> {
+    let Some(root) = definition.workspace_root.clone() else {
+        return Ok(LoadedWorkspaceConfigOutcome {
+            report: WorkspaceConfigReport {
+                can_trust: host.store.is_some(),
+                trusted: true,
+                ..Default::default()
+            },
+            snapshot: None,
+        });
+    };
+
+    let store = host.store.clone();
+    let can_trust = store.is_some();
+    let trust_on_open = host.options.trust_workspace_config;
+    saving::io_semaphore(
+        &host.io,
+        move || -> Result<LoadedWorkspaceConfigOutcome, ApplicationError> {
+            let file_path = std::fs::canonicalize(&root)
+                .unwrap_or_else(|_| root.clone())
+                .join(".tars")
+                .join("workspace.toml");
+            let loaded = match tars_config::workspace_config::load_workspace_config(&root) {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => {
+                    return Ok(LoadedWorkspaceConfigOutcome {
+                        report: WorkspaceConfigReport {
+                            file_path: Some(file_path),
+                            can_trust,
+                            trusted: true,
+                            ..Default::default()
+                        },
+                        snapshot: None,
+                    });
+                }
+                Err(err) => {
+                    return Ok(LoadedWorkspaceConfigOutcome {
+                        report: WorkspaceConfigReport {
+                            file_path: Some(file_path),
+                            can_trust: false,
+                            trusted: false,
+                            error_reason: Some(err.to_string()),
+                            ..Default::default()
+                        },
+                        snapshot: None,
+                    });
+                }
+            };
+
+            let default_profile = loaded.config.default_profile.clone();
+            let requires_workspace_agents_trust = default_profile
+                .as_deref()
+                .is_some_and(|name| workspace_agent_names.iter().any(|ws_name| ws_name == name));
+
+            let (schema_v9_unavailable, previous) = match &store {
+                Some(store) => {
+                    let version = store.read_schema_version()?;
+                    if version.is_some_and(|v| v < 10) {
+                        (true, None)
+                    } else {
+                        (
+                            false,
+                            store.read_workspace_config_trust(&loaded.workspace_root)?,
+                        )
+                    }
+                }
+                None => (false, None),
+            };
+            let current_sha = tars_store_sqlite::sha256_hex(loaded.raw_text.as_bytes());
+            let mut is_trusted = previous
+                .as_ref()
+                .is_some_and(|prev| tars_store_sqlite::sha256_hex(prev.as_bytes()) == current_sha);
+
+            if !is_trusted
+                && trust_on_open
+                && let Some(store) = &store
+            {
+                store.write_workspace_config_trust(&loaded.workspace_root, &loaded.raw_text)?;
+                is_trusted = true;
+            }
+
+            let active =
+                is_trusted && (!requires_workspace_agents_trust || workspace_agents_trusted);
+            if is_trusted {
+                Ok(LoadedWorkspaceConfigOutcome {
+                    report: WorkspaceConfigReport {
+                        file_path: Some(loaded.file_path),
+                        default_profile,
+                        previous_trusted_text: None,
+                        diff: None,
+                        can_trust,
+                        trusted: true,
+                        schema_v9_unavailable: false,
+                        error_reason: None,
+                        requires_workspace_agents_trust,
+                        active,
+                    },
+                    snapshot: None,
+                })
+            } else {
+                let diff = previous.as_deref().map(|prev| {
+                    tars_config::workspace_config::workspace_config_diff(prev, &loaded.raw_text)
+                });
+                Ok(LoadedWorkspaceConfigOutcome {
+                    report: WorkspaceConfigReport {
+                        file_path: Some(loaded.file_path.clone()),
+                        default_profile,
+                        previous_trusted_text: previous,
+                        diff,
+                        can_trust,
+                        trusted: false,
+                        schema_v9_unavailable,
+                        error_reason: None,
+                        requires_workspace_agents_trust,
+                        active: false,
+                    },
+                    snapshot: Some(loaded),
+                })
             }
         },
     )

@@ -260,6 +260,8 @@ pub struct HostOptions {
     pub model_profiles: std::collections::BTreeMap<String, ModelProfile>,
     /// Whether `<workspace_root>/.tars/mcp.json` should be trusted and persisted on open.
     pub trust_workspace_mcp: bool,
+    /// Whether `<workspace_root>/.tars/workspace.toml` should be trusted and persisted on open.
+    pub trust_workspace_config: bool,
     /// Whether the built-in `ask_user` interactive clarification tool is enabled for sessions.
     ///
     /// Defaults to `false` so headless/non-interactive callers and minimal fixtures remain unaffected.
@@ -277,6 +279,7 @@ impl Default for HostOptions {
             web_search: None,
             model_profiles: std::collections::BTreeMap::new(),
             trust_workspace_mcp: false,
+            trust_workspace_config: false,
             ask_user_enabled: false,
         }
     }
@@ -399,6 +402,48 @@ impl Default for WorkspaceRulesReport {
     }
 }
 
+/// Workspace-level `.tars/workspace.toml` status observed when opening or creating a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceConfigReport {
+    /// Path to `<canonical_workspace_root>/.tars/workspace.toml`, when a workspace is configured.
+    pub file_path: Option<std::path::PathBuf>,
+    /// Selected `default_profile` name declared in `workspace.toml`, if any.
+    pub default_profile: Option<String>,
+    /// Previously trusted raw text from SQLite when the file changed.
+    pub previous_trusted_text: Option<String>,
+    /// Line-by-line diff between `previous_trusted_text` and the current file text, when changed.
+    pub diff: Option<String>,
+    /// Whether this session has a Store that can persist workspace config trust.
+    pub can_trust: bool,
+    /// Whether `.tars/workspace.toml` itself is content-pinned and unmodified (also `true` when absent).
+    pub trusted: bool,
+    /// Whether the DB exists at schema `< 10` so `workspace_config` trust cannot yet be read.
+    pub schema_v9_unavailable: bool,
+    /// Parse or safety error reason when `.tars/workspace.toml` could not be loaded.
+    pub error_reason: Option<String>,
+    /// Whether `default_profile` targets a workspace `.tars/agents/<name>.md` requiring `workspace_agents` trust too.
+    pub requires_workspace_agents_trust: bool,
+    /// Whether the dual trust gate is satisfied (`trusted` and, if required, `workspace_agents` trusted).
+    pub active: bool,
+}
+
+impl Default for WorkspaceConfigReport {
+    fn default() -> Self {
+        Self {
+            file_path: None,
+            default_profile: None,
+            previous_trusted_text: None,
+            diff: None,
+            can_trust: false,
+            trusted: true,
+            schema_v9_unavailable: false,
+            error_reason: None,
+            requires_workspace_agents_trust: false,
+            active: false,
+        }
+    }
+}
+
 /// Facts learned while an instance was opened, for optional caller reporting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenReport {
@@ -411,6 +456,8 @@ pub struct OpenReport {
     pub workspace_agents: WorkspaceAgentsReport,
     /// Trust and activation status of workspace `.tars/mcp.json`.
     pub workspace_mcp: tars_extensions::mcp::WorkspaceMcpReport,
+    /// Trust and activation status of workspace `.tars/workspace.toml`.
+    pub workspace_config: WorkspaceConfigReport,
 }
 
 /// Running compaction settings for one open session.

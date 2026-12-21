@@ -14,7 +14,9 @@ use tars_execution::events::{
 };
 use tars_governance::ApprovalsHub;
 use tars_store_sqlite::{PreparedCommit, StoredSessionSnapshot};
-use workspace_loads::{load_command_rules, load_workspace_agents, load_workspace_mcp, start_mcp};
+use workspace_loads::{
+    load_command_rules, load_workspace_agents, load_workspace_config, load_workspace_mcp, start_mcp,
+};
 
 pub(super) async fn initialize(
     host: &Arc<HostInner>,
@@ -253,9 +255,20 @@ pub(super) async fn initialize(
     let command_rules = loaded_rules.rule_set;
     let workspace_rules_backend = loaded_rules.backend;
     let loaded_agents = load_workspace_agents(host, &definition).await?;
+    let ws_agent_names: Vec<String> = loaded_agents
+        .trusted_presets
+        .iter()
+        .map(|p| p.name.clone())
+        .chain(loaded_agents.report.untrusted_agents.iter().cloned())
+        .collect();
+    let ws_agents_trusted = loaded_agents.report.trusted;
     open_report.workspace_agents = loaded_agents.report;
     let workspace_agents_snapshot = loaded_agents.snapshot;
     let trusted_workspace_agents = loaded_agents.trusted_presets;
+    let loaded_workspace_config =
+        load_workspace_config(host, &definition, ws_agents_trusted, ws_agent_names).await?;
+    open_report.workspace_config = loaded_workspace_config.report;
+    let workspace_config_snapshot = loaded_workspace_config.snapshot;
     let loaded_workspace_mcp = load_workspace_mcp(host, &definition).await?;
     open_report.workspace_mcp = loaded_workspace_mcp.report;
     let pending_workspace_mcp_prompt = loaded_workspace_mcp.prompt;
@@ -542,6 +555,7 @@ pub(super) async fn initialize(
     state.trusted_workspace_agents = trusted_workspace_agents;
     state.pending_workspace_mcp_prompt = pending_workspace_mcp_prompt;
     state.workspace_mcp_snapshot = workspace_mcp_snapshot;
+    state.workspace_config_snapshot = workspace_config_snapshot;
     state.saved = saved;
     state.checkpoint_prefix_end = checkpoint_prefix_end;
     state.saved_effective_mode = Some(current_mode);

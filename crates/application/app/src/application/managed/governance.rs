@@ -223,6 +223,12 @@ impl ManagedSession {
         self.entry.lock().open_report.workspace_mcp.trusted
     }
 
+    /// Whether workspace `<workspace_root>/.tars/workspace.toml` is trusted (also `true`
+    /// when no workspace or no `.tars/workspace.toml` is present).
+    pub fn workspace_config_trusted(&self) -> bool {
+        self.entry.lock().open_report.workspace_config.trusted
+    }
+
     /// Pending workspace `.tars/mcp.json` trust prompt captured when this session opened, if any.
     pub fn pending_workspace_mcp_trust(
         &self,
@@ -438,9 +444,83 @@ impl ManagedSession {
             .write()
             .expect("agent registry lock") = next_registry;
         state.open_report.workspace_agents.untrusted_agents.clear();
+        state
+            .open_report
+            .workspace_agents
+            .untrusted_agent_details
+            .clear();
         state.open_report.workspace_agents.trusted = true;
         state.workspace_agents_snapshot = None;
+        if state.open_report.workspace_config.trusted
+            && state.open_report.workspace_config.file_path.is_some()
+            && state.open_report.workspace_config.error_reason.is_none()
+        {
+            state.open_report.workspace_config.active = true;
+        }
         Ok(activated)
+    }
+
+    /// Trust the workspace `<workspace_root>/.tars/workspace.toml` snapshot captured
+    /// when this session opened and persist it in SQLite `workspace_trust`
+    /// (`workspace_config`).
+    ///
+    /// Never re-reads `.tars/workspace.toml` from disk, avoiding TOCTOU races.
+    /// Returns `Ok(true)` when a pending snapshot was newly trusted, `Ok(false)` when
+    /// already trusted or absent, or `Err(ApplicationError::StoreUnavailable)` when no
+    /// Store is attached.
+    pub async fn trust_workspace_config(&self) -> Result<bool, ApplicationError> {
+        let (store, io, snapshot) = {
+            let state = self.entry.lock();
+            if state.lifecycle == Lifecycle::Closed {
+                return Err(ApplicationError::Closed);
+            }
+            if state.lifecycle == Lifecycle::Closing {
+                return Err(ApplicationError::Closing);
+            }
+            let store = self
+                .entry
+                .store
+                .clone()
+                .ok_or(ApplicationError::StoreUnavailable)?;
+            if state.open_report.workspace_config.trusted {
+                return Ok(false);
+            }
+            if state.open_report.workspace_config.error_reason.is_some() {
+                return Ok(false);
+            }
+            let snapshot = state.workspace_config_snapshot.clone();
+            (store, self.entry.io.clone(), snapshot)
+        };
+        let Some(snapshot) = snapshot else {
+            return Ok(false);
+        };
+        let workspace_root = snapshot.workspace_root.clone();
+        let raw_text = snapshot.raw_text.clone();
+        saving::io_semaphore(&io, move || {
+            store.write_workspace_config_trust(&workspace_root, &raw_text)
+        })
+        .await?;
+        let mut state = self.entry.lock();
+        if state.lifecycle == Lifecycle::Closed {
+            return Err(ApplicationError::Closed);
+        }
+        if state.lifecycle == Lifecycle::Closing {
+            return Err(ApplicationError::Closing);
+        }
+        if state.open_report.workspace_config.trusted {
+            return Ok(false);
+        }
+        state.open_report.workspace_config.trusted = true;
+        state.open_report.workspace_config.schema_v9_unavailable = false;
+        state.open_report.workspace_config.previous_trusted_text = None;
+        state.open_report.workspace_config.diff = None;
+        state.open_report.workspace_config.active = !state
+            .open_report
+            .workspace_config
+            .requires_workspace_agents_trust
+            || state.open_report.workspace_agents.trusted;
+        state.workspace_config_snapshot = None;
+        Ok(true)
     }
 
     /// Accept (`accept = true`) or decline (`accept = false`) the workspace

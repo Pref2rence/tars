@@ -10,5 +10,6 @@ pub(crate) mod assembly;
 pub mod doctor;
 pub mod export;
 pub mod material;
+pub mod workspace_profile;
 
 pub use application::{MAX_SESSION_TITLE_CHARS, agent, validate_session_title};

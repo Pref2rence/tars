@@ -51,9 +51,9 @@ pub use types::{
     MaterialVersion, OpenReport, PreparedCreate, RewindMode, RewindOutcome, RewindPoint,
     SaveStatus, SavedAgentInspection, SavedAgentSummary, SavedOperationSummary,
     SavedSessionInspection, SavedSessionSummary, SessionCandidate, SessionListing,
-    SessionSelectorError, SessionStatus, SessionTarget, UserShellResult, WorkspaceDiffFile,
-    WorkspaceDiffReport, WorkspaceDiffSource, WorkspaceDiffStatus, WorkspaceRulesReport,
-    resolve_session_selector_from_listings,
+    SessionSelectorError, SessionStatus, SessionTarget, UserShellResult, WorkspaceConfigReport,
+    WorkspaceDiffFile, WorkspaceDiffReport, WorkspaceDiffSource, WorkspaceDiffStatus,
+    WorkspaceRulesReport, resolve_session_selector_from_listings,
 };
 
 #[cfg(test)]

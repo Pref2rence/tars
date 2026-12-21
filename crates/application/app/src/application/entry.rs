@@ -116,6 +116,7 @@ pub(crate) struct State {
     pub trusted_workspace_agents: Vec<AgentPreset>,
     pub pending_workspace_mcp_prompt: Option<tars_extensions::mcp::WorkspaceMcpTrustPrompt>,
     pub workspace_mcp_snapshot: Option<tars_extensions::mcp::WorkspaceMcpSnapshot>,
+    pub workspace_config_snapshot: Option<tars_config::workspace_config::LoadedWorkspaceConfig>,
     /// Title and last-activity time of the last stored record.
     pub saved: tars_store_sqlite::RecordMetadata,
     /// Explicit live title override set by `ManagedSession::rename` (`None` = preserve auto-derive).
@@ -206,6 +207,7 @@ impl Entry {
                 trusted_workspace_agents: Vec::new(),
                 pending_workspace_mcp_prompt: None,
                 workspace_mcp_snapshot: None,
+                workspace_config_snapshot: None,
                 saved,
                 desired_title: None,
                 saved_effective_mode: None,

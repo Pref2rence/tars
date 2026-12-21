@@ -194,6 +194,17 @@ pub(super) fn check_permissions_mcp_prelude(
             hint,
         );
     }
+
+    if let Some(root) = ws_root {
+        super::workspace_tars::check_workspace_dot_tars(
+            input,
+            root,
+            include_ws_skills,
+            include_ws_agents,
+            &agent_dirs,
+            items,
+        );
+    }
 }
 
 fn check_agents_md_file(label: &str, path: &Path, suggest_init: bool, items: &mut Vec<DoctorItem>) {
