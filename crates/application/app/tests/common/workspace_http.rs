@@ -155,6 +155,8 @@ fn body(provider: &str, reply: Reply, fid: usize, index: usize) -> String {
     }
 }
 
+pub type RawHeaders = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
 #[allow(dead_code)]
 pub struct Fixture {
     pub endpoint: String,
@@ -162,7 +164,7 @@ pub struct Fixture {
     /// The same request bodies as sent, byte for byte.
     pub raw_requests: Arc<Mutex<Vec<Vec<u8>>>>,
     /// Lowercased HTTP request headers captured for each request.
-    pub raw_headers: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    pub raw_headers: RawHeaders,
     /// Connections from the client under test.
     pub accepted: Arc<AtomicUsize>,
     /// Every accepted connection, counted before the fixture waits for its
