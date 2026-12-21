@@ -48,6 +48,7 @@ pub(crate) enum SessionCommand {
         trust_workspace_rules: bool,
         trust_workspace_agents: bool,
         trust_workspace_mcp: bool,
+        trust_workspace_config: bool,
         load: Option<PathBuf>,
         recovery_dir: PathBuf,
         json: bool,
@@ -65,6 +66,7 @@ pub(crate) enum SessionCommand {
         trust_workspace_rules: bool,
         trust_workspace_agents: bool,
         trust_workspace_mcp: bool,
+        trust_workspace_config: bool,
         input: Option<String>,
         stdin: bool,
         images: Vec<PathBuf>,
@@ -147,6 +149,7 @@ pub(super) fn is_known_session_option(flag: &str) -> bool {
             | "--trust-workspace-rules"
             | "--trust-workspace-agents"
             | "--trust-workspace-mcp"
+            | "--trust-workspace-config"
             | "--no-skills"
             | "--no-agents"
             | "--code-execution"
@@ -275,6 +278,7 @@ impl SessionCommand {
         let mut trust_workspace_rules = false;
         let mut trust_workspace_agents = false;
         let mut trust_workspace_mcp = false;
+        let mut trust_workspace_config = false;
         let mut apply = false;
         let mut dry_run = false;
         let mut clear = false;
@@ -331,6 +335,14 @@ impl SessionCommand {
                         ));
                     }
                     trust_workspace_mcp = true;
+                }
+                "--trust-workspace-config" if matches!(command, "create" | "run") => {
+                    if trust_workspace_config {
+                        return Err(CliError::argument(
+                            "duplicate option: --trust-workspace-config",
+                        ));
+                    }
+                    trust_workspace_config = true;
                 }
                 "--no-skills" if command == "create" => {
                     if no_skills {
@@ -611,6 +623,7 @@ impl SessionCommand {
             trust_workspace_rules,
             trust_workspace_agents,
             trust_workspace_mcp,
+            trust_workspace_config,
             apply,
             dry_run,
             clear,

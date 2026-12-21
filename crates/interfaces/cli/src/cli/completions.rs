@@ -88,7 +88,7 @@ _tars_completions() {
     fi
 
     local top_commands="run acp session auth mcp trust tools doctor completions update"
-    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --web-search --no-web-search --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --extra-tools --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp -h --help -V --version"
+    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --web-search --no-web-search --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --extra-tools --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --trust-workspace-config -h --help -V --version"
     local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
     local mcp_commands="list add remove test"
@@ -158,7 +158,7 @@ _tars_completions() {
                 COMPREPLY=( $(compgen -W "$session_commands" -- "$cur") )
                 return 0
             fi
-            local session_flags="--store --config --no-config --json --agent --last --output --record --recovery-dir --input --stdin --image --stream --stream-json --output-format --permission-mode --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --title --clear --dry-run --apply --expected-revision --list --checkpoint --turn --mode --force --provider --model --profile --credential --api-key-env --workspace --tools --code-execution --no-code-execution --web-search --no-web-search --extra-tools -h --help"
+            local session_flags="--store --config --no-config --json --agent --last --output --record --recovery-dir --input --stdin --image --stream --stream-json --output-format --permission-mode --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --trust-workspace-config --title --clear --dry-run --apply --expected-revision --list --checkpoint --turn --mode --force --provider --model --profile --credential --api-key-env --workspace --tools --code-execution --no-code-execution --web-search --no-web-search --extra-tools -h --help"
             COMPREPLY=( $(compgen -W "$session_flags" -- "$cur") )
             return 0
             ;;
@@ -358,6 +358,7 @@ _tars() {
         '--trust-workspace-rules[Trust workspace permissions.toml]'
         '--trust-workspace-agents[Trust workspace agents]'
         '--trust-workspace-mcp[Trust workspace .tars/mcp.json]'
+        '--trust-workspace-config[Trust workspace .tars/workspace.toml]'
         '-h[Show help]'
         '--help[Show help]'
         '-V[Show version]'
@@ -419,6 +420,7 @@ _tars() {
                 '--trust-workspace-rules[Trust workspace permissions.toml]' \
                 '--trust-workspace-agents[Trust workspace agents]' \
                 '--trust-workspace-mcp[Trust workspace .tars/mcp.json]' \
+                '--trust-workspace-config[Trust workspace .tars/workspace.toml]' \
                 '--title[Session title]:title:' \
                 '--clear[Clear session title]' \
                 '--dry-run[Preview repair]' \
@@ -648,6 +650,7 @@ complete -c tars -l no-agents -d "Disable subagent discovery and collaboration t
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-rules -d "Trust workspace permissions.toml"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-agents -d "Trust workspace agents"
 complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-mcp -d "Trust workspace .tars/mcp.json"
+complete -c tars -n "not __fish_seen_subcommand_from $top_cmds; or __fish_seen_subcommand_from session" -l trust-workspace-config -d "Trust workspace .tars/workspace.toml"
 complete -c tars -s h -l help -d "Show help"
 complete -c tars -s V -l version -d "Show version"
 

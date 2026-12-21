@@ -63,6 +63,7 @@ pub(super) async fn create(
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
     trust_workspace_mcp: bool,
+    trust_workspace_config: bool,
     load: Option<PathBuf>,
     recovery_dir: PathBuf,
     json_output: bool,
@@ -92,6 +93,7 @@ pub(super) async fn create(
         tars_app::application::HostOptions {
             connect_mcp_servers: false,
             trust_workspace_mcp,
+            trust_workspace_config,
             coordinator,
             web_search,
             ..Default::default()
@@ -182,6 +184,16 @@ pub(super) async fn create(
     } else {
         managed_execution::report_workspace_mcp_notice(&session);
     }
+    if trust_workspace_config {
+        if !session.workspace_config_trusted()
+            && let Err(error) = session.trust_workspace_config().await
+        {
+            let _ = host.close(&session.target(), ClosePolicy::Save).await;
+            return early_failure(json_output, &error.to_string());
+        }
+    } else {
+        managed_execution::report_workspace_config_notice(&session);
+    }
     managed_execution::report_command_details(&session);
     if let Err(error) = host.close(&session.target(), ClosePolicy::Save).await {
         return early_failure(json_output, &error.to_string());
@@ -222,6 +234,7 @@ pub(super) async fn run_saved(
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
     trust_workspace_mcp: bool,
+    trust_workspace_config: bool,
     input: Option<String>,
     stdin: bool,
     images: Vec<PathBuf>,
@@ -256,6 +269,7 @@ pub(super) async fn run_saved(
         trust_workspace_rules,
         trust_workspace_agents,
         trust_workspace_mcp,
+        trust_workspace_config,
         input,
         used_stdin_input,
         prepared_images,
@@ -280,6 +294,7 @@ pub(crate) async fn run_saved_with_format(
     trust_workspace_rules: bool,
     trust_workspace_agents: bool,
     trust_workspace_mcp: bool,
+    trust_workspace_config: bool,
     input: Option<String>,
     used_stdin_input: bool,
     prepared_images: Vec<tars_context::media::PreparedImage>,
@@ -293,6 +308,7 @@ pub(crate) async fn run_saved_with_format(
         Some(store),
         tars_app::application::HostOptions {
             trust_workspace_mcp,
+            trust_workspace_config,
             ask_user_enabled: connect_approvals,
             coordinator,
             web_search,
@@ -357,6 +373,21 @@ pub(crate) async fn run_saved_with_format(
         }
     } else {
         managed_execution::report_workspace_mcp_notice(&session);
+    }
+    if trust_workspace_config {
+        if !session.workspace_config_trusted()
+            && let Err(error) = session.trust_workspace_config().await
+        {
+            let _ = host
+                .close(&session.target(), ClosePolicy::DiscardLocal)
+                .await;
+            return (
+                early_failure_with_format(output_format, &error.to_string()),
+                false,
+            );
+        }
+    } else {
+        managed_execution::report_workspace_config_notice(&session);
     }
     managed_execution::report_mcp_status(&session);
     managed_execution::report_command_brief(&session);

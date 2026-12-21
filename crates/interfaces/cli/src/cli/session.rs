@@ -75,6 +75,7 @@ Options:
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
   --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
+  --trust-workspace-config  Trust workspace selector in <workspace>/.tars/workspace.toml
   --recovery-dir      Material recovery directory on initial save failure
   --store             Local store directory (or configured store)
   --config            Shared TOML configuration file
@@ -95,6 +96,7 @@ Options:
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust presets in <workspace>/.tars/agents/
   --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
+  --trust-workspace-config  Trust workspace selector in <workspace>/.tars/workspace.toml
   --recovery-dir      Material recovery directory on save failure
   --store             Local store directory (or configured store)
   --config            Shared TOML configuration file
@@ -340,6 +342,7 @@ Create options:
   --trust-workspace-agents
                       Trust and activate workspace agent presets in <workspace>/.tars/agents/
   --trust-workspace-mcp
+  --trust-workspace-config
                       Trust and activate workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on initial save failure
                       (default: configured recovery_dir, else current directory)
@@ -360,6 +363,7 @@ Run options:
   --trust-workspace-agents
                       Trust and activate workspace agent presets in <workspace>/.tars/agents/
   --trust-workspace-mcp
+  --trust-workspace-config
                       Trust and activate workspace MCP servers in <workspace>/.tars/mcp.json
   --recovery-dir      Material recovery directory on save failure
                       (default: configured recovery_dir, else current directory)

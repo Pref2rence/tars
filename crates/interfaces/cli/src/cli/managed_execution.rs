@@ -135,6 +135,47 @@ pub(super) fn report_workspace_mcp_notice(session: &ManagedSession) {
     }
 }
 
+/// Warn on `stderr` when untrusted, modified, or invalid workspace `.tars/workspace.toml`
+/// was ignored on open.
+pub(super) fn report_workspace_config_notice(session: &ManagedSession) {
+    let report = session.open_report();
+    if let Some(reason) = &report.workspace_config.error_reason {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace .tars/workspace.toml is invalid and was ignored: {}",
+            escape_untrusted_text(reason)
+        );
+        return;
+    }
+    if report.workspace_config.trusted {
+        if report.workspace_config.requires_workspace_agents_trust
+            && !report.workspace_agents.trusted
+        {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "TARS: workspace .tars/workspace.toml default_profile targets .tars/agents/ which is untrusted (use --trust-workspace-agents to activate)"
+            );
+        }
+        return;
+    }
+    if report.workspace_config.schema_v9_unavailable {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace .tars/workspace.toml trust unavailable (SQLite schema v9; use --trust-workspace-config on a persistent session to upgrade and trust)"
+        );
+    } else if report.workspace_config.can_trust {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace .tars/workspace.toml is untrusted (use --trust-workspace-config to trust)"
+        );
+    } else {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TARS: workspace .tars/workspace.toml is untrusted (transient tars run cannot trust workspace config; use a persistent session with --trust-workspace-config)"
+        );
+    }
+}
+
 /// A host for commands that save or repair a session and run no work: it
 /// opens sessions without starting their MCP servers.
 pub(super) fn definition_host(store: PathBuf) -> SessionHost {

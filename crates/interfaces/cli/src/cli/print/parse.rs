@@ -125,6 +125,7 @@ pub(in crate::cli) struct ResumePrintOptions {
     pub trust_workspace_rules: bool,
     pub trust_workspace_agents: bool,
     pub trust_workspace_mcp: bool,
+    pub trust_workspace_config: bool,
     pub positional: Option<String>,
     pub input: Option<String>,
     pub stdin: bool,
@@ -161,6 +162,7 @@ impl PrintCommand {
         let mut trust_workspace_rules = false;
         let mut trust_workspace_agents = false;
         let mut trust_workspace_mcp = false;
+        let mut trust_workspace_config = false;
         let mut format_builder = OutputFormatBuilder::default();
 
         let mut transient_only_flags: Vec<&'static str> = Vec::new();
@@ -263,6 +265,15 @@ impl PrintCommand {
                     }
                     trust_workspace_mcp = true;
                     resume_only_flags.push("--trust-workspace-mcp");
+                }
+                "--trust-workspace-config" => {
+                    if trust_workspace_config {
+                        return Err(CliError::argument(
+                            "duplicate option: --trust-workspace-config",
+                        ));
+                    }
+                    trust_workspace_config = true;
+                    resume_only_flags.push("--trust-workspace-config");
                 }
                 "--no-skills" => {
                     if no_skills {
@@ -467,6 +478,7 @@ impl PrintCommand {
                 trust_workspace_rules,
                 trust_workspace_agents,
                 trust_workspace_mcp,
+                trust_workspace_config,
                 positional: positional_prompt,
                 input,
                 stdin,

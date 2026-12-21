@@ -312,12 +312,19 @@ impl ResolvedCliConfig {
         web_search: Option<bool>,
         persistent: bool,
     ) -> Result<SessionDefinition, CliError> {
+        let store_dir = if persistent {
+            self.store_dir(values, true).ok()
+        } else {
+            None
+        };
         let mut def = definition(
             &self.config,
             values,
             prelude_cli,
             code_execution_enabled,
             web_search,
+            store_dir.as_deref(),
+            self.no_config,
         )?;
         if !persistent && !values.contains_key("--capacity") {
             def.retained_work_capacity = self.coordinator.default_retained_work_capacity(false);
@@ -351,6 +358,8 @@ fn definition(
     prelude_cli: PreludeCliOptions,
     code_execution_enabled: Option<bool>,
     web_search: Option<bool>,
+    store_dir: Option<&std::path::Path>,
+    no_config: bool,
 ) -> Result<SessionDefinition, CliError> {
     let provider = string(values, "--provider")?
         .map(|value| match value.as_str() {
@@ -455,7 +464,7 @@ fn definition(
             "--credential must be 1..=64 ASCII alphanumeric, '_' or '-' characters starting with alphanumeric",
         ));
     }
-    let overrides = DefinitionOverrides {
+    let mut overrides = DefinitionOverrides {
         provider,
         workspace_root: values.get("--workspace").map(|path| (*path).into()),
         tools: string(values, "--tools")?
@@ -549,9 +558,32 @@ fn definition(
         code_execution_enabled,
         code_execution: None,
     };
-    config
-        .definition(string(values, "--profile")?.as_deref(), overrides)
-        .map_err(|error| definition_error(error, values, has_skill_dirs))
+    let cli_profile = string(values, "--profile")?;
+    let ws_root_path = overrides.workspace_root.as_deref();
+    let ws_agent_dirs = config.prelude_agent_dirs().map_or(&[][..], |dirs| dirs);
+    let include_ws_agents = config.prelude_include_workspace_agents().unwrap_or(true);
+    let explicit_cli_system = overrides.prelude.static_custom.is_some();
+    let ws_resolution = tars_app::workspace_profile::resolve_workspace_profile(
+        &tars_app::workspace_profile::WorkspaceProfileInput {
+            workspace_root: ws_root_path,
+            store_dir,
+            config_dir: config.config_dir(),
+            agent_dirs: ws_agent_dirs,
+            config_disabled: no_config,
+            explicit_cli_profile: cli_profile.is_some(),
+            explicit_cli_system,
+            include_workspace_agents: include_ws_agents,
+        },
+    );
+    tars_app::workspace_profile::apply_resolution_to_overrides(&ws_resolution, &mut overrides);
+    let effective_profile = cli_profile
+        .as_deref()
+        .or(ws_resolution.model_profile_override.as_deref());
+    let mut def = config
+        .definition(effective_profile, overrides)
+        .map_err(|error| definition_error(error, values, has_skill_dirs))?;
+    tars_app::workspace_profile::apply_system_prompt_mode(&ws_resolution, &mut def);
+    Ok(def)
 }
 
 /// Config-file failures are configuration errors; an invalid value from this

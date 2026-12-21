@@ -158,6 +158,11 @@ impl RunOptions {
                         "--trust-workspace-mcp cannot be used with transient tars run; use a persistent session or tars -p --resume",
                     ));
                 }
+                "--trust-workspace-config" => {
+                    return Err(CliError::argument(
+                        "--trust-workspace-config cannot be used with transient tars run; use a persistent session or tars -p --resume",
+                    ));
+                }
                 "--skill-dir" => {
                     let value = args
                         .next()
@@ -312,6 +317,10 @@ mod tests {
         assert!(parse_err(&["--input", "a", "--trust-workspace-rules"]).contains("unknown option"));
         assert!(
             parse_err(&["--input", "a", "--trust-workspace-mcp"]).contains("--trust-workspace-mcp")
+        );
+        assert!(
+            parse_err(&["--input", "a", "--trust-workspace-config"])
+                .contains("--trust-workspace-config")
         );
         assert!(
             parse_err(&[

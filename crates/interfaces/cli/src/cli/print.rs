@@ -34,6 +34,7 @@ Resume options:
   --trust-workspace-rules   Trust allow rules in <workspace>/.tars/permissions.toml
   --trust-workspace-agents  Trust workspace agent presets in <workspace>/.tars/agents/
   --trust-workspace-mcp     Trust workspace MCP servers in <workspace>/.tars/mcp.json
+  --trust-workspace-config  Trust workspace selector in <workspace>/.tars/workspace.toml
   --recovery-dir DIR  Material recovery directory if saving fails
 
 Output format options:
@@ -293,6 +294,7 @@ fn run_resume(opts: ResumePrintOptions) -> ExitCode {
             opts.trust_workspace_rules,
             opts.trust_workspace_agents,
             opts.trust_workspace_mcp,
+            opts.trust_workspace_config,
             prepared_input.input,
             prepared_input.used_stdin_input,
             prepared_images,
