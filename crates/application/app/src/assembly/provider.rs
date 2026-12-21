@@ -65,6 +65,7 @@ pub(crate) fn assemble(
         background_tasks,
         ask_user_enabled,
         web_search_config,
+        session_id_header,
         model_profiles,
         live_web_search,
         #[cfg(test)]
@@ -163,6 +164,10 @@ pub(crate) fn assemble(
         history_store
             .as_ref()
             .map(|store| store.clone() as Arc<dyn tars_context::ports::ArtifactArchiveReader>);
+    let session_header = session_id_header
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .map(|name| (name, effective_agent_id.clone()));
     let mut gateways = build_protocol_gateways(
         &effective_definition,
         credentials_path.as_deref(),
@@ -171,6 +176,9 @@ pub(crate) fn assemble(
         &usage_hub,
         &usage,
         &preview_reset_hook,
+        session_header
+            .as_ref()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
         #[cfg(test)]
         gateway_override.as_ref(),
         #[cfg(test)]
@@ -209,6 +217,7 @@ pub(crate) fn assemble(
         media_vault,
         artifact_reader,
         preview_reset_hook,
+        session_header,
         compaction.is_some(),
         normalized_override,
         effective_definition,

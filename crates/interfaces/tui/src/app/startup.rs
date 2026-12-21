@@ -566,6 +566,9 @@ impl App {
                     .with_credentials_path(self.credentials_path.clone())
                     .with_model_profiles(self.options.config.model_profiles())
                     .with_web_search_config(self.options.config.web_search().cloned())
+                    .with_session_id_header(
+                        self.options.config.session_id_header().map(str::to_owned),
+                    )
                     .with_coordinator_config(self.options.config.coordinator())
                     .with_ask_user_enabled(true);
             if let Some(tools) = tools {

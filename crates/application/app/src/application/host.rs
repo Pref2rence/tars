@@ -106,6 +106,10 @@ impl HostInner {
             .web_search
             .clone()
     }
+
+    pub(super) fn session_id_header(&self) -> Option<String> {
+        self.options.session_id_header.clone()
+    }
 }
 
 impl SessionHost {
@@ -241,6 +245,24 @@ impl SessionHost {
     /// Read the active host-level `[web_search]` backend configuration.
     pub fn web_search_config(&self) -> Option<tars_kernel::definition::WebSearchConfig> {
         self.inner.web_search()
+    }
+    /// Attach an optional HTTP header name used to send the active session/agent id on model requests.
+    ///
+    /// Empty or whitespace-only values are normalized to `None` (header omitted).
+    #[must_use]
+    pub fn with_session_id_header(mut self, header: Option<String>) -> Self {
+        let normalized = header
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        Arc::get_mut(&mut self.inner)
+            .expect("session_id_header is configured before the host is cloned")
+            .options
+            .session_id_header = normalized;
+        self
+    }
+    /// Read the configured session id HTTP header name, if any.
+    pub fn session_id_header(&self) -> Option<&str> {
+        self.inner.options.session_id_header.as_deref()
     }
     /// Validate and update the host-level `[web_search]` backend configuration
     /// in place so open sessions pick up changes immediately on their next turn.

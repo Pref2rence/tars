@@ -210,6 +210,7 @@ impl Server {
                 ask_user_enabled,
                 coordinator: config.coordinator,
                 web_search: config.web_search.clone(),
+                session_id_header: config.session_id_header.clone(),
                 model_profiles: config.model_profiles.clone(),
                 credentials_path: config.credentials_path.clone(),
                 user_rules_path: config.user_rules_path.clone(),

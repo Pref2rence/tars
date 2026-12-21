@@ -8,6 +8,7 @@ CLI and TUI share the same TOML loader. See [config.example.toml](../config.exam
 - **New-session defaults vs. reopen**: TOML (`default_profile` + `[profiles.<name>]`) supplies defaults for new sessions; CLI flags override them field by field; saved sessions freeze `SessionDefinition` on creation and never pick up later `config.toml` edits on reopen.
 - **No shell expansion**: Paths in TOML never expand `~` or `$VAR`. Relative `store`, `recovery_dir`, and `workspace_root` in TOML resolve from the directory containing `config.toml`; CLI relative paths resolve from the current working directory. Under `--no-config`, global `config.toml`, `credentials.toml`, `mcp.json`, and user rules/agents/commands are skipped.
 - **Safe limits**: Profiles may set per-model limits (`[profiles.<name>.model_limits."<model>"]`) and lower `tool_limits` / `write_limits` / `command` deadlines, never raise built-in hard ceilings. `anthropic` requires explicit `max_output_tokens`; `context_window` is never guessed from model names.
+- **Session ID header**: Top-level `session_id_header` (for example `session_id_header = "x-session-id"`) sends the active session/agent ID in that HTTP header on model and compaction summary requests across all protocols. Leaving it unset or empty disables sending it.
 
 ## Isolated credentials store
 

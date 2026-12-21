@@ -242,6 +242,7 @@ pub(super) struct ResolvedCliConfig {
     pub config: Config,
     pub model_profiles: BTreeMap<String, ModelProfile>,
     pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    pub session_id_header: Option<String>,
     pub coordinator: CoordinatorSettings,
     pub user_rules_path: Option<PathBuf>,
     pub credentials_path: Option<PathBuf>,
@@ -253,6 +254,7 @@ impl ResolvedCliConfig {
         let config = load(values, no_config)?;
         let model_profiles = config.model_profiles();
         let web_search = config.web_search().cloned();
+        let session_id_header = config.session_id_header().map(str::to_owned);
         let coordinator = config.coordinator();
         let user_rules_path = config.config_dir().map(|dir| dir.join("permissions.toml"));
         let credentials_path = credentials_path_for(&config, no_config);
@@ -260,6 +262,7 @@ impl ResolvedCliConfig {
             config,
             model_profiles,
             web_search,
+            session_id_header,
             coordinator,
             user_rules_path,
             credentials_path,

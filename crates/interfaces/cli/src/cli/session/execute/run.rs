@@ -57,6 +57,7 @@ pub(super) async fn create(
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    session_id_header: Option<String>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -96,6 +97,7 @@ pub(super) async fn create(
             trust_workspace_config,
             coordinator,
             web_search,
+            session_id_header,
             ..Default::default()
         },
     )
@@ -228,6 +230,7 @@ pub(super) async fn run_saved(
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    session_id_header: Option<String>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -263,6 +266,7 @@ pub(super) async fn run_saved(
         external_tools,
         model_profiles,
         web_search,
+        session_id_header,
         coordinator,
         user_rules_path,
         credentials_path,
@@ -288,6 +292,7 @@ pub(crate) async fn run_saved_with_format(
     external_tools: tars_tools::external_tools::ExternalTools,
     model_profiles: std::collections::BTreeMap<String, tars_catalog::agents::ModelProfile>,
     web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    session_id_header: Option<String>,
     coordinator: tars_kernel::definition::CoordinatorSettings,
     user_rules_path: Option<PathBuf>,
     credentials_path: Option<PathBuf>,
@@ -312,6 +317,7 @@ pub(crate) async fn run_saved_with_format(
             ask_user_enabled: connect_approvals,
             coordinator,
             web_search,
+            session_id_header,
             ..Default::default()
         },
     )

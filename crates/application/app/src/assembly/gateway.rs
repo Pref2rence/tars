@@ -124,6 +124,7 @@ pub(crate) fn build_protocol_gateways(
     usage_hub: &Arc<tars_execution::usage::UsageHub>,
     usage_tracker: &Arc<UsageTracker>,
     preview_reset_hook: &super::StreamRetryHook,
+    session_header: Option<(&str, &str)>,
     #[cfg(test)] gateway_override: Option<&Arc<dyn ModelGateway>>,
     #[cfg(test)] test_gateway_resolver: Option<&Arc<TestGatewayResolver>>,
 ) -> Result<ProtocolGateways, AssemblyError> {
@@ -141,8 +142,8 @@ pub(crate) fn build_protocol_gateways(
                 )) as Arc<dyn MediaResolver>
             });
             (
-                definition_gateway(definition, credentials_path, resolver)?,
-                definition_gateway(definition, credentials_path, None)?,
+                definition_gateway(definition, credentials_path, resolver, session_header)?,
+                definition_gateway(definition, credentials_path, None, session_header)?,
             )
         };
     #[cfg(not(test))]
@@ -154,8 +155,8 @@ pub(crate) fn build_protocol_gateways(
             )) as Arc<dyn MediaResolver>
         });
         (
-            definition_gateway(definition, credentials_path, resolver)?,
-            definition_gateway(definition, credentials_path, None)?,
+            definition_gateway(definition, credentials_path, resolver, session_header)?,
+            definition_gateway(definition, credentials_path, None, session_header)?,
         )
     };
     let conversation_retry = wrap_retry_and_count(
@@ -263,6 +264,7 @@ fn definition_gateway(
     definition: &SessionDefinition,
     credentials_path: Option<&std::path::Path>,
     media_resolver: Option<Arc<dyn MediaResolver>>,
+    session_header: Option<(&str, &str)>,
 ) -> Result<Arc<dyn ModelGateway>, AssemblyError> {
     let api_key = read_credential(&definition.credential, credentials_path)?;
     Ok(protocol_gateway(
@@ -270,6 +272,7 @@ fn definition_gateway(
         api_key,
         definition.endpoint.clone(),
         media_resolver,
+        session_header,
     ))
 }
 
@@ -278,12 +281,17 @@ pub(crate) fn protocol_gateway(
     api_key: String,
     endpoint: Option<String>,
     media_resolver: Option<Arc<dyn MediaResolver>>,
+    session_header: Option<(&str, &str)>,
 ) -> Arc<dyn ModelGateway> {
     macro_rules! protocol_gateway {
         ($kind:ty, $options:expr) => {{
             let gateway = <$kind>::new(api_key).with_render_options($options);
             let gateway = match endpoint {
                 Some(endpoint) => gateway.with_endpoint(endpoint),
+                None => gateway,
+            };
+            let gateway = match session_header {
+                Some((name, value)) => gateway.with_header(name, value),
                 None => gateway,
             };
             let gateway = match media_resolver {

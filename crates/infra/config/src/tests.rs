@@ -2640,3 +2640,44 @@ web_search = true
         Err(ConfigError::ConflictingCredential)
     ));
 }
+
+#[test]
+fn session_id_header_parses_normalizes_and_validates() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+
+    // Unset -> None
+    std::fs::write(&cfg_path, "version = 1\n").unwrap();
+    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(cfg.session_id_header(), None);
+
+    // Empty / whitespace -> None
+    std::fs::write(&cfg_path, "version = 1\nsession_id_header = \"   \"\n").unwrap();
+    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(cfg.session_id_header(), None);
+
+    // Valid header name (trimmed)
+    std::fs::write(
+        &cfg_path,
+        "version = 1\nsession_id_header = \" x-session-id \"\n",
+    )
+    .unwrap();
+    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    assert_eq!(cfg.session_id_header(), Some("x-session-id"));
+
+    // Invalid header names fail closed
+    for bad in ["bad header", "bad:header", "bad\nheader", "中文"] {
+        std::fs::write(
+            &cfg_path,
+            format!("version = 1\nsession_id_header = {bad:?}\n"),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                Config::load(ConfigSource::File(cfg_path.clone())),
+                Err(crate::ConfigError::InvalidSessionIdHeader)
+            ),
+            "expected InvalidSessionIdHeader for {bad:?}"
+        );
+    }
+}

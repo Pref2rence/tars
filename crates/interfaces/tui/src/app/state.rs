@@ -288,6 +288,7 @@ impl App {
             .with_credentials_path(credentials_path.clone())
             .with_model_profiles(options.config.model_profiles())
             .with_web_search_config(options.config.web_search().cloned())
+            .with_session_id_header(options.config.session_id_header().map(str::to_owned))
             .with_coordinator_config(options.config.coordinator())
             .with_ask_user_enabled(true);
         let startup_backend: Arc<dyn super::startup::StartupBackend> =

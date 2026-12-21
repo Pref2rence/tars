@@ -161,6 +161,8 @@ pub struct Fixture {
     pub requests: Arc<Mutex<Vec<Value>>>,
     /// The same request bodies as sent, byte for byte.
     pub raw_requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// Lowercased HTTP request headers captured for each request.
+    pub raw_headers: Arc<Mutex<Vec<Vec<(String, String)>>>>,
     /// Connections from the client under test.
     pub accepted: Arc<AtomicUsize>,
     /// Every accepted connection, counted before the fixture waits for its
@@ -186,6 +188,8 @@ impl Fixture {
         let captured = requests.clone();
         let raw_requests = Arc::new(Mutex::new(Vec::new()));
         let raw_captured = raw_requests.clone();
+        let raw_headers = Arc::new(Mutex::new(Vec::new()));
+        let headers_captured = raw_headers.clone();
         let accepted = Arc::new(AtomicUsize::new(0));
         let accepted_count = accepted.clone();
         let connected = Arc::new(AtomicUsize::new(0));
@@ -235,6 +239,15 @@ impl Fixture {
                     if let Some(end) = bytes.windows(4).position(|slice| slice == b"\r\n\r\n") {
                         let headers = std::str::from_utf8(&bytes[..end]).unwrap();
                         assert!(headers.starts_with(&format!("POST {path} HTTP/1.1")));
+                        let parsed_headers: Vec<(String, String)> = headers
+                            .lines()
+                            .skip(1)
+                            .filter_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                Some((name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+                            })
+                            .collect();
+                        headers_captured.lock().unwrap().push(parsed_headers);
                         let length = headers
                             .lines()
                             .find_map(|line| {
@@ -305,6 +318,7 @@ impl Fixture {
             endpoint,
             requests,
             raw_requests,
+            raw_headers,
             accepted,
             connected,
             release,

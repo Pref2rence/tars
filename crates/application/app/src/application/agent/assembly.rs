@@ -122,6 +122,7 @@ pub(in crate::application) fn assemble_agent(
         .with_background_tasks(background_tasks)
         .with_ask_user_enabled(ask_user_enabled)
         .with_web_search_config(host.web_search())
+        .with_session_id_header(host.session_id_header())
         .with_model_profiles(host.model_profiles())
         .with_live_web_search(host.live_web_search.clone())
         .with_model_override(model_override)

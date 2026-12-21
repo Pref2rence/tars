@@ -180,6 +180,64 @@ async fn turn_and_brief_bodies(name: &str, provider: Provider, prompt_cache: boo
     bodies
 }
 
+#[tokio::test]
+async fn test_session_id_header_across_all_three_protocols() {
+    for (name, provider) in [
+        ("openai-chat", Provider::OpenAiChat),
+        ("openai-responses", Provider::OpenAiResponses),
+        ("anthropic", Provider::Anthropic),
+    ] {
+        // Configured header is sent on both turn and compaction brief requests.
+        let fixture = Fixture::new(
+            name,
+            vec![Reply::Answer, Reply::Summary("Goal: check header.")],
+            None,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let host = SessionHost::new(Some(dir.path().to_path_buf()))
+            .with_session_id_header(Some("x-session-id".into()));
+        let definition = test_definition(provider, Some(fixture.endpoint.clone()), true);
+        let session = host
+            .create(PreparedCreate::persistent(definition, Context::new()))
+            .await
+            .unwrap();
+        let expected_id = session.target().conversation_id().as_str().to_owned();
+        run_session_turn(&session, &"Hello session header. ".repeat(20)).await;
+        assert!(session.compact().await.is_ok(), "{name}: compact failed");
+        let headers = fixture.raw_headers.lock().unwrap().clone();
+        assert_eq!(headers.len(), 2, "{name}: one turn and one brief request");
+        for (idx, req_headers) in headers.iter().enumerate() {
+            let value = req_headers
+                .iter()
+                .find(|(k, _)| k == "x-session-id")
+                .map(|(_, v)| v.as_str());
+            assert_eq!(
+                value,
+                Some(expected_id.as_str()),
+                "{name} #{idx}: expected x-session-id"
+            );
+        }
+
+        // Empty/unset header omits x-session-id completely.
+        let fixture_off = Fixture::new(name, vec![Reply::Answer], None);
+        let dir_off = tempfile::tempdir().unwrap();
+        let host_off = SessionHost::new(Some(dir_off.path().to_path_buf()))
+            .with_session_id_header(Some("   ".into()));
+        let def_off = test_definition(provider, Some(fixture_off.endpoint.clone()), true);
+        let session_off = host_off
+            .create(PreparedCreate::persistent(def_off, Context::new()))
+            .await
+            .unwrap();
+        run_session_turn(&session_off, "No session header expected.").await;
+        let headers_off = fixture_off.raw_headers.lock().unwrap().clone();
+        assert_eq!(headers_off.len(), 1, "{name}: one turn request");
+        assert!(
+            !headers_off[0].iter().any(|(k, _)| k == "x-session-id"),
+            "{name}: empty session_id_header must omit header"
+        );
+    }
+}
+
 /// The body with every `cache_control` member removed.
 fn without_cache_control(value: &mut serde_json::Value) {
     match value {

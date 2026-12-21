@@ -87,6 +87,8 @@ pub(crate) struct SessionResources {
     pub(crate) ask_user_enabled: bool,
     /// Optional validated client `[web_search]` configuration.
     pub(crate) web_search_config: Option<WebSearchConfig>,
+    /// Optional HTTP header name used to send the active session/agent id on model requests.
+    pub(crate) session_id_header: Option<String>,
     /// Authorized named model profiles (used e.g. for DeepSeek official search credential reuse).
     pub(crate) model_profiles: BTreeMap<String, ModelProfile>,
     /// Optional shared live slot overriding static `web_search_config` / `model_profiles` / `credentials_path`.
@@ -141,6 +143,7 @@ impl SessionResources {
             background_tasks: None,
             ask_user_enabled: false,
             web_search_config: None,
+            session_id_header: None,
             model_profiles: BTreeMap::new(),
             live_web_search: None,
             #[cfg(test)]
@@ -369,6 +372,12 @@ impl SessionResources {
         web_search_config: Option<WebSearchConfig>,
     ) -> Self {
         self.web_search_config = web_search_config;
+        self
+    }
+
+    /// Attach an optional HTTP header name used to send the active session/agent id on model requests.
+    pub(crate) fn with_session_id_header(mut self, session_id_header: Option<String>) -> Self {
+        self.session_id_header = session_id_header;
         self
     }
 

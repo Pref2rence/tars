@@ -73,6 +73,9 @@ pub enum ConfigError {
     /// The `[external_tools] rg` value is not a usable source.
     #[error("[external_tools] rg must be \"auto\", \"managed\", \"system\", or an absolute path")]
     InvalidExternalTool,
+    /// The top-level `session_id_header` is not a valid HTTP header name.
+    #[error("session_id_header must be empty or a valid ASCII HTTP header name")]
+    InvalidSessionIdHeader,
     /// The selected preset does not exist.
     #[error("unknown configuration profile {0:?}")]
     UnknownProfile(String),

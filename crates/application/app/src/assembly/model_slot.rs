@@ -34,6 +34,7 @@ pub(crate) struct RuntimeModelSlot {
     media_vault: Option<Arc<tars_context::media::MediaVault>>,
     artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
     preview_reset_hook: super::StreamRetryHook,
+    session_header: Option<(String, String)>,
     has_compaction: bool,
     #[cfg(test)]
     gateway_override: Option<Arc<dyn ModelGateway>>,
@@ -61,6 +62,7 @@ impl RuntimeModelSlot {
         media_vault: Option<Arc<tars_context::media::MediaVault>>,
         artifact_reader: Option<Arc<dyn tars_context::ports::ArtifactArchiveReader>>,
         preview_reset_hook: super::StreamRetryHook,
+        session_header: Option<(String, String)>,
         has_compaction: bool,
         model_override: Option<SessionModelOverride>,
         effective_definition: SessionDefinition,
@@ -79,6 +81,7 @@ impl RuntimeModelSlot {
             media_vault,
             artifact_reader,
             preview_reset_hook,
+            session_header,
             has_compaction,
             #[cfg(test)]
             gateway_override,
@@ -138,6 +141,9 @@ impl RuntimeModelSlot {
             &self.usage_hub,
             &self.usage_tracker,
             &self.preview_reset_hook,
+            self.session_header
+                .as_ref()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
             #[cfg(test)]
             self.gateway_override.as_ref(),
             #[cfg(test)]

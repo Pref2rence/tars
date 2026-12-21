@@ -95,6 +95,7 @@ struct FileConfig {
     store: Option<PathBuf>,
     recovery_dir: Option<PathBuf>,
     default_profile: Option<String>,
+    session_id_header: Option<String>,
     #[serde(default)]
     profiles: BTreeMap<String, Profile>,
     #[serde(default)]
@@ -201,6 +202,7 @@ pub struct Config {
     store: Option<PathBuf>,
     recovery_dir: Option<PathBuf>,
     default_profile: Option<String>,
+    session_id_header: Option<String>,
     profiles: BTreeMap<String, Profile>,
     mcp_servers: BTreeMap<String, McpServerConfig>,
     ripgrep: ToolSource,
@@ -404,6 +406,7 @@ impl Config {
             }
             None => ToolSource::Auto,
         };
+        let session_id_header = parse_session_id_header(raw.session_id_header)?;
         let tui_theme = raw.tui.and_then(|tui| tui.theme).unwrap_or_default();
         let mut prelude_defaults = ResolvedPreludeDefaults {
             config_dir: Some(canonical_base),
@@ -551,6 +554,7 @@ impl Config {
             store: resolve(raw.store)?,
             recovery_dir: resolve(raw.recovery_dir)?,
             default_profile: raw.default_profile,
+            session_id_header,
             profiles,
             mcp_servers: BTreeMap::new(),
             ripgrep,
@@ -675,6 +679,13 @@ impl Config {
         self.default_profile.as_deref()
     }
 
+    /// Optional HTTP header name used to send the active session/agent id on model requests.
+    ///
+    /// Empty or unset disables sending the header.
+    pub fn session_id_header(&self) -> Option<&str> {
+        self.session_id_header.as_deref()
+    }
+
     /// Top-level configured skill directories from `[skills].dirs`, if specified.
     pub fn prelude_skill_dirs(&self) -> Option<&[PathBuf]> {
         self.prelude_defaults.skill_dirs.as_deref()
@@ -704,4 +715,39 @@ impl Config {
     pub fn web_search(&self) -> Option<&WebSearchConfig> {
         self.web_search.as_ref()
     }
+}
+
+fn parse_session_id_header(raw: Option<String>) -> Result<Option<String>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128
+        || !trimmed.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+    {
+        return Err(ConfigError::InvalidSessionIdHeader);
+    }
+    Ok(Some(trimmed.to_owned()))
 }

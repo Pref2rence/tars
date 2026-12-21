@@ -256,6 +256,8 @@ pub struct HostOptions {
     pub coordinator: CoordinatorSettings,
     /// Optional validated client `[web_search]` configuration.
     pub web_search: Option<tars_kernel::definition::WebSearchConfig>,
+    /// Optional HTTP header name used to send the active session/agent id on model requests.
+    pub session_id_header: Option<String>,
     /// Authorized named model profiles selectable via `spawn_agent` `model.profile`.
     pub model_profiles: std::collections::BTreeMap<String, ModelProfile>,
     /// Whether `<workspace_root>/.tars/mcp.json` should be trusted and persisted on open.
@@ -277,6 +279,7 @@ impl Default for HostOptions {
             credentials_path: None,
             coordinator: CoordinatorSettings::default(),
             web_search: None,
+            session_id_header: None,
             model_profiles: std::collections::BTreeMap::new(),
             trust_workspace_mcp: false,
             trust_workspace_config: false,
