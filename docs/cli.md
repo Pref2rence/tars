@@ -95,7 +95,8 @@ Key behaviors:
 - **Persistent (`tars session`)**: stored in `<store>/tars.db` with `<store>/locks/<uuid>.lock` write locks. Selectors accept a full UUID, exact `latest`, or an ASCII case-insensitive unique prefix.
   - Lock-free read-only commands (`list`, `show`, `history`, `export-markdown`) work without credentials or write locks.
   - Mutating commands (`run`, `compact`, `repair`, `rename`, `fork`, `rewind`, `delete`) acquire the session write lock; `session run` waits for child tasks and reactive wakeups to settle before saving and closing.
-  - Pass `--trust-workspace-rules`, `--trust-workspace-agents`, or `--trust-workspace-mcp` to `session create`, `session run`, or `tars -p --resume` for non-interactive `.tars/` trust.
+  - Pass `--trust-workspace-rules`, `--trust-workspace-agents`, `--trust-workspace-mcp`, or `--trust-workspace-config` to `session create`, `session run`, or `tars -p --resume` for non-interactive `.tars/` trust (transient `tars run` rejects `--trust-workspace-mcp` and `--trust-workspace-config` with exit `2`).
+  - `tars doctor` reports each `.tars/` asset's actual trust mechanism without creating `tars.db` or migrating schema v9 DBs: content-pinned (`workspace.toml`, `agents/*.md`, `permissions.toml`, `mcp.json`), folder-trusted (`commands/*.md`), and discovery-toggle (`skills/`), plus resolution order and remediation hints.
 
 ```sh
 tars session create --store ./data --provider openai-chat --model "$MODEL_ID" --json

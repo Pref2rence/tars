@@ -45,7 +45,7 @@ For `/model`, `/sessions`, `/provider`, `/mode` and `/effort`, use ↑/↓ and E
 | **Session & diagnostics** | `/context`, `/compact`, `/auto_compact`, `/summary`, `/rules`, `/doctor`, `/trust`, `/init`, `/export-md [path]`, `/status`, `/help` |
 | **Lifecycle** | `F3` open selected; `F4` switch session; `F5` refresh; `F7` / `/repair` repair interrupted turn; `Ctrl-W` close; `Ctrl-Q` quit |
 
-Inline approval, `ask_user`, and `.tars/` trust cards replace the composer while keeping the transcript visible above (enforcing a `500 ms` confirm guard on trust/repair/approval cards).
+Inline approval, `ask_user`, and `.tars/` trust cards (including `.tars/workspace.toml` and `replace_all` / `tools` / `mcp` / `model.profile` highlights on `.tars/agents/*.md`) replace the composer while keeping the transcript visible above (enforcing a `500 ms` confirm guard on trust/repair/approval cards).
 
 ## Diff, rewind, MCP, agents, and shell
 
