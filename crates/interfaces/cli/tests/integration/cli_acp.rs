@@ -726,6 +726,8 @@ mod http_mcp;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tool_cards;
 
+mod workspace_profiles;
+
 #[cfg(unix)]
 #[test]
 fn client_mcp_requires_explicit_permission_and_stays_session_local() {
