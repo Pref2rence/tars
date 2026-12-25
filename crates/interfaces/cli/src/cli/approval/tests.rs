@@ -621,6 +621,7 @@ async fn cli_approver_workspace_choice_persists_rules_and_gitignore_end_to_end()
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
 
     let host = SessionHost::new(Some(store)).with_user_rules_path(Some(user_rules.clone()));

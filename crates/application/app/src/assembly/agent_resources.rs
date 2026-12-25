@@ -124,6 +124,9 @@ pub(crate) struct AssembledAgentResources {
     pub(crate) command_status: Option<tars_sandbox::SandboxStatus>,
     pub(crate) command_runtime: Option<Arc<tars_tools::CommandRuntime>>,
     pub(crate) loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) activated_tools: Arc<tars_extensions::ActivatedToolsState>,
+    pub(crate) deferred_mcp_servers: Arc<RwLock<Vec<String>>>,
     pub(crate) reasoning_effort_override: Arc<RwLock<Option<String>>>,
     pub(crate) usage_tracker: Option<Arc<tars_context::compact::estimate::UsageTracker>>,
     pub(crate) approval_origin_slot: Option<Arc<Mutex<Option<tars_governance::ApprovalOrigin>>>>,
@@ -142,6 +145,8 @@ impl Default for AssembledAgentResources {
             command_status: None,
             command_runtime: None,
             loaded_skills: Arc::new(tars_catalog::skills::LoadedSkillsState::new()),
+            activated_tools: Arc::new(tars_extensions::ActivatedToolsState::new()),
+            deferred_mcp_servers: Arc::new(RwLock::new(Vec::new())),
             reasoning_effort_override: Arc::new(RwLock::new(None)),
             usage_tracker: None,
             approval_origin_slot: None,
@@ -199,6 +204,13 @@ impl AssembledAgentResources {
 
     pub(crate) fn mcp_status(&self) -> Vec<tars_extensions::mcp::McpServerStatus> {
         self.mcp.as_ref().map_or_else(Vec::new, |mcp| mcp.status())
+    }
+
+    pub(crate) fn deferred_mcp_servers(&self) -> Vec<String> {
+        self.deferred_mcp_servers
+            .read()
+            .expect("deferred MCP servers lock")
+            .clone()
     }
 
     pub(crate) fn set_approval_origin(&self, origin: tars_governance::ApprovalOrigin) {

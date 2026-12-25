@@ -374,6 +374,9 @@ pub enum DefinitionError {
     /// Client `[web_search]` settings exceed supported bounds.
     #[error("web_search settings exceed supported bounds")]
     InvalidWebSearchSettings,
+    /// `tool_search` auto threshold settings are invalid (must be positive).
+    #[error("tool_search thresholds must be positive")]
+    InvalidToolSearchSettings,
 }
 
 /// Validate provider-native `extra_tools` declarations.

@@ -27,7 +27,7 @@ mod workspace;
 pub use permissions::McpPermissionTable;
 pub use permissions::{McpToolAdapter, McpToolInfo, classify_mcp_tool};
 pub use runtime::{McpRuntime, McpStartError};
-pub use scope::{McpServerScope, ScopedMcpRuntime};
+pub use scope::{McpServerScope, ScopedMcpRuntime, ScopedMcpSourceEntry};
 pub use status::{
     MAX_MCP_SERVERS, McpReadyToolSummary, McpServerStatus, McpSkippedTool, McpTransport,
 };

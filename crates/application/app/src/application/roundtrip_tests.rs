@@ -97,6 +97,7 @@ async fn managed_reopen_preserves_definition_material_identity_and_restores_no_w
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
     let requests = Arc::new(Mutex::new(vec![]));
     let tool_calls = Arc::new(AtomicUsize::new(0));

@@ -85,6 +85,7 @@ fn unpaired_definition(endpoint: &str) -> SessionDefinition {
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

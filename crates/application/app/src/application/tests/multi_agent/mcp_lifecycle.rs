@@ -46,6 +46,7 @@ fn wrapped_stdio_server(
         approval,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     }
 }
 

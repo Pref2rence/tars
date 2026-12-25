@@ -29,6 +29,7 @@ pub(crate) struct CompactionPreparer {
     runtime: Arc<CompactionRuntime>,
     reporter: ToolReporter,
     loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
+    activated_tools: Option<Arc<tars_extensions::ActivatedToolsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
     reminder: Option<Arc<ReminderRuntime>>,
 }
@@ -40,6 +41,7 @@ impl CompactionPreparer {
             runtime,
             reporter,
             loaded_skills: None,
+            activated_tools: None,
             inbox: None,
             reminder: None,
         }
@@ -52,6 +54,16 @@ impl CompactionPreparer {
         loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     ) -> Self {
         self.loaded_skills = Some(loaded_skills);
+        self
+    }
+
+    /// Attach the agent's activated deferred-tools state so it remains synced
+    /// with `Context` across compaction rewrites.
+    pub(crate) fn with_activated_tools(
+        mut self,
+        activated_tools: Arc<tars_extensions::ActivatedToolsState>,
+    ) -> Self {
+        self.activated_tools = Some(activated_tools);
         self
     }
 
@@ -208,6 +220,7 @@ impl ContextPreparer for CompactionPreparer {
         finalize_prepared_context(
             context,
             self.loaded_skills.as_deref(),
+            self.activated_tools.as_deref(),
             self.inbox.as_deref(),
             self.reminder.as_deref(),
             round,
@@ -225,6 +238,7 @@ pub(crate) struct TransientTrimPreparer {
     protected: Arc<ProtectedInputs>,
     reporter: ToolReporter,
     loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
+    activated_tools: Option<Arc<tars_extensions::ActivatedToolsState>>,
     inbox: Option<Arc<InboxDrainHandle>>,
     reminder: Option<Arc<ReminderRuntime>>,
 }
@@ -246,6 +260,7 @@ impl TransientTrimPreparer {
             protected,
             reporter,
             loaded_skills: None,
+            activated_tools: None,
             inbox: None,
             reminder: None,
         }
@@ -258,6 +273,15 @@ impl TransientTrimPreparer {
         loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
     ) -> Self {
         self.loaded_skills = Some(loaded_skills);
+        self
+    }
+
+    /// Attach the agent's activated deferred-tools state so round transitions stay synced.
+    pub(crate) fn with_activated_tools(
+        mut self,
+        activated_tools: Arc<tars_extensions::ActivatedToolsState>,
+    ) -> Self {
+        self.activated_tools = Some(activated_tools);
         self
     }
 
@@ -287,6 +311,7 @@ impl ContextPreparer for TransientTrimPreparer {
         finalize_prepared_context(
             context,
             self.loaded_skills.as_deref(),
+            self.activated_tools.as_deref(),
             self.inbox.as_deref(),
             self.reminder.as_deref(),
             round,
@@ -370,6 +395,7 @@ impl CompactionPreparer {
 fn finalize_prepared_context(
     context: &mut Context,
     loaded_skills: Option<&tars_catalog::skills::LoadedSkillsState>,
+    activated_tools: Option<&tars_extensions::ActivatedToolsState>,
     inbox: Option<&InboxDrainHandle>,
     reminder: Option<&ReminderRuntime>,
     round: &RoundInfo<'_>,
@@ -377,6 +403,9 @@ fn finalize_prepared_context(
 ) -> Result<(), PrepareError> {
     if let Some(loaded) = loaded_skills {
         loaded.sync_from_context(context.blocks());
+    }
+    if let Some(activated) = activated_tools {
+        activated.sync_from_context(context.blocks());
     }
     append_inbox_notification(context, inbox)?;
     if let Some(reminder) = reminder {
@@ -418,6 +447,7 @@ pub(crate) struct ReminderPreparer {
     reminder: Arc<ReminderRuntime>,
     inbox: Option<Arc<InboxDrainHandle>>,
     loaded_skills: Option<Arc<tars_catalog::skills::LoadedSkillsState>>,
+    activated_tools: Option<Arc<tars_extensions::ActivatedToolsState>>,
 }
 
 impl ReminderPreparer {
@@ -427,6 +457,7 @@ impl ReminderPreparer {
             reminder,
             inbox: None,
             loaded_skills: None,
+            activated_tools: None,
         }
     }
 
@@ -445,6 +476,15 @@ impl ReminderPreparer {
         self.loaded_skills = Some(loaded_skills);
         self
     }
+
+    /// Attach the agent's activated deferred-tools state so round transitions stay synced.
+    pub(crate) fn with_activated_tools(
+        mut self,
+        activated_tools: Arc<tars_extensions::ActivatedToolsState>,
+    ) -> Self {
+        self.activated_tools = Some(activated_tools);
+        self
+    }
 }
 
 #[async_trait::async_trait]
@@ -458,6 +498,7 @@ impl ContextPreparer for ReminderPreparer {
         finalize_prepared_context(
             context,
             self.loaded_skills.as_deref(),
+            self.activated_tools.as_deref(),
             self.inbox.as_deref(),
             Some(&self.reminder),
             round,

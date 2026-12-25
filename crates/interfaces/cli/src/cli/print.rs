@@ -48,7 +48,7 @@ Transient model & tool options (cannot be used with -c / --resume):
   --timeout-secs, --max-output-tokens (--max-tokens), --extra-body,
   --extra-tools, --web-search, --no-web-search, --render-options,
   --max-model-attempts, --context-window, --auto-compact, --prompt-cache,
-  --code-execution, --no-code-execution, --workspace, --tools,
+  --tool-search, --code-execution, --no-code-execution, --workspace, --tools,
   --command-network, --mcp, --system, --system-file, --dynamic-context,
   --dynamic-context-file, --skill-dir, --no-skills, --no-agents, --load, --save
 

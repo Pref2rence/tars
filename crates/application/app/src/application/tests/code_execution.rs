@@ -111,6 +111,7 @@ fn base_definition(root: Option<&Path>, tools: Vec<WorkspaceTool>) -> SessionDef
         prompt_cache: true,
         prelude: PreludeDefinition::default(),
         code_execution: Some(CodeExecutionSettings::default()),
+        tool_search: Default::default(),
     }
 }
 

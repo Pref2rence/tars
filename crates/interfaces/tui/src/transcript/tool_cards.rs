@@ -160,6 +160,7 @@ pub(crate) fn friendly_tool_title_and_target(
         "run_command" => "Bash",
         "run_code" => "Code",
         "web_search" => "Web search",
+        "tool_search" => "Tool search",
         "spawn_agent" => "Agent",
         "message_agent" => "Agent msg",
         "read_agent" => "Read agent",
@@ -208,6 +209,7 @@ pub(crate) fn friendly_tool_title_and_target(
         }
         "run_command" => arg_str(args, "command").map(|cmd| truncate_chars(&cmd, 72)),
         "run_code" => arg_str(args, "code").map(|code| truncate_chars(code.trim(), 56)),
+        "tool_search" => arg_str(args, "query").map(|query| truncate_chars(&query, 72)),
         "web_search" => args
             .and_then(|v| v.get("queries"))
             .and_then(|q| q.as_array())
@@ -241,6 +243,62 @@ fn count_lines_display(text: &str) -> usize {
 
 fn pluralize(count: usize, singular: &str, plural: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+fn summarize_tool_search_result(content: &serde_json::Value) -> String {
+    let activated_names: Vec<String> = content
+        .get("activated")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| item.as_str())
+                        .map(display_single_line)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let already_count = content
+        .get("already_active")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let not_found_count = content
+        .get("not_found")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let remaining = content.get("remaining_deferred").and_then(|v| v.as_u64());
+
+    let mut parts = Vec::new();
+    if !activated_names.is_empty() {
+        let preview = if activated_names.len() <= 2 {
+            activated_names.join(", ")
+        } else {
+            format!(
+                "{}, {}, +{}",
+                activated_names[0],
+                activated_names[1],
+                activated_names.len() - 2
+            )
+        };
+        parts.push(format!(
+            "{} activated ({})",
+            activated_names.len(),
+            truncate_chars(&preview, 64)
+        ));
+    } else if already_count > 0 {
+        parts.push(format!("{already_count} already active"));
+    } else {
+        parts.push("0 activated".to_owned());
+    }
+    if not_found_count > 0 {
+        parts.push(format!("{not_found_count} not found"));
+    }
+    if let Some(rem) = remaining {
+        parts.push(format!("{rem} deferred"));
+    }
+    parts.join(" · ")
 }
 
 pub(super) fn summarize_tool_result(
@@ -362,6 +420,7 @@ pub(super) fn summarize_tool_result(
                         .and_then(|v| v.as_array())
                         .map(|matches| pluralize(matches.len(), "match", "matches"))
                         .unwrap_or_else(|| "ok".to_owned()),
+                    Some("tool_search") => summarize_tool_search_result(&result.output.content),
                     Some("run_command") => {
                         let exit_code = result
                             .output
@@ -471,4 +530,46 @@ pub(super) fn summarize_tool_result(
     };
 
     (tone, glyph, full_summary, error_rail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use causa::kernel::{ToolOutput, ToolResultPayload, ToolResultStatus};
+    use serde_json::json;
+
+    #[test]
+    fn tool_search_title_target_and_result_summary_render_concisely() {
+        let (title, target) = friendly_tool_title_and_target(
+            "tool_search",
+            Some(&json!({ "query": "select:mcp_github_list_issues" })),
+            None,
+            None,
+        );
+        assert_eq!(title, "Tool search");
+        assert_eq!(target.as_deref(), Some("select:mcp_github_list_issues"));
+
+        let payload = ToolResultPayload::new(
+            causa::runtime::new_block_id(),
+            ToolResultStatus::Succeeded,
+            ToolOutput::new(json!({
+                "activated": [
+                    { "name": "mcp_github_list_issues", "server": "github", "description": "List" },
+                    { "name": "mcp_db_query", "server": "db", "description": "Query" },
+                    { "name": "mcp_slack_post", "server": "slack", "description": "Post" }
+                ],
+                "already_active": [],
+                "not_found": ["missing"],
+                "remaining_deferred": 9
+            })),
+        );
+        let (_, _, summary, rail) = summarize_tool_result(Some("tool_search"), &payload);
+        assert!(rail.is_none());
+        let summary = summary.expect("summary");
+        assert!(summary.contains("3 activated"), "{summary}");
+        assert!(summary.contains("mcp_github_list_issues"), "{summary}");
+        assert!(summary.contains("+1"), "{summary}");
+        assert!(summary.contains("1 not found"), "{summary}");
+        assert!(summary.contains("9 deferred"), "{summary}");
+    }
 }

@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tars_kernel::definition::{
     CodeExecutionSettings, CommandNetwork, CommandSettings, CredentialRef, DynamicCustomSlot,
-    ModelLimits, ModelProfile, Provider, Temperature, WorkspaceTool, WorkspaceToolLimits,
-    WriteToolLimits, is_all_standard_efforts, normalize_reasoning_efforts, valid_server_id,
-    validate_effort_for_model,
+    ModelLimits, ModelProfile, Provider, Temperature, ToolSearchConfig, ToolSearchMode,
+    WorkspaceTool, WorkspaceToolLimits, WriteToolLimits, is_all_standard_efforts,
+    normalize_reasoning_efforts, valid_server_id, validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -126,6 +126,8 @@ pub struct DefinitionOverrides {
     pub code_execution_enabled: Option<bool>,
     /// Explicit code-execution limits override.
     pub code_execution: Option<CodeExecutionSettings>,
+    /// Explicit `tool_search` mode override (`--tool-search auto|always|off`).
+    pub tool_search: Option<ToolSearchMode>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -176,6 +178,7 @@ pub(crate) struct Profile {
     permission_mode: Option<PermissionMode>,
     pub(crate) mcp: Option<Vec<String>>,
     code_execution: Option<ProfileCodeExecution>,
+    tool_search: Option<ProfileToolSearch>,
     pub(crate) system_prompt: Option<String>,
     pub(crate) system_prompt_file: Option<PathBuf>,
     pub(crate) dynamic_context: Option<String>,
@@ -403,6 +406,28 @@ impl ProfileCodeExecution {
             max_subcalls: self.max_subcalls.unwrap_or(base.max_subcalls),
             max_concurrency: self.max_concurrency.unwrap_or(base.max_concurrency),
             max_output_bytes: self.max_output_bytes.unwrap_or(base.max_output_bytes),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileToolSearch {
+    pub(crate) mode: Option<ToolSearchMode>,
+    pub(crate) auto_threshold_bytes: Option<usize>,
+    pub(crate) auto_threshold_tools: Option<usize>,
+}
+
+impl ProfileToolSearch {
+    pub(crate) fn effective_over(&self, base: ToolSearchConfig) -> ToolSearchConfig {
+        ToolSearchConfig {
+            mode: self.mode.unwrap_or(base.mode),
+            auto_threshold_bytes: self
+                .auto_threshold_bytes
+                .unwrap_or(base.auto_threshold_bytes),
+            auto_threshold_tools: self
+                .auto_threshold_tools
+                .unwrap_or(base.auto_threshold_tools),
         }
     }
 }

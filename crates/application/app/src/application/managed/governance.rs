@@ -19,6 +19,18 @@ impl ManagedSession {
             .unwrap_or_default()
     }
 
+    /// Configured IDs of MCP servers currently deferred behind `tool_search` on the root agent.
+    pub fn deferred_mcp_servers(&self) -> Vec<String> {
+        let _state = self.entry.lock();
+        self.entry
+            .with_root_unit(|unit| {
+                unit.resources
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.deferred_mcp_servers())
+            })
+            .unwrap_or_default()
+    }
+
     /// Reconnect one configured or trusted workspace MCP server in this open session
     /// without mutating the persisted [`tars_kernel::definition::SessionDefinition`].
     pub async fn reconnect_mcp(

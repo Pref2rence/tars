@@ -85,6 +85,7 @@ fn prelude_definition(
             ..Default::default()
         },
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

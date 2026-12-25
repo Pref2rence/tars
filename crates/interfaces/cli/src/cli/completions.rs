@@ -88,7 +88,7 @@ _tars_completions() {
     fi
 
     local top_commands="run acp session auth mcp trust tools doctor completions update"
-    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --web-search --no-web-search --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --extra-tools --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --trust-workspace-config -h --help -V --version"
+    local top_flags="-p --print -c --continue -r --resume --stream --stream-json --output-format --json --image --config --no-config --profile --store --recovery-dir --workspace --tools --permission-mode --code-execution --no-code-execution --web-search --no-web-search --provider --model --credential --api-key-env --endpoint --input --stdin --timeout-secs --max-output-tokens --max-tokens --reasoning-effort --effort --extra-body --extra-tools --render-options --max-model-attempts --context-window --auto-compact --prompt-cache --tool-search --command-network --mcp --system --system-file --dynamic-context --dynamic-context-file --skill-dir --no-skills --no-agents --load --save --trust-workspace-rules --trust-workspace-agents --trust-workspace-mcp --trust-workspace-config -h --help -V --version"
     local session_commands="create run list show compact history repair rename delete fork rewind export-materials export-markdown import-legacy"
     local auth_commands="set list remove path"
     local mcp_commands="list add remove test"
@@ -133,7 +133,7 @@ _tars_completions() {
     while [[ $i -lt $COMP_CWORD ]]; do
         local word="${COMP_WORDS[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--extra-tools|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--extra-tools|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--tool-search|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 i=$((i + 2))
                 continue
                 ;;
@@ -371,7 +371,7 @@ _tars() {
     while (( i < CURRENT )); do
         local word="${words[$i]}"
         case "$word" in
-            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--extra-tools|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
+            --config|--profile|--store|--recovery-dir|--workspace|--tools|--permission-mode|--resume|--output-format|--image|--input|--provider|--model|--credential|--api-key-env|--endpoint|--timeout-secs|--max-output-tokens|--max-tokens|--reasoning-effort|--effort|--extra-body|--extra-tools|--render-options|--max-model-attempts|--context-window|--auto-compact|--prompt-cache|--tool-search|--command-network|--mcp|--system|--system-file|--dynamic-context|--dynamic-context-file|--skill-dir|--load|--save|--agent|--last|--title|--expected-revision|--record|--output|--checkpoint|--turn|--mode|--command|--arg|--env|--url|--header|--approval|--enabled-tool|--disabled-tool|--startup-timeout|--tool-timeout)
                 (( i += 2 ))
                 continue
                 ;;

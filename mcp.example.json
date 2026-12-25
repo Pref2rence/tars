@@ -24,7 +24,8 @@
       },
       "startupTimeoutSec": 10,
       "toolTimeoutSec": 60,
-      "approval": "writes"
+      "approval": "writes",
+      "defer": true
     }
   }
 }

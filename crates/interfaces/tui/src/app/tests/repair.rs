@@ -55,6 +55,7 @@ async fn incomplete(app: &mut crate::app::App, provider: Provider, endpoint: &st
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
     let context = Context::from_blocks(vec![
         tars_app::application::text_input("old input"),
@@ -347,6 +348,7 @@ async fn er02_er03_readonly_auto_repairs_and_side_effect_submit_prompts_and_pers
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
     let ctx1 = Context::from_blocks(vec![
         tars_app::application::text_input("prior"),

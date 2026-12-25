@@ -38,6 +38,7 @@ struct SourceState {
     ready: bool,
     reason: Option<String>,
     allowed: HashSet<String>,
+    tool_definitions: Vec<ToolDefinition>,
     ready_tools: Vec<McpReadyToolSummary>,
     skipped: Vec<McpSkippedTool>,
 }
@@ -85,6 +86,7 @@ impl McpServerSource {
                 ready: true,
                 reason: None,
                 allowed: HashSet::new(),
+                tool_definitions: Vec::new(),
                 ready_tools: Vec::new(),
                 skipped: Vec::new(),
             }),
@@ -110,6 +112,14 @@ impl McpServerSource {
             ready_tools: state.ready_tools.clone(),
             skipped_tools: state.skipped.clone(),
         }
+    }
+
+    pub(crate) fn cached_tool_definitions(&self) -> Vec<ToolDefinition> {
+        self.state
+            .lock()
+            .expect("MCP source state lock")
+            .tool_definitions
+            .clone()
     }
 
     /// List and filter the current catalog, updating the allowed names and
@@ -141,6 +151,7 @@ impl McpServerSource {
                 state.ready = false;
                 state.reason = Some(reason.clone());
                 state.allowed.clear();
+                state.tool_definitions.clear();
                 state.ready_tools.clear();
                 return Err(reason);
             }
@@ -186,6 +197,10 @@ impl McpServerSource {
         }
         self.permission_table
             .update_server_catalog(&self.id, server_tools);
+        let tool_definitions: Vec<ToolDefinition> = filtered
+            .iter()
+            .map(|description| description.definition.clone())
+            .collect();
         self.version.store(observed_version, Ordering::SeqCst);
         self.refreshed_version
             .store(observed_version, Ordering::SeqCst);
@@ -193,6 +208,7 @@ impl McpServerSource {
         state.ready = true;
         state.reason = None;
         state.allowed = allowed;
+        state.tool_definitions = tool_definitions;
         state.ready_tools = ready_tools;
         state.skipped = skipped;
         Ok(filtered)
@@ -233,6 +249,7 @@ impl McpServerSource {
             .reason
             .get_or_insert_with(|| "connection closed".to_owned());
         state.allowed.clear();
+        state.tool_definitions.clear();
         state.ready_tools.clear();
     }
 
@@ -535,6 +552,7 @@ mod tests {
             approval: McpApproval::Prompt,
             tools: BTreeMap::new(),
             required: false,
+            defer: None,
         }
     }
 

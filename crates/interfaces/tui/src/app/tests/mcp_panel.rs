@@ -109,6 +109,7 @@ fn stdio_server_cfg(id: &str, script: &Path, role: &str, marker: Option<&Path>) 
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     }
 }
 
@@ -584,4 +585,73 @@ fn mcp_panel_add_form_rejects_no_config_and_esc_returns_to_list() {
     ));
     app_inst.event(key(KeyCode::Esc));
     assert!(app_inst.panel.is_none());
+}
+
+#[test]
+fn mcp_panel_rows_and_details_show_deferred_and_eager_indicators() {
+    use crate::app::mcp::{McpPanelState, build_detail_lines};
+    use tars_extensions::mcp::{McpServerStatus, McpTransport};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_deferred = stdio_server_cfg("alpha", dir.path(), "serve", None);
+    let mut cfg_eager = stdio_server_cfg("beta", dir.path(), "serve", None);
+    cfg_eager.defer = Some(false);
+
+    let state = McpPanelState {
+        session_key: None,
+        config_path: None,
+        config_path_error: None,
+        selected_ids: vec!["alpha".into(), "beta".into()],
+        session_statuses: vec![
+            McpServerStatus {
+                id: "alpha".into(),
+                transport: McpTransport::Stdio,
+                enabled: true,
+                ready: true,
+                reason: None,
+                ready_tools: Vec::new(),
+                skipped_tools: Vec::new(),
+            },
+            McpServerStatus {
+                id: "beta".into(),
+                transport: McpTransport::Stdio,
+                enabled: true,
+                ready: true,
+                reason: None,
+                ready_tools: Vec::new(),
+                skipped_tools: Vec::new(),
+            },
+        ],
+        deferred_ids: vec!["alpha".into()],
+        session_definitions: vec![cfg_deferred, cfg_eager],
+        configured_entries: Vec::new(),
+        workspace_report: None,
+        workspace_pending_servers: Vec::new(),
+        selected: 0,
+        expanded: false,
+        detail_scroll: 0,
+        busy: None,
+        error: None,
+        notice: None,
+        add_form: None,
+    };
+
+    let rows = state.rows();
+    assert_eq!(rows[0].is_deferred, Some(true));
+    assert_eq!(rows[1].is_deferred, Some(false));
+
+    let alpha_details: String = build_detail_lines(&rows[0])
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(alpha_details.contains("deferred (on demand via tool_search)"));
+
+    let beta_details: String = build_detail_lines(&rows[1])
+        .into_iter()
+        .map(|l| l.text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(beta_details.contains("eager (bound upfront)"));
+    assert!(beta_details.contains("defer=false"));
 }

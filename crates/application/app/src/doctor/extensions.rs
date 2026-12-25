@@ -42,13 +42,16 @@ pub(super) fn check_permissions_mcp_prelude(
     }
 
     if let Some(mcp_path) = input.config.mcp_source() {
+        let mode_note = resolved_profile
+            .map(|def| format!(", tool_search={}", def.tool_search.mode.as_str()))
+            .unwrap_or_default();
         push_item(
             items,
             "mcp",
             "MCP config",
             DoctorStatus::Ok,
             format!(
-                "loaded {} ({} server(s))",
+                "loaded {} ({} server(s){mode_note})",
                 mcp_path.display(),
                 input.config.mcp_servers().len()
             ),
@@ -57,6 +60,11 @@ pub(super) fn check_permissions_mcp_prelude(
     }
     let path_env = std::env::var_os("PATH");
     for (id, server) in input.config.mcp_servers() {
+        let defer_note = match server.defer {
+            Some(true) => ", defer=true",
+            Some(false) => ", defer=false",
+            None => "",
+        };
         if let Some(cmd) = &server.command {
             if command_exists_without_spawning(cmd, path_env.as_deref()) {
                 push_item(
@@ -64,7 +72,7 @@ pub(super) fn check_permissions_mcp_prelude(
                     "mcp",
                     format!("MCP stdio '{id}'"),
                     DoctorStatus::Ok,
-                    format!("command available ({cmd})"),
+                    format!("command available ({cmd}{defer_note})"),
                     None,
                 );
             } else {
@@ -73,10 +81,19 @@ pub(super) fn check_permissions_mcp_prelude(
                     "mcp",
                     format!("MCP stdio '{id}'"),
                     DoctorStatus::Warn,
-                    format!("command not found: {cmd}"),
+                    format!("command not found: {cmd}{defer_note}"),
                     Some(format!("install `{cmd}` or update `command` in mcp.json")),
                 );
             }
+        } else if let Some(defer) = server.defer {
+            push_item(
+                items,
+                "mcp",
+                format!("MCP http '{id}'"),
+                DoctorStatus::Ok,
+                format!("defer={defer}"),
+                None,
+            );
         }
     }
 

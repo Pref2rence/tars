@@ -12,6 +12,7 @@ mod resources;
 mod retry;
 mod run_options;
 mod sandbox_warmup;
+mod tool_search;
 mod web_search;
 mod workspace_binding;
 

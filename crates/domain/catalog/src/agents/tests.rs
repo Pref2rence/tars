@@ -45,6 +45,7 @@ fn sample_parent_definition(root: &Path) -> SessionDefinition {
         mcp_servers: Vec::new(),
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

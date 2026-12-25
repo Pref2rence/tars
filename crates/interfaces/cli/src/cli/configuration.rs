@@ -11,7 +11,7 @@ use tars_config::{
 };
 use tars_kernel::definition::{
     CommandNetwork, CoordinatorSettings, MAX_COMPACT_THRESHOLD, MIN_COMPACT_THRESHOLD, Provider,
-    SessionDefinition,
+    SessionDefinition, ToolSearchMode,
 };
 use tars_tools::external_tools::ExternalTools;
 
@@ -51,6 +51,7 @@ pub(super) fn canonical_and_raw_flag(flag: &str) -> Option<(&'static str, &'stat
         "--context-window" => ("--context-window", "--context-window"),
         "--auto-compact" => ("--auto-compact", "--auto-compact"),
         "--prompt-cache" => ("--prompt-cache", "--prompt-cache"),
+        "--tool-search" => ("--tool-search", "--tool-search"),
         "--permission-mode" => ("--permission-mode", "--permission-mode"),
         "--system" => ("--system", "--system"),
         "--system-file" => ("--system-file", "--system-file"),
@@ -418,6 +419,13 @@ fn definition(
             return Err(CliError::argument("--prompt-cache must be on or off"));
         }
     };
+    let tool_search = string(values, "--tool-search")?
+        .map(|value| {
+            value
+                .parse::<ToolSearchMode>()
+                .map_err(|_| CliError::argument("--tool-search must be auto, always, or off"))
+        })
+        .transpose()?;
     let static_custom = match (string(values, "--system")?, values.get("--system-file")) {
         (Some(_), Some(_)) => {
             return Err(CliError::argument(
@@ -564,6 +572,7 @@ fn definition(
         prelude,
         code_execution_enabled,
         code_execution: None,
+        tool_search,
     };
     let cli_profile = string(values, "--profile")?;
     let ws_root_path = overrides.workspace_root.as_deref();
@@ -703,5 +712,46 @@ api_key_env = "TARS_TEST_KEY"
             session_err.message(),
             "--store or a configured store directory is required"
         );
+    }
+
+    #[test]
+    fn tool_search_cli_flag_overrides_profile_mode_and_rejects_invalid_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"
+version = 1
+default_profile = "dev"
+
+[profiles.dev]
+provider = "openai-chat"
+model = "gpt-test"
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.dev.tool_search]
+mode = "off"
+"#,
+        )
+        .unwrap();
+        let cfg_os = cfg_path.into_os_string();
+        let always_os = OsString::from("always");
+        let mut values: Values<'_> = HashMap::new();
+        values.insert("--config", &cfg_os);
+        values.insert("--tool-search", &always_os);
+
+        let resolved = ResolvedCliConfig::load(&values, false).unwrap();
+        let def = resolved
+            .build_definition(&values, PreludeCliOptions::default(), None, None, false)
+            .unwrap();
+        assert_eq!(def.tool_search.mode, ToolSearchMode::Always);
+
+        let bad_os = OsString::from("bogus");
+        values.insert("--tool-search", &bad_os);
+        let err = resolved
+            .build_definition(&values, PreludeCliOptions::default(), None, None, false)
+            .unwrap_err();
+        assert!(err.is_argument());
+        assert_eq!(err.message(), "--tool-search must be auto, always, or off");
     }
 }

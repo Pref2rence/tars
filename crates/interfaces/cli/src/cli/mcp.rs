@@ -130,8 +130,13 @@ fn run_list(config_flag: Option<&OsString>, no_config: bool, json_output: bool) 
         } else {
             "unselected"
         };
+        let defer_suffix = match cfg.defer {
+            Some(true) => "  defer=true",
+            Some(false) => "  defer=false",
+            None => "",
+        };
         text.push_str(&format!(
-            "  {}  {}  [{}]  {}  approval={}\n",
+            "  {}  {}  [{}]  {}  approval={}{defer_suffix}\n",
             escape_untrusted_text(&cfg.id),
             transport,
             profile_badge,
@@ -166,6 +171,7 @@ fn entry_to_redacted_json(entry: &ConfiguredMcpServerEntry) -> serde_json::Value
         "enabled_tools": cfg.enabled_tools,
         "disabled_tools": cfg.disabled_tools,
         "required": cfg.required,
+        "defer": cfg.defer,
     })
 }
 

@@ -204,6 +204,7 @@ fn base_definition(provider: Provider, endpoint: &str) -> SessionDefinition {
             ..Default::default()
         },
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 
@@ -591,6 +592,7 @@ async fn mm04_mcp_tool_result_media_three_protocol_wire_payload() {
             approval: McpApproval::Approve,
             tools: Default::default(),
             required: true,
+            defer: None,
         }];
 
         let session = host

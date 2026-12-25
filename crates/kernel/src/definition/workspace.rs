@@ -88,11 +88,13 @@ pub enum BuiltinTool {
     AskUser,
     /// Client-side public web search (`web_search`).
     WebSearch,
+    /// On-demand deferred MCP tool search and activation (`tool_search`).
+    ToolSearch,
 }
 
 impl BuiltinTool {
     /// Every built-in tool, in canonical declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Workspace(WorkspaceTool::ListDirectory),
         Self::Workspace(WorkspaceTool::ReadFile),
         Self::Workspace(WorkspaceTool::SearchText),
@@ -107,6 +109,7 @@ impl BuiltinTool {
         Self::StopCommand,
         Self::AskUser,
         Self::WebSearch,
+        Self::ToolSearch,
     ];
 
     /// Stable model-facing tool name.
@@ -120,6 +123,7 @@ impl BuiltinTool {
             Self::StopCommand => "stop_command",
             Self::AskUser => "ask_user",
             Self::WebSearch => "web_search",
+            Self::ToolSearch => "tool_search",
         }
     }
 
@@ -136,6 +140,7 @@ impl BuiltinTool {
             "stop_command" => Some(Self::StopCommand),
             "ask_user" => Some(Self::AskUser),
             "web_search" => Some(Self::WebSearch),
+            "tool_search" => Some(Self::ToolSearch),
             _ => None,
         }
     }

@@ -128,6 +128,7 @@ impl ClientMcp {
             approval: Default::default(),
             tools: BTreeMap::new(),
             required: true,
+            defer: None,
         }
     }
 }

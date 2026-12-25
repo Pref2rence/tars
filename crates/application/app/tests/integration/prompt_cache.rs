@@ -45,6 +45,7 @@ fn test_definition(
         prompt_cache,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

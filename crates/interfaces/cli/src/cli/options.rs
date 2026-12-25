@@ -36,6 +36,7 @@ Options:
   --auto-compact      on | off | PERCENT: automatic compaction switch, or a trigger
                       percentage in 10–95 that also enables it (default on, 70)
   --prompt-cache      on | off: prompt caching switch (default on)
+  --tool-search       auto | always | off: deferred MCP tool search mode (default auto)
   --code-execution    Enable sandboxed read-only run_code (conflicts with --no-code-execution)
   --no-code-execution Disable run_code even when enabled in configuration
   --workspace         Root directory for workspace tools; relative to current directory
@@ -208,6 +209,7 @@ impl RunOptions {
                 | "--context-window"
                 | "--auto-compact"
                 | "--prompt-cache"
+                | "--tool-search"
                 | "--permission-mode"
                 | "--system"
                 | "--system-file"

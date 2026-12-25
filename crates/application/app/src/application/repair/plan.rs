@@ -138,6 +138,9 @@ pub(in crate::application) fn definition_allows_builtin_tool(
         Some(BuiltinTool::RunCode) => definition.code_execution.is_some(),
         Some(BuiltinTool::LoadSkill) => definition.prelude.skills_enabled,
         Some(BuiltinTool::WebSearch) => definition.web_search != Some(false),
+        Some(BuiltinTool::ToolSearch) => {
+            definition.tool_search.mode != tars_kernel::definition::ToolSearchMode::Off
+        }
         Some(BuiltinTool::Recall | BuiltinTool::AskUser) => true,
         None => false,
     }

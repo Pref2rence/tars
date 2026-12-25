@@ -3,6 +3,7 @@ use super::command::CommandSettings;
 use super::mcp::McpServerConfig;
 use super::model_profile::ModelProfile;
 use super::prelude::PreludeDefinition;
+use super::tool_search::ToolSearchConfig;
 use super::workspace::{WorkspaceTool, WorkspaceToolLimits, WriteToolLimits};
 use crate::ids::SessionConfig;
 use causa::kernel::GenerationOptions;
@@ -242,6 +243,10 @@ pub struct SessionDefinition {
     /// A record saved before this field existed reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_execution: Option<CodeExecutionSettings>,
+    /// Frozen on-demand MCP tool search settings for this session.
+    /// A record saved before this field existed reads as default (`mode = auto`).
+    #[serde(default, skip_serializing_if = "ToolSearchConfig::is_default")]
+    pub tool_search: ToolSearchConfig,
 }
 
 // Unlike sparse startup configuration, a record must explicitly retain unset
@@ -325,6 +330,7 @@ impl SessionDefinition {
         if let Some(code_execution) = &self.code_execution {
             code_execution.validate()?;
         }
+        self.tool_search.validate()?;
         Ok(())
     }
 

@@ -341,5 +341,8 @@ fn mcp_server_to_json_value(server: &McpServerConfig) -> Value {
     if server.required {
         obj.insert("required".to_owned(), Value::Bool(true));
     }
+    if let Some(defer) = server.defer {
+        obj.insert("defer".to_owned(), Value::Bool(defer));
+    }
     Value::Object(obj)
 }

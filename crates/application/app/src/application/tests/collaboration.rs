@@ -50,6 +50,7 @@ fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> Session
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: ce.then(CodeExecutionSettings::default),
+        tool_search: Default::default(),
     }
 }
 

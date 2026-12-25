@@ -236,6 +236,7 @@ fn wire_definition(endpoint: &str, ws_root: &Path) -> SessionDefinition {
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

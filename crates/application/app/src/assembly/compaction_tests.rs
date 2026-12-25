@@ -86,6 +86,7 @@ fn definition(context_window: Option<u64>, max_output_tokens: Option<u32>) -> Se
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

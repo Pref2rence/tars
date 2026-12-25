@@ -492,6 +492,7 @@ fn parse_add(args: &[OsString]) -> Result<McpCommand, CliError> {
         approval: approval.unwrap_or_default(),
         tools: BTreeMap::new(),
         required,
+        defer: None,
     };
 
     Ok(McpCommand::Add {

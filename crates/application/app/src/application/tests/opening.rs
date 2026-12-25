@@ -553,6 +553,7 @@ async fn required_mcp_start_failure_preserves_typed_assembly_and_mcp_source() {
         enabled_tools: None,
         disabled_tools: None,
         tools: Default::default(),
+        defer: None,
     }];
     let host = SessionHost::new(None);
     let prepared = PreparedCreate::transient(def, Context::new());

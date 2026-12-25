@@ -32,6 +32,7 @@ fn definition() -> SessionDefinition {
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 
@@ -439,6 +440,7 @@ fn stdio_server() -> super::McpServerConfig {
         approval: super::McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     }
 }
 
@@ -458,6 +460,7 @@ fn http_server() -> super::McpServerConfig {
         approval: super::McpApproval::Writes,
         tools: Default::default(),
         required: true,
+        defer: None,
     }
 }
 
@@ -970,7 +973,8 @@ fn workspace_and_builtin_tool_names_roundtrip_exhaustively() {
         assert_eq!(BuiltinTool::from_name(name), Some(tool));
         assert!(BuiltinTool::is_builtin_name(name));
     }
-    assert_eq!(builtin_names.len(), 14);
+    assert_eq!(builtin_names.len(), 15);
+    assert!(BuiltinTool::is_builtin_name("tool_search"));
     assert!(!BuiltinTool::is_builtin_name("mcp_fx_echo"));
     assert!(!BuiltinTool::is_builtin_name(""));
 }
@@ -1461,4 +1465,71 @@ fn retired_skill_preference_is_readable_but_not_saved() {
     let saved = serde_json::to_value(prelude).unwrap();
     assert!(saved.get("skill_suggestions_off").is_none());
     assert_eq!(saved["disabled_skills"][0], "review");
+}
+
+#[test]
+fn tool_search_config_defaults_validate_thresholds_and_backward_compat() {
+    use super::{
+        DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_BYTES, DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_TOOLS,
+        ToolSearchConfig, ToolSearchMode,
+    };
+
+    let def = definition();
+    let mut legacy_json = serde_json::to_value(&def).unwrap();
+    // Default tool_search is omitted on serialization for backward compatibility.
+    assert!(legacy_json.get("tool_search").is_none());
+    legacy_json.as_object_mut().unwrap().remove("tool_search");
+    let decoded: SessionDefinition = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(decoded.tool_search, ToolSearchConfig::default());
+    assert_eq!(decoded.tool_search.mode, ToolSearchMode::Auto);
+    assert_eq!(
+        decoded.tool_search.auto_threshold_bytes,
+        DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_BYTES
+    );
+    assert_eq!(
+        decoded.tool_search.auto_threshold_tools,
+        DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_TOOLS
+    );
+
+    // Zero thresholds are rejected by validate().
+    let mut zero_bytes = definition();
+    zero_bytes.tool_search.auto_threshold_bytes = 0;
+    assert_eq!(
+        zero_bytes.validate(),
+        Err(DefinitionError::InvalidToolSearchSettings)
+    );
+    let mut zero_tools = definition();
+    zero_tools.tool_search.auto_threshold_tools = 0;
+    assert_eq!(
+        zero_tools.validate(),
+        Err(DefinitionError::InvalidToolSearchSettings)
+    );
+
+    // Threshold checks: empty catalog never triggers; bytes, count, or 10% context_window triggers.
+    let cfg = ToolSearchConfig::default();
+    assert!(!cfg.meets_auto_threshold(0, 100_000, Some(1000)));
+    assert!(!cfg.meets_auto_threshold(5, 4_000, Some(100_000)));
+    assert!(cfg.meets_auto_threshold(16, 100, None));
+    assert!(cfg.meets_auto_threshold(1, 16_384, None));
+    // 10% of 10_000 tokens = 1_000 tokens -> 4_000 bytes.
+    assert!(cfg.meets_auto_threshold(2, 4_000, Some(10_000)));
+    assert!(!cfg.meets_auto_threshold(2, 3_996, Some(10_000)));
+
+    // Legacy McpServerConfig without `defer` deserializes as None and omits default.
+    let mut srv_json = serde_json::to_value(stdio_server()).unwrap();
+    assert!(srv_json.get("defer").is_none());
+    let srv_decoded: super::McpServerConfig = serde_json::from_value(srv_json.clone()).unwrap();
+    assert_eq!(srv_decoded.defer, None);
+    srv_json["defer"] = serde_json::json!(true);
+    let srv_deferred: super::McpServerConfig = serde_json::from_value(srv_json).unwrap();
+    assert_eq!(srv_deferred.defer, Some(true));
+
+    // Mode parsing.
+    assert_eq!("AUTO".parse::<ToolSearchMode>(), Ok(ToolSearchMode::Auto));
+    assert_eq!(
+        " always ".parse::<ToolSearchMode>(),
+        Ok(ToolSearchMode::Always)
+    );
+    assert_eq!("off".parse::<ToolSearchMode>(), Ok(ToolSearchMode::Off));
+    assert!("invalid".parse::<ToolSearchMode>().is_err());
 }

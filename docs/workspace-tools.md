@@ -1,6 +1,6 @@
 # Workspace tools
 
-TARS provides 7 explicit workspace tools (`list_directory`, `read_file`, `search_text`, `find_files`, `write_file`, `edit_file`, `run_command`) plus 7 built-in companion tools (`recall`, `load_skill`, `run_code`, `read_command_output`, `stop_command`, `ask_user`, `web_search`). Enabling a workspace enables **zero** tools unless explicitly selected by preset, TUI startup defaults, or CLI `--tools`.
+TARS provides 7 explicit workspace tools (`list_directory`, `read_file`, `search_text`, `find_files`, `write_file`, `edit_file`, `run_command`) plus 8 built-in companion tools (`recall`, `load_skill`, `run_code`, `read_command_output`, `stop_command`, `ask_user`, `web_search`, `tool_search`). Enabling a workspace enables **zero** tools unless explicitly selected by preset, TUI startup defaults, or CLI `--tools`.
 
 ## Tool categories and path boundaries
 
@@ -59,6 +59,16 @@ An ACP form uses `q1` through `q4` for the choices and an optional `qN_custom` t
 ## Public web search (`web_search`)
 
 `web_search` is a read-only managed client tool backed by `[web_search]` / DeepSeek Search API (`POST /v1/tools/search`, rejecting HTTP redirects). When a session already activates provider-native server search via `[[profiles.<name>.extra_tools]]` or `web_search = true` on `openai-responses`/`anthropic`, `web_search` is omitted so the model never sees duplicate search mechanisms. Note that `web_search` queries leave the host to public search endpoints outside OS filesystem sandboxing (disable with `--no-web-search` or `[web_search] enabled = false`).
+
+## Deferred MCP tool search (`tool_search`)
+
+When attached MCP servers expose large tool catalogs, TARS defers their full JSON parameter schemas behind the read-only built-in `tool_search` tool (keeping built-in workspace and companion tools eagerly bound):
+
+- **Mode & thresholds (`auto` default)**: Defers per agent when its scoped MCP catalog meets `auto_threshold_bytes` (default `16384`), `auto_threshold_tools` (default `16`), or estimated schema tokens ≥ 10% of `context_window`. Child agents evaluate `auto` against their own narrowed MCP scope, so a small-scope subagent keeps its tools eager.
+- **Query syntax (search-and-activate)**: `query` supports keyword BM25 ranking (default), exact selection (`select:<name>[,<name>...]`, up to 20 tools), and bounded linear-time regex (`regex:<pattern>`). Matches activate immediately for the next model round of the same turn, recording `BlockContent::ToolChange` in `Context`.
+- **Discoverability & cache stability**: `tool_search` uses a static schema without dynamic `enum`s. A delta-only `<deferred-tools>` index in `<system-reminder>` lists deferred tool names grouped by server (budget-bounded with `(+N more)` truncation) without mutating the leading `Role::System` prefix.
+- **Security & governance**: Backed by `ReadOnlyManagedTool` (runs in all modes including `read-only` without prompts). Unactivated deferred MCP tools are omitted from the model surface and fail closed (`UnknownTool`) if called directly. Activated tools preserve their `McpToolAdapter` metadata and enforce the same `PermissionMode` and `McpApproval` rules.
+- **Isolation, reopen & compaction**: Each child agent owns an independent activation state scoped strictly to its allowed MCP servers. Reopening a session or compacting history restores previously activated MCP tools from `Context` (`ToolChange` state) without SQLite schema changes. `run_code` continues accessing `KnownReadOnly` MCP tools directly regardless of model-facing deferral.
 
 ## Turn checkpoints
 

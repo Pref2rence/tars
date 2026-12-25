@@ -562,6 +562,9 @@ fn build_narrowing_request(
                     // `recall` follows session persistence/compaction settings on assembled
                     // agents rather than per-preset toggles.
                 }
+                BuiltinTool::ToolSearch => {
+                    // `tool_search` is bound automatically when an agent has deferred MCP tools.
+                }
                 BuiltinTool::ReadCommandOutput | BuiltinTool::StopCommand => {
                     if !caller_def.tools.contains(&WorkspaceTool::RunCommand) {
                         return Err(format!(

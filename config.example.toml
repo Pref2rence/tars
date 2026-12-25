@@ -79,6 +79,14 @@ max_tool_calls = 64
 # Select global servers by id; omitted or empty selects none.
 # mcp = ["git"]
 
+# Optional on-demand MCP tool schema deferral (`tool_search`).
+# Defaults to mode = "auto" (triggers at 16 tools, 16384 serialized JSON bytes,
+# or 10% of a known context_window).
+# [profiles.default.tool_search]
+# mode = "auto"                  # auto | always | off
+# auto_threshold_bytes = 16384   # > 0
+# auto_threshold_tools = 16      # > 0
+
 # Optional lower limits (never raises the supported ceilings).
 # [profiles.default.tool_limits]
 # max_concurrent_operations = 2

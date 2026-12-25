@@ -140,9 +140,14 @@ pub(super) fn mcp_panel(frame: &mut Frame<'_>, panel: &McpPanelState, area: Rect
                     ),
                 ];
                 if row.in_session {
+                    let loading_tag = match row.is_deferred {
+                        Some(true) => " · deferred",
+                        Some(false) => " · eager",
+                        None => "",
+                    };
                     spans.push(Span::styled(
                         format!(
-                            "  {} ready · {} skipped",
+                            "  {} ready · {} skipped{loading_tag}",
                             row.ready_tool_count, row.skipped_tool_count
                         ),
                         Style::default().fg(theme.muted),

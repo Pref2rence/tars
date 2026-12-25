@@ -43,6 +43,7 @@ fn definition(provider: Provider, endpoint: &str, root: &Path) -> SessionDefinit
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 fn submit(session: &ManagedSession, key: &str) -> WorkRef {

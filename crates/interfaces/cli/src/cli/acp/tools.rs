@@ -26,7 +26,7 @@ pub(super) struct Updates {
 pub(super) fn kind(name: &str) -> ToolKind {
     match name {
         "read_file" | "list_directory" | "load_skill" | "read_command_output" => ToolKind::Read,
-        "search_text" | "find_files" | "recall" => ToolKind::Search,
+        "search_text" | "find_files" | "recall" | "tool_search" => ToolKind::Search,
         "write_file" | "edit_file" => ToolKind::Edit,
         "run_command" | "run_code" | "stop_command" => ToolKind::Execute,
         "web_search" => ToolKind::Fetch,
@@ -375,5 +375,15 @@ impl Updates {
         }
         finish(Status::Completed)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_search_maps_to_search_kind() {
+        assert_eq!(kind("tool_search"), ToolKind::Search);
     }
 }

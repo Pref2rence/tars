@@ -231,7 +231,7 @@ pub fn parse_mcp_json(
         for key in server_map.keys() {
             match key.as_str() {
                 "type" | "command" | "args" | "env" | "url" | "headers" | "approval" | "tools"
-                | "enabledTools" | "disabledTools" | "required" | "startupTimeoutSec"
+                | "enabledTools" | "disabledTools" | "required" | "defer" | "startupTimeoutSec"
                 | "toolTimeoutSec" | "disabled" | "autoApprove" | "alwaysAllow" | "trust"
                 | "description" => {}
                 "timeout" => {
@@ -714,6 +714,14 @@ pub fn parse_mcp_json(
             false
         };
 
+        let defer = if let Some(defer_val) = server_map.get("defer") {
+            Some(defer_val.as_bool().ok_or_else(|| {
+                ConfigError::InvalidMcpFile(format!("MCP server '{id}': 'defer' must be a boolean"))
+            })?)
+        } else {
+            None
+        };
+
         let server_config = McpServerConfig {
             id: id.clone(),
             command,
@@ -728,6 +736,7 @@ pub fn parse_mcp_json(
             approval,
             tools,
             required,
+            defer,
         };
 
         server_config

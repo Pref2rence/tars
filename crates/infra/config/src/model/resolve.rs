@@ -13,8 +13,9 @@ use std::{
 use tars_kernel::definition::{
     CodeExecutionSettings, CoordinatorSettings, CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS,
     DefinitionError, DynamicCustomSlot, McpServerConfig, PreludeDefinition, SessionDefinition,
-    StaticCustomSlot, Temperature, WorkspaceTool, apply_web_search_to_extra_tools,
-    is_all_standard_efforts, normalize_reasoning_efforts, validate_effort_for_model,
+    StaticCustomSlot, Temperature, ToolSearchConfig, WorkspaceTool,
+    apply_web_search_to_extra_tools, is_all_standard_efforts, normalize_reasoning_efforts,
+    validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -128,6 +129,14 @@ pub(crate) fn resolve(
         .or_else(|| code_execution_defaults.and_then(|c| c.enabled))
         .unwrap_or(false);
     let code_execution = code_execution_enabled.then_some(code_execution_settings);
+    let mut tool_search = ToolSearchConfig::default();
+    if let Some(profile_ts) = profile.and_then(|p| p.tool_search.as_ref()) {
+        tool_search = profile_ts.effective_over(tool_search);
+    }
+    if let Some(mode) = options.tool_search {
+        tool_search.mode = mode;
+    }
+    tool_search.validate().map_err(ConfigError::Definition)?;
     let temperature = options
         .temperature
         .or(profile.and_then(|p| p.temperature))
@@ -256,6 +265,7 @@ pub(crate) fn resolve(
         mcp_servers,
         prelude: resolve_prelude(profile, options.prelude, prelude_defaults)?,
         code_execution,
+        tool_search,
     };
     definition.validate().map_err(ConfigError::Definition)?;
     Ok(definition)

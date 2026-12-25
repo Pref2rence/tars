@@ -801,6 +801,7 @@ fn reminder_session_def(
             ..Default::default()
         },
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

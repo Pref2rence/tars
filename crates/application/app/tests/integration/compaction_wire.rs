@@ -56,6 +56,7 @@ fn definition(provider: Provider, endpoint: &str, root: &std::path::Path) -> Ses
             ..Default::default()
         },
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

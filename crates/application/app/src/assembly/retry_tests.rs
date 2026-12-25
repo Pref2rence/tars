@@ -901,6 +901,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         prompt_cache: false,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
 
     let tool_executions = Arc::new(AtomicUsize::new(0));

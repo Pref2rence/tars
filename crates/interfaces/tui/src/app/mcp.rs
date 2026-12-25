@@ -207,6 +207,7 @@ impl McpAddForm {
             approval: self.approval,
             tools: BTreeMap::new(),
             required: false,
+            defer: None,
         };
         config.validate().map_err(|_| {
             "Invalid MCP server configuration (check ID, URL, or ${VAR} syntax)".to_owned()
@@ -224,6 +225,7 @@ pub(crate) struct McpRowView {
     pub(crate) enabled: bool,
     pub(crate) ready_tool_count: usize,
     pub(crate) skipped_tool_count: usize,
+    pub(crate) is_deferred: Option<bool>,
     pub(crate) selected_by_profile: Option<bool>,
     pub(crate) status: Option<McpServerStatus>,
     pub(crate) config: Option<McpServerConfig>,
@@ -251,6 +253,7 @@ pub(crate) struct McpPanelState {
     pub(crate) config_path_error: Option<String>,
     pub(crate) selected_ids: Vec<String>,
     pub(crate) session_statuses: Vec<McpServerStatus>,
+    pub(crate) deferred_ids: Vec<String>,
     pub(crate) session_definitions: Vec<McpServerConfig>,
     pub(crate) configured_entries: Vec<ConfiguredMcpServerEntry>,
     pub(crate) workspace_report: Option<WorkspaceMcpReport>,
@@ -293,6 +296,11 @@ impl McpPanelState {
             } else {
                 "failed"
             };
+            let is_deferred = if status.enabled && status.ready {
+                Some(self.deferred_ids.iter().any(|id| id == &status.id))
+            } else {
+                None
+            };
             rows.push(McpRowView {
                 id: status.id.clone(),
                 transport: status.transport,
@@ -301,6 +309,7 @@ impl McpPanelState {
                 enabled: status.enabled,
                 ready_tool_count: status.ready_tools.len(),
                 skipped_tool_count: status.skipped_tools.len(),
+                is_deferred,
                 selected_by_profile: configured.map(|entry| entry.selected_by_profile),
                 status: Some(status.clone()),
                 config,
@@ -323,6 +332,7 @@ impl McpPanelState {
                 enabled: false,
                 ready_tool_count: 0,
                 skipped_tool_count: 0,
+                is_deferred: None,
                 selected_by_profile: Some(entry.selected_by_profile),
                 status: None,
                 config: Some(entry.config.clone()),
@@ -456,14 +466,34 @@ pub(crate) fn build_detail_lines(row: &McpRowView) -> Vec<McpDetailLine> {
                 });
             }
         }
+        let defer_note = match cfg.defer {
+            Some(true) => " · defer=true",
+            Some(false) => " · defer=false",
+            None => "",
+        };
         lines.push(McpDetailLine {
             kind: McpDetailLineKind::Muted,
             text: format!(
-                "Default approval: {} · startup {}s · tool {}s{}",
+                "Default approval: {} · startup {}s · tool {}s{}{}",
                 approval_label(cfg.approval),
                 cfg.startup_timeout_sec,
                 cfg.tool_timeout_sec,
-                if cfg.required { " · required" } else { "" }
+                if cfg.required { " · required" } else { "" },
+                defer_note,
+            ),
+        });
+    }
+
+    if let Some(deferred) = row.is_deferred {
+        lines.push(McpDetailLine {
+            kind: McpDetailLineKind::Muted,
+            text: format!(
+                "Tool loading: {}",
+                if deferred {
+                    "deferred (on demand via tool_search)"
+                } else {
+                    "eager (bound upfront)"
+                }
             ),
         });
     }

@@ -54,6 +54,8 @@ struct RawMcpServerConfig {
     #[serde(default)]
     tools: BTreeMap<String, McpToolSetting>,
     required: bool,
+    #[serde(default)]
+    defer: Option<bool>,
 }
 
 impl TryFrom<RawMcpServerConfig> for McpServerConfig {
@@ -85,6 +87,7 @@ impl TryFrom<RawMcpServerConfig> for McpServerConfig {
             approval: raw.approval,
             tools: raw.tools,
             required: raw.required,
+            defer: raw.defer,
         })
     }
 }
@@ -132,6 +135,11 @@ pub struct McpServerConfig {
     pub tools: BTreeMap<String, McpToolSetting>,
     /// Whether a startup failure must prevent the session from opening.
     pub required: bool,
+    /// Optional override controlling whether this server's tools are deferred behind `tool_search`.
+    /// `Some(true)` defers whenever `tool_search.mode != off`; `Some(false)` keeps tools eager;
+    /// `None` follows the session's `tool_search` mode and thresholds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer: Option<bool>,
 }
 
 impl McpServerConfig {

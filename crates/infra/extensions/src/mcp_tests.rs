@@ -59,6 +59,7 @@ fn server(id: &str, role: &str) -> McpServerConfig {
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn definition(endpoint: &str, root: &Path, servers: Vec<McpServerConfig>) -> Ses
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 

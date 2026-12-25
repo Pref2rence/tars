@@ -57,6 +57,7 @@ fn full_parent_definition(root: &Path) -> SessionDefinition {
                 approval: McpApproval::Writes,
                 tools: BTreeMap::new(),
                 required: false,
+                defer: None,
             },
             McpServerConfig {
                 id: "search".into(),
@@ -72,10 +73,12 @@ fn full_parent_definition(root: &Path) -> SessionDefinition {
                 approval: McpApproval::Prompt,
                 tools: BTreeMap::new(),
                 required: false,
+                defer: None,
             },
         ],
         prelude: Default::default(),
         code_execution: Some(CodeExecutionSettings::default()),
+        tool_search: Default::default(),
     }
 }
 
@@ -602,4 +605,32 @@ fn write_limits_and_command_default_effective_bounds_are_enforced_both_ways() {
     )
     .expect("Some(0) narrows None timeout");
     assert_eq!(zero_timeout_child.work_timeout_secs, Some(0));
+}
+
+#[test]
+fn narrowing_preserves_parent_tool_search_settings_and_server_defer_flags() {
+    use crate::definition::{ToolSearchConfig, ToolSearchMode};
+
+    let parent_root = if cfg!(windows) {
+        PathBuf::from(r"C:\workspace\repo")
+    } else {
+        PathBuf::from("/workspace/repo")
+    };
+    let mut parent = full_parent_definition(&parent_root);
+    parent.tool_search = ToolSearchConfig {
+        mode: ToolSearchMode::Always,
+        auto_threshold_bytes: 8_192,
+        auto_threshold_tools: 8,
+    };
+    parent.mcp_servers[0].defer = Some(false);
+    let child = narrow_child_definition(
+        &parent,
+        &ChildNarrowingRequest {
+            mcp_server_ids: Some(vec!["docs".into()]),
+            ..Default::default()
+        },
+    )
+    .expect("narrow child");
+    assert_eq!(child.tool_search, parent.tool_search);
+    assert_eq!(child.mcp_servers[0].defer, Some(false));
 }

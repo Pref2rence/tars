@@ -247,6 +247,28 @@ impl McpRuntime {
             .collect()
     }
 
+    pub(super) fn source_entries_where(
+        &self,
+        allow: impl Fn(&str, bool) -> bool,
+    ) -> Vec<super::scope::ScopedMcpSourceEntry> {
+        self.servers
+            .read()
+            .expect("MCP runtime servers lock")
+            .iter()
+            .filter(|slot| allow(&slot.config.id, slot.origin == SlotOrigin::Workspace))
+            .filter_map(|slot| match &slot.state {
+                SlotState::Ready(source) => Some(super::scope::ScopedMcpSourceEntry {
+                    server_id: slot.config.id.clone(),
+                    is_workspace: slot.origin == SlotOrigin::Workspace,
+                    defer: slot.config.defer,
+                    source: source.clone() as Arc<dyn DynamicToolSource>,
+                    tool_definitions: source.cached_tool_definitions(),
+                }),
+                SlotState::Failed(_) | SlotState::Disabled(_) => None,
+            })
+            .collect()
+    }
+
     /// Whether at least one enabled, connected MCP server slot is active.
     pub fn has_enabled_servers(&self) -> bool {
         self.has_enabled_servers_where(|_, _| true)
@@ -666,6 +688,7 @@ impl McpRuntime {
             approval: tars_kernel::definition::McpApproval::Writes,
             tools: Default::default(),
             required: false,
+            defer: None,
         };
         let status = failed_status(&config, "test placeholder".to_owned());
         self.servers

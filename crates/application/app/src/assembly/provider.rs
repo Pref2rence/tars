@@ -234,6 +234,11 @@ pub(crate) fn assemble(
     });
     let loaded_skills = Arc::new(tars_catalog::skills::LoadedSkillsState::new());
     loaded_skills.sync_from_context(context.blocks());
+    let activated_tools = Arc::new(tars_extensions::ActivatedToolsState::new());
+    activated_tools.sync_from_context(context.blocks());
+    let deferred_catalog = Arc::new(tars_extensions::DeferredToolCatalog::new());
+    let deferred_mcp_servers = Arc::new(std::sync::RwLock::new(Vec::<String>::new()));
+    let tool_search_config = definition.tool_search;
     let skills_enabled = definition.prelude.skills_enabled;
     let selected = definition.tools.clone();
     let has_persistent_compaction = compaction.is_some();
@@ -331,6 +336,9 @@ pub(crate) fn assemble(
     let usage_for_trim = usage.clone();
     let skill_registry_for_work = skill_registry.clone();
     let loaded_skills_for_work = loaded_skills.clone();
+    let activated_tools_for_work = activated_tools.clone();
+    let deferred_catalog_for_work = deferred_catalog.clone();
+    let deferred_servers_for_work = deferred_mcp_servers.clone();
     let permissions_for_work = permissions.clone();
     let mcp_for_work = scoped_mcp.or_else(|| {
         mcp.as_ref().map(|rt| {
@@ -382,6 +390,14 @@ pub(crate) fn assemble(
             Some(effective_agent_id),
         ),
     );
+    if tool_search_config.mode != tars_kernel::definition::ToolSearchMode::Off {
+        reminder_runtime.register_contributor(Arc::new(
+            tars_extensions::DeferredToolIndexContributor::new(
+                deferred_catalog.clone(),
+                activated_tools.clone(),
+            ),
+        ));
+    }
     let reminder_for_work = reminder_runtime.clone();
     let lifecycle_slots = Arc::new(AgentLifecycleSlots::default());
     lifecycle_slots.set_reminder_runtime(reminder_runtime);
@@ -405,6 +421,9 @@ pub(crate) fn assemble(
             let reporter_for_compaction = reporter.clone();
             let skill_registry_for_work = skill_registry_for_work.clone();
             let loaded_skills_for_work = loaded_skills_for_work.clone();
+            let activated_tools_for_work = activated_tools_for_work.clone();
+            let deferred_catalog_for_work = deferred_catalog_for_work.clone();
+            let deferred_servers_for_work = deferred_servers_for_work.clone();
             let inbox_for_work = inbox_for_work.clone();
             let reminder_for_work = reminder_for_work.clone();
             let approval_origin_for_work = approval_origin_for_work.clone();
@@ -539,6 +558,25 @@ pub(crate) fn assemble(
             ) {
                 tools.push(web_search_tool);
             }
+            let mcp_plan = mcp_for_work.as_ref().map(|mcp| {
+                super::tool_search::plan_mcp_sources(
+                    mcp,
+                    tool_search_config,
+                    effective_def.context_window,
+                    &activated_tools_for_work,
+                    &deferred_catalog_for_work,
+                    &deferred_servers_for_work,
+                )
+            });
+            if mcp_plan.as_ref().is_some_and(|plan| plan.bind_tool_search) {
+                tools.push(Arc::new(
+                    tars_extensions::ToolSearchTool::new(
+                        deferred_catalog_for_work,
+                        activated_tools_for_work.clone(),
+                    )
+                    .with_reporter(Arc::new(reporter.clone())),
+                ));
+            }
             let mut before: Vec<Arc<dyn ToolBatchProcessor>> = Vec::new();
             let orchestrator = tars_governance::ToolPolicyProcessor::new(
                 work,
@@ -563,7 +601,6 @@ pub(crate) fn assemble(
                 None => orchestrator,
             };
             before.push(Arc::new(orchestrator));
-            let mcp = mcp_for_work.clone();
             #[cfg(test)]
             {
                 let extras = test_processors_capture
@@ -603,8 +640,8 @@ pub(crate) fn assemble(
                     options
                 })
                 .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)?;
-                if let Some(mcp) = &mcp {
-                    for source in mcp.sources() {
+                if let Some(plan) = mcp_plan {
+                    for source in plan.sources {
                         executor.register_dynamic(source).map_err(|error| {
                             Box::new(error) as Box<dyn std::error::Error + Send + Sync>
                         })?;
@@ -614,6 +651,7 @@ pub(crate) fn assemble(
                 if let Some(runtime) = compact_for_work {
                     let mut preparer = CompactionPreparer::new(runtime, reporter_for_compaction)
                         .with_loaded_skills(loaded_skills_for_work)
+                        .with_activated_tools(activated_tools_for_work)
                         .with_reminder(reminder_for_work);
                     if let Some(inbox) = inbox_for_work {
                         preparer = preparer.with_inbox(inbox);
@@ -630,6 +668,7 @@ pub(crate) fn assemble(
                         reporter_for_compaction,
                     )
                     .with_loaded_skills(loaded_skills_for_work)
+                    .with_activated_tools(activated_tools_for_work)
                     .with_reminder(reminder_for_work);
                     if let Some(inbox) = inbox_for_work {
                         preparer = preparer.with_inbox(inbox);
@@ -637,7 +676,8 @@ pub(crate) fn assemble(
                     options = options.with_preparer(Arc::new(preparer));
                 } else {
                     let mut preparer = ReminderPreparer::new(reminder_for_work)
-                        .with_loaded_skills(loaded_skills_for_work);
+                        .with_loaded_skills(loaded_skills_for_work)
+                        .with_activated_tools(activated_tools_for_work);
                     if let Some(inbox) = inbox_for_work {
                         preparer = preparer.with_inbox(inbox);
                     }
@@ -670,6 +710,8 @@ pub(crate) fn assemble(
         command_status,
         command_runtime: command_runtime_for_session,
         loaded_skills,
+        activated_tools,
+        deferred_mcp_servers,
         reasoning_effort_override: reasoning_effort_slot,
         usage_tracker: Some(usage),
         approval_origin_slot: Some(approval_origin_slot),

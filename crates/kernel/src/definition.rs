@@ -7,6 +7,7 @@ mod mcp;
 mod model_profile;
 mod narrowing;
 mod prelude;
+mod tool_search;
 mod types;
 mod web_search;
 mod workspace;
@@ -33,6 +34,10 @@ pub use narrowing::{
     narrow_child_definition, permission_mode_rank,
 };
 pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot, SystemPromptMode};
+pub use tool_search::{
+    DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_BYTES, DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_TOOLS,
+    ToolSearchConfig, ToolSearchMode,
+};
 pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
     MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,

@@ -18,6 +18,9 @@ impl App {
             .map(|s| s.mcp_status())
             .or_else(|| entry.map(|e| e.mcp_servers.clone()))
             .unwrap_or_default();
+        let deferred_ids = session
+            .map(|s| s.deferred_mcp_servers())
+            .unwrap_or_default();
         let session_definitions = session
             .map(|s| {
                 s.effective_definition()
@@ -69,6 +72,7 @@ impl App {
             config_path_error,
             selected_ids,
             session_statuses,
+            deferred_ids,
             session_definitions,
             configured_entries,
             workspace_report,

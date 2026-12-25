@@ -2366,6 +2366,7 @@ fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_fr
             },
         )]),
         required: false,
+        defer: None,
     };
     let parsed = upsert_mcp_server(&mcp_path, &stdio_srv).unwrap();
     assert_eq!(parsed.len(), 1);
@@ -2384,6 +2385,7 @@ fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_fr
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     };
     let parsed = upsert_mcp_server(&mcp_path, &http_srv).unwrap();
     assert_eq!(parsed.len(), 2);
@@ -2404,6 +2406,7 @@ fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_fr
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     };
     let err = upsert_mcp_server(&mcp_path, &bad_env).unwrap_err();
     assert!(matches!(err, super::ConfigError::InvalidMcpFile(_)));
@@ -2424,6 +2427,7 @@ fn mcp_manage_add_remove_rejects_plaintext_secrets_and_isolates_workspace_mcp_fr
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     };
     let err = upsert_mcp_server(&mcp_path, &bad_hdr).unwrap_err();
     assert!(matches!(err, super::ConfigError::InvalidMcpFile(_)));
@@ -2680,4 +2684,108 @@ fn session_id_header_parses_normalizes_and_validates() {
             "expected InvalidSessionIdHeader for {bad:?}"
         );
     }
+}
+
+#[test]
+fn profile_tool_search_and_mcp_defer_parse_validate_and_override() {
+    use tars_kernel::definition::{ToolSearchConfig, ToolSearchMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let mcp_path = dir.path().join("mcp.json");
+    std::fs::write(
+        &cfg_path,
+        r#"
+version = 1
+default_profile = "dev"
+
+[profiles.dev]
+provider = "openai-chat"
+model = "gpt-test"
+api_key_env = "TARS_TEST_KEY"
+mcp = ["docs", "ops"]
+
+[profiles.dev.tool_search]
+mode = "always"
+auto_threshold_bytes = 4096
+auto_threshold_tools = 6
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &mcp_path,
+        r#"{
+  "mcpServers": {
+    "docs": { "command": "uvx", "defer": false },
+    "ops": { "command": "uvx", "defer": true }
+  }
+}"#,
+    )
+    .unwrap();
+
+    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+    let def = cfg
+        .definition(None, DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(
+        def.tool_search,
+        ToolSearchConfig {
+            mode: ToolSearchMode::Always,
+            auto_threshold_bytes: 4096,
+            auto_threshold_tools: 6,
+        }
+    );
+    assert_eq!(def.mcp_servers[0].defer, Some(false));
+    assert_eq!(def.mcp_servers[1].defer, Some(true));
+
+    // CLI override replaces mode while keeping profile thresholds.
+    let overridden = cfg
+        .definition(
+            None,
+            DefinitionOverrides {
+                tool_search: Some(ToolSearchMode::Off),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(overridden.tool_search.mode, ToolSearchMode::Off);
+    assert_eq!(overridden.tool_search.auto_threshold_bytes, 4096);
+    assert_eq!(overridden.tool_search.auto_threshold_tools, 6);
+
+    // Upsert preserves `defer` in mcp.json roundtrip.
+    let roundtrip_path = dir.path().join("mcp_roundtrip.json");
+    let srv = def.mcp_servers[1].clone();
+    let parsed = crate::upsert_mcp_server(&roundtrip_path, &srv).unwrap();
+    assert_eq!(parsed["ops"].defer, Some(true));
+
+    // Non-boolean `defer` fails closed.
+    let bad_mcp = r#"{ "mcpServers": { "docs": { "command": "uvx", "defer": "yes" } } }"#;
+    assert!(matches!(
+        crate::parse_mcp_json(bad_mcp),
+        Err(crate::ConfigError::InvalidMcpFile(_))
+    ));
+
+    // Zero auto threshold in TOML fails validation.
+    std::fs::write(
+        &cfg_path,
+        r#"
+version = 1
+default_profile = "bad"
+
+[profiles.bad]
+provider = "openai-chat"
+model = "gpt-test"
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.bad.tool_search]
+auto_threshold_tools = 0
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        Config::load(ConfigSource::File(cfg_path)),
+        Err(crate::ConfigError::Definition(
+            tars_kernel::definition::DefinitionError::InvalidToolSearchSettings
+        ))
+    ));
 }

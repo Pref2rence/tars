@@ -311,6 +311,7 @@ fn command_definition_exposes_the_sandbox_and_timeout() {
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     };
     definition.validate().unwrap();
     assert!(definition.effective_command_settings().is_some());

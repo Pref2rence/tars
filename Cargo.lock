@@ -2903,6 +2903,7 @@ dependencies = [
  "async-trait",
  "causa",
  "futures-util",
+ "regex",
  "rmcp",
  "rquickjs",
  "serde",

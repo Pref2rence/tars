@@ -38,6 +38,8 @@ mod saving;
 mod selector;
 mod skills;
 pub(crate) mod support;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod tool_search;
 mod usage;
 mod workflow;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

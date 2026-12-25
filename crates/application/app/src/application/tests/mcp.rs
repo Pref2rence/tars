@@ -57,6 +57,7 @@ fn server(id: &str, role: &str) -> McpServerConfig {
         approval: McpApproval::Prompt,
         tools: BTreeMap::new(),
         required: false,
+        defer: None,
     }
 }
 
@@ -92,6 +93,7 @@ fn definition(endpoint: &str, root: &Path, servers: Vec<McpServerConfig>) -> Ses
         prompt_cache: true,
         prelude: Default::default(),
         code_execution: None,
+        tool_search: Default::default(),
     }
 }
 
@@ -1334,12 +1336,14 @@ async fn a_server_that_stops_listing_does_not_hold_up_the_turn() {
     stuck
         .env
         .insert("TARS_MCP_FIXTURE_RELIST".into(), "hang".into());
-    let (host, session) = open(definition(
+    let mut def = definition(
         &fixture.endpoint,
         root.path(),
         vec![stuck, server("ok", "serve")],
-    ))
-    .await;
+    );
+    // Test targets eager MCP relisting timeout with 2 servers (20 tools >= default auto threshold).
+    def.tool_search.mode = tars_kernel::definition::ToolSearchMode::Off;
+    let (host, session) = open(def).await;
     assert!(session.mcp_status()[0].ready, "the first listing answers");
     let started = Instant::now();
     let observation = run(&session, "call the other server").await;
@@ -2045,11 +2049,11 @@ async fn workspace_mcp_trust_gate_blocks_untrusted_and_merges_on_trust_without_o
     let host = SessionHost::new(Some(store_dir.clone()));
 
     // 1. Open without trusting: zero workspace processes spawn, pending prompt preserves ${VAR}.
+    let mut def = definition(&fixture.endpoint, &ws, vec![server("def", "serve")]);
+    // Test expects merged workspace server (20 total tools) to stay eager for direct call assertion.
+    def.tool_search.mode = tars_kernel::definition::ToolSearchMode::Off;
     let s1 = host
-        .create(PreparedCreate::persistent(
-            definition(&fixture.endpoint, &ws, vec![server("def", "serve")]),
-            Context::default(),
-        ))
+        .create(PreparedCreate::persistent(def, Context::default()))
         .await
         .unwrap();
     assert!(!s1.workspace_mcp_trusted());

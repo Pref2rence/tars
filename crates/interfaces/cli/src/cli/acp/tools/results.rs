@@ -19,6 +19,7 @@ fn visible(name: &str) -> bool {
             | "run_command"
             | "run_code"
             | "web_search"
+            | "tool_search"
     ) || name.starts_with("mcp_")
 }
 

@@ -816,7 +816,8 @@ pub(super) fn is_builtin_tool(tool_name: &str) -> bool {
             | BuiltinTool::ReadCommandOutput
             | BuiltinTool::StopCommand
             | BuiltinTool::AskUser
-            | BuiltinTool::WebSearch,
+            | BuiltinTool::WebSearch
+            | BuiltinTool::ToolSearch,
         ) => true,
         None => false,
     }
@@ -858,7 +859,8 @@ pub(super) fn warning_kind(tool_name: &str) -> Option<RepairWarningKind> {
             | BuiltinTool::ReadCommandOutput
             | BuiltinTool::StopCommand
             | BuiltinTool::AskUser
-            | BuiltinTool::WebSearch,
+            | BuiltinTool::WebSearch
+            | BuiltinTool::ToolSearch,
         ) => None,
         None => Some(RepairWarningKind::External),
     }
@@ -912,6 +914,7 @@ mod tests {
             prompt_cache: true,
             prelude: Default::default(),
             code_execution: None,
+            tool_search: Default::default(),
         }
     }
 

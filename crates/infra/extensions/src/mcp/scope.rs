@@ -2,7 +2,7 @@
 
 use super::runtime::McpRuntime;
 use crate::code_execution::{ReadOnlySubcallProvider, SandboxToolDescriptor, SubcallError};
-use causa::kernel::{CallControl, DynamicToolSource};
+use causa::kernel::{CallControl, DynamicToolSource, ToolDefinition};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,6 +78,21 @@ impl McpServerScope {
     }
 }
 
+/// Metadata and dynamic source handle for one ready MCP server visible in a [`ScopedMcpRuntime`].
+#[derive(Clone)]
+pub struct ScopedMcpSourceEntry {
+    /// Configured MCP server identifier.
+    pub server_id: String,
+    /// Whether this server originated from trusted workspace `.tars/mcp.json`.
+    pub is_workspace: bool,
+    /// Optional per-server deferral override from `mcp.json` / `McpServerConfig`.
+    pub defer: Option<bool>,
+    /// Underlying dynamic tool source for this server.
+    pub source: Arc<dyn DynamicToolSource>,
+    /// Cached filtered tool definitions from the server's last successful refresh.
+    pub tool_definitions: Vec<ToolDefinition>,
+}
+
 /// Non-owning, server-filtered view over a session-shared [`McpRuntime`].
 ///
 /// Dropping a [`ScopedMcpRuntime`] never closes the underlying [`McpRuntime`];
@@ -108,6 +123,13 @@ impl ScopedMcpRuntime {
     pub fn sources(&self) -> Vec<Arc<dyn DynamicToolSource>> {
         self.runtime
             .sources_where(|id, is_ws| self.scope.allows(id, is_ws))
+    }
+
+    /// Ready server entries permitted by this scope, including `defer` overrides
+    /// and cached filtered tool definitions for `Auto` threshold evaluation.
+    pub fn source_entries(&self) -> Vec<ScopedMcpSourceEntry> {
+        self.runtime
+            .source_entries_where(|id, is_ws| self.scope.allows(id, is_ws))
     }
 
     /// Whether at least one enabled, connected MCP server within this scope is active.
