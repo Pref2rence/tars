@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-28
+
+### Added
+
+- Per-model `input_modalities` (`text`, `image`, `audio`, `pdf`) configuration under `[profiles.<name>.model_limits."<model>"]` with validation, TOML round-trip preservation, CLI/ACP preflight enforcement, and ACP exposure (`_meta["tars.dev/inputModalities"]` on model options and `inputModalities` in `_tars/session/runtime`).
+- On-demand deferred MCP tool search (`tool_search` built-in tool with BM25, `select:`, and linear-time `regex:` lookup, `ToolSearchMode`, per-server `defer`, and per-agent activation state restored across reopen and compaction).
+
+### Fixed
+
+- Upgraded `rquickjs` from `0.14.0` to `0.15.0` to remediate `RUSTSEC-2026-0709` (QuickJS-ng use-after-free bugs in `run_code` sandbox).
+
 ## [0.3.6] - 2026-12-21
 
 ### Added
