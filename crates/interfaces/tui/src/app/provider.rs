@@ -65,6 +65,8 @@ pub(crate) struct ModelLimitsDraft {
     pub(crate) efforts: [bool; 5],
     /// Optional explicit per-model `default_reasoning_effort` (`None` = `auto`).
     pub(crate) default_reasoning_effort: Option<String>,
+    /// Optional explicit per-model `input_modalities` preserved losslessly across edits.
+    pub(crate) input_modalities: Option<Vec<String>>,
     pub(crate) user_edited_max_tokens: bool,
     pub(crate) user_edited_context_window: bool,
     pub(crate) auto_prefilled_anthropic_max: bool,
@@ -77,6 +79,7 @@ impl Default for ModelLimitsDraft {
             context_window: String::new(),
             efforts: [true; 5],
             default_reasoning_effort: None,
+            input_modalities: None,
             user_edited_max_tokens: false,
             user_edited_context_window: false,
             auto_prefilled_anthropic_max: false,
@@ -292,6 +295,7 @@ impl ProviderWizardState {
             let default_reasoning_effort = profile
                 .limits_for(&model_id)
                 .and_then(|limits| limits.default_reasoning_effort.clone());
+            let input_modalities = profile.effective_input_modalities(&model_id);
             self.model_limit_drafts.insert(
                 model_id,
                 ModelLimitsDraft {
@@ -299,6 +303,7 @@ impl ProviderWizardState {
                     context_window,
                     efforts,
                     default_reasoning_effort,
+                    input_modalities,
                     user_edited_max_tokens: eff_max.is_some(),
                     user_edited_context_window: eff_cw.is_some(),
                     auto_prefilled_anthropic_max: false,

@@ -734,3 +734,55 @@ api_key_env = "TARS_TEST_KEY"
     assert_eq!(parsed["status"], "completed", "{parsed}");
     assert_eq!(parsed["text"], "ALL_SIX_DONE", "{parsed}");
 }
+
+#[test]
+fn cli_rejects_image_before_provider_call_when_input_modalities_excludes_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("shot.png");
+    std::fs::write(&img_path, minimal_png()).unwrap();
+    let (endpoint, requests) = serve("openai-chat", vec![]);
+    let cfg_path = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            r#"
+version = 1
+default_profile = "text_only"
+
+[profiles.text_only]
+provider = "openai-chat"
+model = "no-vision"
+endpoint = "{endpoint}"
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.text_only.model_limits."no-vision"]
+input_modalities = ["text"]
+"#
+        ),
+    )
+    .unwrap();
+
+    let mut cmd = tars_cmd(dir.path());
+    cmd.args([
+        "-p",
+        "describe",
+        "--config",
+        cfg_path.to_str().unwrap(),
+        "--json",
+        "--image",
+    ])
+    .arg(&img_path);
+    let out = run_with_stdin(cmd, b"");
+    assert!(!out.status.success(), "{out:?}");
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["status"], "not_started", "{parsed}");
+    let err = parsed["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("input modality 'image' is not enabled"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "must fail before calling upstream provider"
+    );
+}

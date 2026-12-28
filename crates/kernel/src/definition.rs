@@ -41,13 +41,14 @@ pub use tool_search::{
 pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,
     MIN_COMPACT_THRESHOLD, ModelSwitchOutcome, ModelSwitchTarget, Provider, RenderOptions,
-    STANDARD_REASONING_EFFORTS, SavedSessionSummary, SessionDefinition, SessionModelOverride,
-    Temperature, apply_reasoning_effort, apply_web_search_to_extra_tools,
-    canonical_reasoning_efforts, canonicalize_known_effort, default_native_web_search_tool,
-    is_all_standard_efforts, is_deepseek_official_endpoint, is_native_web_search_tool,
-    limit_exceeds, min_limit, normalize_reasoning_efforts, valid_credential_name,
+    STANDARD_INPUT_MODALITIES, STANDARD_REASONING_EFFORTS, SavedSessionSummary, SessionDefinition,
+    SessionModelOverride, Temperature, apply_reasoning_effort, apply_web_search_to_extra_tools,
+    canonical_input_modalities, canonical_reasoning_efforts, canonicalize_known_effort,
+    default_native_web_search_tool, is_all_standard_efforts, is_deepseek_official_endpoint,
+    is_native_web_search_tool, limit_exceeds, min_limit, normalize_input_modalities,
+    normalize_reasoning_efforts, supports_input_modality, valid_credential_name,
     valid_environment_name, valid_http_endpoint, validate_effort_for_model, validate_extra_tools,
-    validate_reasoning_effort,
+    validate_input_modality, validate_reasoning_effort,
 };
 pub use web_search::{
     DEEPSEEK_SEARCH_API_ENDPOINT, DEFAULT_WEB_SEARCH_MAX_RESULTS, DEFAULT_WEB_SEARCH_SUMMARY_CHARS,

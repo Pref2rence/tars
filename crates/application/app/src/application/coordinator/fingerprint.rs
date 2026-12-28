@@ -60,6 +60,8 @@ struct CanonicalModelOverride<'a> {
     max_output_tokens: Option<Option<u32>>,
     reasoning_effort: Option<Option<&'a str>>,
     enabled_reasoning_efforts: Option<Option<&'a [String]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_modalities: Option<Option<&'a [String]>>,
     temperature: Option<Option<tars_kernel::definition::Temperature>>,
     #[serde(serialize_with = "sorted_json")]
     extra_body: Option<&'a serde_json::Map<String, serde_json::Value>>,
@@ -444,6 +446,10 @@ fn canonical_narrowing_view(req: &ChildNarrowingRequest) -> CanonicalNarrowing<'
                 .enabled_reasoning_efforts
                 .as_ref()
                 .map(|efforts| efforts.as_deref()),
+            input_modalities: m
+                .input_modalities
+                .as_ref()
+                .map(|modalities| modalities.as_deref()),
             temperature: m.temperature,
             extra_body: m.extra_body.as_ref(),
             extra_tools: m.extra_tools.as_deref(),

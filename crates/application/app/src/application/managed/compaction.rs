@@ -48,6 +48,21 @@ impl ManagedSession {
             .and_then(|def| def.enabled_reasoning_efforts)
     }
 
+    /// Explicitly configured input modalities for the active model in canonical
+    /// order (`["text", "image", "audio", "pdf"]`), or `None` when unrestricted.
+    pub fn input_modalities(&self) -> Option<Vec<String>> {
+        let state = self.entry.lock();
+        self.entry
+            .effective_definition(&state)
+            .and_then(|def| def.input_modalities)
+    }
+
+    /// Whether the active model accepts `modality` (`None` preserves unrestricted behavior).
+    pub fn supports_input_modality(&self, modality: &str) -> bool {
+        let modalities = self.input_modalities();
+        tars_kernel::definition::supports_input_modality(modalities.as_deref(), modality)
+    }
+
     /// Replace or reset the running `reasoning_effort` override for this session.
     ///
     /// Passing `None` clears the runtime override and restores the frozen

@@ -29,6 +29,7 @@ pub(super) fn validate_model_fields(
     max_output_tokens: Option<u32>,
     reasoning_effort: Option<&str>,
     enabled_reasoning_efforts: Option<&[String]>,
+    input_modalities: Option<&[String]>,
     temperature: Option<Temperature>,
     context_window: Option<u64>,
     max_model_attempts: Option<u32>,
@@ -63,6 +64,9 @@ pub(super) fn validate_model_fields(
     if let Some(effort) = reasoning_effort {
         validate_effort_for_model(effort, normalized_allowed.as_deref())?;
     }
+    if let Some(modalities) = input_modalities {
+        normalize_input_modalities(modalities)?;
+    }
     if let Some(temp) = temperature
         && provider == Provider::Anthropic
         && temp.as_f32() > 1.0
@@ -82,6 +86,83 @@ pub(super) fn validate_model_fields(
 
 /// Canonical ordered list of standard thinking/reasoning effort levels.
 pub const STANDARD_REASONING_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Canonical ordered list of supported model input modalities.
+pub const STANDARD_INPUT_MODALITIES: [&str; 4] = ["text", "image", "audio", "pdf"];
+
+/// Validate and normalize a list of supported model input modalities.
+///
+/// Each entry must match one of [`STANDARD_INPUT_MODALITIES`] (case-insensitively)
+/// without control characters; duplicates are collapsed in canonical order.
+pub fn normalize_input_modalities(raw: &[String]) -> Result<Vec<String>, DefinitionError> {
+    let mut enabled = [false; STANDARD_INPUT_MODALITIES.len()];
+    for item in raw {
+        if item.chars().any(char::is_control) {
+            return Err(DefinitionError::InvalidInputModality {
+                value: "<control-char>".to_owned(),
+            });
+        }
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            return Err(DefinitionError::InvalidInputModality {
+                value: String::new(),
+            });
+        }
+        let Some(idx) = STANDARD_INPUT_MODALITIES
+            .iter()
+            .position(|std_mod| std_mod.eq_ignore_ascii_case(trimmed))
+        else {
+            return Err(DefinitionError::InvalidInputModality {
+                value: trimmed.to_owned(),
+            });
+        };
+        enabled[idx] = true;
+    }
+    Ok(STANDARD_INPUT_MODALITIES
+        .iter()
+        .zip(enabled)
+        .filter(|&(_, on)| on)
+        .map(|(&modality, _)| modality.to_owned())
+        .collect())
+}
+
+/// Resolve an optional configured modality subset to a concrete canonical list.
+///
+/// `None` expands to all [`STANDARD_INPUT_MODALITIES`].
+pub fn canonical_input_modalities(modalities: Option<&[String]>) -> Vec<String> {
+    match modalities {
+        Some(list) => list.to_vec(),
+        None => STANDARD_INPUT_MODALITIES
+            .iter()
+            .map(|modality| (*modality).to_owned())
+            .collect(),
+    }
+}
+
+/// Whether `modality` is permitted under `configured` (`None` means unrestricted).
+pub fn supports_input_modality(configured: Option<&[String]>, modality: &str) -> bool {
+    let target = modality.trim();
+    match configured {
+        None => true,
+        Some(allowed) => allowed
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(target)),
+    }
+}
+
+/// Validate that `modality` is permitted by `configured` (`None` means unrestricted).
+pub fn validate_input_modality(
+    configured: Option<&[String]>,
+    modality: &str,
+) -> Result<(), DefinitionError> {
+    if supports_input_modality(configured, modality) {
+        return Ok(());
+    }
+    Err(DefinitionError::UnsupportedInputModality {
+        modality: modality.trim().to_ascii_lowercase(),
+        allowed: configured.map_or_else(Vec::new, <[String]>::to_vec),
+    })
+}
 
 /// Validate and normalize a list of enabled thinking/reasoning effort levels.
 ///
@@ -365,6 +446,20 @@ pub enum DefinitionError {
         /// Enabled efforts configured for the target model.
         allowed: Vec<String>,
     },
+    /// Input modality identifier is blank, contains control characters, or is unknown.
+    #[error("invalid input_modalities entry '{value}' (supported: text, image, audio, pdf)")]
+    InvalidInputModality {
+        /// Rejected modality entry (redacted if it contained control characters).
+        value: String,
+    },
+    /// Supplied input modality is disabled by the active model's configured `input_modalities`.
+    #[error("{}", format_unsupported_modality(modality, allowed))]
+    UnsupportedInputModality {
+        /// Rejected canonical modality identifier.
+        modality: String,
+        /// Enabled modalities configured for the target model.
+        allowed: Vec<String>,
+    },
     /// Profile name is blank or contains control characters.
     #[error("profile name must not be blank or contain control characters")]
     InvalidProfile,
@@ -465,6 +560,17 @@ fn format_unsupported_effort(effort: &str, allowed: &[String]) -> String {
     } else {
         format!(
             "reasoning effort '{effort}' is not enabled for this model (enabled: {})",
+            allowed.join(", ")
+        )
+    }
+}
+
+fn format_unsupported_modality(modality: &str, allowed: &[String]) -> String {
+    if allowed.is_empty() {
+        format!("input modality '{modality}' is not enabled for this model (enabled: none)")
+    } else {
+        format!(
+            "input modality '{modality}' is not enabled for this model (enabled: {})",
             allowed.join(", ")
         )
     }

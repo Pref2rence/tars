@@ -1834,3 +1834,193 @@ fn agents_notifications_and_cancel_are_negotiated() {
         }
     }
 }
+
+#[test]
+fn input_modalities_exposed_and_preflight_enforced_over_acp() {
+    let f = Fixture::with_responses(PROVIDER, vec![]);
+    let temp = Arc::new(tempfile::tempdir().unwrap());
+    let path = temp.path().join("modalities.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"version = 1
+default_profile = "local"
+[profiles.local]
+provider = "openai-chat"
+model = "text-only"
+models = ["text-only", "with-audio", "unset"]
+endpoint = "{}"
+api_key_env = "TEST_ACP_KEY"
+[profiles.local.model_limits."text-only"]
+input_modalities = ["text"]
+[profiles.local.model_limits."with-audio"]
+input_modalities = ["text", "image", "audio", "pdf"]
+"#,
+            f.endpoint
+        ),
+    )
+    .unwrap();
+    let mut e = Editor::connect(
+        &f,
+        "",
+        "1",
+        &["--config", path.to_str().unwrap()],
+        temp.clone(),
+        json!({"_meta":{"tars.dev/sessionRuntime":1}}),
+    );
+    e.send(json!({"id":2,"method":"session/new","params":{"cwd":temp.path(),"mcpServers":[]}}));
+    let initial = e.read();
+    let sid = initial["result"]["sessionId"].clone();
+    let model_opts = initial["result"]["configOptions"][1]["options"]
+        .as_array()
+        .unwrap();
+    let find_opt = |label: &str| {
+        model_opts
+            .iter()
+            .find(|o| o["name"] == label)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        find_opt("local / text-only")["_meta"]["tars.dev/inputModalities"],
+        json!(["text"])
+    );
+    assert_eq!(
+        find_opt("local / with-audio")["_meta"]["tars.dev/inputModalities"],
+        json!(["text", "image", "audio", "pdf"])
+    );
+    assert!(
+        find_opt("local / unset").get("_meta").is_none(),
+        "unset model should omit _meta"
+    );
+
+    let runtime_snapshot = |e: &mut Editor, id: u64| {
+        e.send(json!({"id":id,"method":"_tars/session/runtime","params":{"sessionId":sid}}));
+        loop {
+            let frame = e.read();
+            if frame["id"] == id {
+                return frame;
+            }
+        }
+    };
+    let set_model = |e: &mut Editor, id: u64, value: Value| {
+        e.send(json!({"id":id,"method":"session/set_config_option","params":{"sessionId":sid,"configId":"model","value":value}}));
+        loop {
+            let frame = e.read();
+            if frame["id"] == id {
+                return frame;
+            }
+        }
+    };
+
+    // Initial model comes from Editor::connect's `--model test` override (unset -> null).
+    assert!(runtime_snapshot(&mut e, 3)["result"]["inputModalities"].is_null());
+
+    // Switch to `local / text-only`; _tars/session/runtime reflects ["text"].
+    let text_only_val = find_opt("local / text-only")["value"].clone();
+    set_model(&mut e, 4, text_only_val);
+    assert_eq!(
+        runtime_snapshot(&mut e, 5)["result"]["inputModalities"],
+        json!(["text"])
+    );
+
+    let send_prompt = |e: &mut Editor, id: u64, blocks: Value| {
+        e.send(
+            json!({"id":id,"method":"session/prompt","params":{"sessionId":sid,"prompt":blocks}}),
+        );
+        loop {
+            let frame = e.read();
+            if frame["id"] == id {
+                return frame;
+            }
+        }
+    };
+
+    // Disallowed image on text-only model fails fast with -32602 and zero upstream requests.
+    let img_err = send_prompt(
+        &mut e,
+        10,
+        json!([{"type":"image","mimeType":"image/png","data":"AAAA"}]),
+    );
+    assert_eq!(img_err["error"]["code"], -32602, "{img_err}");
+    assert!(
+        img_err["error"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .contains("input modality 'image' is not enabled"),
+        "{img_err}"
+    );
+
+    // Disallowed audio on text-only model reports model policy denial.
+    let audio_denied = send_prompt(
+        &mut e,
+        11,
+        json!([{"type":"audio","mimeType":"audio/wav","data":"AAAA"}]),
+    );
+    assert_eq!(audio_denied["error"]["code"], -32602, "{audio_denied}");
+    assert!(
+        audio_denied["error"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .contains("input modality 'audio' is not enabled"),
+        "{audio_denied}"
+    );
+
+    // Disallowed PDF blob on text-only model reports model policy denial.
+    let pdf_denied = send_prompt(
+        &mut e,
+        12,
+        json!([{"type":"resource","resource":{"uri":"file:///tmp/a.pdf","mimeType":"application/pdf","blob":"AAAA"}}]),
+    );
+    assert_eq!(pdf_denied["error"]["code"], -32602, "{pdf_denied}");
+    assert!(
+        pdf_denied["error"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .contains("input modality 'pdf' is not enabled"),
+        "{pdf_denied}"
+    );
+
+    // Switch to model allowing all 4 modalities: audio and pdf fail as unsupported runtime transport.
+    let with_audio_val = find_opt("local / with-audio")["value"].clone();
+    set_model(&mut e, 13, with_audio_val);
+    assert_eq!(
+        runtime_snapshot(&mut e, 16)["result"]["inputModalities"],
+        json!(["text", "image", "audio", "pdf"])
+    );
+    let audio_transport = send_prompt(
+        &mut e,
+        14,
+        json!([{"type":"audio","mimeType":"audio/wav","data":"AAAA"}]),
+    );
+    assert_eq!(
+        audio_transport["error"]["code"], -32602,
+        "{audio_transport}"
+    );
+    assert!(
+        audio_transport["error"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not yet supported by the current TARS runtime transport"),
+        "{audio_transport}"
+    );
+    let pdf_transport = send_prompt(
+        &mut e,
+        15,
+        json!([{"type":"resource","resource":{"uri":"file:///tmp/a.pdf","mimeType":"application/pdf","blob":"AAAA"}}]),
+    );
+    assert_eq!(pdf_transport["error"]["code"], -32602, "{pdf_transport}");
+    assert!(
+        pdf_transport["error"]["data"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not yet supported by the current TARS runtime transport"),
+        "{pdf_transport}"
+    );
+
+    assert!(
+        f.requests.lock().unwrap().is_empty(),
+        "no upstream model calls should have been made"
+    );
+    e.close();
+}

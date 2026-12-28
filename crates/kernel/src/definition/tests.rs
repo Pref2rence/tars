@@ -13,6 +13,7 @@ fn definition() -> SessionDefinition {
         max_output_tokens: None,
         reasoning_effort: None,
         enabled_reasoning_efforts: None,
+        input_modalities: None,
         temperature: None,
         extra_body: Default::default(),
         extra_tools: Default::default(),
@@ -1270,6 +1271,7 @@ fn session_model_override_validate_overlay_and_normalization() {
             context_window: Some(200_000),
             reasoning_efforts: None,
             default_reasoning_effort: None,
+            input_modalities: None,
         },
     );
     let profile = ModelProfile {
@@ -1532,4 +1534,125 @@ fn tool_search_config_defaults_validate_thresholds_and_backward_compat() {
     );
     assert_eq!("off".parse::<ToolSearchMode>(), Ok(ToolSearchMode::Off));
     assert!("invalid".parse::<ToolSearchMode>().is_err());
+}
+
+#[test]
+fn input_modalities_normalize_validate_and_preserve_backward_compat() {
+    use super::{
+        ModelLimits, ModelProfile, STANDARD_INPUT_MODALITIES, canonical_input_modalities,
+        normalize_input_modalities, supports_input_modality, validate_input_modality,
+    };
+
+    assert_eq!(STANDARD_INPUT_MODALITIES, ["text", "image", "audio", "pdf"]);
+    assert_eq!(
+        normalize_input_modalities(&[
+            " PDF ".into(),
+            "Image".into(),
+            "text".into(),
+            "AUDIO".into(),
+            "image".into(),
+        ]),
+        Ok(vec![
+            "text".to_owned(),
+            "image".to_owned(),
+            "audio".to_owned(),
+            "pdf".to_owned(),
+        ])
+    );
+    assert_eq!(normalize_input_modalities(&[]), Ok(Vec::new()));
+    assert!(matches!(
+        normalize_input_modalities(&["video".into()]),
+        Err(DefinitionError::InvalidInputModality { ref value }) if value == "video"
+    ));
+    assert!(matches!(
+        normalize_input_modalities(&["  ".into()]),
+        Err(DefinitionError::InvalidInputModality { .. })
+    ));
+    assert!(matches!(
+        normalize_input_modalities(&["text\n".into()]),
+        Err(DefinitionError::InvalidInputModality { .. })
+    ));
+
+    // None preserves unrestricted backwards compatibility.
+    assert!(supports_input_modality(None, "image"));
+    assert!(supports_input_modality(None, "audio"));
+    assert!(validate_input_modality(None, "pdf").is_ok());
+    assert_eq!(
+        canonical_input_modalities(None),
+        vec!["text", "image", "audio", "pdf"]
+    );
+
+    let text_only = vec!["text".to_owned()];
+    assert!(supports_input_modality(Some(&text_only), "TEXT"));
+    assert!(!supports_input_modality(Some(&text_only), "image"));
+    assert!(matches!(
+        validate_input_modality(Some(&text_only), "image"),
+        Err(DefinitionError::UnsupportedInputModality { ref modality, ref allowed })
+            if modality == "image" && allowed == &text_only
+    ));
+
+    // Legacy SessionDefinition JSON omitting input_modalities deserializes cleanly as None.
+    let def = definition();
+    let mut json = serde_json::to_value(&def).unwrap();
+    assert!(json.get("input_modalities").is_none());
+    json.as_object_mut().unwrap().remove("input_modalities");
+    let decoded: SessionDefinition = serde_json::from_value(json).unwrap();
+    assert_eq!(decoded.input_modalities, None);
+
+    // ModelProfile helpers respect per-model configuration without collapsing all-4 to None.
+    let profile = ModelProfile {
+        name: "multi".into(),
+        provider: Provider::OpenAiResponses,
+        model: "text-only".into(),
+        models: vec!["all-four".into(), "unconfigured".into()],
+        model_limits: std::collections::BTreeMap::from([
+            (
+                "text-only".into(),
+                ModelLimits {
+                    input_modalities: Some(vec!["TEXT".into()]),
+                    ..Default::default()
+                },
+            ),
+            (
+                "all-four".into(),
+                ModelLimits {
+                    input_modalities: Some(vec![
+                        "pdf".into(),
+                        "text".into(),
+                        "audio".into(),
+                        "image".into(),
+                    ]),
+                    ..Default::default()
+                },
+            ),
+        ]),
+        endpoint: None,
+        credential: CredentialRef::Store("multi".into()),
+        max_output_tokens: None,
+        reasoning_effort: None,
+        temperature: None,
+        extra_body: serde_json::Map::new(),
+        extra_tools: Vec::new(),
+        web_search: None,
+        context_window: None,
+        max_model_attempts: None,
+        render_options: serde_json::Map::new(),
+    };
+    assert_eq!(
+        profile.effective_input_modalities("text-only"),
+        Some(vec!["text".to_owned()])
+    );
+    assert!(profile.supports_input_modality("text-only", "text"));
+    assert!(!profile.supports_input_modality("text-only", "image"));
+    assert_eq!(
+        profile.effective_input_modalities("all-four"),
+        Some(vec![
+            "text".to_owned(),
+            "image".to_owned(),
+            "audio".to_owned(),
+            "pdf".to_owned(),
+        ])
+    );
+    assert_eq!(profile.effective_input_modalities("unconfigured"), None);
+    assert!(profile.supports_input_modality("unconfigured", "image"));
 }

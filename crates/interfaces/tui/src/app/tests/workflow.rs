@@ -66,6 +66,7 @@ fn unpaired_definition(endpoint: &str) -> SessionDefinition {
         max_output_tokens: None,
         reasoning_effort: None,
         enabled_reasoning_efforts: None,
+        input_modalities: None,
         temperature: None,
         extra_body: Default::default(),
         extra_tools: Default::default(),

@@ -17,6 +17,10 @@ impl ManagedSession {
         text: Option<&str>,
         images: &[tars_context::media::PreparedImage],
     ) -> Result<WorkReceipt, ApplicationError> {
+        if !images.is_empty() {
+            let modalities = self.input_modalities();
+            tars_kernel::definition::validate_input_modality(modalities.as_deref(), "image")?;
+        }
         let media_refs: Vec<causa::kernel::MediaRef> = images
             .iter()
             .map(tars_context::media::PreparedImage::media_ref)

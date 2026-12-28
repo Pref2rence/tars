@@ -226,11 +226,13 @@ pub(super) fn validate_model_limit_drafts(
 
         let reasoning_efforts = draft.and_then(ModelLimitsDraft::to_reasoning_efforts_option);
         let default_reasoning_effort = draft.and_then(|d| d.default_reasoning_effort.clone());
+        let input_modalities = draft.and_then(|d| d.input_modalities.clone());
 
         if max_output_tokens.is_some()
             || context_window.is_some()
             || reasoning_efforts.is_some()
             || default_reasoning_effort.is_some()
+            || input_modalities.is_some()
         {
             result.insert(
                 model_id.clone(),
@@ -239,6 +241,7 @@ pub(super) fn validate_model_limit_drafts(
                     context_window,
                     reasoning_efforts,
                     default_reasoning_effort,
+                    input_modalities,
                 },
             );
         }

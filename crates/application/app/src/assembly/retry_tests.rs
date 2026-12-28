@@ -882,6 +882,7 @@ async fn end_to_end_session_mid_stream_retry_resets_preview_commits_final_done_a
         max_output_tokens: Some(1024),
         reasoning_effort: None,
         enabled_reasoning_efforts: None,
+        input_modalities: None,
         temperature: None,
         extra_body: Default::default(),
         extra_tools: Default::default(),

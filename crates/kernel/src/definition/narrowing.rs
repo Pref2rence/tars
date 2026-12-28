@@ -28,6 +28,8 @@ pub struct ChildModelOverride {
     pub reasoning_effort: Option<Option<String>>,
     /// Override enabled reasoning efforts (`Some(None)` resets to all standard levels; `None` inherits parent).
     pub enabled_reasoning_efforts: Option<Option<Vec<String>>>,
+    /// Override supported input modalities (`Some(None)` resets to unrestricted; `None` inherits parent).
+    pub input_modalities: Option<Option<Vec<String>>>,
     /// Override sampling temperature (`Some(None)` clears parent setting; `None` inherits parent).
     pub temperature: Option<Option<Temperature>>,
     /// Override extra top-level JSON request fields.
@@ -228,6 +230,9 @@ pub fn narrow_child_definition(
         }
         if let Some(enabled_efforts) = &model_override.enabled_reasoning_efforts {
             child.enabled_reasoning_efforts = enabled_efforts.clone();
+        }
+        if let Some(input_modalities) = &model_override.input_modalities {
+            child.input_modalities = input_modalities.clone();
         }
         if let Some(temperature) = model_override.temperature {
             child.temperature = temperature;

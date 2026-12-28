@@ -171,6 +171,7 @@ pub fn resolve_model_override(
             let enabled_efforts = profile
                 .limits_for(&final_model)
                 .and_then(|limits| limits.reasoning_efforts.clone());
+            let input_modalities = profile.effective_input_modalities(&final_model);
             let final_effort = reasoning_effort
                 .map(|s| {
                     validate_effort_for_model(s, enabled_efforts.as_deref()).map_err(|err| {
@@ -203,6 +204,7 @@ pub fn resolve_model_override(
                 max_output_tokens: Some(final_max_output_tokens),
                 reasoning_effort: Some(final_effort),
                 enabled_reasoning_efforts: Some(enabled_efforts),
+                input_modalities: Some(input_modalities),
                 temperature: Some(final_temp),
                 extra_body: Some(profile.extra_body.clone()),
                 extra_tools: Some(extra_tools),
@@ -236,6 +238,7 @@ pub fn resolve_model_override(
                 max_output_tokens: max_output_tokens.map(Some),
                 reasoning_effort: normalized_effort.map(Some),
                 enabled_reasoning_efforts: None,
+                input_modalities: None,
                 temperature: temperature.map(Some),
                 extra_body: None,
                 extra_tools: None,

@@ -95,6 +95,17 @@ pub(super) fn run_transient(request: TransientRunRequest) -> ExitCode {
 
 async fn execute_transient(request: TransientRunRequest) -> (ExitCode, bool) {
     let output_format = request.output_format;
+    if !request.images.is_empty()
+        && let Err(error) = tars_kernel::definition::validate_input_modality(
+            request.definition.input_modalities.as_deref(),
+            "image",
+        )
+    {
+        return (
+            early_failure_with_format(output_format, &error.to_string()),
+            false,
+        );
+    }
     let images = match managed_execution::prepare_images(&request.images) {
         Ok(images) => images,
         Err(error) => return (early_failure_with_format(output_format, &error), false),

@@ -632,6 +632,12 @@ credential = "other"
                 context_window: Some(128_000),
                 reasoning_efforts: Some(vec!["low".into(), "high".into()]),
                 default_reasoning_effort: Some("high".into()),
+                input_modalities: Some(vec![
+                    "PDF".into(),
+                    "text".into(),
+                    "image".into(),
+                    "audio".into(),
+                ]),
             },
         ),
         (
@@ -647,6 +653,7 @@ credential = "other"
                     "max".into(),
                 ]),
                 default_reasoning_effort: None,
+                input_modalities: None,
             },
         ),
     ]);
@@ -679,6 +686,10 @@ credential = "other"
         text_1.contains("default_reasoning_effort = \"high\""),
         "{text_1}"
     );
+    assert!(
+        text_1.contains("input_modalities = [\"text\", \"image\", \"audio\", \"pdf\"]"),
+        "{text_1}"
+    );
     assert!(text_1.contains("[profiles.work.extra_body]"), "{text_1}");
     assert!(text_1.contains("[profiles.other]"), "{text_1}");
     assert!(
@@ -708,6 +719,15 @@ credential = "other"
             .effective_default_reasoning_effort("deepseek/deepseek-v4.1-flash")
             .as_deref(),
         Some("high")
+    );
+    assert_eq!(
+        updated.model_profiles()["work"].effective_input_modalities("deepseek/deepseek-v4.1-flash"),
+        Some(vec![
+            "text".to_owned(),
+            "image".to_owned(),
+            "audio".to_owned(),
+            "pdf".to_owned(),
+        ])
     );
     assert_eq!(
         updated.model_profiles()["work"].effective_max_output_tokens("gpt-5.4"),
@@ -774,6 +794,7 @@ credential = "other"
                     context_window: Some(200_000),
                     reasoning_efforts: None,
                     default_reasoning_effort: None,
+                    input_modalities: None,
                 },
             )]),
             clear_profile_limits: true,

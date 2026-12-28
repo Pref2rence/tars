@@ -14,8 +14,8 @@ use tars_kernel::definition::{
     CodeExecutionSettings, CoordinatorSettings, CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS,
     DefinitionError, DynamicCustomSlot, McpServerConfig, PreludeDefinition, SessionDefinition,
     StaticCustomSlot, Temperature, ToolSearchConfig, WorkspaceTool,
-    apply_web_search_to_extra_tools, is_all_standard_efforts, normalize_reasoning_efforts,
-    validate_effort_for_model,
+    apply_web_search_to_extra_tools, is_all_standard_efforts, normalize_input_modalities,
+    normalize_reasoning_efforts, validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -163,6 +163,11 @@ pub(crate) fn resolve(
         .map(|effort| validate_effort_for_model(effort, enabled_reasoning_efforts.as_deref()))
         .transpose()
         .map_err(ConfigError::Definition)?;
+    let input_modalities = per_model_limits
+        .and_then(|limits| limits.input_modalities.as_deref())
+        .map(normalize_input_modalities)
+        .transpose()
+        .map_err(ConfigError::Definition)?;
     let reasoning_effort = if options.clear_reasoning_effort {
         None
     } else {
@@ -228,6 +233,7 @@ pub(crate) fn resolve(
             .unwrap_or(true),
         reasoning_effort,
         enabled_reasoning_efforts,
+        input_modalities,
         temperature,
         extra_body: options
             .extra_body

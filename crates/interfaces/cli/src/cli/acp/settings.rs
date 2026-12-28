@@ -88,7 +88,19 @@ impl Settings {
                 let choices = self
                     .models
                     .iter()
-                    .map(|m| Choice::new(m.id.clone(), m.label.clone()))
+                    .map(|m| {
+                        let choice = Choice::new(m.id.clone(), m.label.clone());
+                        if let Some(modalities) = &m.target.input_modalities {
+                            let mut meta = s::Meta::new();
+                            meta.insert(
+                                "tars.dev/inputModalities".to_owned(),
+                                serde_json::json!(modalities),
+                            );
+                            choice.meta(meta)
+                        } else {
+                            choice
+                        }
+                    })
                     .collect();
                 options.push(select(
                     "model",

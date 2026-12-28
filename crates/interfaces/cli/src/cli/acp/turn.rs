@@ -14,7 +14,17 @@ use tars_execution::session::{
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
-fn input(blocks: Vec<s::ContentBlock>) -> Result<(String, Vec<PreparedImage>)> {
+fn is_pdf_blob(blob: &s::BlobResourceContents) -> bool {
+    blob.mime_type
+        .as_deref()
+        .is_some_and(|mime| mime.eq_ignore_ascii_case("application/pdf"))
+        || blob.uri.to_ascii_lowercase().ends_with(".pdf")
+}
+
+fn input(
+    blocks: Vec<s::ContentBlock>,
+    input_modalities: Option<&[String]>,
+) -> Result<(String, Vec<PreparedImage>)> {
     let mut text = Vec::new();
     let mut images = Vec::new();
     for block in blocks {
@@ -27,9 +37,34 @@ fn input(blocks: Vec<s::ContentBlock>) -> Result<(String, Vec<PreparedImage>)> {
                 s::EmbeddedResourceResource::TextResourceContents(r) => {
                     text.push(format!("{}\n{}", r.uri, r.text))
                 }
+                s::EmbeddedResourceResource::BlobResourceContents(blob) if is_pdf_blob(&blob) => {
+                    if let Err(err) =
+                        tars_kernel::definition::validate_input_modality(input_modalities, "pdf")
+                    {
+                        return Err(invalid(&err.to_string()));
+                    }
+                    return Err(invalid(
+                        "PDF input is not yet supported by the current TARS runtime transport",
+                    ));
+                }
                 _ => return Err(invalid("only text resources are supported")),
             },
+            s::ContentBlock::Audio(_) => {
+                if let Err(err) =
+                    tars_kernel::definition::validate_input_modality(input_modalities, "audio")
+                {
+                    return Err(invalid(&err.to_string()));
+                }
+                return Err(invalid(
+                    "audio input is not yet supported by the current TARS runtime transport",
+                ));
+            }
             s::ContentBlock::Image(image) => {
+                if let Err(err) =
+                    tars_kernel::definition::validate_input_modality(input_modalities, "image")
+                {
+                    return Err(invalid(&err.to_string()));
+                }
                 if images.len() >= MAX_IMAGES_PER_MESSAGE
                     || image.data.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4
                 {
@@ -185,16 +220,16 @@ pub(super) async fn run(
         .ok_or_else(|| failed("missing session host"))?;
     let context = super::context::Progress::new(*caps);
     let session = &state.managed;
+    let definition = session
+        .effective_definition()
+        .ok_or_else(|| failed("missing model"))?;
     server.expand(session, &mut req.prompt).await?;
-    let (text, images) = input(req.prompt)?;
+    let (text, images) = input(req.prompt, definition.input_modalities.as_deref())?;
     let mut approvals = session.connect_approvals();
     let mut clarifications = session.connect_clarifications();
     let mut progress = session.subscribe_progress();
     let mut events = session.subscribe_events();
     let mut events_open = true;
-    let definition = session
-        .effective_definition()
-        .ok_or_else(|| failed("missing model"))?;
     let root = definition
         .workspace_root
         .as_deref()

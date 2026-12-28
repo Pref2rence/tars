@@ -161,6 +161,11 @@ pub struct SessionDefinition {
     /// standard efforts are enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_reasoning_efforts: Option<Vec<String>>,
+    /// Optional subset of canonical input modalities enabled for this model
+    /// (`["text", "image", "audio", "pdf"]`). `None` leaves input modalities
+    /// unrestricted for backwards compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
     /// Sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic), or none for
     /// the provider default. A record saved before this field existed reads as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +277,7 @@ impl SessionDefinition {
             self.max_output_tokens,
             self.reasoning_effort.as_deref(),
             self.enabled_reasoning_efforts.as_deref(),
+            self.input_modalities.as_deref(),
             self.temperature,
             self.context_window,
             self.max_model_attempts,
@@ -374,6 +380,7 @@ impl SessionDefinition {
         out.max_output_tokens = cfg.max_output_tokens;
         out.reasoning_effort = cfg.reasoning_effort.clone();
         out.enabled_reasoning_efforts = cfg.enabled_reasoning_efforts.clone();
+        out.input_modalities = cfg.input_modalities.clone();
         out.temperature = cfg.temperature;
         out.extra_body = cfg.extra_body.clone();
         out.extra_tools = cfg.extra_tools.clone();
@@ -442,6 +449,9 @@ pub struct SessionModelOverride {
     /// Optional subset of standard thinking/reasoning efforts enabled for this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_reasoning_efforts: Option<Vec<String>>,
+    /// Optional subset of canonical input modalities enabled for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_modalities: Option<Vec<String>>,
     /// Sampling temperature in `0.0..=2.0` (`0.0..=1.0` for Anthropic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Temperature>,
@@ -500,6 +510,7 @@ impl SessionModelOverride {
             max_output_tokens: def.max_output_tokens,
             reasoning_effort: def.reasoning_effort.clone(),
             enabled_reasoning_efforts: def.enabled_reasoning_efforts.clone(),
+            input_modalities: def.input_modalities.clone(),
             temperature: def.temperature,
             extra_body: def.extra_body.clone(),
             extra_tools: def.extra_tools.clone(),
@@ -542,6 +553,7 @@ impl SessionModelOverride {
             enabled_reasoning_efforts: profile
                 .limits_for(&model)
                 .and_then(|limits| limits.reasoning_efforts.clone()),
+            input_modalities: profile.effective_input_modalities(&model),
             model,
             endpoint: profile.endpoint.clone(),
             credential: profile.credential.clone(),
@@ -573,6 +585,7 @@ impl SessionModelOverride {
             self.max_output_tokens,
             self.reasoning_effort.as_deref(),
             self.enabled_reasoning_efforts.as_deref(),
+            self.input_modalities.as_deref(),
             self.temperature,
             self.context_window,
             self.max_model_attempts,
@@ -591,6 +604,7 @@ impl SessionModelOverride {
             && self.max_output_tokens == base.max_output_tokens
             && self.reasoning_effort == base.reasoning_effort
             && self.enabled_reasoning_efforts == base.enabled_reasoning_efforts
+            && self.input_modalities == base.input_modalities
             && self.temperature == base.temperature
             && self.extra_body == base.extra_body
             && self.extra_tools == base.extra_tools
@@ -642,11 +656,13 @@ impl SavedSessionSummary {
 mod validation;
 
 pub use validation::{
-    DefinitionError, RenderOptions, STANDARD_REASONING_EFFORTS, apply_reasoning_effort,
-    apply_web_search_to_extra_tools, canonical_reasoning_efforts, canonicalize_known_effort,
-    default_native_web_search_tool, is_all_standard_efforts, is_deepseek_official_endpoint,
-    is_native_web_search_tool, limit_exceeds, min_limit, normalize_reasoning_efforts,
-    valid_credential_name, valid_environment_name, valid_http_endpoint, validate_effort_for_model,
-    validate_extra_tools, validate_reasoning_effort,
+    DefinitionError, RenderOptions, STANDARD_INPUT_MODALITIES, STANDARD_REASONING_EFFORTS,
+    apply_reasoning_effort, apply_web_search_to_extra_tools, canonical_input_modalities,
+    canonical_reasoning_efforts, canonicalize_known_effort, default_native_web_search_tool,
+    is_all_standard_efforts, is_deepseek_official_endpoint, is_native_web_search_tool,
+    limit_exceeds, min_limit, normalize_input_modalities, normalize_reasoning_efforts,
+    supports_input_modality, valid_credential_name, valid_environment_name, valid_http_endpoint,
+    validate_effort_for_model, validate_extra_tools, validate_input_modality,
+    validate_reasoning_effort,
 };
 use validation::{protocol_render_options_for, validate_model_fields};

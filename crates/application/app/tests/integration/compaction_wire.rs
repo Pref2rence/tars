@@ -34,6 +34,7 @@ fn definition(provider: Provider, endpoint: &str, root: &std::path::Path) -> Ses
         max_output_tokens: (provider == Provider::Anthropic).then_some(1024),
         reasoning_effort: None,
         enabled_reasoning_efforts: None,
+        input_modalities: None,
         temperature: None,
         extra_body: Default::default(),
         extra_tools: Default::default(),

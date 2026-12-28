@@ -592,3 +592,60 @@ async fn provider_step3_displays_and_step4_prefills_discovered_context_window_an
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_wizard_preserves_input_modalities_when_editing_existing_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.toml");
+    let creds_path = dir.path().join("credentials.toml");
+    std::fs::write(
+        &cfg_path,
+        r#"version = 1
+store = "data"
+recovery_dir = "."
+default_profile = "work"
+
+[profiles.work]
+provider = "openai-responses"
+model = "vision-model"
+credential = "work"
+
+[profiles.work.model_limits."vision-model"]
+max_output_tokens = 4096
+input_modalities = ["text", "image"]
+"#,
+    )
+    .unwrap();
+    tars_config::CredentialsStore::set(&creds_path, "work", "sk-test").unwrap();
+
+    let cfg = tars_config::Config::load(tars_config::ConfigSource::File(cfg_path.clone())).unwrap();
+    let mut app = app_with_config(dir.path(), None);
+    app.options.config = Arc::new(cfg);
+    app.credential_store_cache =
+        crate::app::provider::CredentialStoreCache::Loaded(vec!["work".into()]);
+    app.open_provider_wizard();
+    app.event(key(KeyCode::Enter)); // ConfiguredProviders -> edit existing `work`
+    if let Some(Panel::Provider(w)) = &mut app.panel {
+        assert_eq!(
+            w.model_limit_drafts
+                .get("vision-model")
+                .and_then(|d| d.input_modalities.clone()),
+            Some(vec!["text".to_owned(), "image".to_owned()])
+        );
+        w.enter_step_4(vec!["vision-model".into()]);
+    } else {
+        panic!("expected Step 2 Configure");
+    }
+    app.event(key(KeyCode::Enter)); // Save Step 4
+    until(&mut app, |a| a.panel.is_none() && a.jobs.is_empty()).await;
+
+    let saved_toml = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(
+        saved_toml.contains("input_modalities = [\"text\", \"image\"]"),
+        "{saved_toml}"
+    );
+    assert!(
+        saved_toml.contains("max_output_tokens = 4096"),
+        "{saved_toml}"
+    );
+}

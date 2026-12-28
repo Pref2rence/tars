@@ -12,7 +12,8 @@ use tars_kernel::definition::{
     CodeExecutionSettings, CommandNetwork, CommandSettings, CredentialRef, DynamicCustomSlot,
     ModelLimits, ModelProfile, Provider, Temperature, ToolSearchConfig, ToolSearchMode,
     WorkspaceTool, WorkspaceToolLimits, WriteToolLimits, is_all_standard_efforts,
-    normalize_reasoning_efforts, valid_server_id, validate_effort_for_model,
+    normalize_input_modalities, normalize_reasoning_efforts, valid_server_id,
+    validate_effort_for_model,
 };
 use tars_kernel::policy::PermissionMode;
 
@@ -236,6 +237,9 @@ impl Profile {
                 validate_effort_for_model(default_effort, normalized_efforts.as_deref())
                     .map_err(ConfigError::Definition)?;
             }
+            if let Some(input_modalities) = &limits.input_modalities {
+                normalize_input_modalities(input_modalities).map_err(ConfigError::Definition)?;
+            }
         }
         Ok(())
     }
@@ -276,6 +280,11 @@ impl Profile {
                     )
                 {
                     normalized.default_reasoning_effort = Some(canon_default);
+                }
+                if let Some(raw_modalities) = &v.input_modalities
+                    && let Ok(canon_modalities) = normalize_input_modalities(raw_modalities)
+                {
+                    normalized.input_modalities = Some(canon_modalities);
                 }
                 (k.trim().to_owned(), normalized)
             })

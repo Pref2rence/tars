@@ -64,7 +64,8 @@ pub(super) fn snapshot(
         "sessionId":id, "availableSkills":session.available_skills().len(),
         "loadedSkills":loaded.iter().take(128).collect::<Vec<_>>(),
         "mcp":mcp, "truncated":loaded.len()>128 || servers.len()>128,
-        "backgroundTasks":session.active_background_tasks(), "context":context
+        "backgroundTasks":session.active_background_tasks(), "context":context,
+        "inputModalities":session.input_modalities()
     });
     if let Some(store_dir) = workspace_trust {
         body["workspace"] = super::workspace::snapshot_field(store_dir, session);

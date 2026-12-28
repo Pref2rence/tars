@@ -2789,3 +2789,88 @@ auto_threshold_tools = 0
         ))
     ));
 }
+
+#[test]
+fn input_modalities_parse_normalize_and_reject_unknown_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok_path = dir.path().join("modalities.toml");
+    std::fs::write(
+        &ok_path,
+        r#"
+version = 1
+default_profile = "work"
+
+[profiles.work]
+provider = "openai-responses"
+model = "omni"
+models = ["omni", "text-only", "default-unset"]
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.work.model_limits."omni"]
+input_modalities = ["PDF", " text ", "image", "AUDIO", "Image"]
+
+[profiles.work.model_limits."text-only"]
+input_modalities = ["text"]
+"#,
+    )
+    .unwrap();
+    let cfg = Config::load(ConfigSource::File(ok_path)).unwrap();
+    let omni = cfg
+        .definition(Some("work"), DefinitionOverrides::default())
+        .unwrap();
+    assert_eq!(
+        omni.input_modalities,
+        Some(vec![
+            "text".to_owned(),
+            "image".to_owned(),
+            "audio".to_owned(),
+            "pdf".to_owned(),
+        ])
+    );
+    let text_only = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                model: Some("text-only".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(text_only.input_modalities, Some(vec!["text".to_owned()]));
+    let unset = cfg
+        .definition(
+            Some("work"),
+            DefinitionOverrides {
+                model: Some("default-unset".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(unset.input_modalities, None);
+    assert!(cfg.model_profiles()["work"].supports_input_modality("default-unset", "image"));
+    assert!(!cfg.model_profiles()["work"].supports_input_modality("text-only", "image"));
+
+    let bad_path = dir.path().join("bad_modalities.toml");
+    std::fs::write(
+        &bad_path,
+        r#"
+version = 1
+default_profile = "work"
+
+[profiles.work]
+provider = "openai-responses"
+model = "bad"
+api_key_env = "TARS_TEST_KEY"
+
+[profiles.work.model_limits."bad"]
+input_modalities = ["text", "video"]
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        Config::load(ConfigSource::File(bad_path)),
+        Err(crate::ConfigError::Definition(
+            tars_kernel::definition::DefinitionError::InvalidInputModality { ref value }
+        )) if value == "video"
+    ));
+}

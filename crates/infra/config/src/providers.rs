@@ -22,8 +22,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use tars_kernel::definition::{
     DefinitionError, ModelLimits, Provider, WebSearchConfig, is_all_standard_efforts,
-    normalize_reasoning_efforts, valid_credential_name, valid_http_endpoint,
-    validate_effort_for_model,
+    normalize_input_modalities, normalize_reasoning_efforts, valid_credential_name,
+    valid_http_endpoint, validate_effort_for_model,
 };
 
 const MAX_CONFIG_FILE_BYTES: usize = 1024 * 1024;
@@ -50,7 +50,7 @@ pub struct ProfileUpsertInput {
     pub max_output_tokens: Option<u32>,
     /// Optional model context window in tokens (`Some(0)` is rejected; `None` preserves existing manual config unless `clear_profile_limits` is set).
     pub context_window: Option<u64>,
-    /// Optional explicit per-model output limit, context window, and reasoning efforts map (`[profiles.<name>.model_limits.<model>]`).
+    /// Optional explicit per-model output limit, context window, reasoning efforts, and input modalities map (`[profiles.<name>.model_limits.<model>]`).
     pub model_limits: BTreeMap<String, ModelLimits>,
     /// When true, remove profile-level `max_output_tokens` (or legacy `max_tokens`) / `context_window`
     /// and replace any existing `[profiles.<name>.model_limits.*]` subtables with `model_limits`.
@@ -278,10 +278,17 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
         } else {
             None
         };
+        let normalized_modalities = limits
+            .input_modalities
+            .as_deref()
+            .map(normalize_input_modalities)
+            .transpose()
+            .map_err(ConfigError::Definition)?;
         if limits.max_output_tokens.is_some()
             || limits.context_window.is_some()
             || normalized_efforts.is_some()
             || normalized_default_effort.is_some()
+            || normalized_modalities.is_some()
         {
             normalized_limits.insert(
                 trimmed_id,
@@ -290,6 +297,7 @@ fn validate_upsert_input(input: &ProfileUpsertInput) -> Result<NormalizedUpsert<
                     context_window: limits.context_window,
                     reasoning_efforts: normalized_efforts,
                     default_reasoning_effort: normalized_default_effort,
+                    input_modalities: normalized_modalities,
                 },
             );
         }
@@ -381,6 +389,7 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
             && limits.context_window.is_none()
             && limits.reasoning_efforts.is_none()
             && limits.default_reasoning_effort.is_none()
+            && limits.input_modalities.is_none()
         {
             continue;
         }
@@ -410,6 +419,10 @@ fn render_model_limits_sections(input: &NormalizedUpsert<'_>, eol: &str) -> Stri
                 "default_reasoning_effort = {}{eol}",
                 toml_string(default_effort)
             );
+        }
+        if let Some(modalities) = &limits.input_modalities {
+            let rendered: Vec<String> = modalities.iter().map(|m| toml_string(m)).collect();
+            let _ = write!(out, "input_modalities = [{}]{eol}", rendered.join(", "));
         }
     }
     out

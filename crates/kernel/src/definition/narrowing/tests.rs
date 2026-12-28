@@ -15,6 +15,7 @@ fn full_parent_definition(root: &Path) -> SessionDefinition {
         max_output_tokens: Some(4096),
         reasoning_effort: Some("medium".into()),
         enabled_reasoning_efforts: None,
+        input_modalities: None,
         temperature: None,
         extra_body: Default::default(),
         extra_tools: Default::default(),
