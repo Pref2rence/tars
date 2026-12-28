@@ -204,6 +204,8 @@ pub struct ApprovalRequest {
     pub revision: u64,
     /// The specific operation details requiring confirmation.
     pub subject: ApprovalSubject,
+    /// Complete MCP input for the live reviewer only. Display text may be truncated.
+    pub mcp_input: Option<serde_json::Value>,
     /// Single-use handle for delivering the reviewer's decision.
     pub reply: ApprovalReply,
 }

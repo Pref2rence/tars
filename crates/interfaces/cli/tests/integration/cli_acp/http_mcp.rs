@@ -147,7 +147,7 @@ fn http_tools_require_approval_and_reload_with_new_headers() {
                 assert_eq!(call["toolCallId"], declared);
                 let preview = call["content"][0]["content"]["text"].as_str().unwrap();
                 assert!(preview.ends_with('…') && preview.len() <= 1027);
-                assert!(call.get("rawInput").is_none());
+                assert_eq!(call["rawInput"], json!({"text":"字".repeat(500)}));
                 e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
                 break;
             }

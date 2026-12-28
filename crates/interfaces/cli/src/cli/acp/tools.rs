@@ -209,8 +209,8 @@ impl Updates {
                 tool,
                 arguments,
             } => {
-                // The MCP approval formatter appends an ellipsis to clipped JSON.
-                if let Ok(input @ serde_json::Value::Object(_)) = serde_json::from_str(arguments) {
+                // Bind permissions to the original object, independent of the display preview.
+                if let Some(input @ serde_json::Value::Object(_)) = request.mcp_input {
                     fields = fields.raw_input(input);
                 }
                 (format!("MCP {server}/{tool}"), arguments.clone())

@@ -731,12 +731,26 @@ mod workspace_profiles;
 #[cfg(unix)]
 #[test]
 fn client_mcp_requires_explicit_permission_and_stays_session_local() {
+    check_client_mcp_permission(json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn client_mcp_permission_preserves_long_input_beyond_preview() {
+    check_client_mcp_permission(json!({
+        "base_version": 2,
+        "updates": [{"content": "画布调研总结。".repeat(200), "item_id": "note-2"}]
+    }));
+}
+
+#[cfg(unix)]
+fn check_client_mcp_permission(input: Value) {
     use std::fs;
     const SECRET: &str = "test-credential-51da";
     let f = Fixture::with_responses(
         PROVIDER,
         vec![
-            tools::tool(PROVIDER, "mcp_local_echo", json!({}), "call_mcp"),
+            tools::tool(PROVIDER, "mcp_local_echo", input.clone(), "call_mcp"),
             tools::answer(PROVIDER),
             tools::answer(PROVIDER),
             tools::answer(PROVIDER),
@@ -779,8 +793,15 @@ fn client_mcp_requires_explicit_permission_and_stays_session_local() {
             let call = &frame["params"]["toolCall"];
             assert_eq!(call["kind"], "other");
             assert_eq!(call["title"], "MCP local/echo");
-            assert_eq!(call["content"][0]["content"]["text"], "{}");
-            assert_eq!(call["rawInput"], json!({}));
+            let preview = call["content"][0]["content"]["text"].as_str().unwrap();
+            if input == json!({}) {
+                assert_eq!(preview, "{}");
+            } else {
+                assert!(preview.ends_with('…'));
+                assert!(preview.len() <= 1024 + '…'.len_utf8());
+                assert!(!preview.contains("note-2"));
+            }
+            assert_eq!(call["rawInput"], input);
             assert!(!dir.path().join("called").exists());
             e.send(json!({"id":frame["id"],"result":{"outcome":{"outcome":"selected","optionId":"once"}}}));
             break;

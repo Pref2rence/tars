@@ -498,6 +498,8 @@ impl ToolBatchProcessor for ToolPolicyProcessor {
                         tool_name,
                         mode,
                         revision,
+                        mcp_input: matches!(&subject, ApprovalSubject::McpCall { .. })
+                            .then(|| call.input.arguments.clone()),
                         subject,
                         reply: ApprovalReply::new(reply_tx),
                     };
