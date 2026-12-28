@@ -605,9 +605,11 @@ pub fn run_quickjs_blocking(
                     Err(err) => Err(format_rquickjs_err(&ctx, err)),
                 }
             })
-            .await;
+            .await
+            .map_err(|e| format!("AsyncContext job failed: {e}"))
+            .and_then(|res| res);
 
-        rt.idle().await;
+        let _ = rt.idle().await;
 
         let stdout = stdout_buf
             .lock()
