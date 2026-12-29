@@ -166,6 +166,7 @@ pub(super) fn build_session_command(
             store,
             id: id.expect("compact ID parsed"),
             credentials_path: resolved.credentials_path,
+            session_id_header: resolved.session_id_header,
             recovery_dir,
             json,
         }),

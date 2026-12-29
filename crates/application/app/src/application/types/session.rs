@@ -279,7 +279,7 @@ impl Default for HostOptions {
             credentials_path: None,
             coordinator: CoordinatorSettings::default(),
             web_search: None,
-            session_id_header: None,
+            session_id_header: Some(tars_config::Config::DEFAULT_SESSION_ID_HEADER.to_owned()),
             model_profiles: std::collections::BTreeMap::new(),
             trust_workspace_mcp: false,
             trust_workspace_config: false,

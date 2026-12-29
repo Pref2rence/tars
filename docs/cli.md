@@ -23,6 +23,8 @@ Inspect full flags and options at any level with `tars --help` or `tars <subcomm
 
 ## Editor integration (`tars acp`, preview)
 
+A failed model call can emit a `Turn stopped: model_failed/<kind>` warning before the prompt error. The suffix is the model error category from JSON output. Raw provider details are omitted. Older agents may emit just `Turn stopped: model_failed`.
+
 Configure a trusted ACP client to launch `tars` with arguments `["acp"]`. To select a named profile, use `["acp", "--profile", "work"]`. The editor process needs access to your usual TARS configuration and credentials. For a separate store, add `--store DIR`. With `--no-config`, supply a store, provider, model and explicit credential environment variable.
 
 The client owns stdin. Stdout carries newline-delimited JSON-RPC only. Diagnostics go to stderr. Initialize with protocol version 1, then send `session/new` with an absolute directory in `cwd` and an empty `mcpServers` array. Use the returned session ID for `session/prompt` and `session/cancel`. Each connection can hold multiple persistent sessions, with one active prompt per session. Closing stdin cancels active work and attempts to save and close sessions. Shutdown is bounded to 15 seconds and reports failure with exit code 1.

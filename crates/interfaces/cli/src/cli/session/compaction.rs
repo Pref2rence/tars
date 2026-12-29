@@ -17,12 +17,14 @@ pub(super) async fn compact(
     store: PathBuf,
     id: String,
     credentials_path: Option<PathBuf>,
+    session_id_header: Option<String>,
     recovery_dir: PathBuf,
     json_output: bool,
 ) -> ExitCode {
     // Opening reads the saved definition; compaction calls the session's own
     // model, so the configured credential store or environment must resolve.
-    let host = managed_execution::definition_host_with_credentials(store, credentials_path);
+    let host = managed_execution::definition_host_with_credentials(store, credentials_path)
+        .with_session_id_header(session_id_header);
     let resolved_id = match super::execute::resolve_selector(&host, &id, json_output).await {
         Ok(id) => id,
         Err(code) => return code,

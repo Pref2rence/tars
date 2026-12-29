@@ -402,9 +402,14 @@ pub(super) async fn run(
         "max_model_rounds" | "max_tool_calls" => s::StopReason::MaxTurnRequests,
         "refused" => s::StopReason::Refusal,
         kind => {
-            stream
-                .context
-                .warn(&stream.updates, &format!("Turn stopped: {kind}"))?;
+            // Only stable categories may enter the editor's persisted timeline.
+            let warning = match (kind, final_output.model_failure.as_ref()) {
+                ("model_failed", Some(failure)) => {
+                    format!("Turn stopped: model_failed/{}", failure.kind)
+                }
+                _ => format!("Turn stopped: {kind}"),
+            };
+            stream.context.warn(&stream.updates, &warning)?;
             return Err(failed(kind));
         }
     };

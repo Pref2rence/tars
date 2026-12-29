@@ -151,10 +151,19 @@ pub(crate) fn run(command: SessionCommand) -> ExitCode {
                 store,
                 id,
                 credentials_path,
+                session_id_header,
                 recovery_dir,
                 json,
             } => (
-                super::compaction::compact(store, id, credentials_path, recovery_dir, json).await,
+                super::compaction::compact(
+                    store,
+                    id,
+                    credentials_path,
+                    session_id_header,
+                    recovery_dir,
+                    json,
+                )
+                .await,
                 false,
             ),
             SessionCommand::History {

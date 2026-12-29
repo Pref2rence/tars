@@ -679,11 +679,16 @@ impl Config {
         self.default_profile.as_deref()
     }
 
-    /// Optional HTTP header name used to send the active session/agent id on model requests.
-    ///
-    /// Empty or unset disables sending the header.
+    /// Default model request header when no session header setting is supplied.
+    pub const DEFAULT_SESSION_ID_HEADER: &'static str = "x-session-id";
+
+    /// Effective header for the active session/agent ID. An explicit blank disables it.
     pub fn session_id_header(&self) -> Option<&str> {
-        self.session_id_header.as_deref()
+        match self.session_id_header.as_deref() {
+            None => Some(Self::DEFAULT_SESSION_ID_HEADER),
+            Some("") => None,
+            name => name,
+        }
     }
 
     /// Top-level configured skill directories from `[skills].dirs`, if specified.
@@ -722,9 +727,7 @@ fn parse_session_id_header(raw: Option<String>) -> Result<Option<String>, Config
         return Ok(None);
     };
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
+    // Preserve an explicit blank so it remains distinct from an absent setting.
     if trimmed.len() > 128
         || !trimmed.bytes().all(|b| {
             b.is_ascii_alphanumeric()

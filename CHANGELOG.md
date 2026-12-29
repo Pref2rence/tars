@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Model and compaction requests now send the active session or agent ID in `x-session-id` by default across providers. Set `session_id_header = ""` to opt out or supply a custom header name.
+
 ## [0.3.7] - 2026-12-28
 
 ### Added

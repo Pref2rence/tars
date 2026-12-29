@@ -2650,24 +2650,21 @@ fn session_id_header_parses_normalizes_and_validates() {
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.toml");
 
-    // Unset -> None
-    std::fs::write(&cfg_path, "version = 1\n").unwrap();
-    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
-    assert_eq!(cfg.session_id_header(), None);
-
-    // Empty / whitespace -> None
-    std::fs::write(&cfg_path, "version = 1\nsession_id_header = \"   \"\n").unwrap();
-    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
-    assert_eq!(cfg.session_id_header(), None);
-
-    // Valid header name (trimmed)
-    std::fs::write(
-        &cfg_path,
-        "version = 1\nsession_id_header = \" x-session-id \"\n",
-    )
-    .unwrap();
-    let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
-    assert_eq!(cfg.session_id_header(), Some("x-session-id"));
+    let disabled = Config::load(ConfigSource::Disabled).unwrap();
+    assert_eq!(disabled.session_id_header(), Some("x-session-id"));
+    for (setting, expected) in [
+        ("", Some("x-session-id")),
+        (r#"session_id_header = """#, None),
+        (r#"session_id_header = "   ""#, None),
+        (
+            r#"session_id_header = " custom-session ""#,
+            Some("custom-session"),
+        ),
+    ] {
+        std::fs::write(&cfg_path, format!("version = 1\n{setting}\n")).unwrap();
+        let cfg = Config::load(ConfigSource::File(cfg_path.clone())).unwrap();
+        assert_eq!(cfg.session_id_header(), expected, "{setting}");
+    }
 
     // Invalid header names fail closed
     for bad in ["bad header", "bad:header", "bad\nheader", "中文"] {

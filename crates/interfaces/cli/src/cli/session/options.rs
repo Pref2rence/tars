@@ -84,6 +84,7 @@ pub(crate) enum SessionCommand {
         store: PathBuf,
         id: String,
         credentials_path: Option<PathBuf>,
+        session_id_header: Option<String>,
         recovery_dir: PathBuf,
         json: bool,
     },

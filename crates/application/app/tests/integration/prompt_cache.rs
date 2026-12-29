@@ -189,15 +189,14 @@ async fn test_session_id_header_across_all_three_protocols() {
         ("openai-responses", Provider::OpenAiResponses),
         ("anthropic", Provider::Anthropic),
     ] {
-        // Configured header is sent on both turn and compaction brief requests.
+        // The default header is sent on both turn and compaction brief requests.
         let fixture = Fixture::new(
             name,
             vec![Reply::Answer, Reply::Summary("Goal: check header.")],
             None,
         );
         let dir = tempfile::tempdir().unwrap();
-        let host = SessionHost::new(Some(dir.path().to_path_buf()))
-            .with_session_id_header(Some("x-session-id".into()));
+        let host = SessionHost::new(Some(dir.path().to_path_buf()));
         let definition = test_definition(provider, Some(fixture.endpoint.clone()), true);
         let session = host
             .create(PreparedCreate::persistent(definition, Context::new()))
@@ -220,7 +219,26 @@ async fn test_session_id_header_across_all_three_protocols() {
             );
         }
 
-        // Empty/unset header omits x-session-id completely.
+        // A custom name replaces the default.
+        let custom = Fixture::new(name, vec![Reply::Answer], None);
+        let custom_dir = tempfile::tempdir().unwrap();
+        let host_custom = SessionHost::new(Some(custom_dir.path().to_path_buf()))
+            .with_session_id_header(Some("custom-session".into()));
+        let session_custom = host_custom
+            .create(PreparedCreate::persistent(
+                test_definition(provider, Some(custom.endpoint.clone()), true),
+                Context::new(),
+            ))
+            .await
+            .unwrap();
+        run_session_turn(&session_custom, "Custom header.").await;
+        let requests = custom.raw_headers.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].iter().any(|(k, v)| k == "custom-session"
+            && v == session_custom.target().conversation_id().as_str()));
+        assert!(!requests[0].iter().any(|(k, _)| k == "x-session-id"));
+
+        // An explicit blank disables the header.
         let fixture_off = Fixture::new(name, vec![Reply::Answer], None);
         let dir_off = tempfile::tempdir().unwrap();
         let host_off = SessionHost::new(Some(dir_off.path().to_path_buf()))
