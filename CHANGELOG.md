@@ -7,9 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-29
+
 ### Changed
 
 - Model and compaction requests now send the active session or agent ID in `x-session-id` by default across providers. Set `session_id_header = ""` to opt out or supply a custom header name.
+
+- ACP clients receive a stable model error category when a model call fails. Raw provider error details stay out of the editor timeline.
+
+### Fixed
+
+- Live ACP permission requests now include the full MCP arguments so reviewers can inspect the proposed operation.
+- Manual session compaction honors custom session header names and explicit opt-outs.
 
 ## [0.3.7] - 2026-12-28
 
