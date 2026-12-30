@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tars_kernel::definition::{BuiltinTool, McpServerConfig, redact_substitutions};
+use tars_kernel::policy::append_permission_mode_hint;
 use tars_kernel::tool::ManagedTool;
 use tokio::sync::RwLock;
 
@@ -194,6 +195,8 @@ impl McpServerSource {
                 description.definition.description.clone(),
                 description.definition.parameters.clone(),
             ));
+            description.definition.description =
+                append_permission_mode_hint(&description.definition.description, category);
         }
         self.permission_table
             .update_server_catalog(&self.id, server_tools);

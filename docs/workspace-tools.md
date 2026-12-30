@@ -10,6 +10,8 @@ TARS provides 7 explicit workspace tools (`list_directory`, `read_file`, `search
 
 ## Read-before-write and permission modes
 
+Workspace and MCP tool descriptions show the minimum permission mode that can allow a call. This hint stays fixed when you switch modes. Calls still go through the current approval rules, sandbox and path checks.
+
 Overwriting an existing file with `write_file` or editing with `edit_file` requires a prior text `read_file` in the current open instance matching the target's file identity (`device_id`, `inode`, size, mtime, content hash); reopening clears observations. Pre-rename metadata re-checks catch most concurrent external edits, though POSIX leaves an irreducible micro-window between `statat` and `renameat`.
 
 | Mode | Known read-only | Built-in writes | Sandboxed `run_command` | `outside_sandbox: true` | MCP `prompt` | MCP `approve` |

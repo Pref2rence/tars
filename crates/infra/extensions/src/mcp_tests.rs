@@ -911,3 +911,87 @@ fn tl05_mcp_trust_boundary_enforces_frozen_approval_over_hints() {
         })
     );
 }
+
+#[tokio::test]
+async fn mcp_tool_descriptions_carry_static_minimum_permission_mode_hints() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut writes_cfg = server("rw", "serve");
+    writes_cfg.approval = McpApproval::Writes;
+    writes_cfg.tools.insert(
+        "echo".into(),
+        McpToolSetting {
+            approval: McpApproval::Prompt,
+        },
+    );
+    let def = definition("http://127.0.0.1:0", dir.path(), vec![writes_cfg]);
+    let runtime = McpRuntime::start(&def)
+        .await
+        .expect("start writes fixture")
+        .expect("runtime present");
+
+    let sources = runtime.sources();
+    assert_eq!(sources.len(), 1);
+    let defs = sources[0].list().await.expect("list MCP tools");
+    let echo = defs.iter().find(|d| d.name == "mcp_rw_echo").unwrap();
+    assert!(
+        echo.description
+            .ends_with("Minimum permission mode: ask (blocked in read-only).")
+    );
+    let lookup = defs
+        .iter()
+        .find(|d| d.name == "mcp_rw_lookup")
+        .expect("lookup tool present");
+    let mutate = defs
+        .iter()
+        .find(|d| d.name == "mcp_rw_mutate")
+        .expect("mutate tool present");
+    assert!(
+        lookup
+            .description
+            .ends_with("Minimum permission mode: read-only."),
+        "read-only MCP tool must advertise read-only floor: {}",
+        lookup.description
+    );
+    assert!(
+        mutate
+            .description
+            .ends_with("Minimum permission mode: ask (blocked in read-only)."),
+        "mutating MCP tool must advertise ask floor: {}",
+        mutate.description
+    );
+
+    let indexed = crate::tool_search::DeferredToolEntry::from_definition("rw", mutate);
+    assert!(!indexed.description.contains("Minimum permission mode:"));
+    assert_eq!(
+        indexed.schema_bytes,
+        crate::tool_search::serialized_tool_definition_bytes(mutate)
+    );
+    assert_eq!(
+        runtime.sources()[0]
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .find(|d| d.name == mutate.name)
+            .unwrap()
+            .description,
+        mutate.description
+    );
+
+    // Human-facing status summary stays free of the model-facing suffix.
+    let status = runtime.status();
+    let ready_lookup = status[0]
+        .ready_tools
+        .iter()
+        .find(|t| t.name == "mcp_rw_lookup")
+        .expect("ready lookup summary");
+    assert!(
+        !ready_lookup
+            .description
+            .contains("Minimum permission mode:"),
+        "TUI status description should remain clean: {}",
+        ready_lookup.description
+    );
+
+    runtime.close().await;
+}

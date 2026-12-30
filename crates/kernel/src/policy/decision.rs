@@ -45,6 +45,57 @@ pub enum ToolPermissionClass {
     McpApprove,
 }
 
+const MODES: [PermissionMode; 4] = [
+    PermissionMode::ReadOnly,
+    PermissionMode::Ask,
+    PermissionMode::WorkspaceAccess,
+    PermissionMode::FullAccess,
+];
+
+fn mode_hint(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::ReadOnly => "Minimum permission mode: read-only.",
+        PermissionMode::Ask => "Minimum permission mode: ask (blocked in read-only).",
+        PermissionMode::WorkspaceAccess => "Minimum permission mode: workspace-access.",
+        PermissionMode::FullAccess => "Minimum permission mode: full-access.",
+    }
+}
+
+impl ToolPermissionClass {
+    /// First mode that can allow the call. Approval may still be required.
+    pub fn minimum_permission_mode(self) -> PermissionMode {
+        MODES
+            .into_iter()
+            .find(|&mode| decide(mode, self) != PermissionVerdict::Reject)
+            .expect("full-access permits every tool class")
+    }
+}
+
+/// Exclude host-generated suffixes from descriptive text used for tool discovery.
+pub fn without_permission_mode_hint(description: &str) -> &str {
+    let text = description.trim_end();
+    for mode in MODES {
+        if let Some(body) = text.strip_suffix(mode_hint(mode)) {
+            return body.trim_end();
+        }
+    }
+    description
+}
+
+/// Append a static minimum permission-mode hint to a model-facing tool description.
+///
+/// The hint is derived purely from [`ToolPermissionClass`] and never depends on
+/// the live runtime mode, keeping tool declarations byte-identical across mode
+/// transitions so provider prompt caches remain warm.
+pub fn append_permission_mode_hint(description: &str, category: ToolPermissionClass) -> String {
+    let hint = mode_hint(category.minimum_permission_mode());
+    let trimmed = without_permission_mode_hint(description).trim();
+    if trimmed.is_empty() {
+        return hint.to_owned();
+    }
+    format!("{trimmed} {hint}")
+}
+
 /// Verdict returned when evaluating a tool category under an active permission mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionVerdict {
@@ -144,4 +195,49 @@ pub enum PermissionDecisionKind {
     NoConfirmationRoute,
     /// Call rejected because the tool is unknown or unavailable.
     Unavailable,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimum_permission_mode_matches_decide_table_for_every_class() {
+        let all_classes = [
+            ToolPermissionClass::KnownReadOnly,
+            ToolPermissionClass::BuiltinWrite,
+            ToolPermissionClass::BuiltinCommand,
+            ToolPermissionClass::CommandOutsideSandbox,
+            ToolPermissionClass::McpPrompt,
+            ToolPermissionClass::McpApprove,
+        ];
+        for class in all_classes {
+            let expected = if class == ToolPermissionClass::KnownReadOnly {
+                PermissionMode::ReadOnly
+            } else {
+                PermissionMode::Ask
+            };
+            assert_eq!(class.minimum_permission_mode(), expected);
+            assert_ne!(decide(expected, class), PermissionVerdict::Reject);
+        }
+    }
+
+    #[test]
+    fn append_permission_mode_hint_is_clean_and_idempotent() {
+        assert_eq!(
+            append_permission_mode_hint("", ToolPermissionClass::BuiltinWrite),
+            "Minimum permission mode: ask (blocked in read-only)."
+        );
+        let conflicting = "Update files. Minimum permission mode: read-only.";
+        assert_eq!(
+            append_permission_mode_hint(conflicting, ToolPermissionClass::BuiltinWrite),
+            "Update files. Minimum permission mode: ask (blocked in read-only)."
+        );
+        let once = append_permission_mode_hint("Read a file.", ToolPermissionClass::KnownReadOnly);
+        assert_eq!(once, "Read a file. Minimum permission mode: read-only.");
+        assert_eq!(
+            append_permission_mode_hint(&once, ToolPermissionClass::KnownReadOnly),
+            once
+        );
+    }
 }

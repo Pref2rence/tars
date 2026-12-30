@@ -28,7 +28,8 @@ impl DeferredToolEntry {
         Self {
             name: definition.name.clone(),
             source_id: source_id.into(),
-            description: definition.description.clone(),
+            description: tars_kernel::policy::without_permission_mode_hint(&definition.description)
+                .to_owned(),
             property_names,
             schema_bytes: serialized_tool_definition_bytes(definition),
         }

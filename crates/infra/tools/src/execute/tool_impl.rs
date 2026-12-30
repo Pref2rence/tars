@@ -6,7 +6,7 @@ use super::command_ops::{
     AttachedCommand, StagedCommand, decode_tool_params, execute_command, execute_search,
     prepare_command,
 };
-use super::definitions::workspace_tool_definition;
+use super::definitions::{workspace_permission_class, workspace_tool_definition};
 use super::shared::{CancelOnDrop, WorkspaceTools, stopped_content};
 use crate::control::{OperationControl, OperationError};
 use crate::lifecycle::{
@@ -252,34 +252,20 @@ impl WorkspaceToolImpl {
 #[async_trait]
 impl ManagedTool for WorkspaceToolImpl {
     fn classify(&self, arguments: &serde_json::Value) -> ToolCallIntent {
-        match self.kind {
-            WorkspaceTool::ListDirectory
-            | WorkspaceTool::ReadFile
-            | WorkspaceTool::SearchText
-            | WorkspaceTool::FindFiles => ToolCallIntent {
-                class: ToolPermissionClass::KnownReadOnly,
-                command_subject: None,
-            },
-            WorkspaceTool::WriteFile | WorkspaceTool::EditFile => ToolCallIntent {
-                class: ToolPermissionClass::BuiltinWrite,
-                command_subject: None,
-            },
-            WorkspaceTool::RunCommand => {
-                let class = if requests_outside_sandbox(arguments) {
-                    ToolPermissionClass::CommandOutsideSandbox
-                } else {
-                    ToolPermissionClass::BuiltinCommand
-                };
-                let command_subject = arguments
-                    .as_object()
-                    .and_then(|obj| obj.get("command"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned);
-                ToolCallIntent {
-                    class,
-                    command_subject,
-                }
+        let mut class = workspace_permission_class(self.kind);
+        let mut command_subject = None;
+        if self.kind == WorkspaceTool::RunCommand {
+            if requests_outside_sandbox(arguments) {
+                class = ToolPermissionClass::CommandOutsideSandbox;
             }
+            command_subject = arguments
+                .get("command")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+        }
+        ToolCallIntent {
+            class,
+            command_subject,
         }
     }
 

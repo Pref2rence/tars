@@ -5,6 +5,19 @@ use serde_json::json;
 use tars_kernel::definition::{
     CommandSettings, WorkspaceTool, WorkspaceToolLimits, WriteToolLimits,
 };
+use tars_kernel::policy::{ToolPermissionClass, append_permission_mode_hint};
+
+/// Class for the ordinary call. A command requesting sandbox escape is classified separately.
+pub(super) fn workspace_permission_class(kind: WorkspaceTool) -> ToolPermissionClass {
+    match kind {
+        WorkspaceTool::ListDirectory
+        | WorkspaceTool::ReadFile
+        | WorkspaceTool::SearchText
+        | WorkspaceTool::FindFiles => ToolPermissionClass::KnownReadOnly,
+        WorkspaceTool::WriteFile | WorkspaceTool::EditFile => ToolPermissionClass::BuiltinWrite,
+        WorkspaceTool::RunCommand => ToolPermissionClass::BuiltinCommand,
+    }
+}
 
 /// Build the model-facing [`ToolDefinition`] for one built-in [`WorkspaceTool`].
 pub fn workspace_tool_definition(
@@ -105,9 +118,43 @@ pub fn workspace_tool_definition(
         WorkspaceTool::RunCommand => json!(["command"]),
         _ => json!(["path"]),
     };
+    let description = append_permission_mode_hint(&description, workspace_permission_class(kind));
     ToolDefinition::new(
         kind.name(),
         description,
         json!({"type":"object","properties":fields,"required":required,"additionalProperties":false}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_tool_definitions_include_static_minimum_permission_mode_hints() {
+        let limits = WorkspaceToolLimits::default();
+        let write_limits = WriteToolLimits::default();
+        let command_settings = CommandSettings::default();
+
+        for tool in WorkspaceTool::ALL {
+            let def = workspace_tool_definition(tool, &limits, &write_limits, command_settings);
+            if tool.is_readonly() {
+                assert!(
+                    def.description
+                        .ends_with("Minimum permission mode: read-only."),
+                    "{} should advertise read-only floor: {}",
+                    tool.name(),
+                    def.description
+                );
+            } else {
+                assert!(
+                    def.description
+                        .ends_with("Minimum permission mode: ask (blocked in read-only)."),
+                    "{} should advertise ask floor: {}",
+                    tool.name(),
+                    def.description
+                );
+            }
+        }
+    }
 }
