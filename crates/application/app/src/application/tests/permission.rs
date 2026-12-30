@@ -1671,23 +1671,19 @@ async fn tl07_t5_staging_clears_across_rejections_cancels_and_execution() {
         let session = open_transient(&host, base_definition(&fixture.endpoint, root.path())).await;
 
         let mut rx = session.connect_approvals();
-        let target_entered = Arc::new(tokio::sync::Notify::new());
-        let notify = target_entered.clone();
-        let approval_task = tokio::spawn(async move {
-            let req1 = rx.recv().await.expect("first approval");
-            if !cancel_on_first {
-                req1.reply.send(ApprovalDecision::Allow).unwrap();
-                let _req2 = rx.recv().await.expect("second approval");
-            }
-            notify.notify_one();
-            std::future::pending::<()>().await;
-        });
-
         let work = submit(&session, "cancel during batch");
-        target_entered.notified().await;
+        let first = rx.recv().await.expect("first approval");
+        // Keep the reply channel open until cancellation completes. Closing it
+        // earlier resolves the request as NoConfirmationRoute and releases the batch.
+        let pending = if cancel_on_first {
+            first
+        } else {
+            first.reply.send(ApprovalDecision::Allow).unwrap();
+            rx.recv().await.expect("second approval")
+        };
         session.cancel(&work).unwrap();
         let _ = session.wait(&work, Duration::from_secs(5)).await.unwrap();
-        approval_task.abort();
+        drop(pending);
         session.wait_saved().await.unwrap();
 
         assert!(

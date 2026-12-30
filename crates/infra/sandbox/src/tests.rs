@@ -613,24 +613,22 @@ mod seatbelt {
         wrapped.spawn().expect("spawn command")
     }
 
-    async fn wait_for_file(path: &Path) {
+    async fn wait_for_pid(path: &Path) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !path.exists() {
+        loop {
+            // Creation precedes the fixture's buffered PID write.
+            if let Ok(text) = std::fs::read_to_string(path)
+                && !text.trim().is_empty()
+            {
+                return text.trim().parse().expect("fixture PID");
+            }
             assert!(
                 Instant::now() < deadline,
-                "timed out waiting for {}",
+                "timed out waiting for PID in {}",
                 path.display()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-
-    fn read_pid(path: &Path) -> u32 {
-        std::fs::read_to_string(path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap()
     }
 
     fn alive(pid: u32) -> bool {
@@ -1133,10 +1131,8 @@ wait
 
         let mut tree =
             spawn_ignoring_term(&sandbox, &policy, &workspace, &private_tmp, &home).await;
-        wait_for_file(&workspace.join("child.pid")).await;
-        wait_for_file(&workspace.join("shell.pid")).await;
-        let group_pid = read_pid(&workspace.join("child.pid"));
-        let shell_pid = read_pid(&workspace.join("shell.pid"));
+        let group_pid = wait_for_pid(&workspace.join("child.pid")).await;
+        let shell_pid = wait_for_pid(&workspace.join("shell.pid")).await;
 
         let status = tree
             .terminate(Duration::from_millis(200))
@@ -1164,8 +1160,7 @@ exit 0
 "#;
         let launch = bash_launch(script, &workspace, &private_tmp, &home, &[&workspace]);
         let mut tree = spawn(&sandbox, &policy, launch);
-        wait_for_file(&workspace.join("child.pid")).await;
-        let child_pid = read_pid(&workspace.join("child.pid"));
+        let child_pid = wait_for_pid(&workspace.join("child.pid")).await;
         let status = tree.wait().await.expect("wait");
         assert!(status.success());
         wait_dead(child_pid).await;
@@ -1189,10 +1184,8 @@ wait
 "#;
         let launch = bash_launch(script, &workspace, &private_tmp, &home, &[&workspace]);
         let mut tree = spawn(&sandbox, &policy, launch);
-        wait_for_file(&workspace.join("child.pid")).await;
-        wait_for_file(&workspace.join("shell.pid")).await;
-        let group_pid = read_pid(&workspace.join("child.pid"));
-        let shell_pid = read_pid(&workspace.join("shell.pid"));
+        let group_pid = wait_for_pid(&workspace.join("child.pid")).await;
+        let shell_pid = wait_for_pid(&workspace.join("shell.pid")).await;
 
         let _ = tree
             .terminate(Duration::from_millis(200))
@@ -1215,10 +1208,8 @@ wait
         let policy = base_policy(&workspace, &private_tmp);
 
         let tree = spawn_ignoring_term(&sandbox, &policy, &workspace, &private_tmp, &home).await;
-        wait_for_file(&workspace.join("child.pid")).await;
-        wait_for_file(&workspace.join("shell.pid")).await;
-        let group_pid = read_pid(&workspace.join("child.pid"));
-        let shell_pid = read_pid(&workspace.join("shell.pid"));
+        let group_pid = wait_for_pid(&workspace.join("child.pid")).await;
+        let shell_pid = wait_for_pid(&workspace.join("shell.pid")).await;
 
         drop(tree);
         wait_dead(group_pid).await;
@@ -1243,10 +1234,8 @@ wait
 "#;
         let launch = bash_launch(script, &workspace, &private_tmp, &home, &[&workspace]);
         let mut tree = spawn(&sandbox, &policy, launch);
-        wait_for_file(&workspace.join("setsid.pid")).await;
-        wait_for_file(&workspace.join("shell.pid")).await;
-        let setsid_pid = read_pid(&workspace.join("setsid.pid"));
-        let shell_pid = read_pid(&workspace.join("shell.pid"));
+        let setsid_pid = wait_for_pid(&workspace.join("setsid.pid")).await;
+        let shell_pid = wait_for_pid(&workspace.join("shell.pid")).await;
         let _cleanup = KillOnDrop(setsid_pid);
 
         let _ = tree
@@ -1278,10 +1267,8 @@ wait
 "#;
         let launch = bash_launch(script, &workspace, &private_tmp, &home, &[&workspace]);
         let mut tree = spawn(&sandbox, &policy, launch);
-        wait_for_file(&workspace.join("child.pid")).await;
-        wait_for_file(&workspace.join("shell.pid")).await;
-        let child_pid = read_pid(&workspace.join("child.pid"));
-        let shell_pid = read_pid(&workspace.join("shell.pid"));
+        let child_pid = wait_for_pid(&workspace.join("child.pid")).await;
+        let shell_pid = wait_for_pid(&workspace.join("shell.pid")).await;
         let _cleanup = KillOnDrop(child_pid);
 
         let _ = tree
@@ -1412,10 +1399,8 @@ sleep 60;
             .arg(script)
             .arg(canonical(&workspace));
         let mut tree = spawn(&sandbox, &policy, launch);
-        wait_for_file(&workspace.join("direct.pid")).await;
-        wait_for_file(&workspace.join("escaped.pid")).await;
-        let direct_pid = read_pid(&workspace.join("direct.pid"));
-        let escaped_pid = read_pid(&workspace.join("escaped.pid"));
+        let direct_pid = wait_for_pid(&workspace.join("direct.pid")).await;
+        let escaped_pid = wait_for_pid(&workspace.join("escaped.pid")).await;
         let _cleanup = KillOnDrop(escaped_pid);
 
         let result = tokio::time::timeout(
