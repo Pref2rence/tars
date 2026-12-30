@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-30
+
+### Added
+
+- Configure deferred MCP tools in model profiles, trusted workspace settings and Agent Profiles. Use `pinned_tools` for fully qualified tool names and `max_dynamic_tools` for the shared dynamic limit. Agent settings take precedence over workspace and model defaults.
+- Workspace and MCP tool descriptions now tell the model the minimum permission mode for a call. Existing approval and sandbox rules still apply.
+
+### Changed
+
+- Each agent now keeps up to eight dynamic MCP tool definitions by default across all deferred servers. Pinned and eager tools are outside this limit. Search again to reactivate an evicted tool.
+- The website now reads its displayed version from the workspace manifest (#4).
+
 ## [0.3.8] - 2026-12-29
 
 ### Changed
