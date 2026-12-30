@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { tarsVersion, tarsVersionLabel } from '@/lib/version';
 
 type SurfaceId = 'tui' | 'cli';
 
@@ -172,7 +173,7 @@ export default function SurfacesSection() {
               <div className="flex flex-wrap items-center justify-between gap-2 pb-4 text-[12px]">
                 <div>
                   <span className="font-bold text-[#f06428]">TARS</span>
-                  <span className="text-[#8c867b]"> v0.3.3</span>
+                  <span className="text-[#8c867b]"> {tarsVersionLabel}</span>
                   <span className="text-[#6e6a61]"> · </span>
                   <span className="text-[#efeae0]">
                     Fix expired refresh race in @src/auth/token.rs
@@ -427,7 +428,7 @@ export default function SurfacesSection() {
               >
                 <div>
                   {
-                    '{"fail":0,"items":[{"category":"runtime","label":"TARS","detail":"version 0.3.3 (macos/aarch64)","status":"ok"},'
+                    `{"fail":0,"items":[{"category":"runtime","label":"TARS","detail":"version ${tarsVersion} (macos/aarch64)","status":"ok"},`
                   }
                 </div>
                 <div>

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ArrowRight, Check, Copy, RotateCcw, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { tarsVersionLabel } from '@/lib/version';
 
 interface SemanticToken {
   varName: string;
@@ -139,7 +140,7 @@ export default function TokenShowcase() {
               Badges &amp; Telemetry Pills · Borderless / Inset Rule
             </div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <Badge variant="outline">v0.3.3</Badge>
+              <Badge variant="outline">{tarsVersionLabel}</Badge>
               <Badge variant="default">RUST 1.96+</Badge>
               <Badge variant="signal">rejected by sandbox</Badge>
               <Badge variant="solidSignal">14× LOWER RAM</Badge>
