@@ -597,44 +597,37 @@ fn deferred_index_contributor_is_delta_only_reemits_on_change_and_compaction_and
 
 #[test]
 fn budget_preserves_used_tools_and_does_not_reseed_evictions() {
-    use crate::mcp::ClientToolBudget;
     let state = ActivatedToolsState::new();
-    let names = ["mcp_s_core", "mcp_s_a", "mcp_s_b", "mcp_s_c"];
-    let budget = ClientToolBudget {
-        pinned: vec!["core".into()],
-        max_dynamic: 2,
+    let names = ["mcp_s_core", "mcp_s_a", "mcp_t_b", "mcp_s_c"];
+    let budget = tars_kernel::definition::ToolSearchConfig {
+        pinned_tools: vec!["mcp_s_core".into()],
+        max_dynamic_tools: 2,
+        ..Default::default()
     };
-    state.seed_from_tool_names(["mcp_s_a", "mcp_s_b", "mcp_s_c", "mcp_other_x"]);
-    state.configure_budget("s", &budget, names.into_iter());
+    let catalog = DeferredToolCatalog::from_entries(names.map(|name| DeferredToolEntry {
+        name: name.into(),
+        source_id: name[4..5].into(),
+        description: String::new(),
+        property_names: vec![],
+        schema_bytes: 1,
+    }));
+    state.seed_from_tool_names(["mcp_s_a", "mcp_t_b", "mcp_s_c", "mcp_other_x"]);
+    state.configure_budget(&catalog, &budget);
     assert!(!state.is_active("mcp_s_a"));
-    assert!(state.record_use("mcp_s_b"));
+    assert!(!state.is_active("mcp_other_x"));
+    assert!(state.record_use("mcp_t_b"));
     let result = state.activate_batch(["mcp_s_a"]);
     assert_eq!(result.evicted, ["mcp_s_c"]);
     state.seed_from_tool_names(names);
-    state.configure_budget("s", &budget, names.into_iter());
+    state.configure_budget(&catalog, &budget);
     assert!(!state.record_use("mcp_s_c"));
     assert!(state.is_active("mcp_s_core"));
-    assert!(state.is_active("mcp_other_x"));
-    let result = state.activate_batch(["mcp_s_c", "mcp_s_b", "mcp_s_a"]);
+    let result = state.activate_batch(["mcp_s_c", "mcp_t_b", "mcp_s_a"]);
     assert_eq!(result.skipped, ["mcp_s_a"]);
     assert_eq!(result.evicted, ["mcp_s_a"]);
-    assert_eq!(result.active, ["mcp_s_b"]);
-    assert!(state.is_active("mcp_s_c"));
-    assert!(state.is_active("mcp_s_b"));
-    assert_eq!(state.len(), 4);
-    state.configure_budget("s", &budget, ["mcp_s_c"].into_iter());
-    assert!(!state.is_active("mcp_s_core"));
-    assert_eq!(state.len(), 2);
-    for invalid in [
-        ClientToolBudget {
-            pinned: vec![],
-            max_dynamic: 0,
-        },
-        ClientToolBudget {
-            pinned: vec!["x".into(), "x".into()],
-            max_dynamic: 1,
-        },
-    ] {
-        assert!(invalid.validate().is_err());
-    }
+    assert_eq!(result.active, ["mcp_t_b"]);
+    assert_eq!(state.len(), 3);
+    catalog.replace_source("s", []);
+    state.refresh(&catalog);
+    assert_eq!(state.ordered_names(), ["mcp_t_b"]);
 }

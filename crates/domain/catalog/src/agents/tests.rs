@@ -701,3 +701,23 @@ mcp: [\"bad id!\"]
         AgentDiagnosticKind::InvalidMcp
     );
 }
+
+#[test]
+fn invalid_tool_search_policy_never_activates() {
+    for invalid in [
+        "max_dynamic_tools: 0",
+        "max_dynamic_tools: 65",
+        "mode: eager",
+        "mode: off\n  mode: auto",
+        "pinned_tools: [read_file]",
+        "pinned_tools: [mcp_s_one, mcp_s_one]",
+        "pinned_tools: [mcp_s_bad/name]",
+        "unknown: 1",
+    ] {
+        let doc = format!("---\nname: review\ndescription: Test\ntool_search:\n  {invalid}\n---\n");
+        assert!(
+            frontmatter::parse_agent_document(&doc).is_err(),
+            "{invalid}"
+        );
+    }
+}

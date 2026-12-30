@@ -608,3 +608,65 @@ fn workspace_trust_rejects_symlinks_malformed_files_and_missing_profiles() {
     );
     e_mp.close();
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_budget_applies_to_client_servers_without_private_metadata() {
+    let f = tools::Fixture::with_responses(PROVIDER, vec![tools::answer(PROVIDER)]);
+    let temp = Arc::new(tempfile::tempdir().unwrap());
+    let ws = temp.path().join("ws");
+    fs::create_dir_all(ws.join(".tars/agents")).unwrap();
+    fs::write(
+        ws.join(".tars/workspace.toml"),
+        "default_profile = \"reviewer\"\n[tool_search]\nmode = \"always\"\nmax_dynamic_tools = 2\n",
+    )
+    .unwrap();
+    fs::write(ws.join(".tars/agents/reviewer.md"),"---\nname: reviewer\ndescription: Reviewer\ntool_search:\n  pinned_tools: [mcp_mera_echo]\n---\n").unwrap();
+    let (cfg, _) = write_test_config(temp.path(), &f.endpoint);
+    let (mut e, _) = start_with_config(
+        &cfg,
+        &temp.path().join("store"),
+        temp.clone(),
+        &["--allow-client-mcp"],
+        json!({"_meta":{"tars.dev/sessionRuntime":1,"tars.dev/workspaceTrust":1}}),
+    );
+    let sid = new_session_in(&mut e, 2, &ws)["result"]["sessionId"].clone();
+    let snapshot = runtime_snapshot(&mut e, 3, &sid);
+    for (id, key, artifact) in [
+        (4, "workspaceConfig", "workspace_config"),
+        (5, "workspaceAgents", "workspace_agents"),
+    ] {
+        let sha = snapshot["result"]["workspace"]["artifacts"][key]["sha256"]
+            .as_str()
+            .unwrap();
+        let confirmed = trust_artifact(&mut e, id, &sid, artifact, sha);
+        assert_eq!(confirmed["result"]["status"], "trusted", "{confirmed}");
+    }
+    let script = super::super::cli_mcp::write_stdio_mcp_script(temp.path());
+    let servers =
+        ["mera", "other"].map(|name| json!({"name":name,"command":script,"args":[],"env":[]}));
+    e.send(json!({"id":6,"method":"session/new","params":{"cwd":ws,"mcpServers":servers}}));
+    let session = loop {
+        let frame = e.read();
+        if frame["id"] == 6 {
+            assert!(frame["result"]["sessionId"].is_string(), "{frame}");
+            break frame["result"]["sessionId"].clone();
+        }
+    };
+    e.prompt(7, &session);
+    e.finish(7, "end_turn");
+    let req = f.requests.lock().unwrap()[0].clone();
+    let names: Vec<_> = req["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"tool_search")
+            && names.contains(&"mcp_mera_echo")
+            && !names.contains(&"mcp_other_echo"),
+        "{names:?}"
+    );
+    e.close();
+}

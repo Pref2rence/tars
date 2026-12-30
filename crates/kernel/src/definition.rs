@@ -36,7 +36,7 @@ pub use narrowing::{
 pub use prelude::{DynamicCustomSlot, PreludeDefinition, StaticCustomSlot, SystemPromptMode};
 pub use tool_search::{
     DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_BYTES, DEFAULT_TOOL_SEARCH_AUTO_THRESHOLD_TOOLS,
-    ToolSearchConfig, ToolSearchMode,
+    ToolSearchConfig, ToolSearchMode, ToolSearchOverrides,
 };
 pub use types::{
     CredentialRef, DEFAULT_OPERATION_TIMEOUT_SECS, DefinitionError, MAX_COMPACT_THRESHOLD,

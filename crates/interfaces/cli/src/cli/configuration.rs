@@ -572,7 +572,7 @@ fn definition(
         prelude,
         code_execution_enabled,
         code_execution: None,
-        tool_search,
+        tool_search, workspace_search:None, agent_search:None,
     };
     let cli_profile = string(values, "--profile")?;
     let ws_root_path = overrides.workspace_root.as_deref();

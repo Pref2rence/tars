@@ -1,8 +1,8 @@
 //! Per-agent activation state for deferred tools.
 
-use crate::mcp::ClientToolBudget;
+use super::catalog::DeferredToolCatalog;
 use causa::kernel::{ContextBlock, current_tools};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tars_kernel::definition::BuiltinTool;
@@ -11,13 +11,14 @@ use tars_kernel::definition::BuiltinTool;
 struct Inner {
     ordered: Vec<String>,
     set: HashSet<String>,
-    windows: BTreeMap<String, Window>,
+    window: Option<Window>,
 }
 
 #[derive(Debug, Default)]
 struct Window {
     dynamic: HashSet<String>,
     pins: Vec<String>,
+    catalog_version: u64,
     recent: Vec<String>,
     limit: usize,
 }
@@ -107,51 +108,59 @@ impl ActivatedToolsState {
             .clone()
     }
 
-    /// Apply client preferences only to filtered names actually exposed by this server.
-    pub fn configure_budget<'a>(
+    /// Reconcile the complete filtered catalog in one pass, including on restore.
+    pub fn configure_budget(
         &self,
-        server: &str,
-        budget: &ClientToolBudget,
-        names: impl Iterator<Item = &'a str>,
+        catalog: &DeferredToolCatalog,
+        config: &tars_kernel::definition::ToolSearchConfig,
     ) {
-        let mut dynamic: HashSet<_> = names.map(str::to_owned).collect();
-        let pins: Vec<_> = budget
-            .pinned
-            .iter()
-            .map(|n| format!("mcp_{server}_{n}"))
-            .filter(|n| dynamic.remove(n))
-            .collect();
-        let limit = usize::from(budget.max_dynamic);
         let mut inner = self.inner.lock().expect("activated tools lock");
-        let mut old = inner.windows.remove(server).unwrap_or_default();
+        let window = inner.window.get_or_insert_with(Window::default);
+        window.limit = usize::from(config.max_dynamic_tools);
+        window.pins.clone_from(&config.pinned_tools);
+        self.reconcile(&mut inner, catalog);
+    }
+
+    pub(super) fn refresh(&self, catalog: &DeferredToolCatalog) {
+        let mut inner = self.inner.lock().expect("activated tools lock");
+        if inner
+            .window
+            .as_ref()
+            .is_some_and(|w| w.catalog_version != catalog.version())
+        {
+            self.reconcile(&mut inner, catalog);
+        }
+    }
+
+    fn reconcile(&self, inner: &mut Inner, catalog: &DeferredToolCatalog) {
+        let mut window = inner.window.take().expect("configured budget");
+        window.catalog_version = catalog.version();
+        let mut available = catalog.names();
         let before = inner.ordered.clone();
-        for name in old.dynamic.iter().chain(&old.pins) {
-            if !dynamic.contains(name) && !pins.contains(name) {
+        for name in &before {
+            if !available.contains(name) {
                 inner.remove(name);
             }
         }
-        old.recent.retain(|n| dynamic.contains(n));
-        let mut recent = old.recent;
-        for name in &inner.ordered {
-            if dynamic.contains(name) && !recent.contains(name) {
-                recent.push(name.clone());
+        for pin in &window.pins {
+            if available.remove(pin) {
+                inner.insert(pin);
             }
         }
-        for name in recent.drain(..recent.len().saturating_sub(limit)) {
+        window.dynamic = available;
+        window.recent.retain(|n| window.dynamic.contains(n));
+        for name in &inner.ordered {
+            if window.dynamic.contains(name) && !window.recent.contains(name) {
+                window.recent.push(name.clone());
+            }
+        }
+        for name in window
+            .recent
+            .drain(..window.recent.len().saturating_sub(window.limit))
+        {
             inner.remove(&name);
         }
-        for name in &pins {
-            inner.insert(name);
-        }
-        inner.windows.insert(
-            server.to_owned(),
-            Window {
-                dynamic,
-                pins,
-                recent,
-                limit,
-            },
-        );
+        inner.window = Some(window);
         if before != inner.ordered {
             self.version.fetch_add(1, Ordering::SeqCst);
         }
@@ -162,11 +171,7 @@ impl ActivatedToolsState {
         if !inner.set.contains(name) {
             return false;
         }
-        if let Some(w) = inner
-            .windows
-            .values_mut()
-            .find(|w| w.dynamic.contains(name))
-        {
+        if let Some(w) = inner.window.as_mut().filter(|w| w.dynamic.contains(name)) {
             w.touch(name);
         }
         true
@@ -177,7 +182,7 @@ impl ActivatedToolsState {
         !self.activate_batch([name]).added.is_empty()
     }
 
-    // Keep the highest ranked names when a single query exceeds a server's
+    // Keep the highest ranked names when a single query exceeds the agent's
     // capacity. Never advertise a match that this same batch displaced.
     pub(super) fn activate_batch<'a>(
         &self,
@@ -189,8 +194,8 @@ impl ActivatedToolsState {
         let names: Vec<_> = names.into_iter().filter(|n| seen.insert(*n)).collect();
         // Protect existing exact matches even if they occur late in this query.
         let protected: HashSet<_> = inner
-            .windows
-            .values()
+            .window
+            .iter()
             .flat_map(|w| {
                 names
                     .iter()
@@ -200,11 +205,16 @@ impl ActivatedToolsState {
             })
             .collect();
         for name in names {
-            if let Some(w) = inner
-                .windows
-                .values_mut()
-                .find(|w| w.dynamic.contains(name))
+            if inner
+                .window
+                .as_ref()
+                .is_some_and(|w| !w.dynamic.contains(name))
+                && !inner.set.contains(name)
             {
+                result.skipped.push(name.to_owned());
+                continue;
+            }
+            if let Some(w) = inner.window.as_mut().filter(|w| w.dynamic.contains(name)) {
                 if !protected.contains(name) {
                     result.skipped.push(name.to_owned());
                     continue;
@@ -215,7 +225,7 @@ impl ActivatedToolsState {
                         .recent
                         .iter()
                         .position(|n| !protected.contains(n.as_str()))
-                        .expect("at most limit tools protected per server");
+                        .expect("at most limit tools protected per agent");
                     let evicted = w.recent.remove(index);
                     inner.remove(&evicted);
                     result.evicted.push(evicted);
@@ -246,7 +256,7 @@ impl ActivatedToolsState {
         let mut added = 0;
         for name in names {
             let owned = name.into();
-            if !guard.windows.values().any(|w| w.dynamic.contains(&owned)) && guard.insert(&owned) {
+            if guard.window.is_none() && guard.insert(&owned) {
                 added += 1;
             }
         }

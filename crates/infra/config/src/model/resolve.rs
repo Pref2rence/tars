@@ -133,6 +133,16 @@ pub(crate) fn resolve(
     if let Some(profile_ts) = profile.and_then(|p| p.tool_search.as_ref()) {
         tool_search = profile_ts.effective_over(tool_search);
     }
+    tool_search.validate().map_err(ConfigError::Definition)?;
+    for layer in [
+        options.workspace_search.as_ref(),
+        options.agent_search.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        layer.apply(&mut tool_search);
+    }
     if let Some(mode) = options.tool_search {
         tool_search.mode = mode;
     }

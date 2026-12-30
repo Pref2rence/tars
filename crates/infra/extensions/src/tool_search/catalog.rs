@@ -121,6 +121,15 @@ impl DeferredToolCatalog {
             .cloned()
     }
 
+    pub(super) fn names(&self) -> std::collections::HashSet<String> {
+        self.entries
+            .read()
+            .expect("deferred catalog lock")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// Snapshot all deferred tool entries sorted by canonical tool name.
     pub fn entries(&self) -> Vec<DeferredToolEntry> {
         self.entries

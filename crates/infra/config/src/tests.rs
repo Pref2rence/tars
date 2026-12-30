@@ -2706,6 +2706,8 @@ mcp = ["docs", "ops"]
 mode = "always"
 auto_threshold_bytes = 4096
 auto_threshold_tools = 6
+max_dynamic_tools = 12
+pinned_tools = ["mcp_docs_read"]
 "#,
     )
     .unwrap();
@@ -2730,11 +2732,35 @@ auto_threshold_tools = 6
             mode: ToolSearchMode::Always,
             auto_threshold_bytes: 4096,
             auto_threshold_tools: 6,
+            max_dynamic_tools: 12,
+            pinned_tools: vec!["mcp_docs_read".into()],
         }
     );
     assert_eq!(def.mcp_servers[0].defer, Some(false));
     assert_eq!(def.mcp_servers[1].defer, Some(true));
 
+    use tars_kernel::definition::ToolSearchOverrides;
+    let merged = cfg
+        .definition(
+            None,
+            DefinitionOverrides {
+                workspace_search: Some(ToolSearchOverrides {
+                    max_dynamic_tools: Some(5),
+                    mode: Some(ToolSearchMode::Auto),
+                    ..Default::default()
+                }),
+                agent_search: Some(ToolSearchOverrides {
+                    max_dynamic_tools: Some(3),
+                    pinned_tools: Some(vec![]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(merged.tool_search.max_dynamic_tools, 3);
+    assert_eq!(merged.tool_search.mode, ToolSearchMode::Auto);
+    assert!(merged.tool_search.pinned_tools.is_empty());
     // CLI override replaces mode while keeping profile thresholds.
     let overridden = cfg
         .definition(

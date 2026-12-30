@@ -129,6 +129,10 @@ pub struct DefinitionOverrides {
     pub code_execution: Option<CodeExecutionSettings>,
     /// Explicit `tool_search` mode override (`--tool-search auto|always|off`).
     pub tool_search: Option<ToolSearchMode>,
+    /// Trusted workspace then agent preferences, below explicit CLI mode.
+    pub workspace_search: Option<tars_kernel::definition::ToolSearchOverrides>,
+    /// Selected entry agent preferences.
+    pub agent_search: Option<tars_kernel::definition::ToolSearchOverrides>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -419,18 +423,22 @@ impl ProfileCodeExecution {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProfileToolSearch {
     pub(crate) mode: Option<ToolSearchMode>,
     pub(crate) auto_threshold_bytes: Option<usize>,
     pub(crate) auto_threshold_tools: Option<usize>,
+    max_dynamic_tools: Option<u8>,
+    pinned_tools: Option<Vec<String>>,
 }
 
 impl ProfileToolSearch {
     pub(crate) fn effective_over(&self, base: ToolSearchConfig) -> ToolSearchConfig {
         ToolSearchConfig {
             mode: self.mode.unwrap_or(base.mode),
+            max_dynamic_tools: self.max_dynamic_tools.unwrap_or(base.max_dynamic_tools),
+            pinned_tools: self.pinned_tools.clone().unwrap_or(base.pinned_tools),
             auto_threshold_bytes: self
                 .auto_threshold_bytes
                 .unwrap_or(base.auto_threshold_bytes),

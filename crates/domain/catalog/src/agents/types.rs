@@ -59,6 +59,8 @@ pub struct AgentPreset {
     /// Never defines endpoints, commands, or env directly; when used via `spawn_agent`,
     /// child MCP access is strictly narrowed against the parent's servers.
     pub mcp: Option<Vec<String>>,
+    /// Partial policy applied to this agent's deferred catalog.
+    pub tool_search: Option<tars_kernel::definition::ToolSearchOverrides>,
     /// How `role_prompt` combines with `BASE_HOST_CONTRACT` when selected as entry agent profile.
     pub system_prompt_mode: SystemPromptMode,
     /// Optional model/generation defaults from frontmatter.

@@ -470,7 +470,9 @@ pub enum DefinitionError {
     #[error("web_search settings exceed supported bounds")]
     InvalidWebSearchSettings,
     /// `tool_search` auto threshold settings are invalid (must be positive).
-    #[error("tool_search thresholds must be positive")]
+    #[error(
+        "tool_search requires positive thresholds, max_dynamic_tools in 1..=64 and at most 16 unique qualified MCP pins"
+    )]
     InvalidToolSearchSettings,
 }
 

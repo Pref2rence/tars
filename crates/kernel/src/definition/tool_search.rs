@@ -60,7 +60,7 @@ const fn default_auto_threshold_tools() -> usize {
 }
 
 /// Frozen settings governing on-demand MCP tool discovery and schema deferral.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSearchConfig {
     /// Activation policy (`auto` by default, `always`, or `off`).
@@ -72,6 +72,12 @@ pub struct ToolSearchConfig {
     /// MCP tool count threshold for `Auto` mode (must be > 0).
     #[serde(default = "default_auto_threshold_tools")]
     pub auto_threshold_tools: usize,
+    /// Shared dynamic capacity across all deferred sources.
+    #[serde(default = "default_limit")]
+    pub max_dynamic_tools: u8,
+    /// Fully qualified tools outside the dynamic window.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_tools: Vec<String>,
 }
 
 impl Default for ToolSearchConfig {
@@ -80,6 +86,8 @@ impl Default for ToolSearchConfig {
             mode: ToolSearchMode::default(),
             auto_threshold_bytes: default_auto_threshold_bytes(),
             auto_threshold_tools: default_auto_threshold_tools(),
+            max_dynamic_tools: default_limit(),
+            pinned_tools: Vec::new(),
         }
     }
 }
@@ -92,7 +100,25 @@ impl ToolSearchConfig {
 
     /// Reject zero thresholds so `Auto` mode cannot silently degenerate.
     pub fn validate(&self) -> Result<(), DefinitionError> {
-        if self.auto_threshold_bytes == 0 || self.auto_threshold_tools == 0 {
+        if !(1..=64).contains(&self.max_dynamic_tools)
+            || self.pinned_tools.len() > 16
+            || self.pinned_tools.iter().enumerate().any(|(i, n)| {
+                self.pinned_tools[..i].contains(n)
+                    || n.len() > 64
+                    || !n
+                        .strip_prefix("mcp_")
+                        .and_then(|s| s.split_once('_'))
+                        .is_some_and(|(id, tool)| {
+                            super::valid_server_id(id)
+                                && !tool.is_empty()
+                                && tool
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                        })
+            })
+            || self.auto_threshold_bytes == 0
+            || self.auto_threshold_tools == 0
+        {
             return Err(DefinitionError::InvalidToolSearchSettings);
         }
         Ok(())
@@ -124,5 +150,41 @@ impl ToolSearchConfig {
             }
         }
         false
+    }
+}
+
+const fn default_limit() -> u8 {
+    8
+}
+
+/// Partial policy. Empty pin lists clear inherited preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSearchOverrides {
+    /// Deferred loading mode.
+    pub mode: Option<ToolSearchMode>,
+    /// Dynamic slots shared by deferred servers.
+    pub max_dynamic_tools: Option<u8>,
+    /// Qualified tool names, subject to the agent's MCP scope.
+    pub pinned_tools: Option<Vec<String>>,
+}
+impl ToolSearchOverrides {
+    /// Apply only explicitly supplied fields.
+    pub fn apply(&self, config: &mut ToolSearchConfig) {
+        if let Some(mode) = self.mode {
+            config.mode = mode;
+        }
+        if let Some(limit) = self.max_dynamic_tools {
+            config.max_dynamic_tools = limit;
+        }
+        if let Some(pins) = &self.pinned_tools {
+            config.pinned_tools.clone_from(pins);
+        }
+    }
+    /// Validate a layer independently of inherited settings.
+    pub fn validate(&self) -> Result<(), DefinitionError> {
+        let mut config = ToolSearchConfig::default();
+        self.apply(&mut config);
+        config.validate()
     }
 }

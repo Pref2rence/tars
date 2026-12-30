@@ -118,6 +118,7 @@ fn valid_narrowing_tightens_bounds_and_disabling_run_command_clears_command_sett
             timeout_secs: 10,
             ..CodeExecutionSettings::default()
         })),
+        tool_search: None,
         mcp_server_ids: Some(vec!["docs".into()]),
         max_model_rounds: Some(4),
         max_tool_calls: Some(6),
@@ -622,6 +623,7 @@ fn narrowing_preserves_parent_tool_search_settings_and_server_defer_flags() {
         mode: ToolSearchMode::Always,
         auto_threshold_bytes: 8_192,
         auto_threshold_tools: 8,
+        ..Default::default()
     };
     parent.mcp_servers[0].defer = Some(false);
     let child = narrow_child_definition(
@@ -633,5 +635,22 @@ fn narrowing_preserves_parent_tool_search_settings_and_server_defer_flags() {
     )
     .expect("narrow child");
     assert_eq!(child.tool_search, parent.tool_search);
+    for limit in [3, 9] {
+        let result = narrow_child_definition(
+            &parent,
+            &ChildNarrowingRequest {
+                tool_search: Some(crate::definition::ToolSearchOverrides {
+                    max_dynamic_tools: Some(limit),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        if limit == 3 {
+            assert_eq!(result.unwrap().tool_search.max_dynamic_tools, 3)
+        } else {
+            assert_eq!(result.unwrap_err(), NarrowingError::ToolBudgetEscalation)
+        }
+    }
     assert_eq!(child.mcp_servers[0].defer, Some(false));
 }

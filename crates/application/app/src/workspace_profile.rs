@@ -289,6 +289,7 @@ pub fn apply_resolution_to_overrides(
     let Some(preset) = &resolution.active_agent_profile else {
         return;
     };
+    overrides.agent_search.clone_from(&preset.tool_search);
     if overrides.prelude.static_custom.is_none()
         && let Some(prompt) = &preset.role_prompt
     {
@@ -375,9 +376,9 @@ mod tests {
         let store = SessionStore::new(store_dir.path().to_path_buf());
         let dot_tars = ws.path().join(".tars");
         fs::create_dir_all(&dot_tars).unwrap();
-        let ws_cfg = "schema_version = 1\ndefault_profile = \"reviewer\"\n";
+        let ws_cfg = "schema_version = 1\ndefault_profile = \"reviewer\"\n[tool_search]\nmax_dynamic_tools = 4\n";
         fs::write(dot_tars.join("workspace.toml"), ws_cfg).unwrap();
-        let agent_doc = "---\nname: reviewer\ndescription: Code reviewer\nsystem_prompt_mode: replace_all\nmodel:\n  profile: fast-model\n---\nYou review carefully.\n";
+        let agent_doc = "---\nname: reviewer\ndescription: Code reviewer\nsystem_prompt_mode: replace_all\nmodel:\n  profile: fast-model\ntool_search:\n  pinned_tools:\n    - mcp_mera_board__read\n  mode: always\n---\nYou review carefully.\n";
         write_ws_profile(ws.path(), "reviewer", agent_doc);
 
         let base_input = WorkspaceProfileInput {
@@ -411,6 +412,18 @@ mod tests {
             .unwrap();
         let r2 = resolve_workspace_profile(&base_input);
         assert!(r2.active);
+        let mut overrides = DefinitionOverrides::default();
+        apply_resolution_to_overrides(&r1, &mut overrides);
+        assert!(overrides.workspace_search.is_none() && overrides.agent_search.is_none());
+        apply_resolution_to_overrides(&r2, &mut overrides);
+        assert_eq!(
+            overrides.workspace_search.unwrap().max_dynamic_tools,
+            Some(4)
+        );
+        assert_eq!(
+            overrides.agent_search.unwrap().pinned_tools.unwrap(),
+            ["mcp_mera_board__read"]
+        );
         assert_eq!(r2.model_profile_override.as_deref(), Some("fast-model"));
         assert_eq!(r2.system_prompt_mode, SystemPromptMode::ReplaceAll);
 

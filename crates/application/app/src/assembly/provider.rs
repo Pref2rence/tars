@@ -238,7 +238,7 @@ pub(crate) fn assemble(
     activated_tools.sync_from_context(context.blocks());
     let deferred_catalog = Arc::new(tars_extensions::DeferredToolCatalog::new());
     let deferred_mcp_servers = Arc::new(std::sync::RwLock::new(Vec::<String>::new()));
-    let tool_search_config = definition.tool_search;
+    let tool_search_config = definition.tool_search.clone();
     let skills_enabled = definition.prelude.skills_enabled;
     let selected = definition.tools.clone();
     let has_persistent_compaction = compaction.is_some();
@@ -561,7 +561,7 @@ pub(crate) fn assemble(
             let mcp_plan = mcp_for_work.as_ref().map(|mcp| {
                 super::tool_search::plan_mcp_sources(
                     mcp,
-                    tool_search_config,
+                    &tool_search_config,
                     effective_def.context_window,
                     &activated_tools_for_work,
                     &deferred_catalog_for_work,

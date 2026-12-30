@@ -62,13 +62,49 @@ Servers live in sibling `mcp.json` (or `TARS_MCP_CONFIG`) and `<workspace_root>/
 - **Workspace `.tars/mcp.json` trust**: Untrusted or modified workspace MCP files never start processes or expand `${VAR}` until confirmed via TUI trust card or CLI `--trust-workspace-mcp`. Definition-level IDs take precedence over workspace IDs.
 - **Privilege boundary**: MCP servers run with host user privileges outside TARS's path and sandbox boundaries (see [Workspace tools](workspace-tools.md#read-before-write-and-permission-modes)).
 - **Deferred tool search (`[profiles.<name>.tool_search]`)**: Configure `mode = "auto" | "always" | "off"` (default `"auto"`), `auto_threshold_bytes` (default `16384`), and `auto_threshold_tools` (default `16`) per profile; override mode at session creation with `--tool-search auto|always|off`. Per-server `defer: true | false` in `mcp.json` or `.tars/mcp.json` forces deferral (when `mode != "off"`) or keeps that server eager. See [Deferred MCP tool search](workspace-tools.md#deferred-mcp-tool-search-tool_search).
-- **Prompt-cache rendering options**: Under default `Fold` rendering, no beta headers are injected across `openai-chat`, `openai-responses`, or `anthropic`, and activations append monotonically so subsequent rounds keep hitting cache. On endpoints that explicitly support inline tool updates, you can opt in via `[profiles.<name>.render_options]`: `native_tool_changes = true` (Anthropic) or `additional_tools = true` (OpenAI Responses) to keep the top-level `tools` array fixed across activations.
+- **Prompt-cache rendering options**: Under default `Fold` rendering, no beta headers are injected across `openai-chat`, `openai-responses`, or `anthropic`, and activations append until eviction changes the active list. Removing tools can invalidate a cached prefix. On endpoints that explicitly support inline tool updates, you can opt in via `[profiles.<name>.render_options]`: `native_tool_changes = true` (Anthropic) or `additional_tools = true` (OpenAI Responses) to keep the top-level `tools` array fixed across additions. Responses falls back to the current full list after a removal.
 
 ## Workspace config and unified Agent Profiles
 
 `<workspace_root>/.tars/` stays git-ignored by default (`.tars/.gitignore` contains `*` and existing `.gitignore` files are never overwritten). TARS separates user-global **Model Profiles** from **Agent Profiles**:
 
 - **Model Profiles (user-global)**: Live exclusively in `~/.tars/config.toml` (`[profiles.<name>]`) + `0600` `credentials.toml`. They own `provider`, `model`, `models`, `endpoint`, `credential` / `api_key_env`, and `model_limits`.
-- **Workspace selector (`.tars/workspace.toml`)**: Strictly bounded (`#[serde(deny_unknown_fields)]`, 64 KiB cap, handle-relative `O_NOFOLLOW` on both `.tars` and `workspace.toml`). Allows only `schema_version` (`1`), `default_profile`, `include_workspace_skills`, `include_workspace_agents`, `auto_compact`, and `compact_threshold`. Provider connections, endpoints, credentials, inline keys, `permission_mode`, `command.network`, path-based prompt/skill/agent overrides, `hooks`, and unknown keys are rejected fail-closed.
+- **Workspace selector (`.tars/workspace.toml`)**: Strictly bounded (`#[serde(deny_unknown_fields)]`, 64 KiB cap, handle-relative `O_NOFOLLOW` on both `.tars` and `workspace.toml`). Allows only `schema_version` (`1`), `default_profile`, `include_workspace_skills`, `include_workspace_agents`, `auto_compact`, `compact_threshold`, and `[tool_search]`. Provider connections, endpoints, credentials, inline keys, `permission_mode`, `command.network`, path-based prompt/skill/agent overrides, `hooks`, and unknown keys are rejected fail-closed.
 - **Unified Agent Profiles (`.tars/agents/*.md`)**: Reuses the `AgentPreset` Markdown + YAML frontmatter format for both primary and child agents. Existing presets stay compatible; optional `system_prompt_mode` (`append` default | `replace_all` on entry agents only, leaving Rust-side `Governance`/`tars-sandbox`/`.tars/` protections unchanged) and `mcp` (server ID list, never inline endpoints/commands/env) extend behavior. Subagent `spawn_agent` calls still enforce monotonic narrowing (`child <= parent`).
 - **Precedence & dual trust gate**: New sessions resolve `CLI flags > trusted .tars/workspace.toml + default_profile (skipping model.profile under --no-config) > global config.toml > defaults`. Reopening saved sessions keeps their frozen `SessionDefinition`. When `default_profile` targets a workspace `.tars/agents/<name>.md`, **both** `workspace_config` (SQLite schema v10) and `workspace_agents` must be content-pinned and unmodified; editing either deactivates it until re-confirmed.
+
+### MCP schema budgets
+
+Each new session resolves individual fields from the selected global model profile
+(`[profiles.<name>.tool_search]`), then trusted workspace defaults, then the
+selected Agent Profile. Explicit `--tool-search` wins for mode. Saved sessions
+retain the resolved policy. ACP clients supply normal MCP servers with stable IDs.
+
+For example, in `.tars/workspace.toml`:
+
+```toml
+schema_version = 1
+default_profile = "mera"
+[tool_search]
+mode = "always"
+max_dynamic_tools = 8
+```
+
+In `.tars/agents/mera.md`:
+
+```yaml
+---
+name: mera
+description: Creative workspace assistant
+tool_search:
+  pinned_tools: [mcp_mera_canvas__context, mcp_mera_board__read]
+---
+```
+
+All three layers support `mode`, `max_dynamic_tools` (1–64, default 8) and
+`pinned_tools` (up to 16 unique fully qualified MCP names). Omission inherits a
+field. A list replaces inherited pins and `[]` clears them. Only available
+tools in scope can be pinned. Pins confer no permission. Keep auto thresholds
+in the global profile. Child profiles may reduce the dynamic limit or pin count
+and tighten deferral. Increasing these limits or weakening deferral is rejected.
+See [activation and eviction](workspace-tools.md#deferred-mcp-tool-search-tool_search).

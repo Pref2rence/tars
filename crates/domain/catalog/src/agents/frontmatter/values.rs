@@ -88,7 +88,16 @@ pub(super) fn parse_tools_value(
 pub(super) fn parse_mcp_value(
     raw_rest: &str,
     lines: &[&str],
+    idx: usize,
+) -> Result<(Vec<String>, usize), (AgentDiagnosticKind, String)> {
+    parse_mcp_list(raw_rest, lines, idx, false)
+}
+
+fn parse_mcp_list(
+    raw_rest: &str,
+    lines: &[&str],
     mut idx: usize,
+    pins: bool,
 ) -> Result<(Vec<String>, usize), (AgentDiagnosticKind, String)> {
     let trimmed = strip_inline_comment(raw_rest.trim());
     let raw_items: Vec<String> = if trimmed.starts_with('[') {
@@ -122,6 +131,9 @@ pub(super) fn parse_mcp_value(
             if !next.starts_with(' ') && !next.starts_with('\t') && !next.starts_with('-') {
                 break;
             }
+            if pins && !next_trimmed.starts_with('-') {
+                break;
+            }
             let item_rest = next_trimmed
                 .strip_prefix("- ")
                 .or_else(|| (next_trimmed == "-").then_some(""))
@@ -145,6 +157,9 @@ pub(super) fn parse_mcp_value(
         ));
     };
 
+    if pins {
+        return Ok((raw_items, idx));
+    }
     let mut seen = HashSet::with_capacity(raw_items.len());
     let mut out = Vec::with_capacity(raw_items.len());
     for raw in raw_items {
@@ -623,4 +638,57 @@ pub(super) fn validate_description(
         ));
     }
     Ok(trimmed.to_owned())
+}
+
+pub(super) fn parse_search(
+    lines: &[&str],
+    mut idx: usize,
+) -> Result<(tars_kernel::definition::ToolSearchOverrides, usize), (AgentDiagnosticKind, String)> {
+    let mut policy = tars_kernel::definition::ToolSearchOverrides::default();
+    let error = |line: usize| {
+        (
+            AgentDiagnosticKind::InvalidFrontmatter,
+            format!(
+                "invalid or duplicate tool_search field at line {}",
+                line + 2
+            ),
+        )
+    };
+    while let Some(line) = lines.get(idx) {
+        let trimmed = strip_inline_comment(line.trim());
+        if trimmed.is_empty() {
+            idx += 1;
+            continue;
+        }
+        if !line.starts_with(' ') {
+            break;
+        }
+        let line_idx = idx;
+        let error = || error(line_idx);
+        let (key, value) = trimmed.split_once(':').ok_or_else(error)?;
+        let value = value.trim();
+        let scalar = || parse_inline_scalar(value).map_err(|_| error());
+        idx += 1;
+        match key.trim() {
+            "mode" if policy.mode.is_none() => {
+                policy.mode = Some(scalar()?.parse().map_err(|_| error())?)
+            }
+            "max_dynamic_tools" if policy.max_dynamic_tools.is_none() => {
+                policy.max_dynamic_tools = Some(scalar()?.parse().map_err(|_| error())?)
+            }
+            "pinned_tools" if policy.pinned_tools.is_none() => {
+                let (pins, next) = parse_mcp_list(value, lines, idx, true)?;
+                policy.pinned_tools = Some(pins);
+                idx = next;
+            }
+            _ => return Err(error()),
+        }
+    }
+    if policy == Default::default() {
+        return Err(error(idx));
+    }
+    policy
+        .validate()
+        .map_err(|e| (AgentDiagnosticKind::InvalidFrontmatter, e.to_string()))?;
+    Ok((policy, idx))
 }

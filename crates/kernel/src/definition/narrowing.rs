@@ -65,6 +65,8 @@ pub struct ChildNarrowingRequest {
     pub code_execution: Option<Option<CodeExecutionSettings>>,
     /// Optional subset of `parent.mcp_servers` identifiers (`None` inherits parent).
     pub mcp_server_ids: Option<Vec<String>>,
+    /// Child preferences may only tighten the inherited budget.
+    pub tool_search: Option<super::ToolSearchOverrides>,
     /// Optional tightened model round ceiling (`<= parent.max_model_rounds`).
     pub max_model_rounds: Option<u32>,
     /// Optional tightened tool call ceiling (`<= parent.max_tool_calls`).
@@ -78,6 +80,9 @@ pub struct ChildNarrowingRequest {
 /// Error returned when a child agent request attempts to escalate or violate definition bounds.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NarrowingError {
+    /// Child increased the inherited deferred or pinned tool budget.
+    #[error("child tool_search cannot increase the parent budget or weaken deferral")]
+    ToolBudgetEscalation,
     /// Child requested a workspace root when parent had none, used `..`, or escaped parent root.
     #[error("child workspace_root cannot exceed or escape parent workspace_root")]
     WorkspaceEscalation,
@@ -445,6 +450,19 @@ pub fn narrow_child_definition(
         }
     }
 
+    if let Some(policy) = &req.tool_search {
+        policy.apply(&mut child.tool_search);
+        let base = &parent.tool_search;
+        let next = &child.tool_search;
+        if next.max_dynamic_tools > base.max_dynamic_tools
+            || next.pinned_tools.len() > base.pinned_tools.len()
+            || (next.mode != base.mode
+                && next.mode != super::ToolSearchMode::Always
+                && base.mode != super::ToolSearchMode::Off)
+        {
+            return Err(NarrowingError::ToolBudgetEscalation);
+        }
+    }
     if let Some(mcp_ids) = &req.mcp_server_ids {
         let mut seen = HashSet::with_capacity(mcp_ids.len());
         let mut selected = Vec::with_capacity(mcp_ids.len());

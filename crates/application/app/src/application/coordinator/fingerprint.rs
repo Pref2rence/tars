@@ -45,6 +45,8 @@ struct CanonicalNarrowing<'a> {
     command: Option<Option<tars_kernel::definition::CommandSettings>>,
     code_execution: Option<Option<tars_kernel::definition::CodeExecutionSettings>>,
     mcp_server_ids: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_search: Option<&'a tars_kernel::definition::ToolSearchOverrides>,
     max_model_rounds: Option<u32>,
     max_tool_calls: Option<u32>,
     work_timeout_secs: Option<u64>,
@@ -468,6 +470,7 @@ fn canonical_narrowing_view(req: &ChildNarrowingRequest) -> CanonicalNarrowing<'
         command: req.command,
         code_execution: req.code_execution,
         mcp_server_ids: req.mcp_server_ids.as_deref(),
+        tool_search: req.tool_search.as_ref(),
         max_model_rounds: req.max_model_rounds,
         max_tool_calls: req.max_tool_calls,
         work_timeout_secs: req.work_timeout_secs,

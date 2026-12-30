@@ -375,6 +375,7 @@ fn scan_agent_dir_with_manifest(
             source,
             tools: parsed.meta.tools,
             mcp: parsed.meta.mcp,
+            tool_search: parsed.meta.tool_search,
             system_prompt_mode: parsed
                 .meta
                 .system_prompt_mode

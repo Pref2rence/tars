@@ -31,7 +31,6 @@ pub struct DeferredMcpSource {
     inner: Arc<dyn DynamicToolSource>,
     activated: Arc<ActivatedToolsState>,
     catalog: Option<Arc<DeferredToolCatalog>>,
-    budget: Option<crate::mcp::ClientToolBudget>,
     cache: Mutex<Option<(u64, Vec<ToolDescription>)>>,
 }
 
@@ -47,15 +46,8 @@ impl DeferredMcpSource {
             inner,
             activated,
             catalog: None,
-            budget: None,
             cache: Mutex::new(None),
         }
-    }
-
-    /// Restrict this source to the client's pinned and recently used tools.
-    pub fn with_budget(mut self, budget: Option<crate::mcp::ClientToolBudget>) -> Self {
-        self.budget = budget;
-        self
     }
 
     /// Attach a [`DeferredToolCatalog`] to keep synchronized whenever `inner` refreshes.
@@ -78,18 +70,12 @@ impl DeferredMcpSource {
             return Ok(cached.clone());
         }
         let all = self.inner.describe().await?;
-        if let Some(budget) = &self.budget {
-            self.activated.configure_budget(
-                &self.server_id,
-                budget,
-                all.iter().map(|d| d.definition.name.as_str()),
-            );
-        }
         if let Some(catalog) = &self.catalog {
             let entries = all
                 .iter()
                 .map(|desc| DeferredToolEntry::from_definition(&self.server_id, &desc.definition));
             catalog.replace_source(&self.server_id, entries);
+            self.activated.refresh(catalog);
         }
         *cache = Some((current_inner_version, all.clone()));
         Ok(all)

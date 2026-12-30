@@ -15,6 +15,8 @@ pub struct AgentFrontmatter {
     pub tools: Option<Vec<BuiltinTool>>,
     /// Optional list of MCP server IDs referenced from user/trusted-workspace MCP definitions.
     pub mcp: Option<Vec<String>>,
+    /// Partial policy applied to this agent's deferred catalog.
+    pub tool_search: Option<tars_kernel::definition::ToolSearchOverrides>,
     /// Optional prompt mode (`append` or `replace_all`).
     pub system_prompt_mode: Option<SystemPromptMode>,
     /// Optional nested `model` overrides.
@@ -93,6 +95,7 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
     let mut name: Option<String> = None;
     let mut description: Option<String> = None;
     let mut tools: Option<Vec<BuiltinTool>> = None;
+    let mut tool_search = None;
     let mut mcp: Option<Vec<String>> = None;
     let mut system_prompt_mode: Option<SystemPromptMode> = None;
     let mut model: Option<AgentModelConfig> = None;
@@ -238,6 +241,17 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
                 model = Some(parsed_model);
                 idx = next_idx;
             }
+            "tool_search" => {
+                if tool_search.is_some() || !raw_rest.trim().is_empty() {
+                    return Err((
+                        AgentDiagnosticKind::InvalidFrontmatter,
+                        "expected one tool_search block".into(),
+                    ));
+                }
+                let (policy, next) = values::parse_search(&lines, idx)?;
+                tool_search = Some(policy);
+                idx = next;
+            }
             "max_model_rounds" => {
                 if max_model_rounds.is_some() {
                     return Err((
@@ -345,6 +359,7 @@ fn parse_frontmatter_fields(fm: &str) -> Result<AgentFrontmatter, (AgentDiagnost
         description,
         tools,
         mcp,
+        tool_search,
         system_prompt_mode,
         model,
         max_model_rounds,

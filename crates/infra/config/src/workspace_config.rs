@@ -112,6 +112,8 @@ pub struct WorkspaceConfig {
     /// Optional bounded default compaction trigger percentage (`10..=95`).
     #[serde(default)]
     pub compact_threshold: Option<u8>,
+    /// Workspace defaults for deferred MCP tools.
+    pub tool_search: Option<tars_kernel::definition::ToolSearchOverrides>,
 }
 
 /// Successfully loaded and validated `.tars/workspace.toml` along with raw source text.
@@ -165,6 +167,11 @@ pub fn parse_workspace_config(raw_text: &str) -> Result<WorkspaceConfig, Workspa
     }
     if let Some(name) = &config.default_profile {
         validate_agent_profile_name(name)?;
+    }
+    if let Some(policy) = &config.tool_search {
+        policy
+            .validate()
+            .map_err(|e| WorkspaceConfigError::InvalidToml(e.to_string()))?;
     }
     if let Some(threshold) = config.compact_threshold
         && !(MIN_COMPACT_THRESHOLD..=MAX_COMPACT_THRESHOLD).contains(&threshold)
@@ -431,6 +438,7 @@ pub fn apply_workspace_config_defaults(
     {
         overrides.auto_compact = Some(val);
     }
+    overrides.workspace_search.clone_from(&cfg.tool_search);
     if overrides.compact_threshold.is_none()
         && let Some(val) = cfg.compact_threshold
     {
@@ -518,6 +526,7 @@ compact_threshold = 75
             include_workspace_agents: Some(false),
             auto_compact: Some(false),
             compact_threshold: Some(55),
+            tool_search: None,
         };
         let mut overrides = crate::DefinitionOverrides {
             auto_compact: Some(true),

@@ -936,8 +936,8 @@ async fn wire_default_fold_all_providers_and_explicit_native_cache_preserving_mo
 }
 
 #[tokio::test]
-async fn client_budget_pins_filtered_tools_and_replaces_schemas_on_the_wire() {
-    use tars_extensions::mcp::{ClientMcp, ClientToolBudget};
+async fn shared_budget_pins_filtered_tools_and_replaces_schemas_on_the_wire() {
+    use tars_extensions::mcp::ClientMcp;
     let dir = tempfile::tempdir().unwrap();
     for (provider, protocol) in [
         (Provider::OpenAiChat, "openai-chat"),
@@ -947,15 +947,15 @@ async fn client_budget_pins_filtered_tools_and_replaces_schemas_on_the_wire() {
         let search = |name: &str| {
             Reply::Call(
                 "tool_search".into(),
-                json!({"query": format!("select:mcp_fx_{name}")}),
+                json!({"query": format!("select:mcp_{name}")}),
             )
         };
         let fx = Fixture::new(
             protocol,
             vec![
-                search("lookup"),
-                search("mutate"),
-                search("lookup"),
+                search("fx_lookup"),
+                search("fy_mutate"),
+                search("fx_lookup"),
                 Reply::Answer,
             ],
             None,
@@ -965,42 +965,47 @@ async fn client_budget_pins_filtered_tools_and_replaces_schemas_on_the_wire() {
             &fx.endpoint,
             dir.path(),
             vec![],
-            ToolSearchConfig::default(),
+            ToolSearchConfig {
+                mode: ToolSearchMode::Always,
+                pinned_tools: vec!["mcp_fx_echo".into(), "mcp_fx_absent".into()],
+                max_dynamic_tools: 1,
+                ..Default::default()
+            },
         );
-        let client = ClientMcp::Stdio {
-            id: "fx".into(),
+        let client = |id: &str| ClientMcp::Stdio {
+            id: id.into(),
             command: fixture_program(),
             args: vec![],
             env: BTreeMap::from([(ROLE.into(), "serve".into())]),
-            budget: Some(ClientToolBudget {
-                pinned: vec!["echo".into(), "absent".into()],
-                max_dynamic: 1,
-            }),
         };
         let host = SessionHost::new(None);
         let session = host
             .create(
-                PreparedCreate::transient(def, Context::default()).with_client_mcp(vec![client]),
+                PreparedCreate::transient(def, Context::default())
+                    .with_client_mcp(vec![client("fx"), client("fy")]),
             )
             .await
             .unwrap();
         run_turn(&session, "client-budget").await;
         let bodies = fx.bodies();
         assert_eq!(bodies.len(), 4);
-        for (body, expected) in
-            bodies
-                .iter()
-                .zip([None, Some("lookup"), Some("mutate"), Some("lookup")])
-        {
+        for (body, expected) in bodies.iter().zip([
+            None,
+            Some("fx_lookup"),
+            Some("fy_mutate"),
+            Some("fx_lookup"),
+        ]) {
             let names = tool_names_for_provider(provider, body);
             assert!(names.iter().any(|n| n == "tool_search"));
             let actual: Vec<_> = names
                 .iter()
-                .filter_map(|n| n.strip_prefix("mcp_fx_"))
+                .filter_map(|n| n.strip_prefix("mcp_"))
                 .collect();
             assert_eq!(
                 actual,
-                std::iter::once("echo").chain(expected).collect::<Vec<_>>(),
+                std::iter::once("fx_echo")
+                    .chain(expected)
+                    .collect::<Vec<_>>(),
                 "{protocol}"
             );
         }

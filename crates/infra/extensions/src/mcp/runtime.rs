@@ -65,7 +65,6 @@ enum SlotState {
 struct ServerSlot {
     config: McpServerConfig,
     origin: SlotOrigin,
-    budget: Option<super::ClientToolBudget>,
     state: SlotState,
 }
 
@@ -151,7 +150,6 @@ impl McpRuntime {
                 Ok(source) => {
                     servers.push(ServerSlot {
                         config: config.clone(),
-                        budget: None,
                         origin: SlotOrigin::Definition,
                         state: SlotState::Ready(Arc::new(source)),
                     });
@@ -167,7 +165,6 @@ impl McpRuntime {
                     }
                     servers.push(ServerSlot {
                         config: config.clone(),
-                        budget: None,
                         origin: SlotOrigin::Definition,
                         state: SlotState::Failed(failed_status(config, reason)),
                     });
@@ -222,7 +219,6 @@ impl McpRuntime {
                 .expect("MCP runtime servers lock")
                 .push(ServerSlot {
                     config,
-                    budget: client.budget().cloned(),
                     origin: SlotOrigin::Client,
                     state: SlotState::Ready(Arc::new(source)),
                 });
@@ -265,7 +261,6 @@ impl McpRuntime {
                     server_id: slot.config.id.clone(),
                     is_workspace: slot.origin == SlotOrigin::Workspace,
                     defer: slot.config.defer,
-                    budget: slot.budget.clone(),
                     source: source.clone() as Arc<dyn DynamicToolSource>,
                     tool_definitions: source.cached_tool_definitions(),
                 }),
@@ -466,7 +461,6 @@ impl McpRuntime {
                     statuses.push(arc_source.status());
                     ServerSlot {
                         config,
-                        budget: None,
                         origin: SlotOrigin::Workspace,
                         state: SlotState::Ready(arc_source),
                     }
@@ -476,7 +470,6 @@ impl McpRuntime {
                     statuses.push(status.clone());
                     ServerSlot {
                         config,
-                        budget: None,
                         origin: SlotOrigin::Workspace,
                         state: SlotState::Failed(status),
                     }
@@ -703,7 +696,6 @@ impl McpRuntime {
             .expect("MCP runtime servers lock")
             .push(ServerSlot {
                 config,
-                budget: None,
                 origin: SlotOrigin::Workspace,
                 state: SlotState::Failed(status),
             });
@@ -813,7 +805,6 @@ mod client_tests {
     #[tokio::test]
     async fn workspace_refresh_preserves_client_slots_and_rejects_collisions() {
         let client = ClientMcp::Stdio {
-            budget: None,
             id: "editor".to_owned(),
             command: std::env::current_exe().unwrap(),
             args: vec!["private-argument".into()],
@@ -828,7 +819,6 @@ mod client_tests {
         let runtime = McpRuntime::empty();
         runtime.servers.write().unwrap().push(ServerSlot {
             config: config.clone(),
-            budget: None,
             origin: SlotOrigin::Client,
             state: SlotState::Disabled(disabled_status(&config)),
         });
