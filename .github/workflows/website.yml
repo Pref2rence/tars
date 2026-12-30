@@ -8,7 +8,7 @@ on:
       - "install.sh"
       - "Cargo.toml"
       - ".github/workflows/website.yml"
-    pull_request:
+  pull_request:
     paths:
       - "website/**"
       - "install.sh"
