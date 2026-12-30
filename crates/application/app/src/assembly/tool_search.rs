@@ -72,12 +72,20 @@ pub(crate) fn plan_mcp_sources(
             None => auto_triggered,
         };
         if should_defer {
+            if let Some(budget) = &entry.budget {
+                activated.configure_budget(
+                    &entry.server_id,
+                    budget,
+                    entry.tool_definitions.iter().map(|d| d.name.as_str()),
+                );
+            }
             deferred_server_ids.push(entry.server_id.clone());
             for def in &entry.tool_definitions {
                 deferred_entries.push(DeferredToolEntry::from_definition(&entry.server_id, def));
             }
             sources.push(Arc::new(
                 DeferredMcpSource::new(entry.server_id, entry.source, activated.clone())
+                    .with_budget(entry.budget)
                     .with_catalog(catalog.clone()),
             ) as Arc<dyn DynamicToolSource>);
         } else {

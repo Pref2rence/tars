@@ -184,7 +184,7 @@ impl Tool for ToolSearchTool {
         let mut candidates_to_activate = Vec::new();
         let mut already_active = Vec::new();
         for entry in &outcome.matches {
-            if self.activated.is_active(&entry.name) {
+            if !outcome.is_select && self.activated.is_active(&entry.name) {
                 if already_active.len() < MAX_ALREADY_ACTIVE_ECHO {
                     already_active.push(entry.name.clone());
                 }
@@ -193,18 +193,20 @@ impl Tool for ToolSearchTool {
             }
         }
 
-        let (newly_activated_names, raced_already_active) = self
+        let batch = self
             .activated
-            .activate_many(candidates_to_activate.iter().map(|e| e.name.as_str()));
-        for name in raced_already_active {
+            .activate_batch(candidates_to_activate.iter().map(|e| e.name.as_str()));
+        already_active.retain(|name| !batch.evicted.contains(name));
+        for name in batch.active {
             if already_active.len() < MAX_ALREADY_ACTIVE_ECHO && !already_active.contains(&name) {
                 already_active.push(name);
             }
         }
 
-        let activated: Vec<Value> = newly_activated_names
+        let activated: Vec<Value> = batch
+            .added
             .iter()
-            .filter_map(|name| candidates_to_activate.iter().find(|e| e.name == *name))
+            .filter_map(|name| outcome.matches.iter().find(|e| e.name == *name))
             .map(|entry| {
                 json!({
                     "name": entry.name,
@@ -219,15 +221,22 @@ impl Tool for ToolSearchTool {
             .filter(|entry| !self.activated.is_active(&entry.name))
             .count();
 
+        let mut output = json!({
+            "activated": activated,
+            "already_active": already_active,
+            "not_found": outcome.not_found,
+            "remaining_deferred": remaining_deferred,
+        });
+        if !batch.evicted.is_empty() {
+            output["evicted"] = json!(batch.evicted);
+        }
+        if !batch.skipped.is_empty() {
+            output["skipped_by_budget"] = json!(batch.skipped);
+        }
         let payload = ToolResultPayload::new(
             call.call_block_id,
             ToolResultStatus::Succeeded,
-            ToolOutput::new(json!({
-                "activated": activated,
-                "already_active": already_active,
-                "not_found": outcome.not_found,
-                "remaining_deferred": remaining_deferred,
-            })),
+            ToolOutput::new(output),
         );
         self.finish(call, payload)
     }

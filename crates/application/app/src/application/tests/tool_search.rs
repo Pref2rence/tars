@@ -934,3 +934,78 @@ async fn wire_default_fold_all_providers_and_explicit_native_cache_preserving_mo
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn client_budget_pins_filtered_tools_and_replaces_schemas_on_the_wire() {
+    use tars_extensions::mcp::{ClientMcp, ClientToolBudget};
+    let dir = tempfile::tempdir().unwrap();
+    for (provider, protocol) in [
+        (Provider::OpenAiChat, "openai-chat"),
+        (Provider::OpenAiResponses, "openai-responses"),
+        (Provider::Anthropic, "anthropic"),
+    ] {
+        let search = |name: &str| {
+            Reply::Call(
+                "tool_search".into(),
+                json!({"query": format!("select:mcp_fx_{name}")}),
+            )
+        };
+        let fx = Fixture::new(
+            protocol,
+            vec![
+                search("lookup"),
+                search("mutate"),
+                search("lookup"),
+                Reply::Answer,
+            ],
+            None,
+        );
+        let def = definition(
+            provider,
+            &fx.endpoint,
+            dir.path(),
+            vec![],
+            ToolSearchConfig::default(),
+        );
+        let client = ClientMcp::Stdio {
+            id: "fx".into(),
+            command: fixture_program(),
+            args: vec![],
+            env: BTreeMap::from([(ROLE.into(), "serve".into())]),
+            budget: Some(ClientToolBudget {
+                pinned: vec!["echo".into(), "absent".into()],
+                max_dynamic: 1,
+            }),
+        };
+        let host = SessionHost::new(None);
+        let session = host
+            .create(
+                PreparedCreate::transient(def, Context::default()).with_client_mcp(vec![client]),
+            )
+            .await
+            .unwrap();
+        run_turn(&session, "client-budget").await;
+        let bodies = fx.bodies();
+        assert_eq!(bodies.len(), 4);
+        for (body, expected) in
+            bodies
+                .iter()
+                .zip([None, Some("lookup"), Some("mutate"), Some("lookup")])
+        {
+            let names = tool_names_for_provider(provider, body);
+            assert!(names.iter().any(|n| n == "tool_search"));
+            let actual: Vec<_> = names
+                .iter()
+                .filter_map(|n| n.strip_prefix("mcp_fx_"))
+                .collect();
+            assert_eq!(
+                actual,
+                std::iter::once("echo").chain(expected).collect::<Vec<_>>(),
+                "{protocol}"
+            );
+        }
+        host.close(&session.target(), ClosePolicy::DiscardLocal)
+            .await
+            .unwrap();
+    }
+}

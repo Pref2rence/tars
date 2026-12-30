@@ -7,11 +7,44 @@ use tars_kernel::definition::{
     valid_http_endpoint, valid_server_id,
 };
 
+/// Optional client-scoped tool exposure limits, never a permission grant.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientToolBudget {
+    /// Server-local names to keep available whenever the server offers them.
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    /// Maximum simultaneously active non-pinned definitions.
+    pub max_dynamic: u8,
+}
+
+impl ClientToolBudget {
+    /// Check the same bounds for direct callers and ACP clients.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=64).contains(&self.max_dynamic)
+            || self.pinned.len() > 16
+            || self.pinned.iter().any(|n| {
+                n.is_empty()
+                    || n.len() > 64
+                    || !n
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            })
+            || self.pinned.iter().collect::<HashSet<_>>().len() != self.pinned.len()
+        {
+            return Err("invalid client MCP tool budget");
+        }
+        Ok(())
+    }
+}
+
 /// Literal, non-serializable connection supplied by a trusted client.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ClientMcp {
     /// Local process with literal arguments and environment overrides.
     Stdio {
+        /// Optional definition budget for this attachment.
+        budget: Option<ClientToolBudget>,
         /// Server namespace.
         id: String,
         /// Absolute executable.
@@ -23,6 +56,8 @@ pub enum ClientMcp {
     },
     /// Streamable HTTP connection.
     Http {
+        /// Optional definition budget for this attachment.
+        budget: Option<ClientToolBudget>,
         /// Server namespace.
         id: String,
         /// Literal endpoint.
@@ -39,6 +74,12 @@ impl std::fmt::Debug for ClientMcp {
 }
 
 impl ClientMcp {
+    pub(super) fn budget(&self) -> Option<&ClientToolBudget> {
+        match self {
+            Self::Stdio { budget, .. } | Self::Http { budget, .. } => budget.as_ref(),
+        }
+    }
+
     fn id(&self) -> &str {
         match self {
             Self::Stdio { id, .. } | Self::Http { id, .. } => id,
@@ -60,6 +101,9 @@ impl ClientMcp {
             .map(|s| s.id.as_str())
             .collect();
         for client in clients {
+            if let Some(budget) = client.budget() {
+                budget.validate()?;
+            }
             if !ids.insert(client.id()) || !valid_server_id(client.id()) {
                 return Err("invalid or conflicting client MCP server id");
             }
@@ -128,7 +172,7 @@ impl ClientMcp {
             approval: Default::default(),
             tools: BTreeMap::new(),
             required: true,
-            defer: None,
+            defer: self.budget().map(|_| true),
         }
     }
 }

@@ -87,6 +87,8 @@ pub struct ScopedMcpSourceEntry {
     pub is_workspace: bool,
     /// Optional per-server deferral override from `mcp.json` / `McpServerConfig`.
     pub defer: Option<bool>,
+    /// Client-supplied budget after applying the owning agent's server scope.
+    pub budget: Option<super::ClientToolBudget>,
     /// Underlying dynamic tool source for this server.
     pub source: Arc<dyn DynamicToolSource>,
     /// Cached filtered tool definitions from the server's last successful refresh.

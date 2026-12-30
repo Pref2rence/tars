@@ -27,7 +27,7 @@ use std::{
 use tars_app::application::{
     ClosePolicy, HostOptions, ManagedSession, PreparedCreate, SessionHost,
 };
-use tars_extensions::mcp::ClientMcp;
+use tars_extensions::mcp::{ClientMcp, ClientToolBudget};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 type Connection = ConnectionTo<Client>;
@@ -242,6 +242,15 @@ impl Server {
     }
 
     fn clients(&self, servers: Vec<s::McpServer>) -> Result<Vec<ClientMcp>> {
+        let budget = |meta: Option<s::Meta>| -> Result<Option<ClientToolBudget>> {
+            let Some(value) = meta.and_then(|mut m| m.remove("tars.dev/toolBudget")) else {
+                return Ok(None);
+            };
+            let value: ClientToolBudget = serde_json::from_value(value)
+                .map_err(|_| invalid("invalid client MCP tool budget"))?;
+            value.validate().map_err(invalid)?;
+            Ok(Some(value))
+        };
         servers
             .into_iter()
             .map(|server| match server {
@@ -256,6 +265,7 @@ impl Server {
                         }
                     }
                     Ok(ClientMcp::Stdio {
+                        budget: budget(server.meta)?,
                         id: server.name,
                         command: server.command,
                         args: server.args,
@@ -276,6 +286,7 @@ impl Server {
                         }
                     }
                     Ok(ClientMcp::Http {
+                        budget: budget(server.meta)?,
                         id: server.name,
                         url: server.url,
                         headers,
