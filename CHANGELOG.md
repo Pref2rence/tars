@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0-rc.2] - 2026-12-31
+
+### Fixed
+
+- Pass `LOCALAPPDATA` (pointing at the private sandbox temp directory) to Windows MXC `ProcessContainer` launches across the canary probe, `run_command`, and `search_text`, fixing the `policy_validation: missing the required variable(s): LOCALAPPDATA` failure observed on Windows 11 26H2 (`4b0fd6a`).
+- Add a cross-platform `check_required_env` preflight in `tars-sandbox` matching MXC's case-insensitive `SYSTEMROOT` and `LOCALAPPDATA` contract when `inherit_default_environment` is `false` (`4b0fd6a`).
+
+### Changed
+
+- Decouple the website's displayed version from `Cargo.toml` by resolving the highest stable `vX.Y.Z` git tag (ignoring pre-release tags) and redeploying automatically after a stable `Release` workflow succeeds (`fe08a19`), allowing pre-releases to be cut directly from `main`.
+
+## [0.4.0-rc.1] - 2026-12-31
+
+### Added
+
+- Native Windows (`x86_64-pc-windows-msvc` only) support across core runtime, workspace file tools (safe-Rust reparse-point and junction guards), config persistence, CLI/TUI, and `windows-latest` CI (#5).
+- Microsoft Execution Containers (`mxc-sdk` `ProcessContainer` / PSEC, Windows 11 24H2 / Server 2025 build 26100+) as the Windows sandbox backend in `tars-sandbox`, failing closed where PSEC or native `FileSystemDeny` is unavailable (#5). Note: `mxc-sdk` documentation states four "Required" telemetry events are collected on eligible Windows builds regardless of `enabled: Some(false)`, consent, or policy.
+- Pinned Windows `x86_64` `ripgrep` 15.2.0 `.zip` assets, safe `.zip` extraction, `search_text` Windows environment forwarding, and PowerShell `run_command` launcher wiring (`pwsh.exe` → `powershell.exe` with MXC `MergedPipes`) (#5).
+- Windows `x86_64-pc-windows-msvc` `.zip` release packaging, `install.ps1` PowerShell installer (`[Environment]::SetEnvironmentVariable` user `Path` update, `-NoModifyPath` / `TARS_NO_MODIFY_PATH=1`), and `.zip` support in `tars update` (#5). Windows binaries are not yet Authenticode signed.
+- Bounded PNG result negotiation for client HTTP MCP servers in ACP/MCP (#5).
+- Pre-release workflow hardening in `.github/workflows/release.yml` (strict SemVer 2.0.0 validation, pre-build non-empty changelog check, `--verify-tag`, `--prerelease --latest=false`, and explicit opt-in install commands in release notes) plus `docs/releasing.md`.
+
+### Fixed
+
+- Preserved required MCP environment variables and handled `PATHEXT` lookup in `tars doctor` on Windows (#5).
+- Eliminated a race in the TUI `workspace_rules` test by capturing the reconciled `ToolProgressSnapshot` from `Message::Finished` before async `Message::Materials` retires live calls (#5).
+
+### Known limitations (pre-release)
+
+- End-to-end execution of `install.ps1` and TUI launch were observed on Windows 11 26H2 in `v0.4.0-rc.1`; full live MXC `ProcessContainer` execution, PowerShell `run_command`, `search_text` / `rg.exe`, and Windows-hosted `tars update` remain to be verified once `v0.4.0-rc.2` is tested.
+
 ## [0.3.9] - 2026-12-30
 
 ### Added
