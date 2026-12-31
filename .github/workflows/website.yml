@@ -7,15 +7,16 @@ on:
       - "website/**"
       - "install.sh"
       - "install.ps1"
-      - "Cargo.toml"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
       - "install.sh"
       - "install.ps1"
-      - "Cargo.toml"
       - ".github/workflows/website.yml"
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
   workflow_dispatch:
 
 concurrency:
@@ -27,12 +28,22 @@ permissions:
 
 jobs:
   build-and-deploy:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        startsWith(github.event.workflow_run.head_branch, 'v') &&
+        !contains(github.event.workflow_run.head_branch, '-')
+      )
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: website
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-tags: true
 
       - uses: pnpm/action-setup@v4
         with:

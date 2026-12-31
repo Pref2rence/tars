@@ -12,23 +12,17 @@ Releases are built and published by [.github/workflows/release.yml](../.github/w
 
 ## Pre-release workflow
 
-Because the website reads the version directly from `Cargo.toml` on `main` (see [.github/workflows/website.yml](../.github/workflows/website.yml)), cut pre-releases from a short-lived release branch so the public site stays on the latest stable version:
+The website resolves its displayed version from the highest stable `vX.Y.Z` git tag (ignoring pre-release tags) and redeploys automatically after a stable `Release` workflow succeeds (see [website/astro.config.mjs](../website/astro.config.mjs) and [.github/workflows/website.yml](../.github/workflows/website.yml)). Pre-releases can therefore be cut directly from `main` (or from a short-lived release branch if you want `Cargo.toml` on `main` to stay on a stable version string):
 
-1. Confirm `main` CI is green and create a release branch:
-
-   ```sh
-   git switch main && git pull --ff-only
-   git switch -c release/v0.4.0-rc.1
-   ```
-
+1. Confirm `main` CI is green. (Optionally create a branch such as `git switch -c release/v0.4.0-rc.1`.)
 2. Bump `[workspace.package].version` in `Cargo.toml` to `0.4.0-rc.1`, refresh `Cargo.lock` (`cargo check --workspace --locked` after `cargo update -p tars-cli` or updating the lockfile with `cargo metadata --format-version 1 >/dev/null`), and ensure [CHANGELOG.md](../CHANGELOG.md) has non-empty release notes under `## [0.4.0-rc.1]` or `## [Unreleased]`.
-3. Commit, push the branch, optionally run a dry-run with `validate_notes=true`, then tag and push:
+3. Commit, push, optionally run a dry-run with `validate_notes=true`, then tag and push:
 
    ```sh
    git commit -am "chore(release): prepare v0.4.0-rc.1"
-   git push -u origin release/v0.4.0-rc.1
+   git push
    # Optional dry-run (does not publish a GitHub Release):
-   gh workflow run release.yml --ref release/v0.4.0-rc.1 -f validate_notes=true
+   gh workflow run release.yml --ref main -f validate_notes=true
    # Publish the GitHub pre-release:
    git tag -a v0.4.0-rc.1 -m "TARS v0.4.0-rc.1"
    git push origin v0.4.0-rc.1
