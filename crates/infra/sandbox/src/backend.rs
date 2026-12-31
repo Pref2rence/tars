@@ -437,9 +437,11 @@ impl SandboxedCommand {
     }
 
     /// Request merged stdout/stderr delivery where supported by the backend.
+    ///
+    /// On Windows MXC this selects `SpawnStdio::MergedPipes` so callers read
+    /// both streams in order from [`ProcessTree::take_stdout`].
     #[cfg(target_os = "windows")]
-    #[allow(dead_code)]
-    pub(crate) fn merge_output(&mut self) -> &mut Self {
+    pub fn merge_output(&mut self) -> &mut Self {
         if let WindowsCommand::Mxc { merged_pipes, .. } = &mut self.inner {
             *merged_pipes = true;
         }
