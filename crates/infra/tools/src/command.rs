@@ -435,6 +435,9 @@ impl CommandRuntime {
             launch = launch
                 .env("HOME", self.temp.as_os_str())
                 .env("USERPROFILE", self.temp.as_os_str())
+                // MXC requires LOCALAPPDATA to be present when inheritDefaultEnv is false;
+                // keep it inside the sandbox temp directory rather than the host profile.
+                .env("LOCALAPPDATA", self.temp.as_os_str())
                 .env("TEMP", self.temp.as_os_str())
                 .env("TMP", self.temp.as_os_str())
                 .env("TMPDIR", self.temp.as_os_str())

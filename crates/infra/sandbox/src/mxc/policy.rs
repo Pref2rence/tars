@@ -143,6 +143,32 @@ fn dedup_windows_paths(paths: &mut Vec<String>) {
     paths.retain(|path| seen.insert(path.to_ascii_lowercase()));
 }
 
+/// Environment variables Windows requires in the child block when
+/// `inherit_default_environment` is `false` (checked case-insensitively by MXC).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const REQUIRED_CHILD_ENV_VARS: [&str; 2] = ["SYSTEMROOT", "LOCALAPPDATA"];
+
+/// Verify that a caller-supplied environment block contains the variables
+/// Windows process containers require when `inherit_default_environment` is `false`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn check_required_env(entries: &[(String, String)]) -> Result<(), SandboxError> {
+    let missing: Vec<&str> = REQUIRED_CHILD_ENV_VARS
+        .into_iter()
+        .filter(|required| {
+            !entries
+                .iter()
+                .any(|(key, _)| key.eq_ignore_ascii_case(required))
+        })
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(SandboxError::InvalidLaunch(format!(
+        "MXC environment is missing required Windows variable(s): {}",
+        missing.join(", ")
+    )))
+}
+
 /// Convert launch environment entries into UTF-8 `(key, value)` pairs for MXC.
 pub(crate) fn env_entries(
     env: &[(OsString, OsString)],
@@ -422,6 +448,26 @@ mod tests {
         );
         assert!(env_entries(&[(OsString::from("BAD\0KEY"), OsString::from("v"))]).is_err());
         assert!(env_entries(&[(OsString::from("KEY"), OsString::from("a\0b"))]).is_err());
+    }
+
+    #[test]
+    fn check_required_env_matches_mxc_contract_case_insensitively() {
+        let missing_both = check_required_env(&[]).unwrap_err();
+        assert!(missing_both.to_string().contains("SYSTEMROOT"));
+        assert!(missing_both.to_string().contains("LOCALAPPDATA"));
+
+        let missing_local =
+            check_required_env(&[("SystemRoot".to_owned(), r"C:\Windows".to_owned())]).unwrap_err();
+        assert!(!missing_local.to_string().contains("SYSTEMROOT"));
+        assert!(missing_local.to_string().contains("LOCALAPPDATA"));
+
+        assert!(
+            check_required_env(&[
+                ("SystemRoot".to_owned(), r"C:\Windows".to_owned()),
+                ("localappdata".to_owned(), r"C:\Temp".to_owned()),
+            ])
+            .is_ok()
+        );
     }
 
     #[test]

@@ -91,6 +91,7 @@ impl MxcBackend {
             }),
         };
         let environment = mxc_policy::env_entries(launch.environment())?;
+        mxc_policy::check_required_env(&environment)?;
 
         Ok(ContainerRequest {
             command,
@@ -200,6 +201,9 @@ impl MxcBackend {
             }
         }
         launch = launch
+            // MXC requires LOCALAPPDATA to be present when inheritDefaultEnv is false;
+            // point it at the private probe temp directory rather than the host profile.
+            .env("LOCALAPPDATA", temp.path().as_os_str())
             .env("TEMP", temp.path().as_os_str())
             .env("TMP", temp.path().as_os_str());
 
