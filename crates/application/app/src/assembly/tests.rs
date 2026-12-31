@@ -333,6 +333,7 @@ fn a_failed_probe_binds_the_session_with_an_unavailable_status() {
     );
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn search_definition(directory: &std::path::Path) -> SessionDefinition {
     let mut chosen = definition();
     chosen.credential = CredentialRef::Environment("PATH".into());

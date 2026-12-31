@@ -124,7 +124,10 @@ pub(crate) struct AssembledAgentResources {
     pub(crate) command_status: Option<tars_sandbox::SandboxStatus>,
     pub(crate) command_runtime: Option<Arc<tars_tools::CommandRuntime>>,
     pub(crate) loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(
+        not(all(test, any(target_os = "linux", target_os = "macos"))),
+        allow(dead_code)
+    )]
     pub(crate) activated_tools: Arc<tars_extensions::ActivatedToolsState>,
     pub(crate) deferred_mcp_servers: Arc<RwLock<Vec<String>>>,
     pub(crate) reasoning_effort_override: Arc<RwLock<Option<String>>>,

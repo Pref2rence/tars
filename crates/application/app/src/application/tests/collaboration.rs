@@ -24,6 +24,7 @@ use tars_kernel::definition::{
 };
 use tokio::sync::Notify;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
@@ -61,12 +62,14 @@ fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> Session
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct SeenChildRequest {
     model: String,
     tools: Vec<String>,
     texts: Vec<String>,
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct ScriptedAgentGateway {
     main_steps: Mutex<VecDeque<ModelOutput>>,
     seen_main_requests: Arc<Mutex<Vec<Vec<String>>>>,
@@ -74,6 +77,7 @@ struct ScriptedAgentGateway {
     pause_child: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 impl ScriptedAgentGateway {
     fn new() -> Self {
         Self {

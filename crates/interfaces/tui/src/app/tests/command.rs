@@ -16,6 +16,7 @@ use super::support::advance_past_approval_window;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();

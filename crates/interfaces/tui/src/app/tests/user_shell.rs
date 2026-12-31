@@ -57,7 +57,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn is_process_alive(pid: i32) -> bool {
     std::process::Command::new("kill")
         .args(["-0", &pid.to_string()])

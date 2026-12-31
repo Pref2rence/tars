@@ -906,6 +906,7 @@ async fn later_rounds_of_a_work_skip_a_brief_that_could_not_shrink() {
     session.shutdown().await;
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn setup_recall_test(
     dir: &std::path::Path,
 ) -> (
@@ -917,6 +918,7 @@ pub(super) fn setup_recall_test(
     (history, runtime, tool)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn setup_recall_test_with_reporter(
     dir: &std::path::Path,
 ) -> (
@@ -956,10 +958,12 @@ fn setup_recall_test_with_reporter(
     (history, runtime, tool, reporter)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn recall_control() -> CallControl {
     CallControl::new(CancellationToken::new(), None)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn recall_call(args: serde_json::Value) -> causa::kernel::ToolCallContext {
     causa::kernel::ToolCallContext::new(
         BlockId::new(uuid::Uuid::now_v7()),

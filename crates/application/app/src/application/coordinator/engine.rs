@@ -396,6 +396,7 @@ impl SessionCoordinator {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub(crate) fn agent_has_live_runtime_for_test(&self, agent_id: &str) -> Option<(bool, bool)> {
         let state = self.state.lock().expect("coord lock");
         let unit = state.agents.get(agent_id)?;

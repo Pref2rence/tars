@@ -28,6 +28,7 @@ use tars_kernel::policy::PermissionDecisionKind;
 use tars_kernel::policy::PermissionMode;
 
 enum ScriptStep {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     ToolCalls(Vec<(&'static str, Value)>),
     Answer(&'static str),
 }

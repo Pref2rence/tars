@@ -1,5 +1,7 @@
 //! Real CLI processes preview/apply a saved incomplete exchange without model I/O.
+#[cfg(unix)]
 use crate::wire;
+#[cfg(unix)]
 use causa::kernel::BlockContent;
 #[cfg(unix)]
 use causa::kernel::{BlockMeta, Context, ContextBlock, ToolCallPayload};
@@ -16,6 +18,7 @@ fn command(store: &Path, id: &str) -> Command {
         .arg(store);
     command
 }
+#[cfg(unix)]
 fn report(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
 }

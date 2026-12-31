@@ -27,6 +27,7 @@ struct Step {
 }
 
 impl Step {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn tool(name: &str, args: serde_json::Value) -> Self {
         Self {
             entered: None,

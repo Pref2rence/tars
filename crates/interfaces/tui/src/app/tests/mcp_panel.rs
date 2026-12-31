@@ -44,6 +44,7 @@ fn type_str(app: &mut crate::app::App, text: &str) {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn paste(text: &str) -> Event {
     Event::Paste(text.to_owned())
 }

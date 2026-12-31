@@ -9,6 +9,7 @@ use tars_kernel::definition::CredentialRef;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_kernel::policy::PermissionMode;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const BASE_CONFIG: &str = r#"
 version = 1
 store = "data"
