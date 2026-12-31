@@ -508,22 +508,22 @@ impl CommandRuntime {
             let stdout = tree.take_stdout();
             let stderr = tree.take_stderr();
             let reader_task = tokio::spawn(async move {
-                use tokio::io::AsyncReadExt;
-                let drain = |pipe, capture: Arc<Mutex<LiveOutputCapture>>| {
-                    tokio::spawn(async move {
-                        let mut pipe = pipe;
-                        let mut buffer = [0_u8; 8192];
-                        loop {
-                            match pipe.read(&mut buffer).await {
-                                Ok(0) => break,
-                                Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
-                                Err(_) => break,
-                            }
+                async fn drain_pipe<R>(mut pipe: R, capture: Arc<Mutex<LiveOutputCapture>>)
+                where
+                    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+                {
+                    use tokio::io::AsyncReadExt;
+                    let mut buffer = [0_u8; 8192];
+                    loop {
+                        match pipe.read(&mut buffer).await {
+                            Ok(0) => break,
+                            Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
+                            Err(_) => break,
                         }
-                    })
-                };
-                let out_task = stdout.map(|pipe| drain(pipe, capture.clone()));
-                let err_task = stderr.map(|pipe| drain(pipe, capture));
+                    }
+                }
+                let out_task = stdout.map(|pipe| tokio::spawn(drain_pipe(pipe, capture.clone())));
+                let err_task = stderr.map(|pipe| tokio::spawn(drain_pipe(pipe, capture)));
                 if let Some(task) = out_task {
                     let _ = task.await;
                 }
