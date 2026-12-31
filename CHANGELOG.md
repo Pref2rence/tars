@@ -7,25 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0-rc.3] - 2026-12-31
-
-### Fixed
-
-- Allow Win32k system calls (`UiPolicy { disable: false, clipboard: ClipboardPolicy::None, allow_input_injection: false }`) in Windows MXC `ProcessContainer` launches while keeping all default `BaseProcessUiConfig` / Job Object UI restrictions enabled, fixing the `STATUS_DLL_INIT_FAILED (0xC0000142)` canary probe failure observed on Windows 11 26H2 (`ef7140d`).
-- Include the unsigned hexadecimal NTSTATUS representation (for example `-1073741502 / 0xC0000142`) when reporting negative MXC canary probe exit codes (`ef7140d`).
-
-## [0.4.0-rc.2] - 2026-12-31
-
-### Fixed
-
-- Pass `LOCALAPPDATA` (pointing at the private sandbox temp directory) to Windows MXC `ProcessContainer` launches across the canary probe, `run_command`, and `search_text`, fixing the `policy_validation: missing the required variable(s): LOCALAPPDATA` failure observed on Windows 11 26H2 (`4b0fd6a`).
-- Add a cross-platform `check_required_env` preflight in `tars-sandbox` matching MXC's case-insensitive `SYSTEMROOT` and `LOCALAPPDATA` contract when `inherit_default_environment` is `false` (`4b0fd6a`).
-
-### Changed
-
-- Decouple the website's displayed version from `Cargo.toml` by resolving the highest stable `vX.Y.Z` git tag (ignoring pre-release tags) and redeploying automatically after a stable `Release` workflow succeeds (`fe08a19`), allowing pre-releases to be cut directly from `main`.
-
-## [0.4.0-rc.1] - 2026-12-31
+## [0.4.0] - 2027-01-01
 
 ### Added
 
@@ -34,16 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pinned Windows `x86_64` `ripgrep` 15.2.0 `.zip` assets, safe `.zip` extraction, `search_text` Windows environment forwarding, and PowerShell `run_command` launcher wiring (`pwsh.exe` → `powershell.exe` with MXC `MergedPipes`) (#5).
 - Windows `x86_64-pc-windows-msvc` `.zip` release packaging, `install.ps1` PowerShell installer (`[Environment]::SetEnvironmentVariable` user `Path` update, `-NoModifyPath` / `TARS_NO_MODIFY_PATH=1`), and `.zip` support in `tars update` (#5). Windows binaries are not yet Authenticode signed.
 - Bounded PNG result negotiation for client HTTP MCP servers in ACP/MCP (#5).
-- Pre-release workflow hardening in `.github/workflows/release.yml` (strict SemVer 2.0.0 validation, pre-build non-empty changelog check, `--verify-tag`, `--prerelease --latest=false`, and explicit opt-in install commands in release notes) plus `docs/releasing.md`.
+- Pre-release workflow hardening in `.github/workflows/release.yml` (strict SemVer 2.0.0 validation, pre-build non-empty changelog check, `--verify-tag`, `--prerelease --latest=false`, and explicit opt-in install commands in release notes) plus `docs/releasing.md` (`16dd3d7`).
+
+### Changed
+
+- Decouple the website's displayed version from `Cargo.toml` by resolving the highest stable `vX.Y.Z` git tag (ignoring pre-release tags) and redeploying automatically after a stable `Release` workflow succeeds (`fe08a19`).
 
 ### Fixed
 
-- Preserved required MCP environment variables and handled `PATHEXT` lookup in `tars doctor` on Windows (#5).
-- Eliminated a race in the TUI `workspace_rules` test by capturing the reconciled `ToolProgressSnapshot` from `Message::Finished` before async `Message::Materials` retires live calls (#5).
-
-### Known limitations (pre-release)
-
-- End-to-end execution of `install.ps1` and TUI launch were observed on Windows 11 26H2 in `v0.4.0-rc.1`; full live MXC `ProcessContainer` execution, PowerShell `run_command`, `search_text` / `rg.exe`, and Windows-hosted `tars update` remain to be verified once `v0.4.0-rc.2` is tested.
+- Pass `LOCALAPPDATA` (pointing at the private sandbox temp directory) to Windows MXC `ProcessContainer` launches across the canary probe, `run_command`, and `search_text`, and add a cross-platform `check_required_env` preflight in `tars-sandbox` matching MXC's case-insensitive `SYSTEMROOT` and `LOCALAPPDATA` contract (`4b0fd6a`).
+- Allow Win32k system calls (`UiPolicy { disable: false, clipboard: ClipboardPolicy::None, allow_input_injection: false }`) in Windows MXC `ProcessContainer` launches while keeping all default `BaseProcessUiConfig` / Job Object UI restrictions enabled, fixing the `STATUS_DLL_INIT_FAILED (0xC0000142)` canary probe failure, and format negative exit codes with their hexadecimal NTSTATUS representation (`ef7140d`).
+- Bound the Windows MXC loopback isolation canary probe wait to 1.5 seconds via `ConnectAsync` so silently dropped loopback SYN packets do not exceed the five-second probe timeout (`85585e8`).
+- Preserve required MCP environment variables and handle `PATHEXT` lookup in `tars doctor` on Windows (#5).
+- Eliminate a race in the TUI `workspace_rules` test by capturing the reconciled `ToolProgressSnapshot` from `Message::Finished` before async `Message::Materials` retires live calls (#5).
 
 ## [0.3.9] - 2026-12-30
 
