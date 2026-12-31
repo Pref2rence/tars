@@ -332,7 +332,7 @@ enum WindowsCommand {
         tree: Box<dyn TreeControl>,
     },
     Mxc {
-        request: mxc_sdk::v1::ContainerRequest,
+        request: Box<mxc_sdk::v1::ContainerRequest>,
         merged_pipes: bool,
     },
 }
@@ -377,7 +377,7 @@ impl SandboxedCommand {
     pub(crate) fn mxc(request: mxc_sdk::v1::ContainerRequest) -> Self {
         Self {
             inner: WindowsCommand::Mxc {
-                request,
+                request: Box::new(request),
                 merged_pipes: false,
             },
         }
@@ -452,7 +452,9 @@ impl SandboxedCommand {
     ///
     /// This is the only way to spawn the wrapped command, so the returned
     /// handle always owns the child and its process-group cleanup.
-    pub fn spawn(mut self) -> std::io::Result<ProcessTree> {
+    pub fn spawn(
+        #[cfg_attr(target_os = "windows", allow(unused_mut))] mut self,
+    ) -> std::io::Result<ProcessTree> {
         #[cfg(not(target_os = "windows"))]
         {
             #[cfg(target_os = "linux")]
@@ -475,7 +477,7 @@ impl SandboxedCommand {
                 WindowsCommand::Mxc {
                     request,
                     merged_pipes,
-                } => super::mxc::spawn_mxc_request(request, merged_pipes),
+                } => super::mxc::spawn_mxc_request(*request, merged_pipes),
             }
         }
     }

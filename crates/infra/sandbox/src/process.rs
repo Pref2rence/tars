@@ -106,6 +106,7 @@ impl tokio::io::AsyncRead for WindowsPipe {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TreeSignal {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     Term,
     Kill,
 }
@@ -142,7 +143,7 @@ pub struct ProcessTree {
 #[cfg(target_os = "windows")]
 enum ProcessInner {
     Direct {
-        child: Child,
+        child: Box<Child>,
         armed: AtomicBool,
         signaller: Option<Box<dyn TreeSignaller>>,
     },
@@ -277,7 +278,7 @@ impl ProcessTree {
     pub(crate) fn inactive(child: Child) -> Self {
         Self {
             inner: ProcessInner::Direct {
-                child,
+                child: Box::new(child),
                 armed: AtomicBool::new(false),
                 signaller: None,
             },
