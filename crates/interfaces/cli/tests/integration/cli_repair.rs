@@ -5,11 +5,11 @@ use crate::wire;
 use causa::kernel::BlockContent;
 #[cfg(unix)]
 use causa::kernel::{BlockMeta, Context, ContextBlock, ToolCallPayload};
+#[cfg(unix)]
 use serde_json::Value;
-use std::{
-    path::Path,
-    process::{Command, Output},
-};
+#[cfg(unix)]
+use std::process::Output;
+use std::{path::Path, process::Command};
 
 fn command(store: &Path, id: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tars"));
