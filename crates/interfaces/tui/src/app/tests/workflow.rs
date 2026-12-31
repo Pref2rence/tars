@@ -1184,7 +1184,7 @@ async fn skills_group_winners_and_insert_ordered_mentions_in_draft() {
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
     app.event(key(KeyCode::PageDown));
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 2, .. })));
-    assert!(screen(&app, 44, 24).contains(&format!("{sep}shared")));
+    assert!(screen(&app, 44, 24).contains("/shared"));
     app.event(key(KeyCode::PageUp));
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
     app.event(key(KeyCode::Home));
