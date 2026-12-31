@@ -142,7 +142,7 @@ See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodolog
 | --- | --- | --- | --- |
 | Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Verified in CI |
 | Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Supported |
-| Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | Fail-closed (no backend yet) |
+| Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | MXC (`mxc-sdk`, Win11 24H2+ PSEC; fail-closed otherwise) |
 
 ## Documentation
 

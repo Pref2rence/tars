@@ -27,7 +27,14 @@ GLOBAL_TRIGGER_PREFIXES = ("crates/kernel/",)
 BENCHMARK_TRIGGER_PREFIXES = ("benchmark/",)
 BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-app", "tars-tui", "tars-cli"}
 MACOS_PR_CRATES = {"tars-sandbox", "tars-tools", "tars-tui"}
-WINDOWS_PR_CRATES = {"tars-config", "tars-store-sqlite", "tars-tools", "tars-tui", "tars-cli"}
+WINDOWS_PR_CRATES = {
+    "tars-sandbox",
+    "tars-config",
+    "tars-store-sqlite",
+    "tars-tools",
+    "tars-tui",
+    "tars-cli",
+}
 
 
 def detect_changed_files(root: Path, base: str | None) -> list[str]:

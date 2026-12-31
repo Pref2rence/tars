@@ -459,7 +459,7 @@ fn sandbox_rejects_a_relative_launch_before_calling_the_backend() {
     assert!(calls.lock().unwrap().is_empty());
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 #[test]
 fn unsupported_platforms_fail_closed_through_the_public_entry() {
     let error = Sandbox::open().unwrap_err();
