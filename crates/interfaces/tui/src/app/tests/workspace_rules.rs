@@ -265,14 +265,43 @@ async fn tui_trust_confirmation_activates_allow_rules_for_run_command() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn settle_turn(app: &mut crate::app::App) {
-    until(app, |a| {
-        a.entries[0].execution == "Completed"
-            && matches!(
-                a.entries[0].session.as_ref().unwrap().status().save,
-                tars_app::application::SaveStatus::Saved { .. }
-            )
+    let _ = settle_turn_with_tools(app).await;
+}
+
+/// Wait for a turn to complete and save, capturing the authoritative
+/// `ToolProgressSnapshot` from `Message::Finished` before an async
+/// `Message::Materials` refresh can retire committed calls from the live strip.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn settle_turn_with_tools(app: &mut crate::app::App) -> crate::app::tool_progress::ToolView {
+    let mut reconciled = crate::app::tool_progress::ToolView::default();
+    let now = app.clock.now();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            app.poll();
+            if app.entries[0].execution == "Completed"
+                && matches!(
+                    app.entries[0].session.as_ref().unwrap().status().save,
+                    tars_app::application::SaveStatus::Saved { .. }
+                )
+            {
+                return;
+            }
+            tokio::select! {
+                Some(message) = app.jobs.join_next(), if !app.jobs.is_empty() => {
+                    if let Ok(message) = message {
+                        if let crate::app::jobs::Message::Finished(_, _, Ok((_, tools))) = &message {
+                            reconciled.reconcile(tools, now);
+                        }
+                        app.complete(message);
+                    }
+                },
+                _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+            }
+        }
     })
-    .await;
+    .await
+    .expect("TUI predicate must settle");
+    reconciled
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -397,18 +426,15 @@ async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_ru
     // Turn 2: `echo tui-session 2` must run without prompt and display `allowed by session rule`.
     app.entries[0].editor.insert_str("turn 2");
     app.event(key(KeyCode::Enter));
-    settle_turn(&mut app).await;
+    let turn2_tools = settle_turn_with_tools(&mut app).await;
     assert!(app.entries[0].approval_queue.is_empty());
-    let view2 = screen(&app);
     assert!(
-        view2.contains("allowed by session rule `echo tui-session`")
-            || app.entries[0]
-                .tools
-                .lines()
-                .iter()
-                .any(|l| l.contains("allowed by session rule")),
-        "tools lines: {:?}\nscreen: {view2}",
-        app.entries[0].tools.lines()
+        turn2_tools
+            .lines()
+            .iter()
+            .any(|l| l.contains("allowed by session rule `echo tui-session`")),
+        "tools lines: {:?}",
+        turn2_tools.lines()
     );
 
     // Turn 3: unmatchable `echo $HOME` shows 2 options only and ignores `s`/`2`/`w`/`3`.
@@ -430,15 +456,14 @@ async fn rc07_rc08_rc10_tui_command_options_session_workspace_rules_and_slash_ru
     // Turn 4: `uname` denied by user rule -> shows `denied by user rule \`uname\`` in ToolView.
     app.entries[0].editor.insert_str("turn 4");
     app.event(key(KeyCode::Enter));
-    settle_turn(&mut app).await;
+    let turn4_tools = settle_turn_with_tools(&mut app).await;
     assert!(
-        app.entries[0]
-            .tools
+        turn4_tools
             .lines()
             .iter()
             .any(|l| l.contains("denied by user rule `uname`")),
         "{:?}",
-        app.entries[0].tools.lines()
+        turn4_tools.lines()
     );
 
     // Inspect `/rules` panel: shows User rules, Workspace rules [UNTRUSTED], and Session rules (1-based).
