@@ -23,6 +23,8 @@ pub enum ClientMcp {
     },
     /// Streamable HTTP connection.
     Http {
+        /// Negotiated acceptance of bounded PNG results.
+        images: bool,
         /// Server namespace.
         id: String,
         /// Literal endpoint.

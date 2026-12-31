@@ -195,6 +195,12 @@ impl Server {
             .as_ref()
             .and_then(|m| m.get(agents::KEY))
             .is_some_and(|v| v == 1);
+        caps.client_images = self.allow_client_http_mcp
+            && capabilities
+                .meta
+                .as_ref()
+                .and_then(|m| m.get(runtime::CLIENT_IMAGES))
+                .is_some_and(|v| v == 1);
         caps.workspace_trust = capabilities
             .meta
             .as_ref()
@@ -276,6 +282,7 @@ impl Server {
                         }
                     }
                     Ok(ClientMcp::Http {
+                        images: self.host.get().is_some_and(|(_, caps)| caps.client_images),
                         id: server.name,
                         url: server.url,
                         headers,

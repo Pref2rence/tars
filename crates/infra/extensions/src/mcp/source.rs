@@ -62,6 +62,7 @@ pub(crate) struct McpServerSource {
     /// The stderr pipe of a stdio server; it ends when the child exits.
     stderr: Option<Arc<StderrCapture>>,
     substitutions: Vec<(String, String)>,
+    pub(super) client_images: bool,
     client: bool,
     permission_table: Arc<McpPermissionTable>,
 }
@@ -93,6 +94,7 @@ impl McpServerSource {
             }),
             stderr,
             substitutions,
+            client_images: false,
             client,
             permission_table,
         }
@@ -386,16 +388,30 @@ impl DynamicToolSource for McpServerSource {
             ));
         };
         let control = control.with_timeout(Duration::from_secs(self.config.tool_timeout_sec));
+        let guarded = store
+            .filter(|_| self.client && self.client_images)
+            .map(|inner| super::images::ImageSink::new(inner, &self.substitutions));
+        let output_store = if self.client {
+            guarded.as_ref().map(|s| s as &dyn ArtifactStore)
+        } else {
+            store
+        };
         let mut payload = source
-            .invoke(call, &control, if self.client { None } else { store })
+            .invoke(call, &control, output_store)
             .await
             .map_err(|error| self.redact_tool_error(limit_error(error)))?;
         if self.client
             && !self.substitutions.is_empty()
             && self.json_contains_secret(&payload.output.content)
         {
+            payload.media.clear();
             payload.output.content =
                 serde_json::Value::String("[redacted client MCP output]".into());
+        }
+        if self.client {
+            payload
+                .media
+                .retain(|media| media.media_type == "image/png" && media.name.is_none());
         }
         limit_result(&mut payload);
         Ok(payload)

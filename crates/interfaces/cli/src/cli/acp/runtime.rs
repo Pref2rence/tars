@@ -4,6 +4,7 @@ use agent_client_protocol::{JsonRpcMessage, JsonRpcRequest, UntypedMessage};
 use serde_json::{Value, json};
 
 pub(super) const KEY: &str = "tars.dev/sessionRuntime";
+pub(super) const CLIENT_IMAGES: &str = "tars.dev/clientMcpImages";
 const METHOD: &str = "_tars/session/runtime";
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,7 @@ pub(super) fn metadata(caps: super::context::Capabilities) -> Option<s::Meta> {
     let mut meta = s::Meta::new();
     for (key, enabled) in [
         (KEY, caps.runtime),
+        (CLIENT_IMAGES, caps.client_images),
         (ACTIVITY, caps.activity),
         (super::agents::KEY, caps.agents),
         (super::workspace::KEY, caps.workspace_trust),

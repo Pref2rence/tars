@@ -133,7 +133,12 @@ pub(super) async fn connect_client(
                 )
                 .await
             }
-            super::ClientMcp::Http { url, headers, .. } => {
+            super::ClientMcp::Http {
+                url,
+                headers,
+                images,
+                ..
+            } => {
                 for (name, value) in headers {
                     protect(value);
                     if name == "authorization"
@@ -142,7 +147,12 @@ pub(super) async fn connect_client(
                         protect(token.trim());
                     }
                 }
-                open_http(config, url, headers, secrets, true, permission_table).await
+                open_http(config, url, headers, secrets, true, permission_table)
+                    .await
+                    .map(|mut source| {
+                        source.client_images = *images;
+                        source
+                    })
             }
         }
     };
