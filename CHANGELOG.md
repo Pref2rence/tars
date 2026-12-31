@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0-rc.3] - 2026-12-31
+
+### Fixed
+
+- Allow Win32k system calls (`UiPolicy { disable: false, clipboard: ClipboardPolicy::None, allow_input_injection: false }`) in Windows MXC `ProcessContainer` launches while keeping all default `BaseProcessUiConfig` / Job Object UI restrictions enabled, fixing the `STATUS_DLL_INIT_FAILED (0xC0000142)` canary probe failure observed on Windows 11 26H2 (`ef7140d`).
+- Include the unsigned hexadecimal NTSTATUS representation (for example `-1073741502 / 0xC0000142`) when reporting negative MXC canary probe exit codes (`ef7140d`).
+
 ## [0.4.0-rc.2] - 2026-12-31
 
 ### Fixed
