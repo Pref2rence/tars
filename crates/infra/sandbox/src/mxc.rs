@@ -1,8 +1,9 @@
 //! Windows MXC (`mxc-sdk` `ProcessContainer` / PSEC) sandbox backend.
 //!
 //! Uses `mxc_sdk::v1` in-process with default-deny filesystem, network, and UI
-//! policies. MXC's native `ProcessContainer` backend requires Windows 11 24H2 /
-//! Server 2025 (build 26100+) with PSEC enabled; hosts without PSEC or native
+//! restrictions (keeping Win32k enabled for Windows DLL initialization). MXC's
+//! native `ProcessContainer` backend requires Windows 11 24H2 / Server 2025
+//! (build 26100+) with PSEC enabled; hosts without PSEC or native
 //! `FileSystemDeny` support fail closed without falling back to unsandboxed
 //! execution.
 
@@ -14,9 +15,9 @@ use super::mxc_policy;
 use super::policy::{NetworkAccess, ReadScope, SandboxPolicy};
 use super::process::{DirectProcessControl, ProcessTree};
 use mxc_sdk::v1::{
-    self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy,
-    NetworkPolicy, RunOptions, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult,
-    configs::ProcessContainerConfig,
+    self, ClipboardPolicy, ContainerRequest, Containment, FilesystemPolicy, NetworkAction,
+    NetworkEgressPolicy, NetworkPolicy, RunOptions, SpawnExtendedOptions, SpawnStdio, UiPolicy,
+    WaitResult, configs::ProcessContainerConfig,
 };
 use std::io;
 use std::net::TcpListener;
@@ -102,7 +103,16 @@ impl MxcBackend {
                 clear_policy_on_exit: Some(true),
             }),
             network,
-            ui: Some(UiPolicy::default()),
+            // Keep Win32k system calls available so PowerShell and Windows DLL
+            // initialization do not fail with STATUS_DLL_INIT_FAILED (0xC0000142).
+            // Leaving BaseProcessUiConfig at its default keeps Job Object UI
+            // restrictions enabled (clipboard, input injection, IME, desktop
+            // switching, external UI objects, global UI namespace, system settings).
+            ui: Some(UiPolicy {
+                disable: false,
+                clipboard: ClipboardPolicy::None,
+                allow_input_injection: false,
+            }),
             timeout_ms,
             containment: Containment::ProcessContainer(ProcessContainerConfig::default()),
             container_name: None,
@@ -223,11 +233,14 @@ impl MxcBackend {
         if output.outcome == WaitResult::Exited(0) && stdout.contains("probe-ok") {
             return Ok(());
         }
+        let outcome = match output.outcome {
+            WaitResult::Exited(code) => format!("Exited({})", mxc_policy::format_exit_status(code)),
+            other => format!("{other:?}"),
+        };
         Err(SandboxUnavailable::new(
             BackendId::MXC,
             format!(
-                "MXC canary probe failed ({:?}): {} {}",
-                output.outcome,
+                "MXC canary probe failed ({outcome}): {} {}",
                 stdout.trim(),
                 stderr.trim()
             ),

@@ -169,6 +169,17 @@ pub(crate) fn check_required_env(entries: &[(String, String)]) -> Result<(), San
     )))
 }
 
+/// Format a Windows process exit code, appending the unsigned hexadecimal
+/// form for negative NTSTATUS values (such as `-1073741502` / `0xC0000142`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn format_exit_status(code: i32) -> String {
+    if code < 0 {
+        format!("{code} / 0x{:08X}", code as u32)
+    } else {
+        code.to_string()
+    }
+}
+
 /// Convert launch environment entries into UTF-8 `(key, value)` pairs for MXC.
 pub(crate) fn env_entries(
     env: &[(OsString, OsString)],
@@ -467,6 +478,16 @@ mod tests {
                 ("localappdata".to_owned(), r"C:\Temp".to_owned()),
             ])
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn format_exit_status_includes_hex_for_negative_ntstatus() {
+        assert_eq!(format_exit_status(0), "0");
+        assert_eq!(format_exit_status(12), "12");
+        assert_eq!(
+            format_exit_status(-1_073_741_502),
+            "-1073741502 / 0xC0000142"
         );
     }
 
