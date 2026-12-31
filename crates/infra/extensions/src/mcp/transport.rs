@@ -286,7 +286,7 @@ fn stdio_command(
     }
     command.args(&expanded_args);
     command.env_clear();
-    for name in ["PATH", "HOME", "LANG"] {
+    for name in base_stdio_env_vars() {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
@@ -299,6 +299,36 @@ fn stdio_command(
         command.current_dir(root);
     }
     Ok(command)
+}
+
+/// Minimal inherited environment variables kept after `env_clear()` for stdio MCP servers.
+///
+/// On Windows, clearing the OS runtime variables breaks WinSock/DLL loading
+/// (`SystemRoot`, `WINDIR`), `.cmd`/`.bat` shim resolution (`COMSPEC`, `PATHEXT`),
+/// package caches (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`), and temp storage
+/// (`TEMP`, `TMP`).
+const fn base_stdio_env_vars() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &[
+            "PATH",
+            "HOME",
+            "LANG",
+            "SystemRoot",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        &["PATH", "HOME", "LANG"]
+    }
 }
 
 fn failure_reason(base: &str, stderr: Option<&str>, substitutions: &[(String, String)]) -> String {
