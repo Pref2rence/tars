@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build && cp ../install.sh dist/install.sh",
+    "build": "astro build && cp ../install.sh dist/install.sh && cp ../install.ps1 dist/install.ps1",
     "preview": "astro preview",
     "check": "astro check",
     "typecheck": "tsc --noEmit"

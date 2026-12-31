@@ -282,8 +282,120 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-windows:
+    needs: verify
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate install.ps1 syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'install.ps1').Path,
+            [ref]$tokens,
+            [ref]$errors
+          )
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+      - name: Install toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: dist-x86_64-pc-windows-msvc
+      - name: Build release binary
+        run: cargo build --locked --profile dist --bin tars
+      - name: Package, verify whitelist, smoke test, and checksum
+        shell: pwsh
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TARGET: x86_64-pc-windows-msvc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          import hashlib
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import zipfile
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          target = os.environ["TARGET"]
+          runner_temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+
+          stem = f"tars-{tag}-{target}"
+          archive_name = f"{stem}.zip"
+          dist_dir = pathlib.Path("dist")
+          stage_dir = runner_temp / "stage" / stem
+          if stage_dir.parent.exists():
+              shutil.rmtree(stage_dir.parent)
+          if dist_dir.exists():
+              shutil.rmtree(dist_dir)
+          stage_dir.mkdir(parents=True)
+          dist_dir.mkdir(parents=True)
+
+          files = [
+              ("target/dist/tars.exe", "tars.exe"),
+              ("LICENSE", "LICENSE"),
+              ("README.md", "README.md"),
+              ("config.example.toml", "config.example.toml"),
+              ("mcp.example.json", "mcp.example.json"),
+          ]
+          for src, dst in files:
+              shutil.copy2(src, stage_dir / dst)
+
+          archive_path = dist_dir / archive_name
+          expected_entries = sorted(f"{stem}/{dst}" for _, dst in files)
+          with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for entry in expected_entries:
+                  local_name = entry.split("/", 1)[1]
+                  zf.write(stage_dir / local_name, arcname=entry)
+
+          with zipfile.ZipFile(archive_path, "r") as zf:
+              actual_entries = sorted(zf.namelist())
+          if actual_entries != expected_entries:
+              sys.exit(f"zip whitelist mismatch:\nexpected={expected_entries}\nactual={actual_entries}")
+
+          smoke_dir = runner_temp / "smoke"
+          smoke_store = runner_temp / "smoke-store"
+          if smoke_dir.exists():
+              shutil.rmtree(smoke_dir)
+          if smoke_store.exists():
+              shutil.rmtree(smoke_store)
+          smoke_dir.mkdir(parents=True)
+          with zipfile.ZipFile(archive_path, "r") as zf:
+              zf.extractall(smoke_dir)
+
+          binary = smoke_dir / stem / "tars.exe"
+          ver = subprocess.check_output([str(binary), "--version"], text=True).strip()
+          if ver != f"tars {version}":
+              sys.exit(f"unexpected --version output: {ver!r} (expected 'tars {version}')")
+          subprocess.check_call([str(binary), "-h"], stdout=subprocess.DEVNULL)
+          subprocess.check_call([str(binary), "session", "list", "--no-config", "--store", str(smoke_store)])
+          subprocess.check_call([str(binary), "tools", "status", "--no-config"])
+
+          digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          (dist_dir / f"{archive_name}.sha256").write_text(f"{digest}  {archive_name}\n", encoding="utf-8")
+          print(f"{archive_name}: {archive_path.stat().st_size} bytes, sha256={digest}")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-x86_64-pc-windows-msvc
+          path: dist/*
+          if-no-files-found: error
+
   release:
-    needs: [verify, build-macos, build-linux]
+    needs: [verify, build-macos, build-linux, build-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -316,9 +428,20 @@ jobs:
             sha256sum -c "${archive}.sha256"
           done
 
-          LC_ALL=C ls -1 tars-*.tar.gz | xargs sha256sum > SHA256SUMS.txt
+          for target in \
+            x86_64-pc-windows-msvc
+          do
+            archive="tars-${TAG}-${target}.zip"
+            if [ ! -f "$archive" ] || [ ! -f "${archive}.sha256" ]; then
+              echo "missing artifact or sha256 for ${target}" >&2
+              exit 1
+            fi
+            sha256sum -c "${archive}.sha256"
+          done
+
+          LC_ALL=C ls -1 tars-*.tar.gz tars-*.zip | xargs sha256sum > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          rm -f ./*.tar.gz.sha256
+          rm -f ./*.tar.gz.sha256 ./*.zip.sha256
           ls -la
       - name: Upload dry-run release bundle
         if: needs.verify.outputs.publish_release != 'true'
@@ -334,6 +457,7 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/SHA256SUMS.txt
       - name: Extract release notes from CHANGELOG.md
         if: needs.verify.outputs.publish_release == 'true'
@@ -377,6 +501,7 @@ jobs:
           args=(
             release create "$TAG"
             dist/*.tar.gz
+            dist/*.zip
             dist/SHA256SUMS.txt
             --title "TARS $TAG"
             --notes-file release-notes.md
