@@ -1,11 +1,15 @@
-use super::support::{
-    advance_past_approval_window, app, create_with_definition, fixture_definition, key, until,
-};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::support::{advance_past_approval_window, app, key, until};
+use super::support::{create_with_definition, fixture_definition};
 use super::wire;
 use crate::render;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use serde_json::json;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_app::application::SaveStatus;
 use tars_governance::PermissionMode;
 

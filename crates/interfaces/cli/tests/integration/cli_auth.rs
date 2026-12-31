@@ -1,6 +1,7 @@
 //! Integration tests for `tars auth`, `--credential`, and completions/help alignment.
 
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;

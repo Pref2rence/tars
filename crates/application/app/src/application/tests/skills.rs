@@ -7,6 +7,7 @@ use std::path::Path;
 use tars_catalog::skills::{LOAD_SKILL_TOOL_NAME, SKILL_SOURCE};
 use tars_context::prelude::DynamicSection;
 use tars_execution::session::WorkObservation;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_governance::{PermissionDecisionKind, PermissionMode};
 
 fn write_skill(root: &Path, name: &str, description: &str, body: &str) {

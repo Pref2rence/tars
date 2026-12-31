@@ -1,14 +1,20 @@
 use super::support::*;
-use crate::application::{BackgroundShellStatus, ClosePolicy, PreparedCreate, SessionHost};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::application::BackgroundShellStatus;
+use crate::application::{ClosePolicy, PreparedCreate, SessionHost};
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus, current_tools,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::events::{EventSourceKind, SessionEvent, render_task_notifications};
-use tars_governance::{ApprovalDecision, PermissionMode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_governance::ApprovalDecision;
+use tars_governance::PermissionMode;
 use tars_kernel::definition::WorkspaceTool;
 use tars_sandbox::Sandbox;
 use tokio_util::sync::CancellationToken;

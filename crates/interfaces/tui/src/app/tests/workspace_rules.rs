@@ -1,4 +1,6 @@
-use super::support::{Server, app, create_with_definition, ctrl, fixture_definition, key, until};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::support::ctrl;
+use super::support::{Server, app, create_with_definition, fixture_definition, key, until};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
 use crate::render;

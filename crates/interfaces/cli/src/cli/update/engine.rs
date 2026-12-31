@@ -373,7 +373,11 @@ async fn apply_update_with(
         }
         // Windows forbids overwriting a running executable in place, but allows
         // renaming it out of the way before moving the verified replacement in.
-        let backup_path = directory.join(format!(".tars-old-{}.exe", uuid::Uuid::now_v7()));
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let backup_path = directory.join(format!(".tars-old-{}-{nonce}.exe", std::process::id()));
         let moved_old = if check.install_path.exists() {
             std::fs::rename(&check.install_path, &backup_path).map_err(SelfUpdateError::Io)?;
             true

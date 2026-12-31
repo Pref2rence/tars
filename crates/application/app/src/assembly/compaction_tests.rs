@@ -4,16 +4,23 @@ use crate::assembly::{AgentLifecycleSlots, preparer::CompactionPreparer};
 use causa::kernel::{
     BlockContent, BlockId, CallControl, CancellationToken, ContentPart, Context, ContextBlock,
     ModelGateway, ModelInvokeError, ModelItem, ModelOutput, ModelRequest, ModelResponse,
-    ModelStopReason, ProcessorContext, Role, RoundId, Tool, ToolBatch, ToolBatchProcessor,
-    ToolCallContext, ToolCallDraft, ToolCallPayload, ToolDefinition, ToolOutput, ToolResultPayload,
-    ToolResultStatus, Truncation, TurnId,
+    ModelStopReason, Role, ToolCallContext, ToolCallDraft, ToolDefinition, ToolOutput,
+    ToolResultPayload, ToolResultStatus, TurnId,
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use causa::kernel::{
+    ProcessorContext, RoundId, Tool, ToolBatch, ToolBatchProcessor, ToolCallPayload, Truncation,
 };
 use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnLimits, TurnRunOptions, TurnRunner};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_context::compact::artifacts::HistoryArtifacts;
-use tars_context::compact::estimate::{self, UsageTracker, UsageTrackingGateway};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_context::compact::estimate;
+use tars_context::compact::estimate::{UsageTracker, UsageTrackingGateway};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_context::compact::spill::{
     OutputSpillProcessor, SPILL_PREVIEW_HEAD_LINES, SPILL_PREVIEW_MAX_TOKENS,
     SPILL_PREVIEW_TAIL_LINES,

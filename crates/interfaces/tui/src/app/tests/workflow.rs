@@ -8,7 +8,9 @@ use crate::{
     render,
 };
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
-use crossterm::event::{Event, KeyCode, KeyModifiers};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crossterm::event::KeyModifiers;
+use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
 use tars_app::application::{ClosePolicy, PreparedCreate, SaveStatus};

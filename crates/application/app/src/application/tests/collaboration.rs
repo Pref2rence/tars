@@ -1,15 +1,21 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
 use causa::kernel::{
     BlockContent, CallControl, ModelGateway, ModelInvokeError, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, current_tools,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::collections::VecDeque;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::events::OperationStatus;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::session::{SubmitRequest, WorkState};
 use tars_governance::PermissionMode;
 use tars_kernel::definition::{

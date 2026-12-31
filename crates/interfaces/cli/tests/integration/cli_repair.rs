@@ -1,6 +1,8 @@
 //! Real CLI processes preview/apply a saved incomplete exchange without model I/O.
 use crate::wire;
-use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
+use causa::kernel::BlockContent;
+#[cfg(unix)]
+use causa::kernel::{BlockMeta, Context, ContextBlock, ToolCallPayload};
 use serde_json::Value;
 use std::{
     path::Path,
@@ -234,6 +236,7 @@ fn repair_cli_requires_explicit_apply_revision_and_rejects_ambiguous_options() {
     assert!(output.stdout.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn repair_cli_save_failure_exports_the_applied_candidate_without_repeating_work() {
     let dir = tempfile::tempdir().unwrap();

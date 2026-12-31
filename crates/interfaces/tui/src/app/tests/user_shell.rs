@@ -1,8 +1,10 @@
 use super::support::{Server, app, create_with_definition, ctrl, fixture_definition, key, until};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::app::CTRL_C_EXIT_GRACE_WINDOW;
 use crate::{
-    app::{App, CTRL_C_EXIT_GRACE_WINDOW, KEYBOARD_SHORTCUTS_TITLE, Panel},
+    app::{App, KEYBOARD_SHORTCUTS_TITLE, Panel},
     render,
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -10,7 +12,9 @@ use causa::kernel::{InvocationId, RoundId};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::session::{ToolPhase, ToolProgress, WorkRef};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_governance::PermissionMode;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_kernel::definition::WorkspaceTool;
