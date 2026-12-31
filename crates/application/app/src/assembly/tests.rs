@@ -264,7 +264,7 @@ fn command_runtime_is_allowed_on_reopen_but_not_on_create_without_a_backend() {
     );
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn command_creation_without_a_backend_names_the_build_platform() {
     let directory = tempfile::tempdir().unwrap();

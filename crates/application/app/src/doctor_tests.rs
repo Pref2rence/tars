@@ -377,7 +377,11 @@ fn invalid_permissions_toml_fails_without_echoing_rule_values() {
 fn mcp_stdio_probe_checks_existence_without_spawning_and_checks_env_refs() {
     let dir = tempfile::tempdir().unwrap();
     let sentinel = dir.path().join("spawned.txt");
-    let script_path = dir.path().join("fake-mcp");
+    let script_path = dir.path().join(if cfg!(windows) {
+        "fake-mcp.cmd"
+    } else {
+        "fake-mcp"
+    });
     write_file(
         &script_path,
         &format!("#!/bin/sh\ntouch {}\n", sentinel.display()),
@@ -704,7 +708,11 @@ fn command_exists_without_spawning_checks_path_executables_and_rejects_nonexec_o
     fs::create_dir_all(&bin_dir).unwrap();
 
     // (a) Bare executable in PATH.
-    let exec_path = bin_dir.join("good-tool");
+    let exec_path = bin_dir.join(if cfg!(windows) {
+        "good-tool.cmd"
+    } else {
+        "good-tool"
+    });
     write_file(&exec_path, "#!/bin/sh\nexit 0\n");
     #[cfg(unix)]
     {
