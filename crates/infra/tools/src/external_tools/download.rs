@@ -209,6 +209,7 @@ async fn install(source: &DownloadSource, destination: &Path) -> Result<String, 
     })
     .map_err(map_transfer_error)?;
 
+    let is_zip = url.path().ends_with(".zip");
     let archive = stream_verified_archive(
         &client,
         url,
@@ -221,13 +222,24 @@ async fn install(source: &DownloadSource, destination: &Path) -> Result<String, 
     .await
     .map_err(map_transfer_error)?;
 
-    let binary = download_support::extract_single_binary(
-        archive.path(),
-        directory,
-        ".rg-install-",
-        MAX_EXTRACTED_BYTES,
-        |path| path.file_name() == Some(OsStr::new(super::status::RG_BINARY)),
-    )
+    let matches_rg = |path: &Path| path.file_name() == Some(OsStr::new(super::status::RG_BINARY));
+    let binary = if is_zip {
+        download_support::extract_single_binary_zip(
+            archive.path(),
+            directory,
+            ".rg-install-",
+            MAX_EXTRACTED_BYTES,
+            matches_rg,
+        )
+    } else {
+        download_support::extract_single_binary(
+            archive.path(),
+            directory,
+            ".rg-install-",
+            MAX_EXTRACTED_BYTES,
+            matches_rg,
+        )
+    }
     .map_err(map_extract_error)?;
     let extracted = sha256_file(binary.path()).map_err(DownloadError::Io)?;
     if extracted != source.binary_sha256 {

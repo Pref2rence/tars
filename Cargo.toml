@@ -45,6 +45,9 @@ similar = "3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 flate2 = "1"
 tar = "0.4"
+# Zip archive extraction for Windows ripgrep releases; default features off so
+# only pure-Rust deflate (reusing workspace flate2) is compiled.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 sha2 = "0.11"
 base64 = "0.22"
 # Regular-expression search in the `recall` tool. Linear-time matching, so a

@@ -395,10 +395,24 @@ impl SearchRuntime {
         let context_lines = prepared.context_lines;
         let match_limit = prepared.match_limit;
         let mut launch = Launch::new(rg).current_dir(&self.root).args(prepared.args);
-        for name in ["PATH", "HOME", "LANG"] {
-            if let Some(value) = std::env::var_os(name) {
-                launch = launch.env(name, value);
+        #[cfg(not(windows))]
+        {
+            for name in ["PATH", "HOME", "LANG"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
             }
+        }
+        #[cfg(windows)]
+        {
+            for name in ["PATH", "LANG", "SystemRoot", "WINDIR"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
+            }
+            launch = launch
+                .env("TEMP", self.temp.as_os_str())
+                .env("TMP", self.temp.as_os_str());
         }
         launch = launch
             .env("TMPDIR", self.temp.as_os_str())
