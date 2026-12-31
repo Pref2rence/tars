@@ -454,7 +454,6 @@ max_write_bytes = 0
     ));
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MCP_CONFIG: &str = r#"
 version = 1
 default_profile = "local"
