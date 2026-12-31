@@ -1161,15 +1161,16 @@ async fn skills_group_winners_and_insert_ordered_mentions_in_draft() {
     app.active_editor_mut().insert_str("draft");
     command(&mut app, "skills");
     let ui = screen(&app, 110, 38);
+    let sep = std::path::MAIN_SEPARATOR;
     for s in [
-        "Project · .tars/skills",
-        "Project · .agents/skills",
-        "/shared",
-        "Current review",
-        "$check",
-        "$design",
+        format!("Project · .tars{sep}skills"),
+        format!("Project · .agents{sep}skills"),
+        format!("{sep}shared"),
+        "Current review".to_owned(),
+        "$check".to_owned(),
+        "$design".to_owned(),
     ] {
-        assert!(ui.contains(s), "{s}: {ui}");
+        assert!(ui.contains(&s), "{s}: {ui}");
     }
     assert!(!ui.contains("Shadowed"));
     assert!(ui.contains("Ctrl+P/N source"));
@@ -1183,7 +1184,7 @@ async fn skills_group_winners_and_insert_ordered_mentions_in_draft() {
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
     app.event(key(KeyCode::PageDown));
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 2, .. })));
-    assert!(screen(&app, 44, 24).contains("/shared"));
+    assert!(screen(&app, 44, 24).contains(&format!("{sep}shared")));
     app.event(key(KeyCode::PageUp));
     assert!(matches!(app.panel, Some(Panel::Skills { selected: 1, .. })));
     app.event(key(KeyCode::Home));
