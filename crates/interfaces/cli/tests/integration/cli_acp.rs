@@ -828,8 +828,8 @@ fn check_client_mcp_permission(input: Value) {
     assert!(!requests[2].to_string().contains("mcp_local_echo"));
     assert!(requests.iter().all(|r| !r.to_string().contains(SECRET)));
     drop(requests);
-    check_store(e.temp.path(), SECRET);
     e.close();
+    check_store(e.temp.path(), SECRET);
     fs::remove_file(&marker).unwrap();
     let resumed = Command::new(env!("CARGO_BIN_EXE_tars"))
         .args([

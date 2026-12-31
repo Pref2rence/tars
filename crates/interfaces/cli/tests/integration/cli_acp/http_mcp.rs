@@ -170,9 +170,6 @@ fn http_tools_require_approval_and_reload_with_new_headers() {
         let list = e.read();
         assert_eq!(list["result"]["sessions"][0]["sessionId"], sid);
         assert_clean(&list);
-        for secret in [SECRET, NEXT] {
-            check_store(temp.path(), secret);
-        }
         e.close();
         for secret in [SECRET, NEXT] {
             check_store(temp.path(), secret);
