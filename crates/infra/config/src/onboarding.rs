@@ -26,23 +26,20 @@ pub fn default_store_dir() -> Option<PathBuf> {
 }
 
 /// Return the default workspace tools enabled for new interactive sessions on
-/// Unix when sandbox availability is already known.
+/// supported platforms when sandbox availability is already known.
 ///
 /// - On Unix with `sandbox_available == true`: all seven [`WorkspaceTool`]
 ///   capabilities (`list_directory`, `read_file`, `find_files`, `search_text`,
 ///   `write_file`, `edit_file`, `run_command`).
-/// - On Unix with `sandbox_available == false`: the five non-sandboxed
-///   filesystem tools (`list_directory`, `read_file`, `find_files`,
-///   `write_file`, `edit_file`), excluding sandbox-gated `search_text` and
-///   `run_command`.
-/// - On non-Unix platforms: empty, until a platform workspace sandbox backend
-///   exists.
+/// - On Unix with `sandbox_available == false`, or on Windows (where no OS
+///   sandbox backend exists yet): the five non-sandboxed filesystem tools
+///   (`list_directory`, `read_file`, `find_files`, `write_file`, `edit_file`),
+///   excluding sandbox-gated `search_text` and `run_command`.
+/// - On other platforms: empty, until a platform workspace backend exists.
 pub fn default_tools_for_sandbox(sandbox_available: bool) -> Vec<WorkspaceTool> {
-    if !cfg!(unix) {
-        Vec::new()
-    } else if sandbox_available {
+    if cfg!(unix) && sandbox_available {
         WorkspaceTool::ALL.to_vec()
-    } else {
+    } else if cfg!(any(unix, windows)) {
         vec![
             WorkspaceTool::ListDirectory,
             WorkspaceTool::ReadFile,
@@ -50,6 +47,8 @@ pub fn default_tools_for_sandbox(sandbox_available: bool) -> Vec<WorkspaceTool> 
             WorkspaceTool::WriteFile,
             WorkspaceTool::EditFile,
         ]
+    } else {
+        Vec::new()
     }
 }
 
@@ -61,11 +60,10 @@ pub fn default_tools_for_sandbox(sandbox_available: bool) -> Vec<WorkspaceTool> 
 /// - On Linux: adapts dynamically to [`tars_sandbox::Sandbox::open`]
 ///   availability (all seven tools when `bwrap` + user namespaces succeed; the
 ///   five non-sandboxed tools when unavailable).
-/// - On other Unix platforms: directory listing, file reading, file finding,
-///   writing, and editing (excluding sandbox-gated `search_text` and
-///   `run_command`).
-/// - On non-Unix platforms: empty, until a platform workspace sandbox backend
-///   exists.
+/// - On Windows and other Unix platforms: directory listing, file reading,
+///   file finding, writing, and editing (excluding sandbox-gated `search_text`
+///   and `run_command` until a platform sandbox backend exists).
+/// - On other platforms: empty.
 pub fn default_tools_for_current_platform() -> Vec<WorkspaceTool> {
     if cfg!(target_os = "macos") {
         default_tools_for_sandbox(true)
@@ -190,7 +188,11 @@ pub fn render_initial_config(input: &OnboardingInput) -> Result<String, Onboardi
     );
 
     // Guarantee the rendered TOML parses and validates identically to Config::load.
-    let synthetic = Path::new("/tars-onboarding-validation/config.toml");
+    let synthetic = if cfg!(windows) {
+        Path::new(r"C:\tars-onboarding-validation\config.toml")
+    } else {
+        Path::new("/tars-onboarding-validation/config.toml")
+    };
     let parsed = Config::parse_toml(&toml, synthetic)?;
     parsed.validate_profiles()?;
 
@@ -446,18 +448,19 @@ mod tests {
     fn default_tools_for_sandbox_adapts_to_availability() {
         let with_sandbox = default_tools_for_sandbox(true);
         let without_sandbox = default_tools_for_sandbox(false);
+        let file_tools = vec![
+            WorkspaceTool::ListDirectory,
+            WorkspaceTool::ReadFile,
+            WorkspaceTool::FindFiles,
+            WorkspaceTool::WriteFile,
+            WorkspaceTool::EditFile,
+        ];
         if cfg!(unix) {
             assert_eq!(with_sandbox, WorkspaceTool::ALL);
-            assert_eq!(
-                without_sandbox,
-                vec![
-                    WorkspaceTool::ListDirectory,
-                    WorkspaceTool::ReadFile,
-                    WorkspaceTool::FindFiles,
-                    WorkspaceTool::WriteFile,
-                    WorkspaceTool::EditFile,
-                ]
-            );
+            assert_eq!(without_sandbox, file_tools);
+        } else if cfg!(windows) {
+            assert_eq!(with_sandbox, file_tools);
+            assert_eq!(without_sandbox, file_tools);
         } else {
             assert!(with_sandbox.is_empty());
             assert!(without_sandbox.is_empty());
@@ -472,7 +475,7 @@ mod tests {
         } else if cfg!(target_os = "linux") {
             let expected = default_tools_for_sandbox(tars_sandbox::Sandbox::open().is_ok());
             assert_eq!(tools, expected);
-        } else if cfg!(unix) {
+        } else if cfg!(any(unix, windows)) {
             assert_eq!(
                 tools,
                 vec![

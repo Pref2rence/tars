@@ -20,8 +20,10 @@ mod tests;
 #[cfg(test)]
 #[allow(unused_imports)]
 use self::runtime::command_exists_without_spawning;
+#[cfg(all(test, unix))]
+use std::path::PathBuf;
 #[cfg(test)]
-use std::{fs, path::Path, path::PathBuf};
+use std::{fs, path::Path};
 #[cfg(test)]
 use tars_tools::external_tools::ExternalTools;
 

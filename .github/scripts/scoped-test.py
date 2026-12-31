@@ -27,6 +27,7 @@ GLOBAL_TRIGGER_PREFIXES = ("crates/kernel/",)
 BENCHMARK_TRIGGER_PREFIXES = ("benchmark/",)
 BWRAP_CRATES = {"tars-sandbox", "tars-tools", "tars-app", "tars-tui", "tars-cli"}
 MACOS_PR_CRATES = {"tars-sandbox", "tars-tools", "tars-tui"}
+WINDOWS_PR_CRATES = {"tars-config", "tars-store-sqlite", "tars-tools", "tars-tui", "tars-cli"}
 
 
 def detect_changed_files(root: Path, base: str | None) -> list[str]:
@@ -211,6 +212,9 @@ def compute_plan(
         run_macos = True
         macos_scope_flags = "--workspace"
         run_macos_cli_smoke = True
+        run_windows = True
+        windows_scope_flags = "--workspace"
+        run_windows_cli_smoke = True
     elif run_rust:
         macos_crates = sorted(
             (direct_crates & MACOS_PR_CRATES)
@@ -219,10 +223,20 @@ def compute_plan(
         run_macos = len(macos_crates) > 0
         macos_scope_flags = " ".join(f"-p {name}" for name in macos_crates)
         run_macos_cli_smoke = False
+        windows_crates = sorted(
+            (direct_crates & WINDOWS_PR_CRATES)
+            | ({"tars-tools"} if "tars-sandbox" in direct_crates else set())
+        )
+        run_windows = len(windows_crates) > 0
+        windows_scope_flags = " ".join(f"-p {name}" for name in windows_crates)
+        run_windows_cli_smoke = "tars-cli" in windows_crates
     else:
         run_macos = False
         macos_scope_flags = ""
         run_macos_cli_smoke = False
+        run_windows = False
+        windows_scope_flags = ""
+        run_windows_cli_smoke = False
 
     return {
         "mode": mode,
@@ -240,6 +254,9 @@ def compute_plan(
         "run_macos": run_macos,
         "macos_scope_flags": macos_scope_flags,
         "run_macos_cli_smoke": run_macos_cli_smoke,
+        "run_windows": run_windows,
+        "windows_scope_flags": windows_scope_flags,
+        "run_windows_cli_smoke": run_windows_cli_smoke,
     }
 
 
@@ -360,6 +377,9 @@ def main(argv: list[str]) -> int:
             fh.write(f"run_macos={'true' if plan['run_macos'] else 'false'}\n")
             fh.write(f"macos_scope_flags={plan['macos_scope_flags']}\n")
             fh.write(f"run_macos_cli_smoke={'true' if plan['run_macos_cli_smoke'] else 'false'}\n")
+            fh.write(f"run_windows={'true' if plan['run_windows'] else 'false'}\n")
+            fh.write(f"windows_scope_flags={plan['windows_scope_flags']}\n")
+            fh.write(f"run_windows_cli_smoke={'true' if plan['run_windows_cli_smoke'] else 'false'}\n")
 
     if args.ci_plan or args.dry_run:
         print(json.dumps(plan, indent=2))

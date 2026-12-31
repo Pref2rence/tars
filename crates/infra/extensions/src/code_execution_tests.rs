@@ -316,7 +316,9 @@ async fn ptc06_timeout_oom_stack_subcall_limit_and_cancellation() {
     let settings = CodeExecutionSettings {
         timeout_secs: 1,
         memory_limit_bytes: 4 * 1024 * 1024,
-        stack_limit_bytes: 64 * 1024,
+        // Unoptimized Windows MSVC debug builds need >64 KiB for rquickjs async eval entry;
+        // 256 KiB still trips immediately on infinite recursion (production default is 512 KiB).
+        stack_limit_bytes: 256 * 1024,
         max_subcalls: 3,
         max_concurrency: 4,
         max_output_bytes: 1024,

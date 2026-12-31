@@ -99,6 +99,13 @@ pub(crate) fn format_path_clean(path: &Path) -> String {
     };
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE").filter(|h| !h.is_empty())
+            } else {
+                None
+            }
+        })
         .map(PathBuf::from);
     let home_replaced = match home.as_deref() {
         Some(home) => {
@@ -124,6 +131,13 @@ pub(crate) fn format_path_clean(path: &Path) -> String {
 pub(crate) fn format_workspace_label(path: &Path, max_width: usize) -> String {
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE").filter(|h| !h.is_empty())
+            } else {
+                None
+            }
+        })
         .map(PathBuf::from);
     format_workspace_label_with_home(path, home.as_deref(), max_width)
 }

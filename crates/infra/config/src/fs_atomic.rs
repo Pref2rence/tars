@@ -93,6 +93,77 @@ pub fn sync_parent_dir(dir: &Path) {
 #[cfg(not(unix))]
 pub fn sync_parent_dir(_dir: &Path) {}
 
+/// Error returned by Windows no-follow handle checks.
+#[cfg(windows)]
+pub(crate) enum WindowsNoFollowError {
+    ReparsePoint,
+    NotExpectedType,
+    TooLarge,
+    Io(io::Error),
+}
+
+/// Open a Windows directory handle with `FILE_FLAG_OPEN_REPARSE_POINT`, rejecting
+/// symlinks, NTFS junctions, and non-directories. Holds out `FILE_SHARE_DELETE`
+/// so the opened directory cannot be renamed while the caller holds the handle.
+#[cfg(windows)]
+pub(crate) fn open_dir_windows_nofollow(
+    path: &Path,
+) -> Result<std::fs::File, WindowsNoFollowError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(WindowsNoFollowError::Io)?;
+    let meta = dir.metadata().map_err(WindowsNoFollowError::Io)?;
+    let attrs = meta.file_attributes();
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(WindowsNoFollowError::ReparsePoint);
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+        return Err(WindowsNoFollowError::NotExpectedType);
+    }
+    Ok(dir)
+}
+
+/// Open a Windows regular file handle with `FILE_FLAG_OPEN_REPARSE_POINT`,
+/// rejecting symlinks/reparse points, non-regular files, and files larger than
+/// `max_bytes`.
+#[cfg(windows)]
+pub(crate) fn open_regular_windows_nofollow(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<std::fs::File, WindowsNoFollowError> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(WindowsNoFollowError::Io)?;
+    let meta = file.metadata().map_err(WindowsNoFollowError::Io)?;
+    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(WindowsNoFollowError::ReparsePoint);
+    }
+    if !meta.file_type().is_file() {
+        return Err(WindowsNoFollowError::NotExpectedType);
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(WindowsNoFollowError::TooLarge);
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

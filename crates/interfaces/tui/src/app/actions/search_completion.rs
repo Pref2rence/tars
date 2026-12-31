@@ -156,7 +156,7 @@ impl App {
         else {
             return false;
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if attach && popup.image_selected() {
             let result = self.attach_workspace_image(&popup, &candidate.name);
             if let Err(error) = result {
@@ -169,7 +169,7 @@ impl App {
             self.refresh_viewport_height();
             return true;
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let _ = attach;
         let suffix = if candidate.is_dir { "/" } else { " " };
         let marker = if popup.skills { '$' } else { '@' };
@@ -192,7 +192,7 @@ impl App {
         replaced
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn attach_workspace_image(
         &mut self,
         popup: &super::super::AtPopupState,

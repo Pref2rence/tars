@@ -251,7 +251,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn is_process_alive(pid: i32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return false;
@@ -267,9 +267,9 @@ fn is_process_alive(pid: i32) -> bool {
 /// namespace-local (e.g. `2`), so verify liveliness via workspace heartbeat file growth.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     assert!(is_process_alive(pid), "expected process {pid} to be alive");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let _ = pid;
 
     let initial = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
@@ -290,7 +290,7 @@ async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn wait_child_dead(desc: &str, pid: i32, heartbeat: &std::path::Path) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
         let _ = heartbeat;
         wait_until(desc, || !is_process_alive(pid)).await;

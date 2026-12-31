@@ -1,6 +1,9 @@
 //! Session-scoped [`WorkspaceTools`] resource bundle and read-only subcall executors.
 
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 use crate::background_shell::{BackgroundShellRegistry, ReadCommandOutputTool, StopCommandTool};
 use crate::command::{CommandRuntime, bounded_timeout};
@@ -86,8 +89,8 @@ impl WorkspaceTools {
         self.command.as_ref()
     }
 
-    /// Borrow the bound [`SearchRuntime`] (Unix test helper).
-    #[cfg(all(any(test, feature = "test-support"), unix))]
+    /// Borrow the bound [`SearchRuntime`] (test helper).
+    #[cfg(all(any(test, feature = "test-support"), any(unix, windows)))]
     pub fn search(&self) -> Option<&Arc<SearchRuntime>> {
         self.search.as_ref()
     }
@@ -161,7 +164,7 @@ impl WorkspaceTools {
     /// Bind a selected root to frozen limits, default write limits and host slots.
     #[cfg(all(
         any(test, feature = "test-support"),
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
     pub fn new(
         workspace: Arc<Workspace>,

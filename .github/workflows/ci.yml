@@ -31,6 +31,9 @@ jobs:
       run_macos: ${{ steps.plan.outputs.run_macos }}
       macos_scope_flags: ${{ steps.plan.outputs.macos_scope_flags }}
       run_macos_cli_smoke: ${{ steps.plan.outputs.run_macos_cli_smoke }}
+      run_windows: ${{ steps.plan.outputs.run_windows }}
+      windows_scope_flags: ${{ steps.plan.outputs.windows_scope_flags }}
+      run_windows_cli_smoke: ${{ steps.plan.outputs.run_windows_cli_smoke }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -142,5 +145,27 @@ jobs:
         run: |
           cargo build -p tars-cli --locked
           binary=target/debug/tars
+          "$binary" --version
+          "$binary" session list --no-config --store "$RUNNER_TEMP/tars-store"
+
+  windows:
+    needs: workspace-checks
+    if: needs.workspace-checks.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (Windows)
+        run: cargo clippy ${{ needs.workspace-checks.outputs.windows_scope_flags }} --locked --all-targets -- -D warnings
+      - name: Tests (common + Windows)
+        run: cargo test ${{ needs.workspace-checks.outputs.windows_scope_flags }} --locked
+      - name: CLI smoke
+        if: needs.workspace-checks.outputs.run_windows_cli_smoke == 'true'
+        shell: bash
+        run: |
+          cargo build -p tars-cli --locked
+          binary=target/debug/tars.exe
           "$binary" --version
           "$binary" session list --no-config --store "$RUNNER_TEMP/tars-store"
