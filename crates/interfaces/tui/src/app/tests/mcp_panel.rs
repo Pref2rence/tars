@@ -1,13 +1,16 @@
-use super::support::{
-    Server, app, app_with_folder_trust, create_with_definition, ctrl, fixture_definition, key,
-    until,
-};
-use crate::app::{CONFIRM_GUARD_WINDOW, Panel, TRUST_PANEL_TITLE};
+use super::support::{Server, app, create_with_definition, fixture_definition, key, until};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::support::{app_with_folder_trust, ctrl};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::app::TRUST_PANEL_TITLE;
+use crate::app::{CONFIRM_GUARD_WINDOW, Panel};
 use crate::render;
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::path::PathBuf;
 use tars_app::application::ClosePolicy;
 use tars_kernel::definition::{McpApproval, McpServerConfig};
 
@@ -41,6 +44,7 @@ fn type_str(app: &mut crate::app::App, text: &str) {
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn paste(text: &str) -> Event {
     Event::Paste(text.to_owned())
 }
@@ -86,7 +90,6 @@ done
     script_path
 }
 
-#[cfg(unix)]
 fn stdio_server_cfg(id: &str, script: &Path, role: &str, marker: Option<&Path>) -> McpServerConfig {
     let mut env = BTreeMap::from([("TARS_MOCK_ROLE".to_owned(), role.to_owned())]);
     if let Some(marker) = marker {

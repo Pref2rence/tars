@@ -104,7 +104,27 @@ fn open_regular_mcp_nofollow(
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_regular_mcp_nofollow(
+    path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+    max_bytes: usize,
+) -> Result<std::fs::File, ConfigError> {
+    use crate::fs_atomic::{WindowsNoFollowError, open_regular_windows_nofollow};
+    open_regular_windows_nofollow(path, max_bytes).map_err(|err| match err {
+        WindowsNoFollowError::ReparsePoint => ConfigError::SymlinkNotAllowed(path.to_path_buf()),
+        WindowsNoFollowError::NotExpectedType => {
+            ConfigError::InvalidMcpFile(format!("MCP config {:?} must be a regular file", path))
+        }
+        WindowsNoFollowError::TooLarge => ConfigError::TooLarge,
+        WindowsNoFollowError::Io(error) => ConfigError::Io {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+        },
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_regular_mcp_nofollow(
     path: &Path,
     _lstat_meta: &std::fs::Metadata,

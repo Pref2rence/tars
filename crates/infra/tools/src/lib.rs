@@ -51,10 +51,11 @@ pub use web_search::{
     DeepSeekSearchBackend, WebSearchBackend, WebSearchError, WebSearchSource, WebSearchTool,
     web_search_tool_definition,
 };
-pub use workspace::{
-    AtomicWriteError, EntryKind, FileIdentity, FileVersion, Workspace, WorkspaceError,
-    file_identity_from_stat, map_errno,
-};
+pub use workspace::{AtomicWriteError, FileIdentity, FileVersion, Workspace, WorkspaceError};
+#[cfg(any(unix, windows))]
+pub use workspace::{EntryKind, FileStat, WorkspaceDir, WorkspaceDirEntry};
+#[cfg(unix)]
+pub use workspace::{file_identity_from_stat, map_errno};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod command_acceptance_tests;

@@ -426,7 +426,28 @@ fn open_regular_nofollow(
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_regular_nofollow(
+    path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+) -> Result<std::fs::File, CredentialsError> {
+    use crate::fs_atomic::{WindowsNoFollowError, open_regular_windows_nofollow};
+    open_regular_windows_nofollow(path, MAX_CREDENTIALS_FILE_BYTES).map_err(|err| match err {
+        WindowsNoFollowError::ReparsePoint => {
+            CredentialsError::SymlinkNotAllowed(path.to_path_buf())
+        }
+        WindowsNoFollowError::NotExpectedType => {
+            CredentialsError::NotRegularFile(path.to_path_buf())
+        }
+        WindowsNoFollowError::TooLarge => CredentialsError::TooLarge,
+        WindowsNoFollowError::Io(error) => CredentialsError::Io {
+            path: path.to_path_buf(),
+            kind: error.kind(),
+        },
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_regular_nofollow(
     path: &Path,
     _lstat_meta: &std::fs::Metadata,

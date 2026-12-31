@@ -1,11 +1,16 @@
 //! Handle-relative workspace file traversal (`find_files`) respecting ignore rules.
 
-// Workspace tools run only on Unix; elsewhere the traversal path is unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+// Workspace tools run on Unix and Windows; elsewhere the traversal path is unused.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 use crate::control::{OperationControl, OperationError, json_escaped_len};
 use crate::parameters::{FindFilesParams, compile_user_glob};
-use crate::workspace::{EntryKind, Workspace, map_errno};
+use crate::workspace::Workspace;
+#[cfg(any(unix, windows))]
+use crate::workspace::{EntryKind, WorkspaceDir};
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -246,15 +251,15 @@ fn is_ignored(
     false
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_ignore_file(
     workspace: &Workspace,
-    dir_fd: &rustix::fd::OwnedFd,
+    dir_handle: &WorkspaceDir,
     name: &str,
     control: &OperationControl,
 ) -> Result<Option<String>, OperationError> {
     control.check()?;
-    let file = match workspace.child_file(dir_fd, name) {
+    let file = match workspace.child_file(dir_handle, name) {
         Ok(file) => file,
         Err(_) => return Ok(None),
     };
@@ -280,17 +285,17 @@ fn read_ignore_file(
     Ok(String::from_utf8(bytes).ok())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn load_dir_ignore(
     workspace: &Workspace,
-    dir_fd: &rustix::fd::OwnedFd,
+    dir_handle: &WorkspaceDir,
     base_rel: &str,
     parent: Option<Arc<IgnoreNode>>,
     control: &OperationControl,
 ) -> Result<Option<Arc<IgnoreNode>>, OperationError> {
     // `.gitignore` loads before `.ignore`, so `.ignore` takes precedence in the same directory.
-    let gitignore = read_ignore_file(workspace, dir_fd, ".gitignore", control)?;
-    let dotignore = read_ignore_file(workspace, dir_fd, ".ignore", control)?;
+    let gitignore = read_ignore_file(workspace, dir_handle, ".gitignore", control)?;
+    let dotignore = read_ignore_file(workspace, dir_handle, ".ignore", control)?;
     let mut sources = Vec::with_capacity(2);
     if let Some(ref text) = gitignore {
         sources.push(text.as_str());
@@ -328,17 +333,17 @@ fn push_issue(issues: &mut Vec<Value>, had_issues: &mut bool, path: &str, reason
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct DirTask {
     rel_ws: String,
     rel_root: String,
     dir_depth: usize,
     ignore_node: Option<Arc<IgnoreNode>>,
-    preopened: Option<rustix::fd::OwnedFd>,
+    preopened: Option<WorkspaceDir>,
 }
 
 /// Find files under the workspace matching optional glob filters and depth/result caps.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn find_files(
     workspace: &Workspace,
     p: &FindFilesParams,
@@ -349,7 +354,7 @@ pub fn find_files(
 }
 
 /// Find files with an explicit upper bound on visited directory entries.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn find_files_with_visited_limit(
     workspace: &Workspace,
     p: &FindFilesParams,
@@ -381,9 +386,9 @@ pub fn find_files_with_visited_limit(
         None => None,
     };
 
-    // Walk from `workspace.root` down each component of `path` to validate
+    // Walk from workspace root down each component of `path` to validate
     // handle-relative access and inherit ancestor `.gitignore`/`.ignore` rules.
-    let mut current_fd = workspace.child_directory(&workspace.root, ".")?;
+    let mut current_dir = workspace.root_dir()?;
     let mut ancestor_ignore: Option<Arc<IgnoreNode>> = None;
     let mut ancestor_ignored = false;
     let mut walked_parts = Vec::with_capacity(components.len());
@@ -394,7 +399,7 @@ pub fn find_files_with_visited_limit(
         if !include_ignored && !ancestor_ignored {
             let base_rel = walked_parts.join("/");
             ancestor_ignore =
-                load_dir_ignore(workspace, &current_fd, &base_rel, ancestor_ignore, control)?;
+                load_dir_ignore(workspace, &current_dir, &base_rel, ancestor_ignore, control)?;
             let next_rel = if base_rel.is_empty() {
                 comp.clone()
             } else {
@@ -404,7 +409,7 @@ pub fn find_files_with_visited_limit(
                 ancestor_ignored = true;
             }
         }
-        current_fd = workspace.child_directory(&current_fd, comp)?;
+        current_dir = workspace.child_directory(&current_dir, comp)?;
         walked_parts.push(comp.clone());
     }
 
@@ -433,13 +438,13 @@ pub fn find_files_with_visited_limit(
             rel_root: String::new(),
             dir_depth: 0,
             ignore_node: ancestor_ignore,
-            preopened: Some(current_fd),
+            preopened: Some(current_dir),
         });
 
         'bfs: while let Some(task) = queue.pop_front() {
             control.check()?;
-            let dir_fd = match task.preopened {
-                Some(fd) => fd,
+            let dir_handle = match task.preopened {
+                Some(handle) => handle,
                 None => {
                     let target = if task.rel_ws.is_empty() {
                         "."
@@ -447,7 +452,7 @@ pub fn find_files_with_visited_limit(
                         task.rel_ws.as_str()
                     };
                     match workspace.directory(target) {
-                        Ok(fd) => fd,
+                        Ok(handle) => handle,
                         Err(err) => {
                             push_issue(&mut issues, &mut had_issues, target, &err.to_string());
                             continue;
@@ -459,10 +464,16 @@ pub fn find_files_with_visited_limit(
             let ignore_node = if include_ignored {
                 None
             } else {
-                load_dir_ignore(workspace, &dir_fd, &task.rel_ws, task.ignore_node, control)?
+                load_dir_ignore(
+                    workspace,
+                    &dir_handle,
+                    &task.rel_ws,
+                    task.ignore_node,
+                    control,
+                )?
             };
 
-            let mut dir = match rustix::fs::Dir::new(dir_fd) {
+            let dir = match workspace.read_dir(dir_handle) {
                 Ok(dir) => dir,
                 Err(err) => {
                     let display = if task.rel_ws.is_empty() {
@@ -470,12 +481,7 @@ pub fn find_files_with_visited_limit(
                     } else {
                         &task.rel_ws
                     };
-                    push_issue(
-                        &mut issues,
-                        &mut had_issues,
-                        display,
-                        &map_errno(err).to_string(),
-                    );
+                    push_issue(&mut issues, &mut had_issues, display, &err.to_string());
                     continue;
                 }
             };
@@ -484,7 +490,7 @@ pub fn find_files_with_visited_limit(
             let mut entries: Vec<(String, EntryKind)> = Vec::new();
             let mut read_idx = 0usize;
 
-            while let Some(entry_res) = dir.read() {
+            for entry_res in dir {
                 read_idx += 1;
                 if read_idx.is_multiple_of(CONTROL_CHECK_INTERVAL) {
                     control.check()?;
@@ -497,19 +503,10 @@ pub fn find_files_with_visited_limit(
                         } else {
                             &task.rel_ws
                         };
-                        push_issue(
-                            &mut issues,
-                            &mut had_issues,
-                            display,
-                            &map_errno(err).to_string(),
-                        );
+                        push_issue(&mut issues, &mut had_issues, display, &err.to_string());
                         break;
                     }
                 };
-                let name_cstr = entry.file_name();
-                if name_cstr.to_bytes() == b"." || name_cstr.to_bytes() == b".." {
-                    continue;
-                }
                 visited_entries += 1;
                 if visited_entries > max_visited_entries {
                     truncated = true;
@@ -517,12 +514,11 @@ pub fn find_files_with_visited_limit(
                     break 'bfs;
                 }
 
-                let name = match name_cstr.to_str() {
+                let name = match entry.name {
                     Ok(name) => name,
-                    Err(_) => {
-                        let lossy = name_cstr.to_string_lossy();
+                    Err(lossy) => {
                         let display = if task.rel_ws.is_empty() {
-                            lossy.into_owned()
+                            lossy
                         } else {
                             format!("{}/{}", task.rel_ws, lossy)
                         };
@@ -536,34 +532,15 @@ pub fn find_files_with_visited_limit(
                     }
                 };
 
-                if Workspace::is_vcs_metadata_name(name) {
+                if Workspace::is_vcs_metadata_name(&name) {
                     continue;
                 }
 
-                let kind = match dir.fd() {
-                    Ok(fd) => workspace.entry_kind_nofollow(fd, name_cstr, entry.file_type()),
-                    Err(err) => Err(map_errno(err)),
-                };
-                let kind = match kind {
-                    Ok(kind) => kind,
-                    Err(err) => {
-                        let display = if task.rel_ws.is_empty() {
-                            name.to_owned()
-                        } else {
-                            format!("{}/{}", task.rel_ws, name)
-                        };
-                        push_issue(&mut issues, &mut had_issues, &display, &err.to_string());
-                        continue;
-                    }
-                };
-
-                if kind != EntryKind::Other {
-                    entries.push((name.to_owned(), kind));
+                if entry.kind != EntryKind::Other {
+                    entries.push((name, entry.kind));
                 }
             }
 
-            // Close directory handle before queueing/processing sorted children.
-            drop(dir);
             entries.sort_by(|a, b| a.0.cmp(&b.0));
 
             for (idx, (name, kind)) in entries.into_iter().enumerate() {
@@ -679,7 +656,7 @@ pub fn find_files_with_visited_limit(
     Ok(output)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[allow(clippy::too_many_arguments)]
 fn build_output(
     path: &str,

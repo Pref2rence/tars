@@ -490,7 +490,30 @@ fn open_config_nofollow(
     Ok(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn open_config_nofollow(
+    abs_path: &Path,
+    display_path: &Path,
+    _lstat_meta: &std::fs::Metadata,
+) -> Result<std::fs::File, ConfigError> {
+    use crate::fs_atomic::{WindowsNoFollowError, open_regular_windows_nofollow};
+    open_regular_windows_nofollow(abs_path, MAX_CONFIG_FILE_BYTES).map_err(|err| match err {
+        WindowsNoFollowError::ReparsePoint => {
+            ConfigError::SymlinkNotAllowed(display_path.to_path_buf())
+        }
+        WindowsNoFollowError::NotExpectedType => ConfigError::Io {
+            path: display_path.to_path_buf(),
+            kind: io::ErrorKind::InvalidInput,
+        },
+        WindowsNoFollowError::TooLarge => ConfigError::TooLarge,
+        WindowsNoFollowError::Io(error) => ConfigError::Io {
+            path: display_path.to_path_buf(),
+            kind: error.kind(),
+        },
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_config_nofollow(
     abs_path: &Path,
     display_path: &Path,

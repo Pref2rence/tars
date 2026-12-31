@@ -1,9 +1,15 @@
 use crate::application::{ClosePolicy, PreparedCreate, SessionHost};
 use causa::kernel::Context;
-use tars_config::{Config, ConfigSource, DefinitionOverrides};
-use tars_kernel::definition::{CodeExecutionSettings, CredentialRef};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_config::DefinitionOverrides;
+use tars_config::{Config, ConfigSource};
+use tars_kernel::definition::CodeExecutionSettings;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_kernel::definition::CredentialRef;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_kernel::policy::PermissionMode;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 const BASE_CONFIG: &str = r#"
 version = 1
 store = "data"

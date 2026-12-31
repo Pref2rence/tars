@@ -52,20 +52,29 @@ TARS is a fast, lightweight AI agent written in Rust and shipped as a single nat
 curl -fsSL https://tars.inceptae.com/install.sh | sh
 ```
 
+**Prebuilt binary (Windows x86_64, PowerShell):**
+
+```powershell
+irm https://tars.inceptae.com/install.ps1 | iex
+```
+
 Upgrade an existing installation in place with `tars update` (add `--yes` to skip the interactive confirmation prompt).
 
 <details>
 <summary>Custom install directory, supported targets &amp; verification</summary>
 
-Pass flags after `sh -s --` (installs into `~/.local/bin` by default without editing shell rc files, verifying `SHA256SUMS.txt` automatically):
+Pass flags after `sh -s --` on Unix (installs into `~/.local/bin` by default without editing shell rc files, verifying `SHA256SUMS.txt` automatically):
 
 ```sh
 curl -fsSL https://tars.inceptae.com/install.sh | sh -s -- --version v0.3.3 --install-dir ~/.local/bin
 ```
 
+On Windows, `install.ps1` installs into `%LOCALAPPDATA%\Programs\tars\bin` and adds that directory to the user `Path` via `[Environment]::SetEnvironmentVariable` (pass `-NoModifyPath` or set `$env:TARS_NO_MODIFY_PATH=1` to skip; override version or directory via `$env:TARS_VERSION` / `$env:TARS_INSTALL_DIR`).
+
 Supported targets:
 - **macOS:** `aarch64-apple-darwin`, `x86_64-apple-darwin` (not yet Apple Developer ID signed or notarized)
 - **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`glibc >= 2.35`, built on `ubuntu:22.04`)
+- **Windows:** `x86_64-pc-windows-msvc` (`.zip`, not yet Authenticode signed)
 
 Manual verification:
 
@@ -140,9 +149,9 @@ See [`tars-bench`](https://github.com/Pref2rence/tars-bench) for full methodolog
 
 | Capability | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Unverified (not in CI) |
-| Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Not yet implemented |
-| Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | Fail-closed (no backend yet) |
+| Core runtime, CLI & TUI (`tars`), sessions, MCP | Verified in CI | Verified in CI | Verified in CI |
+| Workspace file tools (`list`, `read`, `find`, `write`, `edit`) | Supported | Supported | Supported |
+| Sandboxed `run_command` & `search_text` | Seatbelt | `bwrap` + `seccomp-BPF` (needs userns) | MXC (`mxc-sdk`, Win11 24H2+ PSEC; fail-closed otherwise) |
 
 ## Documentation
 

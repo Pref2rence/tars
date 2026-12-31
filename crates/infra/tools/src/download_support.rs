@@ -337,6 +337,70 @@ pub(crate) fn extract_single_binary(
     binary.ok_or(ExtractError::MissingBinary)
 }
 
+/// Extract the single binary matching `matches_entry` from a `.zip` archive
+/// into a temporary file inside `directory`.
+///
+/// Mirrors [`extract_single_binary`] guarantees: rejects symlinks, path
+/// traversal (including backslash-separated segments on POSIX hosts), missing
+/// or duplicate matches, and extracted sizes exceeding `max_extracted_bytes`.
+pub(crate) fn extract_single_binary_zip(
+    archive_path: &Path,
+    directory: &Path,
+    temp_prefix: &str,
+    max_extracted_bytes: u64,
+    matches_entry: impl Fn(&Path) -> bool,
+) -> Result<tempfile::NamedTempFile, ExtractError> {
+    let file = std::fs::File::open(archive_path).map_err(ExtractError::Io)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| ExtractError::Archive(std::io::Error::other(error)))?;
+    let mut binary: Option<tempfile::NamedTempFile> = None;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| ExtractError::Archive(std::io::Error::other(error)))?;
+        if entry.is_symlink() || is_zip_unix_symlink(entry.unix_mode()) {
+            return Err(ExtractError::Link);
+        }
+        let raw_name = entry.name().map_err(|_| ExtractError::Path)?;
+        if raw_name.contains('\0')
+            || raw_name.contains('\\')
+            || raw_name.starts_with('/')
+            || raw_name.contains(':')
+        {
+            return Err(ExtractError::Path);
+        }
+        let path = Path::new(raw_name.as_ref());
+        validate_entry_path(path)?;
+        if entry.is_dir() || !matches_entry(path) {
+            continue;
+        }
+        if !entry.is_file() {
+            return Err(ExtractError::EntryType);
+        }
+        if binary.is_some() {
+            return Err(ExtractError::DuplicateBinary);
+        }
+        if entry.size() > max_extracted_bytes {
+            return Err(ExtractError::TooLarge);
+        }
+        let mut out = tempfile::Builder::new()
+            .prefix(temp_prefix)
+            .tempfile_in(directory)
+            .map_err(ExtractError::Io)?;
+        let mut limited = (&mut entry).take(max_extracted_bytes + 1);
+        let copied = std::io::copy(&mut limited, &mut out).map_err(ExtractError::Io)?;
+        if copied > max_extracted_bytes {
+            return Err(ExtractError::TooLarge);
+        }
+        binary = Some(out);
+    }
+    binary.ok_or(ExtractError::MissingBinary)
+}
+
+fn is_zip_unix_symlink(mode: Option<u32>) -> bool {
+    mode.is_some_and(|mode| (mode & 0o170_000) == 0o120_000)
+}
+
 /// Retry transient `ETXTBSY` (`ExecutableFileBusy`) errors when executing a
 /// freshly written binary in a multi-threaded process.
 pub(crate) fn run_with_etxtbsy_retry<T, F>(mut op: F) -> std::io::Result<T>
@@ -356,3 +420,89 @@ where
 
 #[cfg(test)]
 pub(crate) mod test_fixture;
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, bytes) in entries {
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn zip_extracts_single_matching_binary_and_enforces_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("ripgrep.zip");
+        write_zip(
+            &archive,
+            &[
+                ("ripgrep-15.2.0-x86_64-pc-windows-msvc/README.md", b"hi"),
+                ("ripgrep-15.2.0-x86_64-pc-windows-msvc/rg.exe", b"MZ-rg"),
+            ],
+        );
+        let matches_rg = |path: &Path| path.file_name() == Some(OsStr::new("rg.exe"));
+        let extracted =
+            extract_single_binary_zip(&archive, dir.path(), ".rg-test-", 1024, matches_rg).unwrap();
+        assert_eq!(std::fs::read(extracted.path()).unwrap(), b"MZ-rg");
+
+        let too_small = extract_single_binary_zip(&archive, dir.path(), ".rg-test-", 4, matches_rg);
+        assert!(matches!(too_small, Err(ExtractError::TooLarge)));
+    }
+
+    #[test]
+    fn zip_rejects_traversal_backslash_symlink_duplicate_and_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let matches_rg = |path: &Path| path.file_name() == Some(OsStr::new("rg.exe"));
+
+        for bad_name in ["../rg.exe", r"dir\rg.exe", "/abs/rg.exe", r"C:\rg.exe"] {
+            let archive = dir.path().join("bad-path.zip");
+            write_zip(&archive, &[(bad_name, b"x")]);
+            assert!(
+                matches!(
+                    extract_single_binary_zip(&archive, dir.path(), ".rg-test-", 1024, matches_rg),
+                    Err(ExtractError::Path)
+                ),
+                "expected Path error for {bad_name}"
+            );
+        }
+
+        let symlink_zip = dir.path().join("symlink.zip");
+        {
+            let file = std::fs::File::create(&symlink_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .add_symlink("rg.exe", "target", SimpleFileOptions::default())
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        assert!(matches!(
+            extract_single_binary_zip(&symlink_zip, dir.path(), ".rg-test-", 1024, matches_rg),
+            Err(ExtractError::Link)
+        ));
+
+        let dup_zip = dir.path().join("dup.zip");
+        write_zip(&dup_zip, &[("a/rg.exe", b"one"), ("b/rg.exe", b"two")]);
+        assert!(matches!(
+            extract_single_binary_zip(&dup_zip, dir.path(), ".rg-test-", 1024, matches_rg),
+            Err(ExtractError::DuplicateBinary)
+        ));
+
+        let missing_zip = dir.path().join("missing.zip");
+        write_zip(&missing_zip, &[("README.md", b"nope")]);
+        assert!(matches!(
+            extract_single_binary_zip(&missing_zip, dir.path(), ".rg-test-", 1024, matches_rg),
+            Err(ExtractError::MissingBinary)
+        ));
+    }
+}

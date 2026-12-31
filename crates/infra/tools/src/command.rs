@@ -13,6 +13,7 @@ use crate::protected::project_storage_path;
 use crate::workspace::Workspace;
 use causa::kernel::{CallControl, CancellationToken, ToolResultStatus};
 use serde_json::{Value, json};
+#[cfg(not(windows))]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -60,7 +61,7 @@ pub enum CommandBindError {
 /// A validated command ready for execution.
 #[derive(Debug)]
 pub struct PreparedCommand {
-    /// Raw shell script/command line passed to `/bin/bash -c`.
+    /// Raw shell script/command line passed to `/bin/bash -c` (Unix) or PowerShell `-Command` (Windows).
     pub command: String,
     /// Canonical working directory within the workspace.
     pub workdir: PathBuf,
@@ -395,19 +396,51 @@ impl CommandRuntime {
             Ok(sandbox) => sandbox,
             Err(error) => return Err(rejected(error.to_string())),
         };
+        #[cfg(not(windows))]
         let mut launch = Launch::new("/bin/bash")
             .arg("-c")
             .arg(&prepared.command)
             .current_dir(&prepared.workdir);
-        for name in ["PATH", "HOME", "LANG"] {
-            if let Some(value) = std::env::var_os(name) {
-                launch = launch.env(name, value);
+        #[cfg(not(windows))]
+        {
+            for name in ["PATH", "HOME", "LANG"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
             }
+            launch = launch
+                .env("TMPDIR", self.temp.as_os_str())
+                .env("TERM", "dumb")
+                .env("NO_COLOR", "1");
         }
-        launch = launch
-            .env("TMPDIR", self.temp.as_os_str())
-            .env("TERM", "dumb")
-            .env("NO_COLOR", "1");
+        #[cfg(windows)]
+        let mut launch = {
+            let Some(powershell) = resolve_windows_powershell() else {
+                return Err(rejected(
+                    "could not locate PowerShell (pwsh.exe or powershell.exe)",
+                ));
+            };
+            Launch::new(powershell)
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+                .arg(&prepared.command)
+                .current_dir(&prepared.workdir)
+        };
+        #[cfg(windows)]
+        {
+            for name in ["PATH", "LANG", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
+            }
+            launch = launch
+                .env("HOME", self.temp.as_os_str())
+                .env("USERPROFILE", self.temp.as_os_str())
+                .env("TEMP", self.temp.as_os_str())
+                .env("TMP", self.temp.as_os_str())
+                .env("TMPDIR", self.temp.as_os_str())
+                .env("TERM", "dumb")
+                .env("NO_COLOR", "1");
+        }
         let wrapped = if prepared.outside_sandbox {
             sandbox.unconfined(launch)
         } else {
@@ -420,42 +453,86 @@ impl CommandRuntime {
             Ok(command) => command,
             Err(error) => return Err(rejected(error.to_string())),
         };
-        let (reader, writer) = match std::io::pipe() {
-            Ok(pair) => pair,
-            Err(error) => {
-                return Err(failed(format!(
-                    "could not create command output pipe: {error}"
-                )));
-            }
-        };
-        let stderr = match writer.try_clone() {
-            Ok(writer) => writer,
-            Err(error) => {
-                return Err(failed(format!(
-                    "could not clone command output pipe: {error}"
-                )));
-            }
-        };
-        wrapped
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::from(stderr));
-        let tree = match wrapped.spawn() {
-            Ok(tree) => tree,
-            Err(error) => return Err(failed(format!("could not start command: {error}"))),
-        };
-        let reader_task = tokio::task::spawn_blocking(move || {
-            let mut reader = reader;
-            let mut buffer = [0_u8; 8192];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
-                    Err(_) => break,
+        #[cfg(not(windows))]
+        {
+            let (reader, writer) = match std::io::pipe() {
+                Ok(pair) => pair,
+                Err(error) => {
+                    return Err(failed(format!(
+                        "could not create command output pipe: {error}"
+                    )));
                 }
+            };
+            let stderr = match writer.try_clone() {
+                Ok(writer) => writer,
+                Err(error) => {
+                    return Err(failed(format!(
+                        "could not clone command output pipe: {error}"
+                    )));
+                }
+            };
+            wrapped
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer))
+                .stderr(Stdio::from(stderr));
+            let tree = match wrapped.spawn() {
+                Ok(tree) => tree,
+                Err(error) => return Err(failed(format!("could not start command: {error}"))),
+            };
+            let reader_task = tokio::task::spawn_blocking(move || {
+                let mut reader = reader;
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
+                        Err(_) => break,
+                    }
+                }
+            });
+            Ok((tree, reader_task))
+        }
+        #[cfg(windows)]
+        {
+            if !prepared.outside_sandbox {
+                wrapped.merge_output();
             }
-        });
-        Ok((tree, reader_task))
+            wrapped
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut tree = match wrapped.spawn() {
+                Ok(tree) => tree,
+                Err(error) => return Err(failed(format!("could not start command: {error}"))),
+            };
+            let stdout = tree.take_stdout();
+            let stderr = tree.take_stderr();
+            let reader_task = tokio::spawn(async move {
+                async fn drain_pipe<R>(mut pipe: R, capture: Arc<Mutex<LiveOutputCapture>>)
+                where
+                    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+                {
+                    use tokio::io::AsyncReadExt;
+                    let mut buffer = [0_u8; 8192];
+                    loop {
+                        match pipe.read(&mut buffer).await {
+                            Ok(0) => break,
+                            Ok(count) => capture.lock().unwrap().push(&buffer[..count]),
+                            Err(_) => break,
+                        }
+                    }
+                }
+                let out_task = stdout.map(|pipe| tokio::spawn(drain_pipe(pipe, capture.clone())));
+                let err_task = stderr.map(|pipe| tokio::spawn(drain_pipe(pipe, capture)));
+                if let Some(task) = out_task {
+                    let _ = task.await;
+                }
+                if let Some(task) = err_task {
+                    let _ = task.await;
+                }
+            });
+            Ok((tree, reader_task))
+        }
     }
 
     /// Spawn a prepared command directly in the background shell registry.
@@ -751,6 +828,25 @@ fn rejected(message: impl Into<String>) -> CommandExecution {
 
 fn overlaps(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
+}
+
+#[cfg(windows)]
+fn resolve_windows_powershell() -> Option<PathBuf> {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            if dir.is_absolute() {
+                let candidate = dir.join("pwsh.exe");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let system_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)?;
+    let fallback = system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    fallback.is_file().then_some(fallback)
 }
 
 fn failed(message: impl Into<String>) -> CommandExecution {

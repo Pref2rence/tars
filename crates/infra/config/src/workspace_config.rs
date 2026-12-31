@@ -323,7 +323,76 @@ fn map_open_err(errno: rustix::io::Errno, path: &Path, is_dot_tars: bool) -> Wor
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn read_workspace_config_nofollow(
+    canonical_root: &Path,
+    file_path: &Path,
+) -> Result<Option<String>, WorkspaceConfigError> {
+    use crate::fs_atomic::{
+        WindowsNoFollowError, open_dir_windows_nofollow, open_regular_windows_nofollow,
+    };
+
+    let dot_tars_path = canonical_root.join(".tars");
+    let _dot_tars = match open_dir_windows_nofollow(&dot_tars_path) {
+        Ok(dir) => dir,
+        Err(WindowsNoFollowError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(WindowsNoFollowError::ReparsePoint) => {
+            return Err(WorkspaceConfigError::SymlinkNotAllowed(dot_tars_path));
+        }
+        Err(WindowsNoFollowError::NotExpectedType) => {
+            return Err(WorkspaceConfigError::DotTarsNotDirectory(dot_tars_path));
+        }
+        Err(WindowsNoFollowError::TooLarge) => {
+            return Err(WorkspaceConfigError::DotTarsNotDirectory(dot_tars_path));
+        }
+        Err(WindowsNoFollowError::Io(err)) => {
+            return Err(WorkspaceConfigError::Io {
+                path: dot_tars_path,
+                kind: err.kind(),
+            });
+        }
+    };
+
+    let file = match open_regular_windows_nofollow(file_path, MAX_WORKSPACE_CONFIG_BYTES) {
+        Ok(file) => file,
+        Err(WindowsNoFollowError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(WindowsNoFollowError::ReparsePoint) => {
+            return Err(WorkspaceConfigError::SymlinkNotAllowed(file_path.into()));
+        }
+        Err(WindowsNoFollowError::NotExpectedType) => {
+            return Err(WorkspaceConfigError::NotRegularFile(file_path.into()));
+        }
+        Err(WindowsNoFollowError::TooLarge) => {
+            return Err(WorkspaceConfigError::TooLarge);
+        }
+        Err(WindowsNoFollowError::Io(err)) => {
+            return Err(WorkspaceConfigError::Io {
+                path: file_path.into(),
+                kind: err.kind(),
+            });
+        }
+    };
+
+    let mut bytes = Vec::new();
+    file.take(MAX_WORKSPACE_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| WorkspaceConfigError::Io {
+            path: file_path.into(),
+            kind: err.kind(),
+        })?;
+    if bytes.len() > MAX_WORKSPACE_CONFIG_BYTES {
+        return Err(WorkspaceConfigError::TooLarge);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| WorkspaceConfigError::InvalidUtf8)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn read_workspace_config_nofollow(
     canonical_root: &Path,
     file_path: &Path,

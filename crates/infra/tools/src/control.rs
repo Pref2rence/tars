@@ -1,6 +1,9 @@
 //! Shared cancellation, counters, error mapping, and text/encoding helpers for operations.
-// Workspace tools run only on Unix; elsewhere this code is compiled but unused.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_variables))]
+// Workspace tools run on Unix and Windows; elsewhere this code is compiled but unused.
+#![cfg_attr(
+    not(any(unix, windows)),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 
 use crate::resources::Counters;
 use crate::workspace::WorkspaceError;
@@ -93,7 +96,7 @@ pub(crate) fn fits(value: &Value, limit: usize) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= limit.saturating_sub(1024))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn is_crlf(content: &str) -> bool {
     let bytes = content.as_bytes();
     let has_crlf = bytes.windows(2).any(|w| w == b"\r\n");
@@ -108,7 +111,7 @@ pub(crate) fn is_crlf(content: &str) -> bool {
     true
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn normalize_lone_lf_to_crlf(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 16);
     let mut prev = '\0';

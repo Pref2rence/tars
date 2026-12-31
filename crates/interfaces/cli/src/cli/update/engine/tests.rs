@@ -88,9 +88,14 @@ fn release_target_matches_supported_host_platforms() {
         assert_eq!(release_target(), Some("x86_64-unknown-linux-gnu"));
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         assert_eq!(release_target(), Some("aarch64-unknown-linux-gnu"));
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(release_target(), Some("x86_64-pc-windows-msvc"));
     } else {
         assert_eq!(release_target(), None);
     }
+    assert_eq!(archive_ext_for_target("x86_64-pc-windows-msvc"), "zip");
+    assert_eq!(archive_ext_for_target("aarch64-apple-darwin"), "tar.gz");
+    assert_eq!(archive_ext_for_target("x86_64-unknown-linux-gnu"), "tar.gz");
 }
 
 #[test]
@@ -500,4 +505,115 @@ fn verify_install_target_writable_rejects_homebrew_and_readonly_dirs() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+fn zip_store(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let offset = u32::try_from(out.len()).unwrap();
+        let crc = crc32(data);
+        let size = u32::try_from(data.len()).unwrap();
+        let name_len = u16::try_from(name_bytes.len()).unwrap();
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // STORE
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    let cd_size = u32::try_from(central.len()).unwrap();
+    let count = u16::try_from(entries.len()).unwrap();
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn apply_update_supports_windows_zip_archive_path() {
+    const WIN_TARGET: &str = "x86_64-pc-windows-msvc";
+    let script = b"#!/bin/sh\necho \"tars 0.4.0\"\n";
+    let stem = format!("tars-v0.4.0-{WIN_TARGET}");
+    let archive_name = format!("{stem}.zip");
+    let archive_entry = format!("{stem}/{TARS_BINARY}");
+    let license_entry = format!("{stem}/LICENSE");
+    let archive = zip_store(&[(&license_entry, b"MIT"), (&archive_entry, script)]);
+    let sums = format!("{}  {}\n", sha256_hex(&archive), archive_name).into_bytes();
+
+    let archive_path = format!("/releases/download/v0.4.0/{archive_name}");
+    let handler: Handler = Arc::new(move |request, address| {
+        if request.starts_with("HEAD /releases/latest ") {
+            Reply::redirect(format!("https://{address}/releases/tag/v0.4.0"))
+        } else if request.starts_with("GET /releases/download/v0.4.0/SHA256SUMS.txt ") {
+            Reply::ok(sums.clone())
+        } else if request.starts_with(&format!("GET {archive_path} ")) {
+            Reply::ok(archive.clone())
+        } else {
+            Reply::not_found()
+        }
+    });
+    let fixture = start(handler).await;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("tars");
+    std::fs::write(&bin, b"old").unwrap();
+
+    let mut source = source_for(&fixture, bin.clone());
+    source.target_override = Some(WIN_TARGET);
+    let check = check_for_update_with(&source).await.unwrap();
+    let outcome = apply_update_with(&check, &source, |_| {}).await.unwrap();
+
+    assert_eq!(outcome.new_version, "0.4.0");
+    assert_eq!(std::fs::read(&bin).unwrap(), script);
+    assert_eq!(dir_entry_count(dir.path()), 1);
 }

@@ -11,7 +11,7 @@ pub struct BackendId(&'static str);
 
 impl BackendId {
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) const fn new(name: &'static str) -> Self {
@@ -22,6 +22,8 @@ impl BackendId {
     pub const SEATBELT: Self = Self::new("seatbelt");
     /// The Linux Bubblewrap backend.
     pub const BWRAP: Self = Self::new("bwrap");
+    /// The Windows Microsoft Execution Containers (MXC) backend.
+    pub const MXC: Self = Self::new("mxc");
     /// The placeholder used when a platform has no backend.
     pub const UNAVAILABLE: Self = Self::new("unavailable");
     /// The recording backend used by tests and the `test-support` feature.
@@ -291,7 +293,7 @@ impl Launch {
     }
 
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) fn program(&self) -> &Path {
@@ -299,7 +301,7 @@ impl Launch {
     }
 
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) fn launch_args(&self) -> &[OsString] {
@@ -307,7 +309,7 @@ impl Launch {
     }
 
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) fn working_directory(&self) -> Option<&Path> {
@@ -315,7 +317,7 @@ impl Launch {
     }
 
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) fn environment(&self) -> &[(OsString, OsString)] {
@@ -323,26 +325,61 @@ impl Launch {
     }
 }
 
+#[cfg(target_os = "windows")]
+enum WindowsCommand {
+    Direct {
+        command: tokio::process::Command,
+        tree: Box<dyn TreeControl>,
+    },
+    Mxc {
+        request: Box<mxc_sdk::v1::ContainerRequest>,
+        merged_pipes: bool,
+    },
+}
+
 /// A command already wrapped by a backend and ready to spawn.
 pub struct SandboxedCommand {
+    #[cfg(not(target_os = "windows"))]
     command: tokio::process::Command,
+    #[cfg(not(target_os = "windows"))]
     tree: Box<dyn TreeControl>,
     #[cfg(target_os = "linux")]
     inherited_fds: Vec<std::os::fd::OwnedFd>,
+    #[cfg(target_os = "windows")]
+    inner: WindowsCommand,
 }
 
 impl SandboxedCommand {
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux", test)),
+        not(any(target_os = "macos", target_os = "linux", target_os = "windows", test)),
         allow(dead_code)
     )]
     pub(crate) fn new(mut command: tokio::process::Command, tree: Box<dyn TreeControl>) -> Self {
         command.kill_on_drop(true);
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self {
+                command,
+                tree,
+                #[cfg(target_os = "linux")]
+                inherited_fds: Vec::new(),
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Self {
+                inner: WindowsCommand::Direct { command, tree },
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn mxc(request: mxc_sdk::v1::ContainerRequest) -> Self {
         Self {
-            command,
-            tree,
-            #[cfg(target_os = "linux")]
-            inherited_fds: Vec::new(),
+            inner: WindowsCommand::Mxc {
+                request: Box::new(request),
+                merged_pipes: false,
+            },
         }
     }
 
@@ -362,19 +399,52 @@ impl SandboxedCommand {
 
     /// Set the stdin of the sandboxed process.
     pub fn stdin(&mut self, stdio: std::process::Stdio) -> &mut Self {
-        self.command.stdin(stdio);
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.command.stdin(stdio);
+        }
+        #[cfg(target_os = "windows")]
+        if let WindowsCommand::Direct { command, .. } = &mut self.inner {
+            command.stdin(stdio);
+        }
         self
     }
 
     /// Set the stdout of the sandboxed process.
     pub fn stdout(&mut self, stdio: std::process::Stdio) -> &mut Self {
-        self.command.stdout(stdio);
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.command.stdout(stdio);
+        }
+        #[cfg(target_os = "windows")]
+        if let WindowsCommand::Direct { command, .. } = &mut self.inner {
+            command.stdout(stdio);
+        }
         self
     }
 
     /// Set the stderr of the sandboxed process.
     pub fn stderr(&mut self, stdio: std::process::Stdio) -> &mut Self {
-        self.command.stderr(stdio);
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.command.stderr(stdio);
+        }
+        #[cfg(target_os = "windows")]
+        if let WindowsCommand::Direct { command, .. } = &mut self.inner {
+            command.stderr(stdio);
+        }
+        self
+    }
+
+    /// Request merged stdout/stderr delivery where supported by the backend.
+    ///
+    /// On Windows MXC this selects `SpawnStdio::MergedPipes` so callers read
+    /// both streams in order from [`ProcessTree::take_stdout`].
+    #[cfg(target_os = "windows")]
+    pub fn merge_output(&mut self) -> &mut Self {
+        if let WindowsCommand::Mxc { merged_pipes, .. } = &mut self.inner {
+            *merged_pipes = true;
+        }
         self
     }
 
@@ -382,16 +452,34 @@ impl SandboxedCommand {
     ///
     /// This is the only way to spawn the wrapped command, so the returned
     /// handle always owns the child and its process-group cleanup.
-    pub fn spawn(mut self) -> std::io::Result<ProcessTree> {
-        #[cfg(target_os = "linux")]
-        for fd in &self.inherited_fds {
-            rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
+    pub fn spawn(
+        #[cfg_attr(target_os = "windows", allow(unused_mut))] mut self,
+    ) -> std::io::Result<ProcessTree> {
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "linux")]
+            for fd in &self.inherited_fds {
+                rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?;
+            }
+            let spawn_result = self.command.spawn();
+            #[cfg(target_os = "linux")]
+            drop(self.inherited_fds);
+            let child = spawn_result?;
+            self.tree.attach(child)
         }
-        let spawn_result = self.command.spawn();
-        #[cfg(target_os = "linux")]
-        drop(self.inherited_fds);
-        let child = spawn_result?;
-        self.tree.attach(child)
+        #[cfg(target_os = "windows")]
+        {
+            match self.inner {
+                WindowsCommand::Direct { mut command, tree } => {
+                    let child = command.spawn()?;
+                    tree.attach(child)
+                }
+                WindowsCommand::Mxc {
+                    request,
+                    merged_pipes,
+                } => super::mxc::spawn_mxc_request(*request, merged_pipes),
+            }
+        }
     }
 }
 
@@ -443,7 +531,14 @@ impl Sandbox {
                 Err(error) => SandboxStatus::Unavailable(error),
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(target_os = "windows")]
+        {
+            match super::mxc::MxcBackend::new().preflight() {
+                Ok(()) => SandboxStatus::Available(super::mxc::MxcBackend::static_report()),
+                Err(error) => SandboxStatus::Unavailable(error),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             SandboxStatus::Unavailable(SandboxUnavailable::new(
                 BackendId::UNAVAILABLE,
@@ -586,7 +681,11 @@ pub(crate) fn platform_backend() -> Box<dyn SandboxBackend> {
     {
         Box::new(super::bwrap::BwrapBackend::new())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(target_os = "windows")]
+    {
+        Box::new(super::mxc::MxcBackend::new())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Box::new(super::unavailable::UnavailableBackend::new())
     }

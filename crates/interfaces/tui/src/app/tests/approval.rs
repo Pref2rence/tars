@@ -1,14 +1,19 @@
-use super::support::{
-    advance_past_approval_window, app, create_with_definition, fixture_definition, key, until,
-};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::support::{advance_past_approval_window, app, key, until};
+use super::support::{create_with_definition, fixture_definition};
 use super::wire;
 use crate::render;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use serde_json::json;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_app::application::SaveStatus;
 use tars_governance::PermissionMode;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();
@@ -21,10 +26,12 @@ fn screen(app: &crate::app::App) -> String {
         .collect()
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn sse_single_tool(name: &str, args: Value, id: &str) -> String {
     wire::tool("openai-chat", name, args, id)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 async fn create_test_session(
     app: &mut crate::app::App,
     endpoint: &str,
@@ -473,6 +480,7 @@ async fn wm13_mcp_approval_panel_display_and_actions() {
     );
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn screen_at(app: &crate::app::App, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();

@@ -24,11 +24,10 @@ pub struct RipgrepAsset {
 
 /// The pinned ripgrep archives, one per supported platform.
 ///
-/// Lists the macOS (`aarch64`, `x86_64`) and Linux (`x86_64`, `aarch64`)
-/// targets that have a sandbox backend; Windows entries will be added together
-/// with a Windows sandbox backend. The hashes are the official `.sha256` values
-/// of the GitHub release and were checked against the downloaded archives when
-/// this table was written.
+/// Lists the macOS (`aarch64`, `x86_64`), Linux (`x86_64`, `aarch64`), and
+/// Windows (`x86_64`) targets. The hashes are the official `.sha256`
+/// values of the GitHub release and were checked against the downloaded
+/// archives and extracted binaries when this table was written.
 pub const RIPGREP_ASSETS: &[RipgrepAsset] = &[
     RipgrepAsset {
         target: "aarch64-apple-darwin",
@@ -54,6 +53,12 @@ pub const RIPGREP_ASSETS: &[RipgrepAsset] = &[
         sha256: "a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d",
         binary_sha256: "e36d0eb52e70696bdf1781392722e05a21bb91d3b7b762ef5ec20e5df2ec687b",
     },
+    RipgrepAsset {
+        target: "x86_64-pc-windows-msvc",
+        url: "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip",
+        sha256: "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5",
+        binary_sha256: "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680",
+    },
 ];
 
 /// The pinned ripgrep archive for this build, or `None` where TARS ships no
@@ -73,6 +78,8 @@ pub fn ripgrep_target() -> Option<&'static str> {
         "x86_64-unknown-linux-musl"
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "x86_64-pc-windows-msvc"
     } else {
         return None;
     };
@@ -90,9 +97,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manifest_lists_macos_and_linux_assets_with_full_hashes() {
+    fn manifest_lists_macos_linux_and_windows_assets_with_full_hashes() {
         assert_eq!(RIPGREP_VERSION, "15.2.0");
-        assert_eq!(RIPGREP_ASSETS.len(), 4);
+        assert_eq!(RIPGREP_ASSETS.len(), 5);
         for asset in RIPGREP_ASSETS {
             assert!(
                 asset
@@ -108,7 +115,16 @@ mod tests {
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 );
             }
-            assert!(asset.url.ends_with(&format!("{}.tar.gz", asset.target)));
+            let expected_ext = if asset.target.contains("windows") {
+                "zip"
+            } else {
+                "tar.gz"
+            };
+            assert!(
+                asset
+                    .url
+                    .ends_with(&format!("{}.{expected_ext}", asset.target))
+            );
         }
     }
 
@@ -123,6 +139,8 @@ mod tests {
             assert_eq!(ripgrep_target(), Some("x86_64-unknown-linux-musl"));
         } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
             assert_eq!(ripgrep_target(), Some("aarch64-unknown-linux-gnu"));
+        } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            assert_eq!(ripgrep_target(), Some("x86_64-pc-windows-msvc"));
         } else {
             assert_eq!(ripgrep_target(), None);
         }

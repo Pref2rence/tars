@@ -1,15 +1,21 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::application::{ClosePolicy, PreparedCreate, SessionHost, text_input};
 use causa::kernel::{
     BlockContent, CallControl, ModelGateway, ModelInvokeError, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, current_tools,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::collections::VecDeque;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::events::OperationStatus;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::session::{SubmitRequest, WorkState};
 use tars_governance::PermissionMode;
 use tars_kernel::definition::{
@@ -18,6 +24,7 @@ use tars_kernel::definition::{
 };
 use tokio::sync::Notify;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> SessionDefinition {
     SessionDefinition {
         provider: Provider::OpenAiChat,
@@ -55,12 +62,14 @@ fn ws_definition(ws_root: &Path, tools: Vec<WorkspaceTool>, ce: bool) -> Session
     }
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct SeenChildRequest {
     model: String,
     tools: Vec<String>,
     texts: Vec<String>,
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 struct ScriptedAgentGateway {
     main_steps: Mutex<VecDeque<ModelOutput>>,
     seen_main_requests: Arc<Mutex<Vec<Vec<String>>>>,
@@ -68,6 +77,7 @@ struct ScriptedAgentGateway {
     pause_child: Option<(Arc<Notify>, Arc<Notify>)>,
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 impl ScriptedAgentGateway {
     fn new() -> Self {
         Self {

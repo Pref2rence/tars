@@ -4,16 +4,23 @@ use crate::assembly::{AgentLifecycleSlots, preparer::CompactionPreparer};
 use causa::kernel::{
     BlockContent, BlockId, CallControl, CancellationToken, ContentPart, Context, ContextBlock,
     ModelGateway, ModelInvokeError, ModelItem, ModelOutput, ModelRequest, ModelResponse,
-    ModelStopReason, ProcessorContext, Role, RoundId, Tool, ToolBatch, ToolBatchProcessor,
-    ToolCallContext, ToolCallDraft, ToolCallPayload, ToolDefinition, ToolOutput, ToolResultPayload,
-    ToolResultStatus, Truncation, TurnId,
+    ModelStopReason, Role, ToolCallContext, ToolCallDraft, ToolDefinition, ToolOutput,
+    ToolResultPayload, ToolResultStatus, TurnId,
+};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use causa::kernel::{
+    ProcessorContext, RoundId, Tool, ToolBatch, ToolBatchProcessor, ToolCallPayload, Truncation,
 };
 use causa::runtime::{ToolExecutor, ToolExecutorOptions, TurnLimits, TurnRunOptions, TurnRunner};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_context::compact::artifacts::HistoryArtifacts;
-use tars_context::compact::estimate::{self, UsageTracker, UsageTrackingGateway};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_context::compact::estimate;
+use tars_context::compact::estimate::{UsageTracker, UsageTrackingGateway};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_context::compact::spill::{
     OutputSpillProcessor, SPILL_PREVIEW_HEAD_LINES, SPILL_PREVIEW_MAX_TOKENS,
     SPILL_PREVIEW_TAIL_LINES,
@@ -899,6 +906,7 @@ async fn later_rounds_of_a_work_skip_a_brief_that_could_not_shrink() {
     session.shutdown().await;
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn setup_recall_test(
     dir: &std::path::Path,
 ) -> (
@@ -910,6 +918,7 @@ pub(super) fn setup_recall_test(
     (history, runtime, tool)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn setup_recall_test_with_reporter(
     dir: &std::path::Path,
 ) -> (
@@ -949,10 +958,12 @@ fn setup_recall_test_with_reporter(
     (history, runtime, tool, reporter)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn recall_control() -> CallControl {
     CallControl::new(CancellationToken::new(), None)
 }
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(super) fn recall_call(args: serde_json::Value) -> causa::kernel::ToolCallContext {
     causa::kernel::ToolCallContext::new(
         BlockId::new(uuid::Uuid::now_v7()),

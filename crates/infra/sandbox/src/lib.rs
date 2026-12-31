@@ -5,10 +5,9 @@
 //! that report before a command is built, and a policy the backend cannot
 //! enforce is rejected instead of falling back to an unsandboxed process.
 //!
-//! macOS uses `/usr/bin/sandbox-exec` with a generated Seatbelt profile. Linux
-//! uses Bubblewrap (`bwrap`) with user/mount/PID/IPC/UTS/network namespaces and
-//! a safe-Rust cBPF `--seccomp` filter. Other platforms have no backend yet and
-//! report an unavailable sandbox.
+//! macOS uses Seatbelt (`/usr/bin/sandbox-exec`), Linux uses Bubblewrap
+//! (`bwrap` + cBPF `--seccomp`), and Windows uses MXC (`mxc-sdk`, PSEC,
+//! Win11 24H2 / Server 2025 build 26100+). Other platforms fail closed.
 //!
 //! Seatbelt has no PID namespace. The backend starts every command in its own
 //! process group and [`ProcessTree`] kills that group after a soft grace
@@ -27,14 +26,19 @@
 mod backend;
 #[cfg(any(target_os = "linux", test))]
 mod bwrap;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 mod credentials;
+#[cfg(target_os = "windows")]
+mod mxc;
+#[cfg(any(target_os = "windows", test))]
+#[path = "mxc/policy.rs"]
+mod mxc_policy;
 mod policy;
 mod process;
 #[cfg(target_os = "macos")]
 mod seatbelt;
 mod status;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod unavailable;
 
 pub use backend::{

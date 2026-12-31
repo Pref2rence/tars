@@ -1,11 +1,15 @@
 //! Real CLI processes preview/apply a saved incomplete exchange without model I/O.
+#[cfg(unix)]
 use crate::wire;
-use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
+#[cfg(unix)]
+use causa::kernel::BlockContent;
+#[cfg(unix)]
+use causa::kernel::{BlockMeta, Context, ContextBlock, ToolCallPayload};
+#[cfg(unix)]
 use serde_json::Value;
-use std::{
-    path::Path,
-    process::{Command, Output},
-};
+#[cfg(unix)]
+use std::process::Output;
+use std::{path::Path, process::Command};
 
 fn command(store: &Path, id: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tars"));
@@ -14,6 +18,7 @@ fn command(store: &Path, id: &str) -> Command {
         .arg(store);
     command
 }
+#[cfg(unix)]
 fn report(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
 }
@@ -234,6 +239,7 @@ fn repair_cli_requires_explicit_apply_revision_and_rejects_ambiguous_options() {
     assert!(output.stdout.is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn repair_cli_save_failure_exports_the_applied_candidate_without_repeating_work() {
     let dir = tempfile::tempdir().unwrap();

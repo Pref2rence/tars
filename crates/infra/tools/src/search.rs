@@ -24,7 +24,7 @@ use self::capture::{Capture, SearchLimit, matches_empty, stderr_message};
 use crate::external_tools::ExternalTools;
 use crate::parameters::SearchParams;
 use crate::workspace::Workspace;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::workspace::WorkspaceError;
 use causa::kernel::{CallControl, ToolResultStatus};
 use serde_json::{Value, json};
@@ -334,7 +334,7 @@ impl SearchRuntime {
         } else {
             normalized.join("/")
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             match self.workspace.directory(&path) {
                 Ok(_) => Ok(path),
@@ -344,11 +344,11 @@ impl SearchRuntime {
                 },
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = path;
             Err(SearchCheckError::Failed(
-                "search paths require Unix handle-relative filesystem access".into(),
+                "search paths require handle-relative filesystem access".into(),
             ))
         }
     }
@@ -395,10 +395,24 @@ impl SearchRuntime {
         let context_lines = prepared.context_lines;
         let match_limit = prepared.match_limit;
         let mut launch = Launch::new(rg).current_dir(&self.root).args(prepared.args);
-        for name in ["PATH", "HOME", "LANG"] {
-            if let Some(value) = std::env::var_os(name) {
-                launch = launch.env(name, value);
+        #[cfg(not(windows))]
+        {
+            for name in ["PATH", "HOME", "LANG"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
             }
+        }
+        #[cfg(windows)]
+        {
+            for name in ["PATH", "LANG", "SystemRoot", "WINDIR"] {
+                if let Some(value) = std::env::var_os(name) {
+                    launch = launch.env(name, value);
+                }
+            }
+            launch = launch
+                .env("TEMP", self.temp.as_os_str())
+                .env("TMP", self.temp.as_os_str());
         }
         launch = launch
             .env("TMPDIR", self.temp.as_os_str())
@@ -545,7 +559,7 @@ fn resolve_rg(tools: Option<&ExternalTools>) -> Result<PathBuf, String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn invalid_path_error(
     path: &str,
     directory_error: WorkspaceError,

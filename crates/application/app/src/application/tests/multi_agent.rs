@@ -14,6 +14,7 @@ use tars_execution::events::{
     AgentInteraction, EventPriority, EventSourceKind, MAX_READ_AGENT_PAGE_BYTES, NewInboxEvent,
     OnParentComplete, OperationStatus, SessionEvent, TASK_NOTIFICATION_SOURCE, WakePolicy,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_governance::{ApprovalDecision, ApprovalSubject};
 use tars_kernel::definition::{ChildNarrowingRequest, WorkspaceTool};
 use tars_kernel::policy::PermissionMode;

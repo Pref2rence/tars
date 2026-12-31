@@ -32,9 +32,14 @@ fn unavailable_sandbox() -> SandboxStatus {
 
 fn unavailable_external_tools(dir: &Path) -> ExternalTools {
     let cfg_path = dir.join("ext-rg.toml");
+    let missing_rg = dir.join("nonexistent-tars-doctor-rg");
+    let escaped = missing_rg
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     write_file(
         &cfg_path,
-        "version = 1\n[external_tools]\nrg = \"/nonexistent/tars-doctor-rg\"\n",
+        &format!("version = 1\n[external_tools]\nrg = \"{escaped}\"\n"),
     );
     let cfg = Config::load(ConfigSource::File(cfg_path)).unwrap();
     ExternalTools::resolve_with(&cfg, &ToolEnvironment::default())
@@ -372,7 +377,11 @@ fn invalid_permissions_toml_fails_without_echoing_rule_values() {
 fn mcp_stdio_probe_checks_existence_without_spawning_and_checks_env_refs() {
     let dir = tempfile::tempdir().unwrap();
     let sentinel = dir.path().join("spawned.txt");
-    let script_path = dir.path().join("fake-mcp");
+    let script_path = dir.path().join(if cfg!(windows) {
+        "fake-mcp.cmd"
+    } else {
+        "fake-mcp"
+    });
     write_file(
         &script_path,
         &format!("#!/bin/sh\ntouch {}\n", sentinel.display()),
@@ -538,7 +547,13 @@ fn sqlite_immutable_read_only_creates_no_wal_or_shm_and_handles_special_uri_char
     let ext = unavailable_external_tools(dir.path());
     let sandbox = available_sandbox();
 
-    let store_dir = dir.path().join("store%20#1?test");
+    // `?` is forbidden in Windows filenames; `#` and `%20` are valid on every
+    // platform and still exercise SQLite URI percent-encoding.
+    let store_dir = if cfg!(windows) {
+        dir.path().join("store%20#1_test")
+    } else {
+        dir.path().join("store%20#1?test")
+    };
     let db_path = store_dir.join("tars.db");
     let conn = schema::open_read_write(&db_path).unwrap();
     drop(conn);
@@ -693,7 +708,11 @@ fn command_exists_without_spawning_checks_path_executables_and_rejects_nonexec_o
     fs::create_dir_all(&bin_dir).unwrap();
 
     // (a) Bare executable in PATH.
-    let exec_path = bin_dir.join("good-tool");
+    let exec_path = bin_dir.join(if cfg!(windows) {
+        "good-tool.cmd"
+    } else {
+        "good-tool"
+    });
     write_file(&exec_path, "#!/bin/sh\nexit 0\n");
     #[cfg(unix)]
     {

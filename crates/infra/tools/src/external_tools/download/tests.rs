@@ -505,7 +505,8 @@ async fn install_refuses_to_guess_a_data_directory_for_auto_and_managed() {
     all(target_os = "macos", target_arch = "aarch64"),
     all(target_os = "macos", target_arch = "x86_64"),
     all(target_os = "linux", target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "aarch64")
+    all(target_os = "linux", target_arch = "aarch64"),
+    all(target_os = "windows", target_arch = "x86_64")
 )))]
 #[tokio::test]
 async fn install_reports_a_missing_platform_archive() {

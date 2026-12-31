@@ -8,7 +8,9 @@ use crate::{
     render,
 };
 use causa::kernel::{BlockContent, BlockMeta, Context, ContextBlock, ToolCallPayload};
-use crossterm::event::{Event, KeyCode, KeyModifiers};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crossterm::event::KeyModifiers;
+use crossterm::event::{Event, KeyCode};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::Arc;
 use tars_app::application::{ClosePolicy, PreparedCreate, SaveStatus};
@@ -1159,15 +1161,16 @@ async fn skills_group_winners_and_insert_ordered_mentions_in_draft() {
     app.active_editor_mut().insert_str("draft");
     command(&mut app, "skills");
     let ui = screen(&app, 110, 38);
+    let sep = std::path::MAIN_SEPARATOR;
     for s in [
-        "Project · .tars/skills",
-        "Project · .agents/skills",
-        "/shared",
-        "Current review",
-        "$check",
-        "$design",
+        format!("Project · .tars{sep}skills"),
+        format!("Project · .agents{sep}skills"),
+        format!("{sep}shared"),
+        "Current review".to_owned(),
+        "$check".to_owned(),
+        "$design".to_owned(),
     ] {
-        assert!(ui.contains(s), "{s}: {ui}");
+        assert!(ui.contains(&s), "{s}: {ui}");
     }
     assert!(!ui.contains("Shadowed"));
     assert!(ui.contains("Ctrl+P/N source"));

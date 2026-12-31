@@ -7,11 +7,14 @@ use causa::kernel::{
 };
 use serde_json::json;
 use std::collections::VecDeque;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tars_execution::session::{SubmitRequest, WorkResult, WorkState};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_execution::session::SubmitRequest;
+use tars_execution::session::{WorkResult, WorkState};
 use tars_governance::{
     ClarificationAnswer, ClarificationDecision, ClarificationRequest, PermissionMode,
 };

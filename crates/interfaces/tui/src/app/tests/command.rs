@@ -16,6 +16,7 @@ use super::support::advance_past_approval_window;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::wire;
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 fn screen(app: &crate::app::App) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, 50)).unwrap();
     terminal.draw(|frame| render::draw(frame, app)).unwrap();
@@ -346,7 +347,7 @@ fn the_startup_clause_is_shown_only_when_the_sandbox_is_unavailable() {
     );
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn the_status_line_renders_the_core_sandbox_status_verbatim() {
     use crate::app::commands::command_status_line;

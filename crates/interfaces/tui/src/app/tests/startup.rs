@@ -236,6 +236,7 @@ impl Fake {
         })
     }
 
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn recheck_with(&self, check: ToolCheck) {
         *self.recheck.lock().unwrap() = Some(check);
     }
@@ -245,10 +246,12 @@ impl Fake {
     }
 
     /// Keep the download job running until the test releases it.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn hold_install(&self) {
         *self.gate.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
     }
 
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn release_install(&self) {
         let gate = self.gate.lock().unwrap().clone();
         if let Some(gate) = gate {

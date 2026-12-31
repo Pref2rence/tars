@@ -69,11 +69,11 @@ fn report(
 }
 
 fn workspace(root: &Path) -> Arc<Workspace> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         Workspace::open(&root.canonicalize().unwrap()).unwrap()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = root;
         Workspace::detached_for_command_tests()
@@ -381,7 +381,7 @@ async fn unenforceable_policy_dimensions_reject_every_call_without_launching() {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[test]
 fn a_platform_without_a_backend_names_the_build_platform() {
     let directory = tempfile::tempdir().unwrap();

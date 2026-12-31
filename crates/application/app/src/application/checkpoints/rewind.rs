@@ -590,7 +590,7 @@ impl ManagedSession {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn apply_file_rewind(
     workspace_root: &Path,
     workspace_tools: Option<&tars_tools::WorkspaceTools>,
@@ -689,7 +689,7 @@ fn apply_file_rewind(
     Ok((restored_files, removed_files))
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn apply_file_rewind(
     _workspace_root: &Path,
     _workspace_tools: Option<&tars_tools::WorkspaceTools>,
@@ -698,6 +698,6 @@ fn apply_file_rewind(
     _max_read_bytes: usize,
 ) -> Result<(Vec<String>, Vec<String>), ApplicationError> {
     Err(ApplicationError::RewindBlocked(
-        "file rewind requires Unix handle-relative workspace access".to_owned(),
+        "file rewind requires handle-relative workspace access".to_owned(),
     ))
 }

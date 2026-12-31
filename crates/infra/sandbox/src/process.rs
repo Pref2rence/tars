@@ -4,8 +4,109 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::process::{Child, ChildStderr, ChildStdout};
 
+#[cfg(not(target_os = "windows"))]
+type ProcessPipeOut = ChildStdout;
+#[cfg(not(target_os = "windows"))]
+type ProcessPipeErr = ChildStderr;
+#[cfg(target_os = "windows")]
+type ProcessPipeOut = WindowsPipe;
+#[cfg(target_os = "windows")]
+type ProcessPipeErr = WindowsPipe;
+
+#[cfg(target_os = "windows")]
+enum WindowsPipeInner {
+    DirectStdout(ChildStdout),
+    DirectStderr(ChildStderr),
+    Mxc {
+        rx: tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>,
+        pending: Vec<u8>,
+        offset: usize,
+    },
+}
+
+/// Async reader adapter for Windows stdout/stderr pipes from either a direct
+/// child process or an in-process MXC container handle.
+#[cfg(target_os = "windows")]
+pub struct WindowsPipe {
+    inner: WindowsPipeInner,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsPipe {
+    fn from_sync(mut reader: Box<dyn io::Read + Send>) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        std::thread::spawn(move || {
+            let mut buffer = [0_u8; 8192];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if tx.blocking_send(Ok(buffer[..count].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.blocking_send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            inner: WindowsPipeInner::Mxc {
+                rx,
+                pending: Vec::new(),
+                offset: 0,
+            },
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl tokio::io::AsyncRead for WindowsPipe {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        use std::pin::Pin;
+        use std::task::Poll;
+        match &mut self.inner {
+            WindowsPipeInner::DirectStdout(stdout) => Pin::new(stdout).poll_read(cx, buf),
+            WindowsPipeInner::DirectStderr(stderr) => Pin::new(stderr).poll_read(cx, buf),
+            WindowsPipeInner::Mxc {
+                rx,
+                pending,
+                offset,
+            } => {
+                while *offset >= pending.len() {
+                    match rx.poll_recv(cx) {
+                        Poll::Ready(Some(Ok(chunk))) => {
+                            *pending = chunk;
+                            *offset = 0;
+                        }
+                        Poll::Ready(Some(Err(error))) => return Poll::Ready(Err(error)),
+                        Poll::Ready(None) => return Poll::Ready(Ok(())),
+                        Poll::Pending => return Poll::Pending,
+                    }
+                }
+                let available = &pending[*offset..];
+                let to_copy = available.len().min(buf.remaining());
+                buf.put_slice(&available[..to_copy]);
+                *offset += to_copy;
+                if *offset >= pending.len() {
+                    pending.clear();
+                    *offset = 0;
+                }
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TreeSignal {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     Term,
     Kill,
 }
@@ -32,12 +133,35 @@ pub(crate) trait TreeSignaller: Send + Sync {
 /// window could name an unrelated group. A descendant that starts a new
 /// session or process group escapes the group entirely; that is reported as a
 /// partial descendant-lifecycle capability.
+#[cfg(not(target_os = "windows"))]
 pub struct ProcessTree {
     child: Child,
     armed: AtomicBool,
     signaller: Option<Box<dyn TreeSignaller>>,
 }
 
+#[cfg(target_os = "windows")]
+enum ProcessInner {
+    Direct {
+        child: Box<Child>,
+        armed: AtomicBool,
+        signaller: Option<Box<dyn TreeSignaller>>,
+    },
+    Mxc {
+        process: mxc_sdk::v1::MxcProcess,
+        armed: AtomicBool,
+        stdout_closer: Option<mxc_sdk::v1::StreamCloser>,
+        stderr_closer: Option<mxc_sdk::v1::StreamCloser>,
+    },
+}
+
+/// A backend-neutral handle to one sandboxed command and its process tree.
+#[cfg(target_os = "windows")]
+pub struct ProcessTree {
+    inner: ProcessInner,
+}
+
+#[cfg(not(target_os = "windows"))]
 impl ProcessTree {
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     pub(crate) fn new(child: Child, signaller: Box<dyn TreeSignaller>) -> Self {
@@ -58,12 +182,12 @@ impl ProcessTree {
     }
 
     /// Take the direct child's stdout pipe.
-    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+    pub fn take_stdout(&mut self) -> Option<ProcessPipeOut> {
         self.child.stdout.take()
     }
 
     /// Take the direct child's stderr pipe.
-    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
+    pub fn take_stderr(&mut self) -> Option<ProcessPipeErr> {
         self.child.stderr.take()
     }
 
@@ -133,6 +257,7 @@ impl ProcessTree {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 impl Drop for ProcessTree {
     fn drop(&mut self) {
         if !self.armed.load(Ordering::SeqCst) {
@@ -145,6 +270,146 @@ impl Drop for ProcessTree {
             let _ = self.signal(TreeSignal::Kill);
         }
         self.disarm();
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl ProcessTree {
+    pub(crate) fn inactive(child: Child) -> Self {
+        Self {
+            inner: ProcessInner::Direct {
+                child: Box::new(child),
+                armed: AtomicBool::new(false),
+                signaller: None,
+            },
+        }
+    }
+
+    pub(crate) fn mxc(process: mxc_sdk::v1::MxcProcess) -> Self {
+        let stdout_closer = process.stdout_closer();
+        let stderr_closer = process.stderr_closer();
+        Self {
+            inner: ProcessInner::Mxc {
+                process,
+                armed: AtomicBool::new(true),
+                stdout_closer,
+                stderr_closer,
+            },
+        }
+    }
+
+    /// Take the direct child's stdout pipe.
+    pub fn take_stdout(&mut self) -> Option<ProcessPipeOut> {
+        match &mut self.inner {
+            ProcessInner::Direct { child, .. } => child.stdout.take().map(|stdout| WindowsPipe {
+                inner: WindowsPipeInner::DirectStdout(stdout),
+            }),
+            ProcessInner::Mxc { process, .. } => process.take_stdout().map(WindowsPipe::from_sync),
+        }
+    }
+
+    /// Take the direct child's stderr pipe.
+    pub fn take_stderr(&mut self) -> Option<ProcessPipeErr> {
+        match &mut self.inner {
+            ProcessInner::Direct { child, .. } => child.stderr.take().map(|stderr| WindowsPipe {
+                inner: WindowsPipeInner::DirectStderr(stderr),
+            }),
+            ProcessInner::Mxc { process, .. } => process.take_stderr().map(WindowsPipe::from_sync),
+        }
+    }
+
+    /// Wait for the direct child, tear down remaining members, and disarm the handle.
+    pub async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        use std::os::windows::process::ExitStatusExt;
+        match &mut self.inner {
+            ProcessInner::Direct {
+                child,
+                armed,
+                signaller,
+            } => {
+                let status = child.wait().await?;
+                if armed.swap(false, Ordering::SeqCst)
+                    && let Some(signaller) = signaller
+                {
+                    let _ = signaller.signal(TreeSignal::Kill);
+                }
+                Ok(status)
+            }
+            ProcessInner::Mxc {
+                process,
+                armed,
+                stdout_closer: _,
+                stderr_closer: _,
+            } => {
+                let code = loop {
+                    if let Some(code) = process.try_wait()? {
+                        break code;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                armed.store(false, Ordering::SeqCst);
+                Ok(ExitStatus::from_raw(code as u32))
+            }
+        }
+    }
+
+    /// Terminate the sandboxed process tree and wait for exit.
+    pub async fn terminate(&mut self, _grace: Duration) -> io::Result<std::process::ExitStatus> {
+        match &mut self.inner {
+            ProcessInner::Direct { child, .. } => {
+                let _ = child.start_kill();
+                self.wait().await
+            }
+            ProcessInner::Mxc {
+                process,
+                armed,
+                stdout_closer,
+                stderr_closer,
+            } => {
+                if armed.load(Ordering::SeqCst) {
+                    let _ = process.kill();
+                }
+                if let Some(closer) = stdout_closer {
+                    closer.close();
+                }
+                if let Some(closer) = stderr_closer {
+                    closer.close();
+                }
+                self.wait().await
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        if let ProcessInner::Mxc {
+            process,
+            armed,
+            stdout_closer,
+            stderr_closer,
+        } = &mut self.inner
+            && armed.swap(false, Ordering::SeqCst)
+        {
+            let _ = process.kill();
+            if let Some(closer) = stdout_closer {
+                closer.close();
+            }
+            if let Some(closer) = stderr_closer {
+                closer.close();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) struct DirectProcessControl;
+
+#[cfg(target_os = "windows")]
+impl TreeControl for DirectProcessControl {
+    fn attach(&self, child: Child) -> io::Result<ProcessTree> {
+        Ok(ProcessTree::inactive(child))
     }
 }
 

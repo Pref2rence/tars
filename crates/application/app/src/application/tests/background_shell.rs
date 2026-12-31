@@ -1,14 +1,20 @@
 use super::support::*;
-use crate::application::{BackgroundShellStatus, ClosePolicy, PreparedCreate, SessionHost};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::application::BackgroundShellStatus;
+use crate::application::{ClosePolicy, PreparedCreate, SessionHost};
 use causa::kernel::{
     CallControl, ModelGateway, ModelInvokeError, ModelInvokeErrorKind, ModelItem, ModelOutput,
     ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus, current_tools,
 };
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use serde_json::json;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_execution::events::{EventSourceKind, SessionEvent, render_task_notifications};
-use tars_governance::{ApprovalDecision, PermissionMode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_governance::ApprovalDecision;
+use tars_governance::PermissionMode;
 use tars_kernel::definition::WorkspaceTool;
 use tars_sandbox::Sandbox;
 use tokio_util::sync::CancellationToken;
@@ -21,6 +27,7 @@ struct Step {
 }
 
 impl Step {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     fn tool(name: &str, args: serde_json::Value) -> Self {
         Self {
             entered: None,
@@ -251,7 +258,7 @@ async fn wait_for_pid_file(path: &std::path::Path) -> i32 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn is_process_alive(pid: i32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid) else {
         return false;
@@ -267,9 +274,9 @@ fn is_process_alive(pid: i32) -> bool {
 /// namespace-local (e.g. `2`), so verify liveliness via workspace heartbeat file growth.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     assert!(is_process_alive(pid), "expected process {pid} to be alive");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let _ = pid;
 
     let initial = std::fs::metadata(heartbeat).map(|m| m.len()).unwrap_or(0);
@@ -290,7 +297,7 @@ async fn assert_child_alive(pid: i32, heartbeat: &std::path::Path) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn wait_child_dead(desc: &str, pid: i32, heartbeat: &std::path::Path) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
         let _ = heartbeat;
         wait_until(desc, || !is_process_alive(pid)).await;

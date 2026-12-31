@@ -1,24 +1,34 @@
 use crate::application::{ClosePolicy, ManagedSession, PreparedCreate, SessionHost, text_input};
 use async_trait::async_trait;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use causa::kernel::{BlockContent, BlockId, ToolResultStatus};
 use causa::kernel::{
-    BlockContent, BlockId, CallControl, Context, ModelGateway, ModelInvokeError, ModelItem,
-    ModelOutput, ModelRequest, ModelResponse, ModelStopReason, ToolCallDraft, ToolResultStatus,
+    CallControl, Context, ModelGateway, ModelInvokeError, ModelItem, ModelOutput, ModelRequest,
+    ModelResponse, ModelStopReason, ToolCallDraft,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use serde_json::json;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use tars_context::compact::spill::SPILL_THRESHOLD_TOKENS;
 use tars_context::prelude::PreludeDefinition;
-use tars_execution::session::{SubmitRequest, ToolPhase, WorkObservation, WorkState};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_execution::session::ToolPhase;
+use tars_execution::session::{SubmitRequest, WorkObservation, WorkState};
 use tars_kernel::definition::{
     CodeExecutionSettings, CommandSettings, CredentialRef, Provider, SessionDefinition,
     WorkspaceTool, WorkspaceToolLimits,
 };
-use tars_kernel::policy::{PermissionDecisionKind, PermissionMode};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tars_kernel::policy::PermissionDecisionKind;
+use tars_kernel::policy::PermissionMode;
 
 enum ScriptStep {
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     ToolCalls(Vec<(&'static str, Value)>),
     Answer(&'static str),
 }

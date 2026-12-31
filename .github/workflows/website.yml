@@ -6,12 +6,14 @@ on:
     paths:
       - "website/**"
       - "install.sh"
+      - "install.ps1"
       - "Cargo.toml"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
       - "install.sh"
+      - "install.ps1"
       - "Cargo.toml"
       - ".github/workflows/website.yml"
   workflow_dispatch:
