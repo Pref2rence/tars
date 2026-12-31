@@ -5,6 +5,12 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      validate_notes:
+        description: 'Fail verify if CHANGELOG.md lacks non-empty release notes for the current version'
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -36,6 +42,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          VALIDATE_NOTES: ${{ inputs.validate_notes }}
         run: |
           python3 - <<'PY'
           import os
@@ -44,8 +51,26 @@ jobs:
           import sys
           import tomllib
 
+          SEMVER_RE = re.compile(
+              r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+              r"(?:-((?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
+              r"(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$"
+          )
+
+          def extract_section(text: str, heading_name: str):
+              pattern = re.compile(rf"^## \[{re.escape(heading_name)}\][^\n]*\n", re.MULTILINE)
+              match = pattern.search(text)
+              if not match:
+                  return None
+              start = match.end()
+              next_heading = re.search(r"^## \[", text[start:], re.MULTILINE)
+              end = start + next_heading.start() if next_heading else len(text)
+              return text[start:end].strip()
+
           cargo_toml = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
           cargo_toml_ver = cargo_toml["workspace"]["package"]["version"]
+          if not SEMVER_RE.match(cargo_toml_ver):
+              sys.exit(f"Cargo.toml version is not strict SemVer (no build metadata): {cargo_toml_ver!r}")
 
           cargo_lock = tomllib.loads(pathlib.Path("Cargo.lock").read_text(encoding="utf-8"))
           cli_pkgs = [p for p in cargo_lock.get("package", []) if p.get("name") == "tars-cli"]
@@ -62,25 +87,32 @@ jobs:
           event_name = os.environ["EVENT_NAME"]
           ref_type = os.environ["REF_TYPE"]
           ref_name = os.environ["REF_NAME"]
+          validate_notes = os.environ.get("VALIDATE_NOTES", "").lower() == "true"
 
           if event_name == "push" and ref_type == "tag":
-              if not re.match(r"^v.+", ref_name):
+              if not ref_name.startswith("v"):
                   sys.exit(f"release tag must start with 'v': {ref_name!r}")
               tag_ver = ref_name[1:]
+              match = SEMVER_RE.match(tag_ver)
+              if not match:
+                  sys.exit(f"release tag version is not strict SemVer (no build metadata): {tag_ver!r}")
               if tag_ver != cargo_toml_ver:
                   sys.exit(
                       f"tag version ({tag_ver}) != Cargo.toml/Cargo.lock version ({cargo_toml_ver})"
                   )
-              is_prerelease = "true" if "-" in tag_ver else "false"
-              ver_heading = re.compile(rf"^## \[{re.escape(tag_ver)}\](?:\s|$)", re.MULTILINE)
-              unreleased_heading = re.compile(r"^## \[Unreleased\](?:\s|$)", re.MULTILINE)
+              is_prerelease = "true" if match.group(4) is not None else "false"
+              notes = extract_section(changelog, tag_ver)
               if is_prerelease == "false":
-                  if not ver_heading.search(changelog):
-                      sys.exit(f"CHANGELOG.md must contain heading '## [{tag_ver}]' for final release")
-              else:
-                  if not (ver_heading.search(changelog) or unreleased_heading.search(changelog)):
+                  if not notes:
                       sys.exit(
-                          f"CHANGELOG.md must contain '## [{tag_ver}]' or '## [Unreleased]' for prerelease"
+                          f"CHANGELOG.md must contain a non-empty '## [{tag_ver}]' section for final release"
+                      )
+              else:
+                  if notes is None:
+                      notes = extract_section(changelog, "Unreleased")
+                  if not notes:
+                      sys.exit(
+                          f"CHANGELOG.md must contain a non-empty '## [{tag_ver}]' or '## [Unreleased]' section for prerelease"
                       )
               tag = ref_name
               version = tag_ver
@@ -88,8 +120,18 @@ jobs:
           else:
               tag = f"v{cargo_toml_ver}"
               version = cargo_toml_ver
-              is_prerelease = "true"
+              match = SEMVER_RE.match(cargo_toml_ver)
+              is_prerelease = "true" if match.group(4) is not None else "false"
               publish_release = "false"
+              if validate_notes:
+                  notes = extract_section(changelog, version)
+                  if is_prerelease == "true" and notes is None:
+                      notes = extract_section(changelog, "Unreleased")
+                  if not notes:
+                      expected = f"'## [{version}]'"
+                      if is_prerelease == "true":
+                          expected += " or '## [Unreleased]'"
+                      sys.exit(f"CHANGELOG.md must contain a non-empty {expected} section")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"tag={tag}\n")
@@ -462,7 +504,9 @@ jobs:
       - name: Extract release notes from CHANGELOG.md
         if: needs.verify.outputs.publish_release == 'true'
         env:
+          TAG: ${{ needs.verify.outputs.tag }}
           VERSION: ${{ needs.verify.outputs.version }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is_prerelease }}
         run: |
           python3 - <<'PY'
           import os
@@ -470,7 +514,9 @@ jobs:
           import re
           import sys
 
+          tag = os.environ["TAG"]
           version = os.environ["VERSION"]
+          is_prerelease = os.environ["IS_PRERELEASE"] == "true"
           text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
 
           def extract_section(heading_name: str):
@@ -484,10 +530,19 @@ jobs:
               return text[start:end].strip()
 
           notes = extract_section(version)
-          if notes is None and "-" in version:
+          if notes is None and is_prerelease:
               notes = extract_section("Unreleased")
           if not notes:
               sys.exit(f"failed to extract release notes for {version} from CHANGELOG.md")
+
+          if is_prerelease:
+              banner = (
+                  f"> **Pre-release `{tag}`** — does not update the `latest` release channel or `tars update`.\n"
+                  f">\n"
+                  f"> - Unix: `curl -fsSL https://tars.inceptae.com/install.sh | sh -s -- --version {tag}`\n"
+                  f"> - Windows (PowerShell): `$env:TARS_VERSION='{tag}'; irm https://tars.inceptae.com/install.ps1 | iex`\n"
+              )
+              notes = f"{banner}\n{notes}"
 
           pathlib.Path("release-notes.md").write_text(notes + "\n", encoding="utf-8")
           PY
@@ -503,10 +558,11 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/SHA256SUMS.txt
+            --verify-tag
             --title "TARS $TAG"
             --notes-file release-notes.md
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
-            args+=(--prerelease)
+            args+=(--prerelease --latest=false)
           fi
           gh "${args[@]}"

@@ -10,6 +10,7 @@ This directory holds user contracts, security invariants, and architecture decis
 - [Terminal interface (TUI)](tui.md) — startup folder trust, `/provider` & `/model`, keybindings, `/diff` & `/rewind`, `/mcp`, `/agents`, and recovery.
 - [Session lifecycle](session-lifecycle.md) — frozen definitions vs. runtime overrides, SQLite WAL & locking, multi-agent convergence, usage rules, and durability limits.
 - [Interrupted-session repair](session-continuation.md) — handling unpaired tool calls, side-effect cautions, auto-repair tiers, `F7` / `/repair`, and `tars session repair`.
+- [Releasing TARS](releasing.md) — SemVer tag rules, pre-release workflow (`--prerelease --latest=false`), stable releases, and dry-run verification.
 - [GLOSSARY-MAP.md](../GLOSSARY-MAP.md) & ADRs ([0001](adr/0001-pure-ddd-multi-crate-topology.md), [0002](adr/0002-hexagonal-ports-for-storage-and-collaboration.md), [0003](adr/0003-turn-engine-detached-from-session-aggregate.md)) — bounded contexts and structural decisions.
 
 ## Local checks
