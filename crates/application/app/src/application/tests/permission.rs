@@ -1292,7 +1292,7 @@ async fn command_timeout_and_queued_rejection_repair_semantics() {
     close_discard(&host, &session).await;
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn command_tool_creation_fails_on_unsupported_platform() {
     let root = tempfile::tempdir().unwrap();
