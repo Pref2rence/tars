@@ -178,13 +178,17 @@ impl MxcBackend {
             .map_err(|error| SandboxUnavailable::new(BackendId::MXC, error.to_string()))?;
         let denied_ps = ps_single_quoted(&denied_file)
             .map_err(|error| SandboxUnavailable::new(BackendId::MXC, error.to_string()))?;
+        // A denied loopback SYN is dropped silently on Windows, so a blocking
+        // TcpClient constructor can wait ~20s for TCP retries. Bound the check:
+        // a connection that succeeds within 1.5s is a real isolation failure;
+        // a faulted or still-pending connection is blocked for this probe.
         let script = format!(
             "$ErrorActionPreference='Stop'; \
              $v=[IO.File]::ReadAllText({allowed_ps}).Trim(); \
              if($v -ne 'probe-ok'){{ exit 11 }}; \
              try{{ [IO.File]::WriteAllText({ro_ps}, 'bad'); exit 12 }}catch{{}}; \
              try{{ [void][IO.File]::ReadAllText({denied_ps}); exit 13 }}catch{{}}; \
-             try{{ $c=[Net.Sockets.TcpClient]::new('127.0.0.1',{port}); $c.Close(); exit 14 }}catch{{}}; \
+             try{{ $c=[Net.Sockets.TcpClient]::new(); $t=$c.ConnectAsync('127.0.0.1',{port}); if($t.Wait(1500) -and $c.Connected){{ $c.Close(); exit 14 }}; $c.Close() }}catch{{}}; \
              Write-Output 'probe-ok'"
         );
 
