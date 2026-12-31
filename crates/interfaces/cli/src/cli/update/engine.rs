@@ -5,15 +5,16 @@
 //! 2. Compares the remote SemVer against the running binary's compiled version.
 //! 3. Verifies target directory writability before downloading.
 //! 4. After explicit caller confirmation, downloads `SHA256SUMS.txt` and the
-//!    platform `.tar.gz`, verifies the archive SHA-256, extracts only `{stem}/tars`,
-//!    verifies `<tmp> --version`, and atomically replaces the executable via `rename(2)`.
+//!    platform `.tar.gz` (or `.zip` on Windows), verifies the archive SHA-256,
+//!    extracts only `{stem}/tars` (or `tars.exe`), verifies `<tmp> --version`,
+//!    and replaces the executable atomically (rename-aside on Windows).
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use tars_tools::release_download::{
     BoxedTransportError, ReleaseClientConfig, ReleaseExtractError, ReleaseHttpClient,
     ReleaseProxyConfig, ReleaseTransferError, default_github_release_hosts, extract_release_binary,
-    resolve_release_redirect_path, retry_executable_busy,
+    extract_release_binary_zip, resolve_release_redirect_path, retry_executable_busy,
 };
 
 /// Default GitHub release base URL for TARS downloads.
@@ -78,7 +79,7 @@ pub(super) struct DownloadProgress {
 pub(super) enum SelfUpdateError {
     /// This build has no prebuilt archive in the official release matrix.
     #[error(
-        "no prebuilt release exists for this platform; supported targets are macOS (arm64, x86_64) and Linux (x86_64, aarch64). Build from source with: cargo build --workspace --locked --release"
+        "no prebuilt release exists for this platform; supported targets are macOS (arm64, x86_64), Linux (x86_64, aarch64), and Windows (x86_64). Build from source with: cargo build --workspace --locked --release"
     )]
     UnsupportedPlatform,
     /// Could not determine the running executable's path.
@@ -128,7 +129,7 @@ pub(super) enum SelfUpdateError {
     /// Local filesystem operation failed.
     #[error("local file operation failed: {0}")]
     Io(#[source] std::io::Error),
-    /// Release archive could not be parsed as `.tar.gz`.
+    /// Release archive could not be parsed as `.tar.gz` or `.zip`.
     #[error("release archive could not be decoded: {0}")]
     Archive(#[source] std::io::Error),
     /// Archive contains an absolute or parent-relative traversal path.
@@ -190,7 +191,7 @@ impl ReleaseSource {
 }
 
 /// Return the official release target triple for the compiled host platform,
-/// matching `.github/workflows/release.yml` and `install.sh`.
+/// matching `.github/workflows/release.yml`, `install.sh`, and `install.ps1`.
 pub(super) fn release_target() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("aarch64-apple-darwin")
@@ -200,8 +201,19 @@ pub(super) fn release_target() -> Option<&'static str> {
         Some("x86_64-unknown-linux-gnu")
     } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         Some("aarch64-unknown-linux-gnu")
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("x86_64-pc-windows-msvc")
     } else {
         None
+    }
+}
+
+/// Return the release archive extension for a target triple.
+fn archive_ext_for_target(target: &str) -> &'static str {
+    if target.ends_with("-windows-msvc") {
+        "zip"
+    } else {
+        "tar.gz"
     }
 }
 
@@ -298,7 +310,8 @@ async fn apply_update_with(
 
     let base_url = source.base_url.trim_end_matches('/');
     let stem = format!("tars-{}-{}", check.latest_tag, check.target);
-    let archive_name = format!("{stem}.tar.gz");
+    let archive_ext = archive_ext_for_target(check.target);
+    let archive_name = format!("{stem}.{archive_ext}");
     let sums_url_raw = format!(
         "{base_url}/releases/download/{}/SHA256SUMS.txt",
         check.latest_tag
@@ -332,16 +345,27 @@ async fn apply_update_with(
         .map_err(map_transfer_error)?;
 
     let expected_entry = PathBuf::from(&stem).join(TARS_BINARY);
-    let binary = extract_release_binary(
-        archive.path(),
-        directory,
-        ".tars-update-",
-        MAX_EXTRACTED_BINARY_BYTES,
-        |entry_path| {
-            let normalized = entry_path.strip_prefix(".").unwrap_or(entry_path);
-            normalized == expected_entry
-        },
-    )
+    let matches_entry = |entry_path: &Path| {
+        let normalized = entry_path.strip_prefix(".").unwrap_or(entry_path);
+        normalized == expected_entry
+    };
+    let binary = if archive_ext == "zip" {
+        extract_release_binary_zip(
+            archive.path(),
+            directory,
+            ".tars-update-",
+            MAX_EXTRACTED_BINARY_BYTES,
+            matches_entry,
+        )
+    } else {
+        extract_release_binary(
+            archive.path(),
+            directory,
+            ".tars-update-",
+            MAX_EXTRACTED_BINARY_BYTES,
+            matches_entry,
+        )
+    }
     .map_err(map_extract_error)?;
     drop(archive);
 

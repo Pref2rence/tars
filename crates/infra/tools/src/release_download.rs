@@ -1,10 +1,10 @@
 //! Ring 2 HTTPS release transport, SHA-256 streaming verification, and bounded
-//! single-binary `.tar.gz` extraction helpers without exposing `reqwest` types.
+//! single-binary `.tar.gz`/`.zip` extraction helpers without exposing `reqwest` types.
 
 use crate::download_support::{
     ClientConfig, ExtractError, MAX_REDIRECTS, ProxyConfig, TransferError, allowed_github_hosts,
-    build_client, download_bytes, extract_single_binary, hex_digest, host_allowed,
-    parse_allowed_https_url, run_with_etxtbsy_retry, stream_verified_archive,
+    build_client, download_bytes, extract_single_binary, extract_single_binary_zip, hex_digest,
+    host_allowed, parse_allowed_https_url, run_with_etxtbsy_retry, stream_verified_archive,
 };
 use std::path::Path;
 
@@ -92,7 +92,7 @@ impl From<TransferError> for ReleaseTransferError {
 pub enum ReleaseExtractError {
     /// Local filesystem I/O failed while opening or writing extracted bytes.
     Io(std::io::Error),
-    /// `.tar.gz` stream decoding failed.
+    /// `.tar.gz` or `.zip` stream decoding failed.
     Archive(std::io::Error),
     /// Archive entry contained empty, absolute, or parent-relative (`..`) path components.
     Path,
@@ -150,6 +150,24 @@ pub fn extract_release_binary(
     matches_entry: impl Fn(&Path) -> bool,
 ) -> Result<tempfile::NamedTempFile, ReleaseExtractError> {
     extract_single_binary(
+        archive_path,
+        directory,
+        temp_prefix,
+        max_extracted_bytes,
+        matches_entry,
+    )
+    .map_err(ReleaseExtractError::from)
+}
+
+/// Extract the single binary matching `matches_entry` from a `.zip` archive into `directory`.
+pub fn extract_release_binary_zip(
+    archive_path: &Path,
+    directory: &Path,
+    temp_prefix: &str,
+    max_extracted_bytes: u64,
+    matches_entry: impl Fn(&Path) -> bool,
+) -> Result<tempfile::NamedTempFile, ReleaseExtractError> {
+    extract_single_binary_zip(
         archive_path,
         directory,
         temp_prefix,
