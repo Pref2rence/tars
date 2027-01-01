@@ -499,8 +499,6 @@ mod tool_cards;
 mod tool_diff;
 
 pub(crate) use crate::text::{display, display_single_line};
-#[cfg(test)]
-pub(crate) use detail::tools_detail_lines;
 pub(crate) use detail::{
     ToolDetailBuilder, detail_rows, format_tool_output_json, has_non_empty_diff,
 };

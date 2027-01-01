@@ -257,33 +257,6 @@ pub(super) fn custom_runner(host: &SessionHost, runner: Arc<TurnRunner>) {
     }));
 }
 
-pub(super) struct CollisionBatch(pub(super) BlockId);
-#[async_trait::async_trait]
-impl causa::kernel::ToolBatchProcessor for CollisionBatch {
-    async fn process(
-        &self,
-        batch: &mut causa::kernel::ToolBatch,
-        _: &causa::kernel::ProcessorContext<'_>,
-    ) -> Result<(), causa::kernel::ProcessorError> {
-        let call = batch.calls()[0].call().clone();
-        batch
-            .resolve_at(0, self.0, {
-                let mut result = causa::kernel::ToolResultPayload::new(
-                    call.call_block_id,
-                    causa::kernel::ToolResultStatus::Rejected,
-                    causa::kernel::ToolOutput::new(serde_json::json!({"original":true})),
-                );
-                result.media = vec![causa::kernel::MediaRef::new(
-                    "image/png",
-                    "uncommitted original asset",
-                )];
-                result
-            })
-            .unwrap();
-        Ok(())
-    }
-}
-
 /// Definition used by the real assembly path with a scripted model.
 pub(super) fn compacting_definition(context_window: Option<u64>) -> SessionDefinition {
     let mut definition = definition();

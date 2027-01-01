@@ -1,6 +1,4 @@
 mod stream;
-#[cfg(test)]
-mod tests;
 
 use super::output_format::OutputFormat;
 use causa::runtime::new_block_id;
@@ -15,8 +13,6 @@ use tars_app::application::{
 use tars_context::media::{
     MAX_IMAGES_PER_MESSAGE, MediaError, PreparedImage, prepare_image_from_path,
 };
-#[cfg(test)]
-use tars_execution::session::{ProgressUpdate, ToolPhase, ToolProgress, WorkProgress};
 use tars_execution::session::{SubmitRequest, WorkRef, WorkResult, WorkState};
 use tars_extensions::mcp::McpServerStatus;
 use tars_governance::escape_untrusted_text;

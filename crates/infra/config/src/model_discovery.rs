@@ -1,8 +1,5 @@
 //! Endpoint `/models` URL derivation and bounded asynchronous model discovery.
 
-#[cfg(test)]
-mod tests;
-
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;

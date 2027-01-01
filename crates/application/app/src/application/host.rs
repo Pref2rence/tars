@@ -403,21 +403,6 @@ impl SessionHost {
         *self.inner.assemble.lock().expect("test fixture") = assemble;
     }
 
-    /// Bind the real assembly path's command runtime with an injected probe
-    /// result instead of probing the platform backend during tests.
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn set_test_command_sandbox(
-        &self,
-        sandbox: Option<Result<tars_sandbox::Sandbox, tars_sandbox::SandboxUnavailable>>,
-    ) {
-        *self
-            .inner
-            .command_sandbox
-            .lock()
-            .expect("test command sandbox") = sandbox;
-    }
-
     /// Override `(call_timeout, work_timeout)` with sub-second durations during tests.
     #[cfg(test)]
     pub(crate) fn set_test_timeouts(

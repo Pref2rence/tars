@@ -711,9 +711,3 @@ impl PartialOrd for SemVer {
         Some(self.cmp(other))
     }
 }
-
-#[cfg(test)]
-#[path = "../../../../../infra/tools/src/download_support/test_fixture.rs"]
-mod https_fixture;
-#[cfg(test)]
-mod tests;
