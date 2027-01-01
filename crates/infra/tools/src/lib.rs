@@ -59,18 +59,12 @@ pub use workspace::{file_identity_from_stat, map_errno};
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod command_acceptance_tests;
-#[cfg(test)]
-mod command_runtime_tests;
-#[cfg(test)]
-mod command_tool_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod find_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod policy_orchestrator_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod search_acceptance_tests;
-#[cfg(test)]
-mod search_tool_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod suite_tests;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]

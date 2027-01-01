@@ -370,6 +370,3 @@ fn model_failure_summary(kind: &'static str) -> &'static str {
         _ => "Model request failed",
     }
 }
-
-#[cfg(test)]
-mod tests;

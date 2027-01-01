@@ -16,18 +16,6 @@ pub(crate) struct AgentLifecycleSlots {
 }
 
 impl AgentLifecycleSlots {
-    /// Construct lifecycle slots pre-bound to a compaction runtime (used in unit tests).
-    #[cfg(test)]
-    pub(crate) fn for_compaction(
-        compaction: Arc<tars_context::compact::CompactionRuntime>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            compaction: Mutex::new(Some(compaction)),
-            protected_inputs: Mutex::new(None),
-            reminder_runtime: Mutex::new(None),
-        })
-    }
-
     pub(crate) fn set_compaction(&self, compaction: Arc<tars_context::compact::CompactionRuntime>) {
         *self.compaction.lock().expect("compaction slot lock") = Some(compaction);
     }
@@ -124,10 +112,7 @@ pub(crate) struct AssembledAgentResources {
     pub(crate) command_status: Option<tars_sandbox::SandboxStatus>,
     pub(crate) command_runtime: Option<Arc<tars_tools::CommandRuntime>>,
     pub(crate) loaded_skills: Arc<tars_catalog::skills::LoadedSkillsState>,
-    #[cfg_attr(
-        not(all(test, any(target_os = "linux", target_os = "macos"))),
-        allow(dead_code)
-    )]
+    #[allow(dead_code)]
     pub(crate) activated_tools: Arc<tars_extensions::ActivatedToolsState>,
     pub(crate) deferred_mcp_servers: Arc<RwLock<Vec<String>>>,
     pub(crate) reasoning_effort_override: Arc<RwLock<Option<String>>>,

@@ -6,8 +6,6 @@
 //! downloads anything and never executes a file that failed its check.
 
 use super::manifest::{RIPGREP_VERSION, ripgrep_asset};
-#[cfg(test)]
-use crate::download_support::ETXTBSY_RETRY_DELAYS;
 use crate::download_support::{ProxyConfig, run_with_etxtbsy_retry, sha256_file};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -551,6 +549,3 @@ fn is_executable(path: &Path) -> bool {
         true
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -23,8 +23,6 @@ pub use coordinator::{
     CoordinatorError, CoordinatorSettings, DEFAULT_OPERATION_TIMEOUT_SECS, MessageAgentRequest,
     OperationOutcome, OperationReceipt, ReadAgentResult, SpawnAgentRequest,
 };
-#[cfg(test)]
-pub(crate) use entry::Entry;
 pub use host::SessionHost;
 pub use managed::ManagedSession;
 pub use outcome::WorkOutcome;

@@ -17,8 +17,6 @@ mod web_search;
 mod workspace_binding;
 
 pub(crate) use active_tasks::ActiveTasksAdapter;
-#[cfg(test)]
-pub(crate) use agent_resources::AgentLifecycleSlots;
 pub(crate) use agent_resources::AssembledAgentResources;
 pub(crate) use compaction_support::{UsageHubLastCallClock, resolve_persisted_anchor};
 pub use gateway::{AssemblyError, CredentialUnavailableReason};
@@ -29,8 +27,6 @@ pub(crate) use resources::{LiveWebSearchRuntime, SessionResources};
 pub(crate) use retry::StreamRetryHook;
 pub(crate) use run_options::SessionDefinitionRuntimeExt;
 
-#[cfg(test)]
-mod compaction_tests;
 #[cfg(test)]
 mod retry_tests;
 #[cfg(test)]

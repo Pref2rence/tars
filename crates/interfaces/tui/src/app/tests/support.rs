@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use super::super::App;
 use crate::{
     app::Clock,

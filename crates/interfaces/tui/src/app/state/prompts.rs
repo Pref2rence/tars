@@ -168,41 +168,6 @@ impl PendingClarification {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn mock_with_origin<F>(
-        questions: Vec<ClarificationQuestion>,
-        origin: ApprovalOrigin,
-        request_work: WorkRef,
-        on_reply: F,
-    ) -> Self
-    where
-        F: FnOnce(ClarificationDecision) + Send + 'static,
-    {
-        let count = questions.len();
-        let multi_selections = questions
-            .iter()
-            .map(|q| vec![false; q.options.len()])
-            .collect();
-        Self {
-            id: next_approval_id(),
-            seq: next_prompt_seq(),
-            origin,
-            request_work,
-            questions,
-            current_question: 0,
-            cursor: 0,
-            single_selections: vec![None; count],
-            multi_selections,
-            custom_texts: vec![None; count],
-            custom_editing: false,
-            custom_draft: String::new(),
-            scroll: 0,
-            follow_cursor: true,
-            reply: Box::new(on_reply),
-            notified: false,
-        }
-    }
-
     pub(crate) fn current(&self) -> Option<&ClarificationQuestion> {
         self.questions.get(self.current_question)
     }

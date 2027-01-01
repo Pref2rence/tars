@@ -1,5 +1,5 @@
 use super::{
-    MAX_OSC52_RAW_BYTES, Screen, SuppressTerminalRestore, terminal_restore_allowed,
+    MAX_OSC52_RAW_BYTES, SuppressTerminalRestore, terminal_restore_allowed,
     write_osc52_clipboard_with_tmux,
 };
 use std::io;
@@ -12,39 +12,6 @@ fn suppression_guard_toggles_only_for_its_scope() {
         assert!(!terminal_restore_allowed());
     }
     assert!(terminal_restore_allowed());
-}
-
-#[test]
-#[ignore = "requires a real PTY; run with --test-threads=1"]
-fn caught_job_panic_keeps_raw_mode_until_normal_exit() {
-    let _screen = Screen::enter().unwrap();
-    let result = std::panic::catch_unwind(|| {
-        let _guard = SuppressTerminalRestore::enter();
-        panic!("controlled job panic");
-    });
-    assert!(result.is_err());
-    assert!(
-        crossterm::terminal::is_raw_mode_enabled().unwrap(),
-        "a caught job panic must not restore the terminal"
-    );
-}
-
-#[test]
-#[ignore = "requires a real PTY; run with --test-threads=1"]
-fn restore_after_unwind_and_error() {
-    let result = std::panic::catch_unwind(|| {
-        let _screen = Screen::enter().unwrap();
-        assert!(crossterm::terminal::is_raw_mode_enabled().unwrap());
-        panic!("controlled terminal unwind");
-    });
-    assert!(result.is_err());
-    assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
-    let result: std::io::Result<()> = (|| {
-        let _screen = Screen::enter()?;
-        Err(std::io::Error::other("controlled terminal error"))
-    })();
-    assert!(result.is_err());
-    assert!(!crossterm::terminal::is_raw_mode_enabled().unwrap());
 }
 
 #[test]

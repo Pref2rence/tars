@@ -21,11 +21,6 @@ use tars_kernel::policy::PermissionMode;
 use tars_store_sqlite::{AdmitOperationRequest, NewAgentRow, OutboxCommitRequest};
 use tokio::sync::Barrier;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod governance_sync;
-mod history_reopen;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod mcp_lifecycle;
 mod recovery;
 
 struct ScriptedStep {

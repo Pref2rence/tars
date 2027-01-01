@@ -419,9 +419,6 @@ where
 }
 
 #[cfg(test)]
-pub(crate) mod test_fixture;
-
-#[cfg(test)]
 mod zip_tests {
     use super::*;
     use std::ffi::OsStr;

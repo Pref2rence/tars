@@ -149,7 +149,7 @@ impl AgentDirectory {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(super) fn includes_workspace(&self, id: &str) -> bool {
         match self.0.get(id) {
             Some(Slot::Ready(unit)) => unit.mcp_scope.includes_workspace(),

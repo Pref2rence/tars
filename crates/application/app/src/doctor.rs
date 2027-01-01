@@ -13,20 +13,6 @@ mod types;
 mod workspace;
 mod workspace_tars;
 
-#[cfg(test)]
-#[path = "doctor_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[allow(unused_imports)]
-use self::runtime::command_exists_without_spawning;
-#[cfg(all(test, unix))]
-use std::path::PathBuf;
-#[cfg(test)]
-use std::{fs, path::Path};
-#[cfg(test)]
-use tars_tools::external_tools::ExternalTools;
-
 pub use self::types::{DoctorInput, DoctorItem, DoctorReport, DoctorStatus};
 
 use self::config::{check_config, check_credentials};

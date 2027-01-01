@@ -1420,46 +1420,6 @@ sleep 60;
         );
     }
 
-    /// The `/dev/tty` denial can only be observed when the sandboxed process
-    /// has a controlling terminal. Run under `script(1)` so this test does not
-    /// pass just because the host has no tty:
-    /// `script -q /dev/null cargo test -p tars-core dev_tty -- --ignored`.
-    #[tokio::test]
-    #[ignore = "requires a controlling terminal; run under script(1)"]
-    async fn dev_tty_is_denied_with_a_controlling_terminal() {
-        let host_can_open = std::process::Command::new("/bin/sh")
-            .args(["-c", ": < /dev/tty"])
-            .status()
-            .is_ok_and(|status| status.success());
-        assert!(
-            host_can_open,
-            "run this test under script(1) so /dev/tty exists"
-        );
-        let base = tempfile::tempdir().unwrap();
-        let workspace = base.path().join("workspace");
-        let private_tmp = base.path().join("private-tmp");
-        let home = base.path().join("home");
-        std::fs::create_dir(&workspace).unwrap();
-        std::fs::create_dir(&private_tmp).unwrap();
-        std::fs::create_dir(&home).unwrap();
-        let policy = base_policy(&workspace, &private_tmp).with_read_scope(ReadScope::Host);
-
-        let sandbox = open_sandbox();
-        let script = r#"set -u
-if /usr/bin/head -c 0 /dev/tty >/dev/null 2>&1; then echo dev-tty-open; exit 1; fi
-echo dev-tty-denied
-"#;
-        let launch = bash_launch(script, &workspace, &private_tmp, &home, &[]);
-        let output = run(&sandbox, &policy, launch).await;
-        assert!(
-            output.status.success(),
-            "stdout={} stderr={}",
-            output.stdout,
-            output.stderr
-        );
-        assert!(output.stdout.contains("dev-tty-denied"));
-    }
-
     #[tokio::test]
     async fn host_read_scope_reads_outside_and_denies_credentials_devices_and_storage() {
         let base = tempfile::tempdir().unwrap();

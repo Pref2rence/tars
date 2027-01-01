@@ -305,11 +305,6 @@ impl App {
         self.startup_backend = backend;
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_startup_timeout(&mut self, timeout: Duration) {
-        self.test_startup_timeout = timeout;
-    }
-
     /// Route one terminal event while the splash is on screen.
     pub(super) fn startup_event(&mut self, event: Event) {
         self.update_startup_guard();

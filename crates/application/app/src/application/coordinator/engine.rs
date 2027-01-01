@@ -352,11 +352,6 @@ impl SessionCoordinator {
     }
 
     #[cfg(test)]
-    pub(crate) fn resident_operation_count(&self) -> usize {
-        self.state.lock().expect("coord lock").operations.len()
-    }
-
-    #[cfg(test)]
     pub(crate) fn has_operation_runtime(&self, id: &str) -> bool {
         self.state
             .lock()
@@ -374,48 +369,6 @@ impl SessionCoordinator {
             .agents
             .initialized_mut()
             .count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn agent_includes_workspace(&self, id: &str) -> bool {
-        self.state
-            .lock()
-            .expect("coord lock")
-            .agents
-            .includes_workspace(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn resident_unit_includes_workspace(&self, id: &str) -> Option<bool> {
-        self.state
-            .lock()
-            .expect("coord lock")
-            .agents
-            .get(id)
-            .map(|u| u.mcp_scope.includes_workspace())
-    }
-
-    #[cfg(test)]
-    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
-    pub(crate) fn agent_has_live_runtime_for_test(&self, agent_id: &str) -> Option<(bool, bool)> {
-        let state = self.state.lock().expect("coord lock");
-        let unit = state.agents.get(agent_id)?;
-        Some((unit.engine.is_some(), unit.handle.is_some()))
-    }
-
-    #[cfg(test)]
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn set_test_agent_after_prepare_hook(
-        &self,
-        agent_id: &str,
-        hook: Arc<dyn Fn() + Send + Sync>,
-    ) {
-        let state = self.state.lock().expect("coord lock");
-        if let Some(unit) = state.agents.get(agent_id)
-            && let Some(resources) = &unit.resources
-        {
-            resources.set_test_after_prepare_hook(hook);
-        }
     }
 
     pub(crate) fn note_entry_user_submit(&self, work: &WorkRef) {

@@ -267,17 +267,4 @@ impl App {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn run_pending_external_edit_with<F>(&mut self, runner: F) -> bool
-    where
-        F: FnOnce(&str) -> Result<String, String>,
-    {
-        let Some(pending) = self.pending_external_edit.take() else {
-            return false;
-        };
-        let result = runner(&pending.initial);
-        self.apply_external_edit_result(&pending.key, result);
-        true
-    }
 }

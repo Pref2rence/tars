@@ -21,8 +21,6 @@ pub(crate) use crate::text::{CONFIRM_GUARD_WINDOW, CTRL_C_EXIT_GRACE_WINDOW};
 pub(crate) use clock::Clock;
 #[allow(unused_imports)]
 pub(crate) use commands::TRUST_PANEL_TITLE;
-#[cfg(test)]
-pub(crate) use commands::{COMMANDS, matching_commands};
 pub(crate) use commands::{
     InfoKind, KEYBOARD_SHORTCUTS_TITLE, Panel, SlashCommandItem, SlashCommandKind,
 };

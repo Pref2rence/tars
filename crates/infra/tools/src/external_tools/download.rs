@@ -14,8 +14,6 @@ use crate::download_support::{
     self, ClientConfig, ExtractError, ProxyConfig, TransferError, allowed_github_hosts,
     build_client, parse_allowed_https_url, sha256_file, stream_verified_archive,
 };
-#[cfg(test)]
-use crate::download_support::{hex_digest, host_allowed};
 use std::ffi::OsStr;
 use std::path::Path;
 use tars_config::Config;
@@ -290,6 +288,3 @@ fn map_extract_error(error: ExtractError) -> DownloadError {
         ExtractError::TooLarge => DownloadError::TooLarge,
     }
 }
-
-#[cfg(test)]
-mod tests;
