@@ -1,8 +1,8 @@
 ---
+import { INSTALL_COMMANDS, INSTALL_PLATFORM_ORDER } from '@/lib/install';
 import { tarsVersionLabel } from '@/lib/version';
 
-const INSTALL_CMD =
-  'curl -fsSL https://tars.inceptae.com/install.sh | sh';
+const defaultInstall = INSTALL_COMMANDS.unix;
 ---
 
 <footer class="footer-wrap" id="footer">
@@ -25,19 +25,55 @@ const INSTALL_CMD =
         </div>
 
         <div
-          class="flex items-center justify-between gap-3 rounded-[10px] bg-[#1c1c1a] px-3.5 py-2.5 text-[#efeae0] shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]"
+          class="overflow-hidden rounded-[10px] bg-[#1c1c1a] text-[#efeae0] shadow-[inset_0_0_0_1px_rgba(239,234,224,0.08)]"
+          data-footer-install
         >
-          <code class="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] whitespace-nowrap text-[#efeae0]">
-            <span class="mr-2 font-bold text-[#f06428] select-none">$</span>{INSTALL_CMD}
-          </code>
-          <button
-            type="button"
-            data-copy-install={INSTALL_CMD}
-            class="shrink-0 cursor-pointer rounded-full border-[1.5px] border-[rgba(239,234,224,0.34)] bg-transparent px-3 py-1 font-mono text-[10.5px] font-medium text-[#efeae0] transition-colors duration-180 hover:border-[#f06428] hover:bg-[#f06428] hover:text-[#1c1c1a]"
-            aria-label="Copy install command"
-          >
-            Copy
-          </button>
+          <div class="flex items-center justify-between gap-3 border-b border-[rgba(239,234,224,0.08)] px-3.5 py-2 font-mono text-[10.5px]">
+            <div
+              class="flex items-center gap-3"
+              role="tablist"
+              aria-label="Select install command platform"
+            >
+              {
+                INSTALL_PLATFORM_ORDER.map((id) => {
+                  const item = INSTALL_COMMANDS[id];
+                  const isActive = id === defaultInstall.id;
+                  return (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive ? 'true' : 'false'}
+                      data-install-tab={id}
+                      class={`cursor-pointer border-b pb-0.5 transition-colors duration-180 ${
+                        isActive
+                          ? 'border-[#f06428] font-medium text-[#efeae0]'
+                          : 'border-transparent text-[#9e9482] hover:text-[#d2c8b5]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })
+              }
+            </div>
+            <span class="shrink-0 tracking-[0.04em] text-[#9e9482]" data-install-shell>
+              {defaultInstall.shellLabel}
+            </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 px-3.5 py-2.5">
+            <code class="min-w-0 flex-1 overflow-x-auto font-mono text-[12px] whitespace-nowrap text-[#efeae0]">
+              <span class="mr-2 font-bold text-[#f06428] select-none" data-install-prompt>{defaultInstall.prompt}</span><span data-install-command>{defaultInstall.command}</span>
+            </code>
+            <button
+              type="button"
+              data-copy-install={defaultInstall.command}
+              class="shrink-0 cursor-pointer rounded-full border-[1.5px] border-[rgba(239,234,224,0.34)] bg-transparent px-3 py-1 font-mono text-[10.5px] font-medium text-[#efeae0] transition-colors duration-180 hover:border-[#f06428] hover:bg-[#f06428] hover:text-[#1c1c1a]"
+              aria-label={defaultInstall.copyAriaLabel}
+            >
+              Copy
+            </button>
+          </div>
         </div>
       </div>
 
@@ -131,15 +167,75 @@ const INSTALL_CMD =
 </footer>
 
 <script>
-  document.querySelectorAll<HTMLButtonElement>('[data-copy-install]').forEach((btn) => {
+  import {
+    INSTALL_COMMANDS,
+    INSTALL_PLATFORM_EVENT,
+    detectInstallPlatform,
+    isInstallPlatform,
+    type InstallPlatform,
+  } from '@/lib/install';
+
+  document.querySelectorAll<HTMLElement>('[data-footer-install]').forEach((root) => {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-install-tab]'));
+    const promptEl = root.querySelector<HTMLElement>('[data-install-prompt]');
+    const commandEl = root.querySelector<HTMLElement>('[data-install-command]');
+    const shellEl = root.querySelector<HTMLElement>('[data-install-shell]');
+    const copyBtn = root.querySelector<HTMLButtonElement>('[data-copy-install]');
     let timer: number | undefined;
-    btn.addEventListener('click', () => {
-      const cmd = btn.getAttribute('data-copy-install') ?? '';
+    let activePlatform: InstallPlatform = 'unix';
+
+    const applyPlatform = (platform: InstallPlatform) => {
+      activePlatform = platform;
+      const spec = INSTALL_COMMANDS[platform];
+      tabs.forEach((tab) => {
+        const isActive = tab.getAttribute('data-install-tab') === platform;
+        tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+        tab.classList.toggle('border-[#f06428]', isActive);
+        tab.classList.toggle('font-medium', isActive);
+        tab.classList.toggle('text-[#efeae0]', isActive);
+        tab.classList.toggle('border-transparent', !isActive);
+        tab.classList.toggle('text-[#9e9482]', !isActive);
+        tab.classList.toggle('hover:text-[#d2c8b5]', !isActive);
+      });
+      if (promptEl) promptEl.textContent = spec.prompt;
+      if (commandEl) commandEl.textContent = spec.command;
+      if (shellEl) shellEl.textContent = spec.shellLabel;
+      if (copyBtn) {
+        copyBtn.setAttribute('data-copy-install', spec.command);
+        copyBtn.setAttribute('aria-label', spec.copyAriaLabel);
+        copyBtn.textContent = 'Copy';
+      }
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+
+    applyPlatform(detectInstallPlatform());
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const raw = tab.getAttribute('data-install-tab');
+        if (!isInstallPlatform(raw) || raw === activePlatform) return;
+        applyPlatform(raw);
+        window.dispatchEvent(new CustomEvent<InstallPlatform>(INSTALL_PLATFORM_EVENT, { detail: raw }));
+      });
+    });
+
+    window.addEventListener(INSTALL_PLATFORM_EVENT, (event) => {
+      const next = (event as CustomEvent<unknown>).detail;
+      if (typeof next === 'string' && isInstallPlatform(next) && next !== activePlatform) {
+        applyPlatform(next);
+      }
+    });
+
+    copyBtn?.addEventListener('click', () => {
+      const cmd = copyBtn.getAttribute('data-copy-install') ?? '';
       navigator.clipboard?.writeText(cmd).catch(() => {});
-      btn.textContent = 'Copied ✓';
+      copyBtn.textContent = 'Copied ✓';
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        btn.textContent = 'Copy';
+        copyBtn.textContent = 'Copy';
       }, 1800);
     });
   });
