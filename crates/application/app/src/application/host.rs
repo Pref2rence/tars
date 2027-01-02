@@ -405,6 +405,7 @@ impl SessionHost {
 
     /// Override `(call_timeout, work_timeout)` with sub-second durations during tests.
     #[cfg(test)]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub(crate) fn set_test_timeouts(
         &self,
         call_timeout: Option<std::time::Duration>,
